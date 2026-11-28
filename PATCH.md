@@ -822,9 +822,12 @@ WorkOS/Stripe acceptance and deployment remain separate from automated tests.
 ### C13: Isolated Mezair hosted environments
 
 Staging and production use independent Mezair Worker, Durable Object, D1, R2 and
-WorkOS identities pinned in the hosted target manifests. The operator authorized
-permanent teardown of the preceding Anvil staging resources; no retained staging
-account, subscription or encrypted state is imported into the new environments.
+WorkOS identities pinned in the hosted target manifests. Deploy both environments
+to the dedicated Mezair Cloudflare account. The account cutover starts with empty
+backend storage and fresh deployment identities. Keep each environment's WorkOS
+identity and switch its webhook and callers to the matching new origin before
+removing the old Worker and storage. Do not import accounts, subscriptions or
+encrypted state from the previous Cloudflare account.
 Credential values stay outside tracked source and use distinct environment and
 service/operator audiences. Keep production credential freshness checks intact.
 Production CI compares SHA-256 credential fingerprints from the protected

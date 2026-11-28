@@ -55,13 +55,14 @@ const paths = {
 test('the checked-in target example pins the new Mezair staging resources', () => {
   const selected = validateManifest(manifest, 'staging');
   assert.equal(selected.workerName, 'mezair-sync-hosted-staging');
-  assert.equal(selected.databaseId, 'ff1ce27d-1d40-4629-ad80-7fa61380ce94');
+  assert.equal(selected.accountId, '7c1db012bd0085196a554c440163a752');
+  assert.equal(selected.databaseId, '0ff32654-73e7-49ea-b426-5196d50862d6');
   assert.equal(selected.managedProvisioner, false);
   assert.equal(selected.provisionerName, undefined);
   assert.equal(selected.workos.hostedClientId, 'client_01M6986W9HRXVYW0XEV61R7AHW');
 });
 
-test('production is blocked when its independent Cloudflare account is missing', () => {
+test('production is blocked when its Cloudflare account is missing', () => {
   const incomplete = structuredClone(manifest);
   incomplete.environments.production.accountId = '';
   assert.throws(() => validateManifest(incomplete, 'production'), /production\.accountId/);
@@ -71,7 +72,8 @@ test('production is blocked when its independent Cloudflare account is missing',
 test('the checked-in production target uses separate Mezair resources and WorkOS clients', () => {
   const production = validateManifest(manifest, 'production');
   assert.equal(production.workerName, 'mezair-sync-hosted-production');
-  assert.equal(production.databaseId, '2cda230a-489c-442b-964b-6e83fc4f242c');
+  assert.equal(production.accountId, staging.accountId);
+  assert.equal(production.databaseId, 'be145884-d4f8-4640-b0bd-086e1e106f20');
   assert.notEqual(production.workos.desktopClientId, staging.workos.desktopClientId);
   assert.notEqual(production.workos.hostedClientId, staging.workos.hostedClientId);
 });

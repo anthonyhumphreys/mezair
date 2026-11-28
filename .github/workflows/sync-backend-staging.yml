@@ -166,11 +166,13 @@ jobs:
           JS
       - name: Verify deployed staging identity
         run: |
+          backend_url=$(jq -er '.environments.staging.baseUrl' hosted-targets.ci.json)
           curl --fail --silent --show-error --retry 3 \
-            https://mezair-sync-hosted-staging.still-glitter-7d20.workers.dev/.well-known/mezair-backend \
+            "$backend_url/.well-known/mezair-backend" \
             > .wrangler/staging-descriptor.json
           jq -e --slurpfile targets hosted-targets.ci.json '
             .descriptorVersion == 1 and
+            .deploymentId == $targets[0].environments.staging.deploymentId and
             (.protocols | index("mezair-backend/1")) and
             (.profiles | index("sync/2")) and
             (.profiles | index("mesh/2")) and

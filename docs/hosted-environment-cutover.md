@@ -1,7 +1,33 @@
 # Mezair hosted environment cutover
 
-Provisioned on 31 October 2026. This is an internal operations record, not public
-website content. The resource and WorkOS client identities are pinned in
+## Dedicated Cloudflare account — 28 November 2026
+
+Both hosted backends run in Mezair Cloudflare account
+`7c1db012bd0085196a554c440163a752` on `mezair.workers.dev`. This was a greenfield
+cutover. The new Workers own fresh Durable Object namespaces, D1 databases and
+private R2 buckets. No accounts, subscriptions, or Sync data were copied.
+The existing environment-specific WorkOS clients and webhook signing keys were
+retained. Checkout, hosted coding agents and managed tunnels stay disabled.
+
+| Environment | API origin | Descriptor ID | D1 database ID | Worker version receiving 100% of traffic |
+| --- | --- | --- | --- | --- |
+| Staging | `https://mezair-sync-hosted-staging.mezair.workers.dev` | `mezair-hosted-staging-20261128` | `0ff32654-73e7-49ea-b426-5196d50862d6` | `55f7e37d-0007-459d-9e38-5a74908589b5` |
+| Production | `https://mezair-sync-hosted-production.mezair.workers.dev` | `mezair-hosted-production-20261128` | `be145884-d4f8-4640-b0bd-086e1e106f20` | `0a54eeae-2aef-426a-8a78-c1060b8df5eb` |
+
+Both new D1 databases have all nine migrations. Each live backend advertises
+its expected WorkOS client and Sync/Mesh profiles. Correctly signed requests
+reach service and webhook payload validation, and unsigned requests and requests
+with the other environment's service credentials are rejected. The WorkOS
+webhooks, Vercel project settings and GitHub desktop build variables point to the
+new origins. Vercel production deployment `dpl_FuQvRa93RurDGy9fqhpeiUDA3MvT`
+rebuilt the existing website revision with the new origin and serves
+`mezair.dev`. Desktop builds that contain a previous origin need to be rebuilt
+against the new release variables.
+
+## Previous cutover — 31 October 2026
+
+This is the historical record for the preceding Cloudflare account. The resource
+and WorkOS client identities for the current account are pinned in
 `mezair-app/cloud/backend/hosted-targets.example.json` and
 `hosted-targets.ci.json`.
 

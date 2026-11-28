@@ -24,6 +24,12 @@ rebuilt the existing website revision with the new origin and serves
 `mezair.dev`. Desktop builds that contain a previous origin need to be rebuilt
 against the new release variables.
 
+After the website and webhook cutover, Cloudflare inventory confirmed that the
+two old hosted Workers, their six Durable Object namespaces, and both D1
+databases and R2 buckets were removed from account
+`715060911f9418f1df0f9de0265d8a64`. The GitHub backend deployment workflows still
+need separate `CLOUDFLARE_DEPLOY_API_TOKEN` secrets scoped to the new account.
+
 ## Previous cutover — 31 October 2026
 
 This is the historical record for the preceding Cloudflare account. The resource

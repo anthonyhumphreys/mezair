@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { RepoIndexProvider } from '../../src/renderer/contexts/RepoIndexContext';
 import { ChatView } from '../../src/renderer/components/chat/ChatView';
 import type { MezairAPI } from '../../src/shared/ipc-api';
+import type { AgentProvider, ReasoningEffort } from '../../src/shared/types';
 import '../../src/renderer/styles/global.css';
 
 // Each viewport uses a fresh synthetic draft state in the disposable browser profile.
@@ -32,6 +33,7 @@ let emptyFork = false;
 let checkpointMode = false;
 let finishRestore: (() => void) | undefined;
 const errors: string[] = [];
+const presetSelections: unknown[] = [];
 window.addEventListener('error', (event) => errors.push(event.message));
 let state: Record<string, unknown>;
 const noop = () => undefined;
@@ -96,6 +98,8 @@ function Probe() {
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [workItemMode, setWorkItemMode] = useState(false);
+  const [reasoning, setReasoning] = useState<ReasoningEffort>('medium');
+  const [slider, setSlider] = useState(false);
   const threadRecord = (id: string) => ({
     id,
     title: id,
@@ -140,13 +144,39 @@ function Probe() {
         description: 'Synthetic model',
         provider: 'codex',
         serviceTiers: [],
-        supportedReasoningEfforts: ['medium'],
+        supportedReasoningEfforts: ['low', 'medium', 'high'],
         defaultReasoningEffort: 'medium',
       },
     ],
-    modelPickerPreferences: { style: 'dropdown', presets: [] },
-    reasoningLevel: 'medium',
-    reasoningOptions: ['medium'],
+    modelPickerPreferences: {
+      style: slider ? 'slider' : 'dropdown',
+      presets: [
+        {
+          id: 'quick',
+          label: 'Quick',
+          provider: 'codex',
+          model: 'gpt-6.1-sol',
+          reasoningEffort: 'low',
+        },
+        {
+          id: 'everyday',
+          label: 'Everyday',
+          provider: 'codex',
+          model: 'gpt-6.1-sol',
+          reasoningEffort: 'medium',
+        },
+        { id: 'offline', label: 'Unavailable preset', provider: 'cursor', model: 'missing' },
+        {
+          id: 'deep',
+          label: 'Deep work',
+          provider: 'codex',
+          model: 'gpt-6.1-sol',
+          reasoningEffort: 'high',
+        },
+      ],
+    },
+    reasoningLevel: reasoning,
+    reasoningOptions: ['low', 'medium', 'high'],
     collaborationMode: 'default',
     session: {
       id: 'synthetic-session',
@@ -182,7 +212,10 @@ function Probe() {
     },
     setSelectedGovernanceDocs: noop,
     setActiveRepos: noop,
-    setModel: noop,
+    setModel: (model: string, provider: AgentProvider, effort?: ReasoningEffort) => {
+      presetSelections.push({ model, provider, effort });
+      if (effort) setReasoning(effort);
+    },
     setReasoningLevel: noop,
     setCollaborationMode: noop,
     stopSession: noop,
@@ -197,6 +230,7 @@ function Probe() {
           <button onClick={() => setThread('other')}>Switch to other conversation</button>
           <button onClick={() => setThread('branch')}>Open recovered branch</button>
           <button onClick={() => setBusy(!busy)}>Toggle thread busy</button>
+          <button onClick={() => setSlider(!slider)}>Toggle simple slider</button>
           <button onClick={() => setWorkItemMode(true)}>Use work-item layout</button>
           <button onClick={() => setGeneration((value) => value + 1)}>Remount chat view</button>
           <ChatView key={generation} userRole="developer" />
@@ -259,9 +293,129 @@ Object.assign(window, {
     modelTrigger().click();
     await frame();
     check(
-      document.activeElement?.getAttribute('aria-label') === 'Search models and providers',
-      'The idle model picker must focus its searchable model list',
+      document.activeElement?.getAttribute('role') === 'menuitemradio' &&
+        document.activeElement?.getAttribute('aria-label') === 'Sol, Codex CLI, medium reasoning',
+      'The idle model picker must focus the selected saved model',
     );
+    const picker = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const preset = (effort: string) =>
+      picker().querySelector<HTMLButtonElement>(
+        `button[role="menuitemradio"][aria-label="Sol, Codex CLI, ${effort} reasoning"]`,
+      )!;
+    const chooseView = async (label: string) => {
+      button(label).click();
+      await frame();
+    };
+    check(
+      button('Simple').getAttribute('aria-checked') === 'true' &&
+        !picker().textContent?.includes('Reasoning') &&
+        !picker().textContent?.includes('Everyday') &&
+        !picker().querySelector('a, input'),
+      'Simple must show saved models by their actual names without aliases or advanced controls',
+    );
+    await chooseView('Advanced');
+    check(
+      picker().textContent?.includes('Reasoning') && picker().querySelector('a'),
+      'Advanced must expose run settings and picker configuration',
+    );
+    check(
+      document.activeElement === button('Advanced'),
+      'Switching views must keep focus on the view switch',
+    );
+    escapePanel();
+    await frame();
+    modelTrigger().click();
+    await frame();
+    check(
+      button('Advanced').getAttribute('aria-checked') === 'true',
+      'Reopening must retain the selected view',
+    );
+    escapePanel();
+    await frame();
+    button('Remount chat view').click();
+    await frame();
+    modelTrigger().click();
+    await frame();
+    check(
+      button('Advanced').getAttribute('aria-checked') === 'true',
+      'The view preference must survive a composer remount',
+    );
+    await chooseView('Simple');
+    check(
+      !picker().textContent?.includes('Reasoning') && !picker().querySelector('input'),
+      'Switching back to Simple must hide advanced settings and model search',
+    );
+    escapePanel();
+    await frame();
+    modelTrigger().click();
+    await frame();
+    picker().querySelector<HTMLButtonElement>('button[aria-disabled="true"]')!.click();
+    await frame();
+    check(
+      picker() && presetSelections.length === 0,
+      'Unavailable presets must explain their state without changing the model or closing',
+    );
+    preset('medium').focus();
+    preset('medium').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    );
+    await frame();
+    check(
+      document.activeElement === preset('high') && presetSelections.length === 0,
+      'Preset keyboard navigation must skip unavailable choices without selecting them',
+    );
+    preset('high').click();
+    await frame();
+    check(
+      !picker() &&
+        document.activeElement === modelTrigger() &&
+        JSON.stringify(presetSelections) ===
+          JSON.stringify([{ model: 'gpt-6.1-sol', provider: 'codex', effort: 'high' }]),
+      'Choosing a saved preset must apply its model, provider and reasoning, close and restore focus',
+    );
+    modelTrigger().click();
+    await frame();
+    check(
+      preset('high').getAttribute('aria-checked') === 'true',
+      'The selected preset must be marked when reopening',
+    );
+    await chooseView('Advanced');
+    check(
+      picker().querySelector('input[aria-label="Search models and providers"]') &&
+        !picker().querySelector('[role="menu"]') &&
+        picker().textContent?.includes('Reasoning'),
+      'Preset users must be able to switch directly to all models and run settings',
+    );
+    button('Advanced').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }),
+    );
+    await frame();
+    check(
+      button('Simple').getAttribute('aria-checked') === 'true' &&
+        document.activeElement === button('Simple') &&
+        picker().querySelector('[role="menu"]'),
+      'Arrow keys must switch back to Simple while retaining switch focus',
+    );
+    escapePanel();
+    await frame();
+    button('Toggle simple slider').click();
+    await frame();
+    modelTrigger().click();
+    await frame();
+    check(
+      document.activeElement?.getAttribute('aria-label') === 'Model preset' &&
+        !picker().textContent?.includes('Reasoning') &&
+        !picker().querySelector('[role="menu"]'),
+      'The alternate simple slider must focus its control and omit advanced run settings',
+    );
+    await chooseView('Advanced');
+    check(
+      picker().querySelector('input[aria-label="Search models and providers"]') &&
+        !picker().querySelector('input[type="range"]') &&
+        picker().textContent?.includes('Reasoning'),
+      'Slider users must be able to switch directly to the advanced model browser',
+    );
+    await chooseView('Simple');
     button('Toggle thread busy').click();
     await frame();
     check(
@@ -292,6 +446,8 @@ Object.assign(window, {
       'The busy run settings must remain keyboard dismissible',
     );
     button('Toggle thread busy').click();
+    await frame();
+    button('Toggle simple slider').click();
     await frame();
     document.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')!.click();
     await frame();

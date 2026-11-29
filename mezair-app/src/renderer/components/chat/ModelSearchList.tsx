@@ -58,7 +58,10 @@ export function ModelSearchList({
   const active = Math.min(activeIndex, ordered.length - 1);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    // Opening the picker starts in search. Switching views keeps focus on the
+    // view control so its arrow keys can switch back without leaving the group.
+    const dialog = inputRef.current?.closest('[role="dialog"]');
+    if (!dialog?.contains(document.activeElement)) inputRef.current?.focus();
   }, []);
   useEffect(() => {
     const row = listRef.current?.querySelector('[data-active="true"]');

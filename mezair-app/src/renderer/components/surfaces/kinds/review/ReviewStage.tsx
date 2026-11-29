@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useReducer, useRef, type KeyboardEvent, type MouseEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react';
 import {
   Check,
   ChevronDown,
@@ -118,8 +126,8 @@ function StageCallout({
     <div
       data-callout={finding.id}
       className={cx(
-        'max-w-[80ch] rounded-lg border bg-bg-secondary px-3 py-2',
-        focused ? 'border-accent' : 'border-border',
+        'max-w-[80ch] rounded-md border px-3 py-2',
+        focused ? 'border-border bg-bg-tertiary' : 'border-border-subtle bg-bg-secondary',
       )}
     >
       <button
@@ -130,13 +138,8 @@ function StageCallout({
       >
         <SeverityBadge severity={finding.severity} />
         <span className="min-w-0 flex-1 font-medium text-text-primary">{finding.title}</span>
-        <StatusChip status={finding.status} />
+        {finding.status !== 'open' ? <StatusChip status={finding.status} /> : null}
       </button>
-      {focused ? (
-        <p className="mt-1.5 line-clamp-4 max-w-[72ch] whitespace-pre-wrap text-sm leading-[1.65] text-text-secondary">
-          {finding.rationale}
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -162,6 +165,9 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
   const rootRef = useRef<HTMLDivElement>(null);
   const diffRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
+  const [compactPanel, setCompactPanel] = useState<'code' | 'findings'>(
+    focusTargetId ? 'findings' : 'code',
+  );
 
   useEffect(() => {
     dispatchRaw({ action: { type: 'sync' }, nav });
@@ -172,7 +178,10 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
   }, []);
 
   useEffect(() => {
-    if (focusTargetId) dispatch({ type: 'focus-finding', id: focusTargetId });
+    if (focusTargetId) {
+      dispatch({ type: 'focus-finding', id: focusTargetId });
+      setCompactPanel('findings');
+    }
   }, [focusTargetId]);
 
   useEffect(() => {
@@ -276,24 +285,36 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
       onKeyDown={onKeyDown}
       aria-label={`${intent.payload.title} workbench`}
       aria-keyshortcuts="j k ] [ a d f c s ? Space"
-      className="flex h-full min-h-[32rem] flex-col bg-bg-primary text-sm text-text-primary outline-none"
+      className="@container/review flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-bg-primary text-sm text-text-primary outline-none"
     >
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-2.5">
-        <div className="min-w-0 flex-1">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border-subtle px-4 py-3">
+        <div className="w-full min-w-0 @min-[900px]/review:w-auto @min-[900px]/review:flex-1">
           <ReviewVerdictLine data={data} streaming={streaming} compact />
           <ReviewFacts data={data} className="ml-[26px]" />
         </div>
         <SegmentedControl
-          label="Diff layout"
-          value={state.split ? 'split' : 'unified'}
-          onChange={(value) => {
-            if ((value === 'split') !== state.split) dispatch({ type: 'toggle-split' });
-          }}
+          label="Review panel"
+          value={compactPanel}
+          onChange={setCompactPanel}
+          className="@min-[700px]/review:hidden"
           options={[
-            { value: 'unified', label: 'Unified', icon: Rows2 },
-            { value: 'split', label: 'Split', icon: Columns2 },
+            { value: 'code', label: 'Code' },
+            { value: 'findings', label: `Findings · ${data.findings.length}` },
           ]}
         />
+        <div className={cx('@min-[700px]/review:block', compactPanel !== 'code' && 'hidden')}>
+          <SegmentedControl
+            label="Diff layout"
+            value={state.split ? 'split' : 'unified'}
+            onChange={(value) => {
+              if ((value === 'split') !== state.split) dispatch({ type: 'toggle-split' });
+            }}
+            options={[
+              { value: 'unified', label: 'Unified', icon: Rows2 },
+              { value: 'split', label: 'Split', icon: Columns2 },
+            ]}
+          />
+        </div>
         <IconButton
           icon={MessageSquarePlus}
           size="md"
@@ -308,11 +329,11 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
         />
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] xl:grid-cols-[minmax(13rem,16rem)_minmax(0,1fr)_minmax(19rem,23rem)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] @min-[700px]/review:grid-cols-[minmax(0,1fr)_19rem] @min-[1120px]/review:grid-cols-[12rem_minmax(0,1fr)_20rem]">
         <nav
           ref={navRef}
           aria-label="Chapters and files"
-          className="min-h-0 overflow-y-auto border-b border-border bg-bg-secondary py-2 md:border-b-0 md:border-r"
+          className="hidden min-h-0 overflow-y-auto overscroll-contain border-r border-border-subtle bg-bg-secondary/40 py-2 @min-[1120px]/review:block"
         >
           {[...data.chapters]
             .sort((a, b) => a.index - b.index)
@@ -365,11 +386,41 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
           ) : null}
         </nav>
 
-        <main ref={diffRef} aria-label="Diff" className="min-h-0 overflow-y-auto">
+        <main
+          ref={diffRef}
+          aria-label="Diff"
+          className={cx(
+            'min-h-0 min-w-0 overflow-y-auto overscroll-contain @min-[700px]/review:block',
+            compactPanel !== 'code' && 'hidden',
+          )}
+        >
           {activeFile ? (
             <>
-              <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-bg-primary px-4 py-2">
-                <span className="min-w-0 flex-1 break-all font-mono text-xs text-text-primary">
+              <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border-subtle bg-bg-primary px-4 py-2">
+                <select
+                  aria-label="Changed file"
+                  value={activeFile}
+                  onChange={(event) => dispatch({ type: 'select-file', path: event.target.value })}
+                  className="h-7 min-w-0 flex-1 rounded-md border border-border bg-bg-secondary px-2 font-mono text-xs text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 @min-[1120px]/review:hidden"
+                >
+                  {[...data.chapters]
+                    .sort((a, b) => a.index - b.index)
+                    .map((chapter) => (
+                      <optgroup key={chapter.id} label={chapter.title}>
+                        {chapter.files.map((file) => (
+                          <option key={file.path} value={file.path}>
+                            {file.path}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  {otherFiles.map((path) => (
+                    <option key={path} value={path}>
+                      {path}
+                    </option>
+                  ))}
+                </select>
+                <span className="hidden min-w-0 flex-1 break-all font-mono text-xs text-text-primary @min-[1120px]/review:block">
                   {activeFile}
                 </span>
                 {activeStat ? (
@@ -421,7 +472,11 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
                   <StageCallout
                     finding={finding}
                     focused={finding.id === state.focusedId}
-                    onFocus={(id) => dispatch({ type: 'focus-finding', id })}
+                    onFocus={(id) => {
+                      rootRef.current?.focus({ preventScroll: true });
+                      dispatch({ type: 'focus-finding', id });
+                      setCompactPanel('findings');
+                    }}
                   />
                 )}
               />
@@ -433,7 +488,10 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
 
         <aside
           aria-label="Findings"
-          className="min-h-0 overflow-y-auto border-t border-border md:col-span-2 xl:col-span-1 xl:border-l xl:border-t-0"
+          className={cx(
+            'min-h-0 min-w-0 overflow-y-auto overscroll-contain @min-[700px]/review:block @min-[700px]/review:border-l @min-[700px]/review:border-border-subtle',
+            compactPanel !== 'findings' && 'hidden',
+          )}
         >
           {focused ? (
             <ReviewFindingDetail
@@ -443,7 +501,11 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
               available={actions.available}
               onAction={actions.request}
               onComment={(finding) => onComment(findingAnchor(finding))}
-              onJump={(finding) => dispatch({ type: 'focus-finding', id: finding.id })}
+              onJump={(finding) => {
+                rootRef.current?.focus({ preventScroll: true });
+                dispatch({ type: 'focus-finding', id: finding.id });
+                setCompactPanel('code');
+              }}
             />
           ) : (
             <p className="px-4 py-3 text-text-secondary">
@@ -454,7 +516,7 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
           )}
           {nav.findings.length ? (
             <section className="border-t border-border-subtle px-2 py-2" aria-label="All findings">
-              <p className="px-2 pb-1 text-eyebrow uppercase text-text-tertiary">
+              <p className="px-2 pb-2 text-xs font-medium text-text-secondary">
                 All findings · {nav.findings.length}
               </p>
               <ul className="space-y-0.5">
@@ -487,7 +549,7 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
         </aside>
       </div>
 
-      <footer className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2">
+      <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border-subtle px-4 py-2">
         <span className="min-w-[6rem] text-xs text-text-tertiary" aria-live="polite">
           {state.selected.length
             ? `${state.selected.length} selected`
@@ -495,54 +557,58 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
               ? `${focused.id} focused`
               : ''}
         </span>
-        <Button
-          size="sm"
-          disabled={busy || !unresolvedTargets.length}
-          onClick={() => actions.request('ask_fix', unresolvedTargets)}
-        >
-          <Wrench size={13} aria-hidden="true" />
-          Ask agent to fix
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy || !targets.length}
-          onClick={() =>
-            actions.request(
-              'accept',
-              targets.filter((id) =>
-                ['open', 'fix-requested'].includes(findingById.get(id)?.status ?? ''),
-              ),
-            )
-          }
-        >
-          <Check size={13} aria-hidden="true" />
-          Accept
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy || !unresolvedTargets.length}
-          onClick={() => actions.request('dismiss', unresolvedTargets)}
-        >
-          <X size={13} aria-hidden="true" />
-          Dismiss
-        </Button>
-        {actions.available('create_work_items') ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy || !unresolvedTargets.some((id) => !findingById.get(id)?.workItem)}
-            onClick={() =>
-              actions.request(
-                'create_work_items',
-                unresolvedTargets.filter((id) => !findingById.get(id)?.workItem),
-              )
-            }
-          >
-            <ListTodo size={13} aria-hidden="true" />
-            Create work items
-          </Button>
+        {state.selected.length > 0 ? (
+          <>
+            <Button
+              size="sm"
+              disabled={busy || !unresolvedTargets.length}
+              onClick={() => actions.request('ask_fix', unresolvedTargets)}
+            >
+              <Wrench size={13} aria-hidden="true" />
+              Ask agent to fix
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy || !targets.length}
+              onClick={() =>
+                actions.request(
+                  'accept',
+                  targets.filter((id) =>
+                    ['open', 'fix-requested'].includes(findingById.get(id)?.status ?? ''),
+                  ),
+                )
+              }
+            >
+              <Check size={13} aria-hidden="true" />
+              Accept
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy || !unresolvedTargets.length}
+              onClick={() => actions.request('dismiss', unresolvedTargets)}
+            >
+              <X size={13} aria-hidden="true" />
+              Dismiss
+            </Button>
+            {actions.available('create_work_items') ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy || !unresolvedTargets.some((id) => !findingById.get(id)?.workItem)}
+                onClick={() =>
+                  actions.request(
+                    'create_work_items',
+                    unresolvedTargets.filter((id) => !findingById.get(id)?.workItem),
+                  )
+                }
+              >
+                <ListTodo size={13} aria-hidden="true" />
+                Create work items
+              </Button>
+            ) : null}
+          </>
         ) : null}
         {canPost ? (
           <Button
@@ -565,7 +631,7 @@ export function ReviewStage({ intent, onAction, onComment, focusTargetId, readOn
         >
           {actions.status?.text ?? ''}
         </span>
-        <span className="ml-auto hidden text-xs text-text-tertiary lg:inline">
+        <span className="ml-auto hidden text-xs text-text-tertiary @min-[700px]/review:inline">
           <kbd className="font-mono">j</kbd>/<kbd className="font-mono">k</kbd> findings ·{' '}
           <kbd className="font-mono">]</kbd>/<kbd className="font-mono">[</kbd> files ·{' '}
           <kbd className="font-mono">?</kbd> shortcuts

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ModelPickerPreset } from '../../../shared/model-picker';
 import type { AgentProvider, ReasoningEffort } from '../../../shared/types';
 import type { ChatModelOption } from '../../utils/chat-model-options';
@@ -23,8 +23,16 @@ export function ModelPresetSlider({
   reasoningEffort: ReasoningEffort;
   onSelect: (preset: ModelPickerPreset) => void;
 }) {
+  const inputRef = useRef<HTMLInputElement>(null);
   const active = findActiveModelPreset(presets, provider, model, reasoningEffort, options);
   const [preview, setPreview] = useState<number | null>(null);
+  useEffect(() => {
+    const dialog = inputRef.current?.closest('[role="dialog"]');
+    if (dialog && !dialog.contains(document.activeElement)) {
+      if (!inputRef.current?.disabled) inputRef.current?.focus();
+      else dialog.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus();
+    }
+  }, []);
   const index = Math.min(preview ?? Math.max(active, 0), presets.length - 1);
   const preset = presets[index];
   if (!preset)
@@ -59,6 +67,7 @@ export function ModelPresetSlider({
       </div>
       <div>
         <input
+          ref={inputRef}
           type="range"
           min={0}
           max={Math.max(presets.length - 1, 1)}
@@ -106,15 +115,15 @@ export function ModelPresetSlider({
           ))}
         </div>
       </div>
-      <p
-        className={`text-xs leading-5 ${unavailable ? 'text-warning' : 'text-text-secondary'}`}
-        role="status"
-      >
-        {unavailable ??
-          (active < 0
-            ? 'Your current selection is outside these presets. Choose a point to switch.'
-            : 'Each point uses the provider, model, and reasoning you choose in Settings.')}
-      </p>
+      {(unavailable || active < 0) && (
+        <p
+          className={`text-xs leading-5 ${unavailable ? 'text-warning' : 'text-text-secondary'}`}
+          role="status"
+        >
+          {unavailable ??
+            'Your current selection is outside these presets. Choose a point to switch.'}
+        </p>
+      )}
     </div>
   );
 }

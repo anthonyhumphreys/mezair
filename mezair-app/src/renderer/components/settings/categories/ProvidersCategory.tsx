@@ -559,7 +559,7 @@ export function ProvidersCategory() {
       <SettingsPanel
         panelId="model-picker"
         title="Model picker"
-        description="Choose how you switch models in the chat composer."
+        description="Choose the models or slider points shown in the simple picker."
         saveKeys={['modelPicker']}
         autosave
       >

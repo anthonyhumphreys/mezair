@@ -1,4 +1,4 @@
-import type { ModelPickerPreset } from '../../shared/model-picker';
+import type { ModelPickerPreferences, ModelPickerPreset } from '../../shared/model-picker';
 import type { AgentProvider, ReasoningEffort } from '../../shared/types';
 import type { ChatModelOption } from './chat-model-options';
 
@@ -35,6 +35,7 @@ export function createModelPickerPresets(
   options: ChatModelOption[],
   provider: AgentProvider,
   model: string,
+  style: ModelPickerPreferences['style'] = 'slider',
 ): ModelPickerPreset[] {
   const selected =
     options.find((option) => option.provider === provider && option.id === model) ??
@@ -42,7 +43,7 @@ export function createModelPickerPresets(
     options[0];
   if (!selected) return [];
   const efforts = selected.supportedReasoningEfforts;
-  if (efforts.length > 1) {
+  if (style === 'slider' && efforts.length > 1) {
     return [
       { id: 'quick', label: 'Quick', effort: efforts[0] },
       { id: 'everyday', label: 'Everyday', effort: selected.defaultReasoningEffort },
@@ -62,6 +63,9 @@ export function createModelPickerPresets(
     label: option.label.slice(0, 32),
     provider: option.provider,
     model: option.id,
+    ...(option.supportedReasoningEfforts.length
+      ? { reasoningEffort: option.defaultReasoningEffort }
+      : {}),
   }));
 }
 

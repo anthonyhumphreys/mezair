@@ -171,7 +171,13 @@ function StageContent({
         </p>
       )}
       <div className="flex min-h-0 flex-1 flex-col @min-[900px]/preview:flex-row">
-        <main className="min-h-0 min-w-0 flex-1 overflow-auto px-4 py-5 @min-[900px]/preview:px-6">
+        <main
+          className={`min-h-0 min-w-0 flex-1 ${
+            intent.payload.surfaceKind === 'review'
+              ? 'overflow-hidden'
+              : 'overflow-auto px-4 py-5 @min-[900px]/preview:px-6'
+          }`}
+        >
           <SurfaceKindRenderer
             intent={intent}
             presentation="stage"

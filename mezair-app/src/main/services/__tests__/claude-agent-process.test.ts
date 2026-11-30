@@ -283,6 +283,64 @@ describe('Claude Code provider', () => {
     );
   });
 
+  it.each([true, false])(
+    'renders Claude web citations once with partial text enabled=%s',
+    async (streamed) => {
+      await start();
+      const citation = {
+        type: 'web_search_result_location',
+        title: 'Evidence [1]',
+        url: 'https://example.test/source',
+        cited_text: 'A source',
+        encrypted_index: 'internal-index',
+      };
+      messages.push({
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: { type: 'message_start' },
+      });
+      messages.push({
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: {
+          type: 'content_block_delta',
+          delta: streamed
+            ? { type: 'text_delta', text: 'Result' }
+            : { type: 'thinking_delta', thinking: 'Checking' },
+        },
+      });
+      messages.push({
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: { type: 'content_block_delta', delta: { type: 'citations_delta', citation } },
+      });
+      messages.push({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          content: [
+            {
+              type: 'text',
+              text: 'Result',
+              citations: [citation, citation, { ...citation, url: 'javascript:alert(1)' }],
+            },
+          ],
+        },
+      });
+      await vi.waitFor(() => {
+        const text = output
+          .flatMap((line) => {
+            const update = (
+              line.params as { update?: { sessionUpdate: string; content: { text: string } } }
+            )?.update;
+            return update?.sessionUpdate === 'agent_message_chunk' ? [update.content.text] : [];
+          })
+          .join('');
+        expect(text).toBe(String.raw`Result [Evidence \[1\]](<https://example.test/source>) `);
+      });
+    },
+  );
+
   it('keeps the SDK permission callback pending until the user responds', async () => {
     await start();
     const permission = options.canUseTool!(

@@ -30,6 +30,7 @@ export function FileReference({
             workspaceId: activeWorkspace?.id,
             absolutePath: isAbsolute ? filePath : undefined,
             relativePath: isAbsolute ? undefined : filePath,
+            literalPath: true,
             line,
             column,
             source: 'chat',

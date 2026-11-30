@@ -884,6 +884,8 @@ existing agent-client session controls; Claude is not an ACP subprocess.
 - Preserve persona instructions, queued follow-ups, approvals, user questions,
   streaming text, tool results, successful file-change evidence and cumulative
   usage accounting. Cancellation is interrupted, provider errors are failed.
+  Render web citations from completed SDK text blocks once, including when the
+  text already streamed. Only text deltas suppress the completed text fallback.
   Keep Claude sessions attributed to Claude in Dojo and allow its model rates.
   Stop the isolated CLI process group and verify teardown.
 - Attach Mezair MCP through SDK stdin configuration with the existing

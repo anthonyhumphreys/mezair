@@ -78,6 +78,17 @@ describe('editor-link', () => {
     });
   });
 
+  it('round trips a resolved file path without treating its punctuation as another locator', () => {
+    const target = {
+      absolutePath: '/tmp/report#L10?draft%20.txt:42',
+      literalPath: true,
+      line: 3,
+      source: 'chat',
+    } as const;
+    const url = new URL(buildEditorUrl(target), 'https://example.test');
+    expect(parseEditorSearchParams(url.searchParams)).toMatchObject(target);
+  });
+
   it('recognises chat file links without treating external URLs as editor paths', () => {
     expect(parseEditorFileLocation('src/renderer/App.tsx:31')).toEqual({
       path: 'src/renderer/App.tsx',

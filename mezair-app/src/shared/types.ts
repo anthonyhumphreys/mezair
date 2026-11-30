@@ -3777,6 +3777,8 @@ export interface EmbeddedEditorTarget {
   repoName?: string;
   relativePath?: string;
   absolutePath?: string;
+  /** Paths already separated from their line/column and decoded. */
+  literalPath?: boolean;
   line?: number;
   column?: number;
   source?: EmbeddedEditorSource;

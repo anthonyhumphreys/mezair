@@ -549,9 +549,11 @@ function resolveTarget(target: EmbeddedEditorTarget): ResolvedTarget {
   const repos = getWorkspaceRepos(target.workspaceId);
   const absoluteLocation = parseEditorFileLocation(target.absolutePath, {
     requireFileSignal: false,
+    literalPath: target.literalPath,
   });
   const relativeLocation = parseEditorFileLocation(target.relativePath, {
     requireFileSignal: false,
+    literalPath: target.literalPath,
   });
   const absolutePathInput = absoluteLocation?.path ?? target.absolutePath;
   const relativePathInput = relativeLocation?.path ?? target.relativePath;

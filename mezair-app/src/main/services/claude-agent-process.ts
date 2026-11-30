@@ -14,6 +14,7 @@ import type {
 import type { AgentProcess } from './agent-process.js';
 import { detectClaudeCli } from './claude-bridge.service.js';
 import { resolveClaudeModel } from '../../shared/claude-models.js';
+import { markdownLink, parseWebLink } from '../../shared/markdown-link.js';
 
 type RpcMessage = {
   id?: string | number;
@@ -43,7 +44,7 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
   private promptId?: string | number;
   private cancelled = false;
   private closed = false;
-  private streamed = false;
+  private streamedText = false;
   private buffer = '';
   private queued: SDKUserMessage[] = [];
   private wake?: () => void;
@@ -384,11 +385,14 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
     // Subagent content belongs to its tool, not the parent assistant message.
     if ('parent_tool_use_id' in message && message.parent_tool_use_id) return;
     if (message.type === 'stream_event') {
-      if (message.event.type === 'message_start') this.streamed = false;
-      if (message.event.type === 'content_block_delta') {
-        const delta = message.event.delta;
+      const { event } = message;
+      if (event.type === 'message_start' || event.type === 'content_block_start') {
+        this.streamedText = false;
+      }
+      if (event.type === 'content_block_delta') {
+        const { delta } = event;
         if (delta.type === 'text_delta' || delta.type === 'thinking_delta') {
-          this.streamed = true;
+          if (delta.type === 'text_delta' && delta.text) this.streamedText = true;
           this.update({
             sessionUpdate:
               delta.type === 'text_delta' ? 'agent_message_chunk' : 'agent_thought_chunk',
@@ -402,11 +406,23 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
     } else if (message.type === 'assistant') {
       this.activeModel = message.message.model;
       for (const block of message.message.content) {
-        if (block.type === 'text' && !this.streamed)
-          this.update({
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: block.text },
+        if (block.type === 'text') {
+          // The SDK sends completed blocks even when their text already streamed.
+          // Use that snapshot for citations so streaming cannot emit them twice.
+          const citations = (block.citations ?? []).flatMap((citation) => {
+            if (citation.type !== 'web_search_result_location') return [];
+            const url = parseWebLink(citation.url);
+            return url ? [markdownLink(citation.title?.trim() || url.hostname, url.href)] : [];
           });
+          const text =
+            (this.streamedText ? '' : block.text) +
+            (citations.length ? ` ${[...new Set(citations)].join(' ')} ` : '');
+          if (text)
+            this.update({
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text },
+            });
+        }
         if (block.type === 'tool_use') {
           const input = block.input as Record<string, unknown>;
           this.tools.set(block.id, { name: block.name, input });

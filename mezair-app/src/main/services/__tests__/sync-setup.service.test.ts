@@ -18,7 +18,7 @@ vi.mock('../sync-backend.service.js', () => ({
 }));
 vi.mock('../sync-runtime.service.js', () => ({
   getRuntimeStatus: mocks.runtime,
-  signInWithOidc: mocks.signIn,
+  signInWithBrowser: mocks.signIn,
 }));
 vi.mock('../auth.service.js', () => ({ assertSecretStorageReady: mocks.assertSecretStorageReady }));
 import { cancelHostedSyncSignIn, connectHostedSync } from '../sync-setup.service';

@@ -80,7 +80,7 @@ import {
   setupDeviceRecovery,
   setSyncRuntimeRpcForTests,
   signInWithWorkOSDevice,
-  signInWithOidc,
+  signInWithBrowser,
   signOutSync,
   stopSyncRuntimeForOneShot,
   spikeEnroll,
@@ -116,7 +116,7 @@ import {
   upsertEnrollment,
   upsertSyncEntitlement,
 } from '../sync-persistence.service';
-import { activateBackend, pinBackend } from '../sync-backend.service';
+import { activateBackend, pinBackend, resolveBackendIdentityReview } from '../sync-backend.service';
 import { resetSyncEngineForTests } from '../sync-engine.service';
 import type { BackendWebSocketLike } from '../sync-backend-client.service';
 import { saveWorkflowTemplate } from '../workflow.service';
@@ -1207,6 +1207,8 @@ function workosDescriptorFixture(): SyncBackendDescriptor {
   };
 }
 
+const WORKOS_BROWSER_SIGN_IN_URL = 'https://authkit.example/device?user_code=RRGQ-BJVS';
+
 function workosFetch(backend: ReturnType<typeof fakeBackend>): typeof fetch {
   return async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -1215,6 +1217,7 @@ function workosFetch(backend: ReturnType<typeof fakeBackend>): typeof fetch {
         device_code: 'private-device-code',
         user_code: 'RRGQ-BJVS',
         verification_uri: 'https://authkit.example/device',
+        verification_uri_complete: WORKOS_BROWSER_SIGN_IN_URL,
         expires_in: 300,
         interval: 1,
       });
@@ -2019,6 +2022,75 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     ).toEqual({ role: 'redeemer' });
   });
 
+  it('opens the WorkOS verification link and enrolls without a loopback callback', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const openExternal = vi.fn(async () => undefined);
+    const listenLoopback = vi.fn(async () => {
+      throw new Error('WorkOS sign-in attempted to bind a loopback listener');
+    });
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      fetchFn: workosFetch(backend),
+      openExternal,
+      listenLoopback,
+    });
+    pinBackend({
+      baseUrl: 'https://backend.example.test/',
+      descriptor: { ...workosDescriptorFixture(), authModes: ['oidc-pkce', 'workos-device'] },
+    });
+
+    await expect(signInWithBrowser()).resolves.toMatchObject({
+      state: 'signed-in',
+      accountId: 'workos-account-1',
+    });
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(WORKOS_BROWSER_SIGN_IN_URL);
+    expect(listenLoopback).not.toHaveBeenCalled();
+    expect(getRuntimeStatus().syncEnabled).toBe(false);
+  });
+
+  it('can cancel WorkOS browser sign-in and retry without writing the cancelled session', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const openExternal = vi.fn(async (): Promise<void> => undefined);
+    openExternal.mockImplementationOnce(async () => cancelSyncSignIn());
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      fetchFn: workosFetch(backend),
+      openExternal,
+    });
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
+
+    await expect(signInWithBrowser()).rejects.toThrow('Sign-in cancelled.');
+    expect(getRuntimeStatus().auth.state).toBe('signed-out');
+    expect(backend.calls.some((call) => call.path === '/v1/enroll')).toBe(false);
+    await expect(signInWithBrowser()).resolves.toMatchObject({ state: 'signed-in' });
+  });
+
+  it('discards a WorkOS enrollment that returns after re-reviewing a different backend endpoint', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const fetchWorkOS = workosFetch(backend);
+    const enrollStarted = Promise.withResolvers<void>();
+    const finishEnroll = Promise.withResolvers<void>();
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      fetchFn: async (input, init) => {
+        const response = await fetchWorkOS(input, init);
+        if (new URL(String(input)).pathname === '/v1/enroll') {
+          enrollStarted.resolve();
+          await finishEnroll.promise;
+        }
+        return response;
+      },
+    });
+    const descriptor = workosDescriptorFixture();
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor });
+    const signing = signInWithBrowser();
+    await enrollStarted.promise;
+    const moved = pinBackend({ baseUrl: 'https://moved.example.test/', descriptor });
+    expect(moved.identityReviewRequired).toBe(true);
+    resolveBackendIdentityReview(moved.id);
+    finishEnroll.resolve();
+
+    await expect(signing).rejects.toThrow('Sign-in cancelled.');
+    expect(getRuntimeStatus().auth.state).toBe('signed-out');
+  });
+
   it('completes browser OIDC sign-in through the loopback callback', async () => {
     const backend = fakeBackend();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
@@ -2040,7 +2112,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
 
-    const signing = signInWithOidc();
+    const signing = signInWithBrowser();
     await vi.waitFor(() => {
       expect(capturedUrl).toContain('/authorize?');
       expect(callback.deliver).toBeTruthy();
@@ -2101,14 +2173,14 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
 
-    const firstSignIn = signInWithOidc();
+    const firstSignIn = signInWithBrowser();
     await vi.waitFor(() => expect(callbackDeliveries).toHaveLength(1));
     const firstState = new URL(openExternalCalls[0]!).searchParams.get('state') ?? '';
     callbackDeliveries[0]!({ state: firstState, authorizationCode: 'first-code' });
     await firstEnrollStarted;
 
     cancelSyncSignIn();
-    const retrySignIn = signInWithOidc();
+    const retrySignIn = signInWithBrowser();
     await vi.waitFor(() => expect(callbackDeliveries).toHaveLength(2));
 
     const lateResponse = await backend.fetchFn(firstEnrollRequest!.input, firstEnrollRequest!.init);

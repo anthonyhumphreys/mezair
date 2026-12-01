@@ -644,7 +644,9 @@ export class SyncAuthService {
    * commit guard fences backend switches as well as local sign-out races.
    */
   async enrollWithWorkOSDevice(
-    options: Omit<RunWorkOSDeviceFlowOptions, 'enrollFn' | 'installationId'>,
+    options: Omit<RunWorkOSDeviceFlowOptions, 'enrollFn' | 'installationId'> & {
+      launchBrowser?: boolean;
+    },
     enrollFn: WorkOSDeviceEnrollFn,
     backendId: string | null,
     canCommit: () => boolean = () => true,
@@ -661,9 +663,18 @@ export class SyncAuthService {
     if (options.signal?.aborted === true) controller.abort();
     this.pendingDeviceAbortController = controller;
     const epoch = this.sessionEpoch;
+    const { launchBrowser, ...flowOptions } = options;
     try {
       const session = await runWorkOSDeviceFlow({
-        ...options,
+        ...flowOptions,
+        onChallenge: launchBrowser
+          ? async ({ verificationUriComplete }) => {
+              if (verificationUriComplete === undefined) {
+                throw new Error('WorkOS did not return a browser sign-in link. Please try again.');
+              }
+              await this.openExternal(verificationUriComplete);
+            }
+          : flowOptions.onChallenge,
         installationId: this.installationId,
         enrollFn,
         signal: controller.signal,

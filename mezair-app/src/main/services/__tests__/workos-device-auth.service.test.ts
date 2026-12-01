@@ -201,4 +201,23 @@ describe('runWorkOSDeviceFlow', () => {
     await expect(result).rejects.toMatchObject({ code: 'cancelled' });
     expect(enroll).not.toHaveBeenCalled();
   });
+
+  it('does not deliver a browser challenge after cancellation during the provider request', async () => {
+    const controller = new AbortController();
+    const onChallenge = vi.fn();
+    const result = runWorkOSDeviceFlow({
+      clientId: CLIENT_ID,
+      installationId: 'install_1',
+      fetchFn: async () => {
+        controller.abort();
+        return authorizationResponse();
+      },
+      enrollFn: vi.fn(async () => SESSION),
+      onChallenge,
+      signal: controller.signal,
+    });
+
+    await expect(result).rejects.toMatchObject({ code: 'cancelled' });
+    expect(onChallenge).not.toHaveBeenCalled();
+  });
 });

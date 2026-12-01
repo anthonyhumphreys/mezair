@@ -32,6 +32,82 @@ function collectEvents(state: CodexProtocolState, messages: unknown[]): CodexEve
 }
 
 describe('codex protocol service', () => {
+  it('keeps child and stale Codex turns out of the active transcript', () => {
+    const state: CodexProtocolState = { threadId: null, turnId: null, initialized: false };
+    const onThreadReady = vi.fn();
+    const onTurnCompleted = vi.fn();
+    const onEvent = vi.fn();
+    const receive = (method: string, params: unknown) =>
+      handleCodexServerLine(state, JSON.stringify({ method, params }), {
+        onThreadReady,
+        onTurnCompleted,
+        onEvent,
+      });
+
+    receive('thread/started', { thread: { id: 'early-child', source: { subAgent: 'review' } } });
+    receive('thread/started', { thread: { id: 'root', source: 'appServer' } });
+    receive('turn/started', { threadId: 'root', turn: { id: 'parent-turn' } });
+    receive('thread/started', { thread: { id: 'reviewer' } });
+    receive('turn/started', { threadId: 'reviewer', turn: { id: 'review-turn' } });
+    receive('item/agentMessage/delta', {
+      threadId: 'reviewer',
+      turnId: 'review-turn',
+      itemId: 'verdict',
+      delta: 'VERDICT: APPROVE',
+    });
+    receive('turn/completed', {
+      threadId: 'reviewer',
+      turn: { id: 'review-turn', status: 'completed' },
+    });
+    receive('item/agentMessage/delta', {
+      threadId: 'root',
+      turnId: 'previous-turn',
+      itemId: 'stale',
+      delta: 'Late output from the previous turn',
+    });
+    receive('turn/completed', {
+      threadId: 'root',
+      turn: { id: 'previous-turn', status: 'completed' },
+    });
+    expect(state).toMatchObject({ threadId: 'root', turnId: 'parent-turn' });
+    expect(onThreadReady).toHaveBeenCalledTimes(1);
+    expect(onTurnCompleted).not.toHaveBeenCalled();
+
+    receive('item/agentMessage/delta', {
+      threadId: 'root',
+      turnId: 'parent-turn',
+      itemId: 'answer',
+      delta: 'The fix is ready.',
+    });
+    const completed = { threadId: 'root', turn: { id: 'parent-turn', status: 'completed' } };
+    receive('turn/completed', completed);
+    receive('turn/completed', completed);
+    expect(onTurnCompleted).toHaveBeenCalledExactlyOnceWith('completed');
+    expect(onEvent.mock.calls.map(([event]) => event)).toEqual([
+      { type: 'status', status: 'thinking' },
+      { type: 'text', text: 'The fix is ready.', itemId: 'answer', assistantPhase: undefined },
+      { type: 'turn_outcome', turnOutcome: 'completed', protocolTurnId: 'parent-turn' },
+      { type: 'status', status: 'complete' },
+    ]);
+  });
+
+  it.each(AGENT_PROVIDERS.filter(isAcpAgentProvider))(
+    'keeps %s updates with their ACP session',
+    (agentLabel) => {
+      const state = { ...createState(), agentLabel };
+      const chunk = (sessionId: string, text: string) => ({
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+        },
+      });
+      expect(
+        collectEvents(state, [chunk('child', 'Child answer'), chunk('thread-1', 'Main answer')]),
+      ).toEqual([expect.objectContaining({ type: 'text', text: 'Main answer', agentLabel })]);
+    },
+  );
+
   it('writes requests, notifications, and results as newline-delimited JSON-RPC', () => {
     const stdin = new PassThrough();
     const output: string[] = [];
@@ -279,7 +355,7 @@ describe('codex protocol service', () => {
     const events = collectEvents(createState(), [
       {
         method: 'item/commandExecution/outputDelta',
-        params: { threadId: 't', turnId: 'u', itemId: 'call_1', delta: 'line\n' },
+        params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'call_1', delta: 'line\n' },
       },
     ]);
     expect(events).toEqual([
@@ -763,7 +839,7 @@ describe('codex protocol service', () => {
   });
 
   it('normalises Cursor ACP session updates into chat events', () => {
-    const events = collectEvents(createState(), [
+    const events = collectEvents({ ...createState(), threadId: 'cursor-session-1' }, [
       {
         method: 'session/update',
         params: {
@@ -882,7 +958,7 @@ describe('codex protocol service', () => {
       {
         method: 'session/update',
         params: {
-          sessionId: 'devin-session-1',
+          sessionId: 'thread-1',
           update: {
             sessionUpdate: 'tool_call',
             toolCallId: 'tool-1',
@@ -896,7 +972,7 @@ describe('codex protocol service', () => {
       {
         method: 'session/update',
         params: {
-          sessionId: 'devin-session-1',
+          sessionId: 'thread-1',
           update: {
             sessionUpdate: 'tool_call_update',
             toolCallId: 'tool-1',
@@ -912,7 +988,7 @@ describe('codex protocol service', () => {
       {
         method: 'session/update',
         params: {
-          sessionId: 'devin-session-1',
+          sessionId: 'thread-1',
           update: {
             sessionUpdate: 'tool_call_update',
             toolCallId: 'tool-2',
@@ -965,7 +1041,7 @@ describe('codex protocol service', () => {
       {
         method: 'session/update',
         params: {
-          sessionId: 'devin-session-1',
+          sessionId: 'thread-1',
           update: { sessionUpdate: 'tool_call', toolCallId: 'tool-9', kind: 'other' },
         },
       },
@@ -993,7 +1069,7 @@ describe('codex protocol service', () => {
 describe('ACP work-surface parity', () => {
   const acpToolUpdate = (update: Record<string, unknown>) => ({
     method: 'session/update',
-    params: { sessionId: 'acp-session-1', update },
+    params: { sessionId: 'thread-1', update },
   });
 
   it('emits file_edit events with a reconstructed unified diff from ACP diff blocks', () => {
@@ -1207,7 +1283,7 @@ describe('ACP work-surface parity', () => {
   });
 
   it('stamps the connected agent label on emitted events only when the session provides one', () => {
-    const acpEvents = collectEvents({ ...createState(), agentLabel: 'Cursor' }, [
+    const acpEvents = collectEvents({ ...createState(), threadId: 'cursor-1', agentLabel: 'Cursor' }, [
       {
         method: 'session/update',
         params: {

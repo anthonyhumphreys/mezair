@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { RepoIndexProvider } from '../../src/renderer/contexts/RepoIndexContext';
 import { ChatView } from '../../src/renderer/components/chat/ChatView';
+import type { ChatEntry } from '../../src/renderer/contexts/ChatContext';
 import type { MezairAPI } from '../../src/shared/ipc-api';
 import type { AgentProvider, ReasoningEffort } from '../../src/shared/types';
 import '../../src/renderer/styles/global.css';
@@ -100,6 +101,25 @@ function Probe() {
   const [workItemMode, setWorkItemMode] = useState(false);
   const [reasoning, setReasoning] = useState<ReasoningEffort>('medium');
   const [slider, setSlider] = useState(false);
+  const [followUpStage, setFollowUpStage] = useState(0);
+  const original: ChatEntry = {
+    kind: 'user',
+    content: 'Original request',
+    id: 'message',
+    attachments: [attachment],
+  };
+  const answer: ChatEntry = { kind: 'assistant', content: 'Original answer.', phase: 'final' };
+  const followUp: ChatEntry = {
+    kind: 'user',
+    content: 'Queued review request',
+    id: 'follow-up',
+    deliveryIntent: 'queue',
+    delivery: followUpStage === 3 ? 'delivered' : 'queued',
+  };
+  const entries =
+    followUpStage === 3
+      ? [original, answer, followUp]
+      : [original, ...(followUpStage ? [followUp] : []), ...(followUpStage === 2 ? [answer] : [])];
   const threadRecord = (id: string) => ({
     id,
     title: id,
@@ -115,10 +135,7 @@ function Probe() {
   state = {
     personas: [persona],
     activePersona: persona,
-    entries:
-      thread === 'other'
-        ? []
-        : [{ kind: 'user', content: 'Original request', id: 'message', attachments: [attachment] }],
+    entries: thread === 'other' ? [] : entries,
     repos: [repo],
     activeRepos: [repo],
     activeArtifacts: [],
@@ -230,6 +247,9 @@ function Probe() {
           <button onClick={() => setThread('other')}>Switch to other conversation</button>
           <button onClick={() => setThread('branch')}>Open recovered branch</button>
           <button onClick={() => setBusy(!busy)}>Toggle thread busy</button>
+          <button onClick={() => setFollowUpStage((stage) => (stage + 1) % 4)}>
+            Advance queued follow-up
+          </button>
           <button onClick={() => setSlider(!slider)}>Toggle simple slider</button>
           <button onClick={() => setWorkItemMode(true)}>Use work-item layout</button>
           <button onClick={() => setGeneration((value) => value + 1)}>Remount chat view</button>
@@ -271,6 +291,27 @@ Object.assign(window, {
       );
       node.dispatchEvent(new Event('input', { bubbles: true }));
     };
+    const turns = () => [...document.querySelectorAll('[data-chat-turn-key]')];
+    const advance = () => button('Advance queued follow-up').click();
+    advance();
+    await until(() => turns()[0]?.textContent?.includes('Queued review request'));
+    advance();
+    await until(() => turns()[0]?.textContent?.includes('Original answer.'));
+    const transcript = turns()[0].textContent ?? '';
+    check(
+      transcript.includes('Queued review request') &&
+        transcript.indexOf('Original answer.') < transcript.indexOf('Queued review request'),
+      'The prior answer must render above the queued prompt even when it arrives later',
+    );
+    advance();
+    await until(() => turns().length === 2);
+    check(
+      turns()[0].textContent?.includes('Original answer.') &&
+        turns()[1].textContent?.includes('Queued review request'),
+      'Delivery must start the follow-up below the completed turn',
+    );
+    advance();
+    await until(() => turns().length === 1);
     localStorage.setItem(
       `mezair:chat-draft:${JSON.stringify(['ws', 'branch', 'coder'])}:attachments`,
       JSON.stringify(

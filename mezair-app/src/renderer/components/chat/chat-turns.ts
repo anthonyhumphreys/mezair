@@ -493,14 +493,6 @@ export function buildChatTurnTimeline(turn: ComposedChatTurn): ChatTurnTimelineI
       intent,
     });
   }
-  for (const entry of turn.pendingMessages ?? []) {
-    content.push({
-      kind: 'pending-message',
-      key: `pending-${entry.id ?? entry.sourceIndex}`,
-      sourceIndex: entry.sourceIndex,
-      entry,
-    });
-  }
   content.sort((left, right) => left.sourceIndex - right.sourceIndex);
   const work = [...turn.work, ...turn.trailingWork];
   const timeline: ChatTurnTimelineItem[] = [];
@@ -522,6 +514,16 @@ export function buildChatTurnTimeline(turn: ComposedChatTurn): ChatTurnTimelineI
     timeline.push(item);
   }
   flushWork(Number.POSITIVE_INFINITY);
+  // Unaccepted follow-ups wait below the executing turn, including any output
+  // that arrives after the user first queues them.
+  for (const entry of turn.pendingMessages ?? []) {
+    timeline.push({
+      kind: 'pending-message',
+      key: `pending-${entry.id ?? entry.sourceIndex}`,
+      sourceIndex: entry.sourceIndex,
+      entry,
+    });
+  }
   return timeline;
 }
 

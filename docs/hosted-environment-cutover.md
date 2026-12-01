@@ -83,6 +83,13 @@ Production redirects to `https://mezair.dev/auth/callback`. Staging permits
 `https://staging.mezair.dev/auth/callback`; the latter hostname still needs a
 website deployment and DNS before use.
 
+Desktop and the headless daemon use WorkOS device authorization. Keep this
+enabled on each **Mezair Desktop** application and verify that it issues a
+complete browser verification URL. Older Desktop builds use PKCE with a random
+port on `127.0.0.1`. To support those builds, add
+`http://127.0.0.1:*/callback` as a non-default redirect on the matching Desktop
+application in WorkOS. Preserve the separate Web application redirects.
+
 Each webhook targets `/v1/hosted/workos-webhook` on its own Worker and listens
 for organization membership updates/deletions, invitation acceptance/revocation
 and organization deletion. The API and webhook credentials differ between

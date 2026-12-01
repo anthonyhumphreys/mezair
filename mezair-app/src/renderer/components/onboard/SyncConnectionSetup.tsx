@@ -483,7 +483,9 @@ export function SyncConnectionSetup({
     !identityReviewRequired &&
     !setup.statusLoading &&
     !setup.isBusy &&
-    (hostedOrLocal || setup.authModes.includes('oidc-pkce'));
+    (hostedOrLocal ||
+      setup.authModes.includes('oidc-pkce') ||
+      setup.authModes.includes('workos-device'));
   const keyReady = security?.hasAccountKey === true;
   const connectionCopy =
     runtime?.connectionState === 'live'

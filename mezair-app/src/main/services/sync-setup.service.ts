@@ -1,6 +1,6 @@
 import { discover, normalizeBaseUrl } from './sync-backend-client.service.js';
 import { getBackendStatus, pinBackend } from './sync-backend.service.js';
-import { getRuntimeStatus, signInWithOidc } from './sync-runtime.service.js';
+import { getRuntimeStatus, signInWithBrowser } from './sync-runtime.service.js';
 import { assertSecretStorageReady } from './auth.service.js';
 import type { SyncAuthPublicSnapshot } from '../../shared/sync-runtime.js';
 
@@ -80,7 +80,7 @@ async function connect(signal: AbortSignal): Promise<SyncAuthPublicSnapshot> {
   }
   assertAttemptActive(signal);
   // Pinning remains paused. Upload and worker permission need separate consent.
-  return signInWithOidc();
+  return signInWithBrowser();
 }
 
 /** Discover the build's hosted service and sign in with one user action. */

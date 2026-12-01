@@ -856,6 +856,11 @@ Managed Tunnel DNS reconciliation must restore proxied CNAMEs even when the
 tunnel target already matches; successful allocation cannot leave DNS-only ingress.
 WorkOS staging has public signup and its waitlist disabled for internal testing;
 production retains waitlist approval.
+Desktop uses device authorization when the reviewed backend advertises it for
+the WorkOS AuthKit issuer. Keep the complete browser verification URL in main,
+bind enrollment to the reviewed backend, and preserve opt-in for Sync and Mesh.
+Custom OIDC browser sign-in retains the loopback PKCE contract. Older Desktop
+builds need the loopback port wildcard on their matching WorkOS application.
 
 Owner modules: hosted target manifests and deployment workflows, the Cloudflare
 Mesh recipe and hosted Worker configuration. Verify target isolation, generated

@@ -1032,6 +1032,11 @@ Capture and destructive Git review share the checkout lease with rewind.
 Reserve each provider session before asynchronous send preparation so concurrent
 idle follow-ups queue in order; release preparation on failure and retain the
 authoritative delivery timestamp across retries and later events.
+Render queued follow-ups below the executing turn's output until they are
+delivered. Replay accepted prompts at their delivery boundary even when only
+the final receipt is present. Scope provider notifications to the owning
+thread, ACP session, and active Codex turn before changing the transcript or
+advancing the queue.
 Bind confirmation to the complete current tree, including submodules, and check
 it again after saving undo. A changed preview requires a fresh confirmation for
 rewind, undo and edit/resend. Persist the exact validated execution checkout;

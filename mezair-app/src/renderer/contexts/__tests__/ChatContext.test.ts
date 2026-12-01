@@ -753,6 +753,31 @@ describe('queued follow-up ordering', () => {
     expect(entries[1]).toMatchObject({ phase: 'final' });
   });
 
+  it('keeps waiting follow-ups behind the first prompt when the queue drains', () => {
+    const queued = (id: string) => ({
+      kind: 'user' as const,
+      id,
+      requestId: id,
+      content: id,
+      delivery: 'queued' as const,
+      deliveryIntent: 'queue' as const,
+    });
+    const entries = [
+      { kind: 'user' as const, id: 'original', content: 'Build it' },
+      queued('first'),
+      queued('second'),
+      { kind: 'assistant' as const, id: 'answer', content: 'Built.' },
+    ];
+    const delivered = updateFollowUpEntry(entries, 'first', { delivery: 'delivered' });
+    expect(delivered.map((entry) => ('id' in entry ? entry.id : undefined))).toEqual([
+      'original',
+      'answer',
+      'first',
+      'second',
+    ]);
+    expect(delivered.at(-1)).toMatchObject({ id: 'second', delivery: 'queued' });
+  });
+
   it('reconstructs the same delivery boundary from saved receipts', () => {
     const entries = chatMessagesToEntries([
       { id: 'original', role: 'user', content: 'Build it', timestamp: '2026-10-21T10:00:00Z' },
@@ -797,6 +822,33 @@ describe('queued follow-up ordering', () => {
       'next',
     ]);
     expect(entries[1]).toMatchObject({ content: 'Built.', phase: 'final' });
+  });
+
+  it('starts a queued turn at delivery when the initial queue receipt is missing', () => {
+    const entries = chatMessagesToEntries([
+      { id: 'first', role: 'user', content: 'Build it', timestamp: '1' },
+      { id: 'next', role: 'user', content: 'Review it', timestamp: '2' },
+      { id: 'answer', role: 'assistant', content: 'Built.', timestamp: '3' },
+      {
+        id: 'delivered',
+        role: 'system',
+        content: '',
+        timestamp: '4',
+        event: {
+          type: 'follow_up_delivery',
+          followUpRequestId: 'next',
+          followUpIntent: 'queue',
+          followUpStatus: 'delivered',
+        },
+      },
+      { id: 'review', role: 'assistant', content: 'Reviewed.', timestamp: '5' },
+    ]);
+    expect(entries.map((entry) => ('id' in entry ? entry.id : undefined))).toEqual([
+      'first',
+      'answer',
+      'next',
+      'review',
+    ]);
   });
 });
 

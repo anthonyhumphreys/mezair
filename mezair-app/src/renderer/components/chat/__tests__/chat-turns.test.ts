@@ -535,8 +535,8 @@ describe('live turn ordering', () => {
       expect(turns).toHaveLength(1);
       expect(turns[0].pendingMessages?.[0]).toMatchObject({ id: 'next', delivery });
       expect(buildChatTurnTimeline(turns[0]).map((item) => item.kind)).toEqual([
-        'pending-message',
         'answer',
+        'pending-message',
       ]);
     },
   );
@@ -552,8 +552,8 @@ it('retains historical failed receipts before later successful turns', () => {
   ]);
   expect(turns).toHaveLength(2);
   expect(buildChatTurnTimeline(turns[0]).map((item) => item.kind)).toEqual([
-    'pending-message',
     'answer',
+    'pending-message',
   ]);
   expect(turns[1].pendingMessages).toBeUndefined();
 });

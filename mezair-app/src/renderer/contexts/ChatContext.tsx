@@ -4431,7 +4431,20 @@ export function updateFollowUpEntry(
     isPendingChatUserEntry(existing) &&
     patch.delivery === 'delivered'
   ) {
-    return [...entries.filter((_, position) => position !== index), updated];
+    const preceding = entries.slice(0, index);
+    const waiting: ChatEntry[] = [];
+    for (const entry of entries.slice(index + 1)) {
+      if (
+        entry.kind === 'user' &&
+        entry.deliveryIntent === 'queue' &&
+        (entry.delivery === 'queued' || entry.delivery === 'uncertain')
+      ) {
+        waiting.push(entry);
+      } else {
+        preceding.push(entry);
+      }
+    }
+    return [...preceding, updated, ...waiting];
   }
   return entries.map((entry, position) => (position === index ? updated : entry));
 }
@@ -4480,7 +4493,12 @@ export function chatMessagesToEntries(history: ChatMessage[]): ChatEntry[] {
       !initialDeliveries.has(event.followUpRequestId)
     ) {
       initialDeliveries.set(event.followUpRequestId, {
-        delivery: event.followUpStatus,
+        // Some histories only contain the final receipt. A queued prompt still
+        // belongs at that delivery boundary, rather than its submission row.
+        delivery:
+          event.followUpIntent === 'queue' && event.followUpStatus === 'delivered'
+            ? 'queued'
+            : event.followUpStatus,
         deliveryIntent: event.followUpIntent,
       });
     }

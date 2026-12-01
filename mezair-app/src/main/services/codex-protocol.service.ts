@@ -256,6 +256,30 @@ export function handleCodexServerLine(
     return;
   }
 
+  const scope = isRecord(msg.params) ? msg.params : undefined;
+  const threadId = scope?.threadId ?? scope?.sessionId ?? scope?.conversationId;
+  // The server can multiplex child threads and ACP sessions onto the same stream.
+  // Child status and server requests still reach the parent so it can handle approvals.
+  if (
+    requestId === undefined &&
+    method !== 'serverRequest/resolved' &&
+    method !== 'thread/status/changed'
+  ) {
+    if (typeof threadId === 'string' && threadId !== state.threadId && method !== 'thread/started')
+      return;
+    // Thread totals establish a baseline even when no turn is running.
+    if (typeof scope?.threadId === 'string' && method !== 'thread/tokenUsage/updated') {
+      const turn = isRecord(scope.turn) ? scope.turn : undefined;
+      const turnId = scope.turnId ?? turn?.id;
+      if (
+        typeof turnId === 'string' &&
+        turnId !== state.turnId &&
+        (method !== 'turn/started' || state.turnId !== null)
+      )
+        return;
+    }
+  }
+
   switch (method) {
     case 'session/update': {
       const params = msg.params as Record<string, unknown>;
@@ -430,10 +454,10 @@ export function handleCodexServerLine(
     case 'thread/started': {
       const params = msg.params as Record<string, unknown>;
       const thread = params?.thread as Record<string, unknown> | undefined;
-      const threadId = (thread?.id ?? params?.threadId) as string | null;
-      if (threadId) {
-        state.threadId = threadId;
-      }
+      const threadId = thread?.id ?? params?.threadId;
+      if (typeof threadId !== 'string' || !threadId || state.threadId) break;
+      if (isRecord(thread?.source) && 'subAgent' in thread.source) break;
+      state.threadId = threadId;
       state.initialized = true;
       callbacks.onLog?.(`thread/started: ${state.threadId ?? 'unknown-thread'}`);
       callbacks.onThreadReady?.();

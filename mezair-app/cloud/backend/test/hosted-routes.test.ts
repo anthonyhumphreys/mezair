@@ -182,6 +182,46 @@ describe('hosted service auth gate', () => {
   });
 });
 
+describe('hosted website account lookup', () => {
+  it.each([
+    { waitlistStatus: 404, status: 404, code: 'not-found' },
+    { waitlistStatus: 503, status: 503, code: 'unavailable' },
+  ])('returns $code when WorkOS waitlist lookup returns $waitlistStatus', async ({
+    waitlistStatus,
+    status,
+    code,
+  }) => {
+    const identity = makeIdentity(`waitlist-${waitlistStatus}`);
+    const email = 'dev@example.com';
+    env.HOSTED_WORKOS_CLIENT_ID = identity.workosClientId;
+    const query = new URLSearchParams({ state: 'approved', email, limit: '10' });
+    const rules = [
+      {
+        path: `/user_management/users/${identity.workosUserId}`,
+        body: { id: identity.workosUserId, email, email_verified: true },
+      },
+      {
+        path: `/user_management/waitlists/default/entries?${query}`,
+        body: { message: 'WorkOS waitlist lookup failed' },
+        status: waitlistStatus,
+      },
+    ];
+    for (const rule of rules) {
+      const queued = await fetch(`${WORKOS_API}/__workos-stub/enqueue`, {
+        method: 'POST',
+        body: JSON.stringify({ method: 'GET', ...rule }),
+      });
+      expect(queued.status).toBe(200);
+    }
+
+    const result = await signedHostedPost('/internal/hosted/account', identity);
+
+    expect(result.status).toBe(status);
+    expect(result.body).toMatchObject({ error: { code } });
+    expect(await getBillingAccountByIdentity(hostedDb(), identity)).toBeNull();
+  });
+});
+
 describe('hosted enrollment policy', () => {
   it('removes the hosted pair and account-link routes', async () => {
     for (const path of ['/internal/hosted/pair-device', '/internal/hosted/link-code']) {

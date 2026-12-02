@@ -799,6 +799,8 @@ subscription entitlement. Before creating a new hosted account, verify the
 configured WorkOS client and the exact approved, verified email (or the existing
 explicit operator admission). The website may create that admitted account on
 its first account/billing request without requiring prior device enrollment.
+A missing default WorkOS waitlist (HTTP 404) means no waitlist approval.
+Other provider failures surface as unavailable.
 An account row, sign-in, invitation or checkout redirect never grants hosted
 Sync/Mesh writes. Stripe-confirmed subscription/invoice state is authoritative,
 including the existing bounded renewal/outage-grace rules. No blanket free beta

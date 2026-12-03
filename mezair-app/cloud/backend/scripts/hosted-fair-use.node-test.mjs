@@ -13,7 +13,13 @@ const example = JSON.parse(
 
 function fixture(t, operator = true) {
   const directory = mkdtempSync(join(tmpdir(), 'hosted-fair-use-test-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const originalEnvironment = process.env.MEZAIR_DEPLOYMENT_ENV;
+  process.env.MEZAIR_DEPLOYMENT_ENV = 'staging';
+  t.after(() => {
+    if (originalEnvironment === undefined) delete process.env.MEZAIR_DEPLOYMENT_ENV;
+    else process.env.MEZAIR_DEPLOYMENT_ENV = originalEnvironment;
+    rmSync(directory, { recursive: true, force: true });
+  });
   const backendFile = join(directory, 'backend-secrets.json');
   const secrets = {
     HOSTED_SERVICE_KEYS: JSON.stringify({ website: 'w'.repeat(40) }),

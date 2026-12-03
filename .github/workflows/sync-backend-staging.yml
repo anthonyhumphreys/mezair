@@ -174,8 +174,8 @@ jobs:
             .descriptorVersion == 1 and
             .deploymentId == $targets[0].environments.staging.deploymentId and
             (.protocols | index("mezair-backend/1")) and
-            (.profiles | index("sync/2")) and
-            (.profiles | index("mesh/2")) and
+            (.profiles | index("sync/3")) and
+            (.profiles | index("mesh/3")) and
             (.authModes | index("workos-device")) and
             (.authModes | index("enrollment-code") | not) and
             .auth.publicClientId == $targets[0].environments.staging.workos.desktopClientId

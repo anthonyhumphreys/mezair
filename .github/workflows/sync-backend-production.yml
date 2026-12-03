@@ -144,8 +144,8 @@ jobs:
           const descriptor = await response.json();
           if (descriptor.descriptorVersion !== 1 ||
               !descriptor.protocols?.includes('mezair-backend/1') ||
-              !descriptor.profiles?.includes('sync/2') ||
-              !descriptor.profiles?.includes('mesh/2') ||
+              !descriptor.profiles?.includes('sync/3') ||
+              !descriptor.profiles?.includes('mesh/3') ||
               descriptor.deploymentId !== target.deploymentId ||
               descriptor.auth?.publicClientId !== target.workos.desktopClientId ||
               !descriptor.authModes?.includes('workos-device') ||

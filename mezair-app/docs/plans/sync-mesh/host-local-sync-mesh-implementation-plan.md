@@ -326,7 +326,7 @@ host sessions are available by default; production backend provisioning remains 
 | 3. Small durable Mesh state | Durable ownership, approvals, cancellation, handoff, event archives and status-poll reductions are integrated. | Verify partition, crash, eviction and handoff recovery; measure the hosted workload. Lease cadence remains unchanged. |
 | 4. Compact Sync storage | Encrypted snapshot manifests, verified chunks, publication fencing and bounded journal recovery are integrated. | Verify long-offline/new-device recovery, conflicts, tombstones, key rotation and opt-out before enabling compaction deletion. |
 | 5. Managed reachability | Loopback ingress and generation-fenced allocation are integrated. Client connectors are available by default; backend provisioning remains operator-controlled. The controlled staging pilot is enabled; production provisioning remains off. Transport results are recorded in the staging evidence. | Complete separate-WAN browser/mobile acceptance and verify permitted traffic, capacity, price and billing. |
-| 6. Protocol and rollout | Current clients require `mezair-backend/1`, `sync/2` and `mesh/2`; security review and fixes are recorded. Machine routes advertise their session and stream capabilities separately. | Resolve native mobile receive limits, complete physical acceptance, measure costs and make explicit staged-rollout decisions before enabling production provisioning. |
+| 6. Protocol and rollout | Current clients require `mezair-backend/1`, `sync/3` and `mesh/3`; security review and fixes are recorded. Machine routes advertise their session and stream capabilities separately. | Resolve native mobile receive limits, complete physical acceptance, measure costs and make explicit staged-rollout decisions before enabling production provisioning. |
 
 Managed reachability is an operator pilot, not general availability. Do not expand Cloud Agent
 provisioning as part of it. A tunnel to a user-owned machine is not a Mezair-supplied execution
@@ -335,7 +335,7 @@ and update the relevant root `PATCH.md` entry.
 
 ### Protocol cutover and rollout
 
-The generic RPC envelope is `mezair-backend/1`; current clients require the `sync/2` and `mesh/2`
+The generic RPC envelope is `mezair-backend/1`; current clients require the `sync/3` and `mesh/3`
 profiles. Host routes advertise `machine.session/2` and `machine.stream/1` capabilities separately.
 Negotiate supported operations per connection and bind a job's execution protocol to its attempt
 generation. Keep the coordinator path for durable decisions, accepted-job recovery and other current

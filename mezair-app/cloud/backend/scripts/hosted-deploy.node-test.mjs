@@ -1228,7 +1228,7 @@ test('staging CI deploys the v2 backend without managed provisioner resources', 
   }
 });
 
-test('staging workflow uses the saved rollout choice and targets current profiles', () => {
+test('hosted workflows verify the current profiles and staging uses the saved rollout choice', () => {
   const workflow = readFileSync(
     new URL('../../../../.github/workflows/sync-backend-staging.yml', import.meta.url),
     'utf8',
@@ -1236,10 +1236,16 @@ test('staging workflow uses the saved rollout choice and targets current profile
   assert.match(workflow, /managed_endpoint_pilot:[\s\S]*?type: boolean[\s\S]*?default: false/);
   assert.match(workflow, /import \{ stagingVars \} from '\.\/scripts\/staging-config\.mjs'/);
   assert.match(workflow, /steps\.staging_config\.outputs\.managed_endpoints == 'true'/);
-  assert.match(workflow, /\(\.profiles \| index\("sync\/2"\)\)/);
-  assert.match(workflow, /\(\.profiles \| index\("mesh\/2"\)\)/);
+  assert.match(workflow, /\(\.profiles \| index\("sync\/3"\)\)/);
+  assert.match(workflow, /\(\.profiles \| index\("mesh\/3"\)\)/);
+  const production = readFileSync(
+    new URL('../../../../.github/workflows/sync-backend-production.yml', import.meta.url),
+    'utf8',
+  );
+  assert.match(production, /descriptor\.profiles\?\.includes\('sync\/3'\)/);
+  assert.match(production, /descriptor\.profiles\?\.includes\('mesh\/3'\)/);
   const descriptor = readFileSync(new URL('../src/descriptor.ts', import.meta.url), 'utf8');
-  assert.match(descriptor, /profiles: \['sync\/2', 'mesh\/2'\]/);
+  assert.match(descriptor, /profiles: \['sync\/3', 'mesh\/3'\]/);
   assert.doesNotMatch(workflow, /provisioner|mezair-worker|docker info/i);
   assert.match(workflow, /apply --dry-run --json[\s\S]*?migrate --json/);
 });

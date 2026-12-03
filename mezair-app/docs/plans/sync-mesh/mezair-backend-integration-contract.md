@@ -1,7 +1,7 @@
 # Mezair backend integration contract
 
-Updated 4 October 2026. Current RPC envelope `mezair-backend/1`; required capability profiles
-`sync/2` and `mesh/2`.
+The current RPC envelope is `mezair-backend/1`. The required capability profiles are
+`sync/3` and `mesh/3`.
 
 This is the supporting backend contract reference. The current product and rollout boundary is in
 the [decision record](decisions.md), with implementation and acceptance detail in the
@@ -39,7 +39,7 @@ Proposed example, to be frozen into JSON Schema before the client ships:
   "deploymentId": "b98d55a2-8615-46e4-b2bd-182826ee83f1",
   "displayName": "Anth's Mezair",
   "protocols": ["mezair-backend/1"],
-  "profiles": ["sync/2", "mesh/2"],
+  "profiles": ["sync/3", "mesh/3"],
   "apiPath": "v1",
   "socketPath": "v1/connect",
   "authModes": ["oidc-pkce", "enrollment-code"],
@@ -82,7 +82,7 @@ Provide `Copy integration prompt` and `Download contract bundle`. Both are pinne
 
 Support one active backend association per local profile at launch. Switching pauses the old connection and preserves its outbox, conflicts, credentials, and provenance separately. Never point an existing cursor at a new backend. Export/import is an explicit migration, not a URL edit. Other devices must connect to the same backend/account for Mesh; independent backends do not federate automatically.
 
-If the backend advertises only `sync/2`, show Sync functionality and mark Mesh unavailable. The full official backend implements both profiles and all launch capabilities. If a custom backend drops a required capability during execution, stop new related dispatch and preserve unresolved attempts instead of pretending they finished.
+If the backend advertises only `sync/3`, show Sync functionality and mark Mesh unavailable. The full official backend implements both profiles and all launch capabilities. If a custom backend drops a required capability during execution, stop new related dispatch and preserve unresolved attempts instead of pretending they finished.
 
 ## 4. Fixed authentication methods
 
@@ -135,7 +135,7 @@ Unknown optional response fields are ignored, unknown operations fail explicitly
 
 ## 6. Capability profiles and operation inventory
 
-`sync/2` requires discovery, either supported authentication method, secure enrollment, account/backend namespace isolation, sync, export/import, and version handling. `mesh/2` requires `sync/2` plus all execution, observation, handoff, and artifact operations below. Providers can advertise optional implementation details for diagnostics, but desktop behaviour uses protocol capabilities, not provider names.
+`sync/3` requires discovery, either supported authentication method, secure enrollment, account/backend namespace isolation, sync, export/import, and version handling. `mesh/3` requires `sync/3` plus all execution, observation, handoff, and artifact operations below. Providers can advertise optional implementation details for diagnostics, but desktop behaviour uses protocol capabilities, not provider names.
 
 | Family | Operations to freeze | Required semantics |
 | --- | --- | --- |
@@ -209,7 +209,7 @@ The standalone suite runs against disposable test accounts in an explicit test d
 
 Required suites cover tenant/device spoofing, revocation and refresh, cross-backend credential isolation, concurrent edits, edit-in-flight acknowledgement, duplicate requests, expired receipts, retention reset, unsupported profiles, process restart, stale attempts, cancellation races, quiescent handoff, artifact authorization, and bounded stream reconnect.
 
-Provider implementations supply deterministic fault-injection hooks in test mode only or equivalent controlled infrastructure restart tests. Verify durable effects across restarts using an external observer. A backend claiming `mesh/2` must prove the complete Mesh state machine, not just `job.create`.
+Provider implementations supply deterministic fault-injection hooks in test mode only or equivalent controlled infrastructure restart tests. Verify durable effects across restarts using an external observer. A backend claiming `mesh/3` must prove the complete Mesh state machine, not just `job.create`.
 
 Test the actual signed/release-candidate desktop artifact against:
 

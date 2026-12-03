@@ -34,7 +34,7 @@ snapshots, a bounded change journal, and bounded Mesh archives support recovery.
 are separate paid execution containers and remain disabled by default. Container provisioning is
 excluded from the Sync/Mesh staging workflow.
 
-The RPC contract is `mezair-backend/1` with `sync/2` and `mesh/2`. The cutover targets current clients;
+The RPC contract is `mezair-backend/1` with `sync/3` and `mesh/3`. The cutover targets current clients;
 older-host compatibility is not required. This host-local design aims to keep idle per-host usage
 near zero, but shared baseline, storage growth, and provider charges remain unmeasured.
 

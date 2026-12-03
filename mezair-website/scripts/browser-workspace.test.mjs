@@ -1,3 +1,4 @@
+import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js";
 import assert from "node:assert/strict";
 import { createCipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { registerHooks } from "node:module";
@@ -26,7 +27,7 @@ registerHooks({
   }
 });
 
-const { hmacSha256, x25519 } = await import("../lib/mesh-crypto.ts");
+const { hmacSha256 } = await import("../lib/mesh-crypto.ts");
 const { BrowserWorkspaceKeyStore } = await import("../lib/browser-workspace-auth.ts");
 const {
   browserMachineSessionTokenAssociatedData,
@@ -49,21 +50,6 @@ function fromHex(value) {
 function toHex(value) {
   return Buffer.from(value).toString("hex");
 }
-
-test("X25519 matches RFC 7748 public-key and shared-secret vectors", () => {
-  const alicePrivate = fromHex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
-  const alicePublic = fromHex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
-  const bobPrivate = fromHex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
-  const bobPublic = fromHex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
-  const basePoint = new Uint8Array(32);
-  basePoint[0] = 9;
-
-  assert.equal(toHex(x25519(alicePrivate, basePoint)), toHex(alicePublic));
-  const sharedByAlice = x25519(alicePrivate, bobPublic);
-  const sharedByBob = x25519(bobPrivate, alicePublic);
-  assert.equal(toHex(sharedByAlice), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
-  assert.deepEqual(sharedByAlice, sharedByBob);
-});
 
 test("browser renewal HMAC matches Node's SHA-256 implementation", async () => {
   const key = new Uint8Array(Array.from({ length: 32 }, (_, index) => index));
@@ -92,8 +78,8 @@ test("browser machine routes reject expired and mixed-content destinations", () 
     enrollmentId: "enrollment-1",
     machineId: "machine-1",
     endpointGeneration: "generation-1234567890",
-    protocolVersion: 1,
-    capabilities: ["machine.session/1", "machine.stream/1"],
+    protocolVersion: 2,
+    capabilities: ["machine.session/2", "machine.stream/1"],
     operations: ["read.snapshot"],
     online: true,
     lastSeenAt: new Date(now).toISOString(),
@@ -105,7 +91,7 @@ test("browser machine routes reject expired and mixed-content destinations", () 
     allocationState: "ready",
   };
   assert.deepEqual(browserMachineRouteCandidates(host, now).map((item) => item.kind), ["private", "managed"]);
-  assert.deepEqual(browserMachineRouteCandidates({ ...host, capabilities: ["machine.session/1"] }, now), []);
+  assert.deepEqual(browserMachineRouteCandidates({ ...host, capabilities: ["machine.session/2"] }, now), []);
 });
 
 test("browser machine bootstrap claims bind the grant, workspace, route and exact operations", () => {
@@ -138,7 +124,7 @@ test("browser machine bootstrap claims bind the grant, workspace, route and exac
     machineId: "machine-1",
     endpointGeneration: "generation-1234567890",
     clientPublicKey,
-    capabilities: ["machine.session/1", "machine.stream/1"],
+    capabilities: ["machine.session/2", "machine.stream/1"],
     principal: {
       kind: "dashboard",
       accountId: "account-1",
@@ -157,22 +143,18 @@ test("browser machine bootstrap claims bind the grant, workspace, route and exac
   assert.equal(validateBrowserMachineClaims(claims, authorization, clientPublicKey, now), true);
   assert.equal(validateBrowserMachineClaims({ ...claims, machineId: "machine-2" }, authorization, clientPublicKey, now), false);
   assert.equal(validateBrowserMachineClaims({ ...claims, scope: { ...claims.scope, operations: ["command.submit"] } }, authorization, clientPublicKey, now), false);
-  assert.ok(MESH_MACHINE_CAPABILITIES.includes("machine.session/1"));
+  assert.ok(MESH_MACHINE_CAPABILITIES.includes("machine.session/2"));
 });
 
-test("sealed browser session tokens authenticate their full associated scope", async () => {
-  const client = await import("../lib/mesh-crypto.ts").then((module) => module.generateBrowserKeypair());
-  const clientPublicKey = Buffer.from(client.pub);
-  const ephemeralPrivate = new Uint8Array(randomBytes(32));
-  const basePoint = new Uint8Array(32);
-  basePoint[0] = 9;
-  const ephemeralPublic = x25519(ephemeralPrivate, basePoint);
-  const shared = x25519(ephemeralPrivate, client.pub);
+test("hybrid browser session tokens authenticate their full scope", async () => {
+  const { generateBrowserKeypair } = await import("../lib/mesh-crypto.ts");
+  const client = await generateBrowserKeypair();
+  const { cipherText: encapsulation, sharedSecret } = xwing.encapsulate(client.pub);
   const wrapKey = Buffer.from(hkdfSync(
     "sha256",
-    shared,
-    Buffer.concat([Buffer.from(ephemeralPublic), clientPublicKey]),
-    "mezair/keyring-wrap/v1",
+    sharedSecret,
+    Buffer.concat([encapsulation, client.pub]),
+    "mezair/recipient-seal/xwing/v2",
     32,
   ));
   const nonce = randomBytes(12);
@@ -189,34 +171,40 @@ test("sealed browser session tokens authenticate their full associated scope", a
     endpointGeneration: "generation-1234567890",
     sessionId: "session-1",
   });
-  const plaintext = Buffer.from(JSON.stringify({
-    v: 1,
-    sessionId: "session-1",
-    sessionToken: Buffer.alloc(32, 9).toString("base64"),
-  }));
+  const token = Buffer.alloc(32, 9);
   const cipher = createCipheriv("aes-256-gcm", wrapKey, nonce);
   cipher.setAAD(Buffer.from(associatedData));
-  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
+  const ciphertext = Buffer.concat([cipher.update(token), cipher.final(), cipher.getAuthTag()]);
   const sealed = {
-    enc: "x25519-aes-256-gcm",
-    ephPub: Buffer.from(ephemeralPublic).toString("base64"),
+    enc: "xwing-hkdf-sha256-aes-256-gcm-v2",
+    ephPub: Buffer.from(encapsulation).toString("base64"),
     nonce: nonce.toString("base64"),
     ct: ciphertext.toString("base64"),
   };
-
-  const opened = await openBrowserMachineSessionToken(sealed, client.priv, client.pub, associatedData);
+  const sessionId = "session-1";
+  const opened = await openBrowserMachineSessionToken(sealed, client.priv, client.pub, associatedData, sessionId);
   assert.equal(opened?.sessionId, "session-1");
-  assert.deepEqual(opened?.sessionToken, new Uint8Array(32).fill(9));
+  assert.deepEqual(opened?.sessionToken, new Uint8Array(token));
   assert.equal(await openBrowserMachineSessionToken(
-    sealed,
-    client.priv,
-    client.pub,
-    associatedData.replace("machine-1", "machine-2"),
+    sealed, client.priv, client.pub, associatedData.replace("machine-1", "machine-2"), sessionId,
   ), null);
-  client.priv.fill(0);
-  ephemeralPrivate.fill(0);
-  shared.fill(0);
-  wrapKey.fill(0);
+  assert.equal(await openBrowserMachineSessionToken(
+    { ...sealed, enc: "x25519-aes-256-gcm" },
+    client.priv, client.pub, associatedData, sessionId,
+  ), null);
+});
+
+// draft-connolly-cfrg-xwing-kem-11, Appendix C, first vector.
+test("X-Wing matches the draft shared-secret test vector", () => {
+  const seed = fromHex("7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
+  const coins = fromHex(
+    "3cb1eea988004b93103cfb0aeefd2a686e01fa4a58e8a3639ca8a1e3f9ae57e235b8cc87" +
+    "3c23dc62b8d260169afa2f75ab916a58d974918835d25e6a435085b2",
+  );
+  const { publicKey, secretKey } = xwing.keygen(seed);
+  const { cipherText, sharedSecret } = xwing.encapsulate(publicKey, coins);
+  assert.equal(toHex(sharedSecret), "d2df0522128f09dd8e2c92b1e905c793d8f57a54c3da25861f10bf4ca613e384");
+  assert.deepEqual(xwing.decapsulate(cipherText, secretKey), sharedSecret);
 });
 
 test("browser bootstrap host proof rejects forged keys and altered responses", async () => {
@@ -224,7 +212,7 @@ test("browser bootstrap host proof rejects forged keys and altered responses", a
   const response = {
     v: 1,
     sessionId: "session-1",
-    sessionToken: { enc: "x25519-aes-256-gcm", ephPub: "ephemeral", nonce: "nonce", ct: "ciphertext" },
+    sessionToken: { enc: "xwing-hkdf-sha256-aes-256-gcm-v2", ephPub: "ephemeral", nonce: "nonce", ct: "ciphertext" },
     sessionClaims: {
       accountId: "account-1",
       principal: { kind: "dashboard", accountId: "account-1", sourceBrowserId: "grant-1", grantId: "grant-1" },
@@ -291,14 +279,15 @@ test("local session clearing retains remembered machine trust but account cleari
   const store = new BrowserWorkspaceKeyStore();
   const accountScope = "workspace-test-account";
   await store.clearAccount(accountScope);
+  const pair = xwing.keygen();
   const trust = {
     accountScope,
     accountId: "sync-account",
     trustId: "trusted-machine-123",
     origin: "https://mezair.example",
     targetEnrollmentId: "desktop-123",
-    browserPub: "browser-public-key",
-    privateKey: new Uint8Array(32).fill(7),
+    browserPub: Buffer.from(pair.publicKey).toString("base64"),
+    privateKey: pair.secretKey,
     proofKey: new Uint8Array(32).fill(9),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
     workspaceBindings: [{ workspaceId: "workspace-1", repositoryIds: ["repo-1"] }],
@@ -314,7 +303,7 @@ test("local session clearing retains remembered machine trust but account cleari
     origin: trust.origin,
     targetEnrollmentId: trust.targetEnrollmentId,
     trustId: trust.trustId,
-    privateKey: new Uint8Array(32).fill(3)
+    privateKey: pair.secretKey
   };
 
   assert.equal(await store.saveTrust(trust), "memory");

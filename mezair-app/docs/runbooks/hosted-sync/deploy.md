@@ -81,7 +81,7 @@ options are documented in [secret-inputs.md](secret-inputs.md).
 ## Verify staging
 
 The workflow checks the deployed descriptor after applying the Worker. It
-must advertise `mezair-backend/1`, `sync/2`, and `mesh/2`, along with the
+must advertise `mezair-backend/1`, `sync/3`, and `mesh/3`, along with the
 current staging `workos-device` identity. A successful workflow proves
 deployment and descriptor shape only. Complete the live gates in
 [staging-acceptance.md](staging-acceptance.md), including two physical hosts

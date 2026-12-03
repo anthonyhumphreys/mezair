@@ -1,15 +1,13 @@
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
+import { openXWing } from './recipient-seal.service.js';
 import {
   createCipheriv,
   createDecipheriv,
   createHmac,
-  createPublicKey,
-  diffieHellman,
-  generateKeyPairSync,
   hkdfSync,
   randomBytes,
   randomUUID,
   timingSafeEqual,
-  type KeyObject,
 } from 'node:crypto';
 import { isIP } from 'node:net';
 import { connectMeshRoutes } from '../../../cloud/contract/machine-route-connect.js';
@@ -45,8 +43,10 @@ import {
   type MeshMachineRoute,
 } from '../../../cloud/contract/machine.js';
 
-const X25519_PUBLIC_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
-const WRAP_INFO = Buffer.from('mezair/keyring-wrap/v1', 'utf8');
+import {
+  XWING_RECIPIENT,
+  XWING_RECIPIENT_SEAL,
+} from '../../../cloud/contract/recipient-seal.js';
 
 export type MeshHostRouteKind = MeshMachineRoute['kind'] | 'account';
 export type MeshHostConnectionState = 'offline' | 'connecting' | 'live' | 'degraded';
@@ -137,19 +137,6 @@ function decodeBase64(value: string, expectedBytes?: number): Buffer {
   return decoded;
 }
 
-function rawPublicKey(key: KeyObject): Buffer {
-  const der = key.export({ format: 'der', type: 'spki' });
-  return der.subarray(der.byteLength - 32);
-}
-
-function publicKeyFromRaw(value: Buffer): KeyObject {
-  return createPublicKey({
-    key: Buffer.concat([X25519_PUBLIC_PREFIX, value]),
-    format: 'der',
-    type: 'spki',
-  });
-}
-
 /** Orders authenticated direct routes before the existing account fallback. */
 export function meshMachineRouteCandidates(
   host: MeshMachineHost,
@@ -232,35 +219,20 @@ export function meshMachineRouteUrl(route: MeshMachineRoute, path: string, socke
   return base.href;
 }
 
-/** Opens one-use X25519-sealed bytes using the repo's shared key-wrap primitive. */
+/** Open a bootstrap envelope only under the suite of the requested recipient key. */
 export function openMeshSealedBytes(
-  privateKey: KeyObject,
+  privateKey: Uint8Array,
   clientPublicRaw: Buffer,
   envelope: { enc: string; ephPub: string; nonce: string; ct: string },
   aad: string,
 ): Buffer {
-  if (envelope.enc !== 'x25519-aes-256-gcm') throw new Error('unsupported-seal');
-  const ephemeralPublicRaw = decodeBase64(envelope.ephPub, 32);
+  if (envelope.enc !== XWING_RECIPIENT_SEAL) throw new Error('unsupported-seal');
+  const { encapsulationBytes, publicKeyBytes } = XWING_RECIPIENT;
+  const encapsulation = decodeBase64(envelope.ephPub, encapsulationBytes);
   const nonce = decodeBase64(envelope.nonce, 12);
-  const ciphertextAndTag = decodeBase64(envelope.ct);
-  if (ciphertextAndTag.byteLength < 16) throw new Error('invalid-seal');
-  const shared = diffieHellman({
-    privateKey,
-    publicKey: publicKeyFromRaw(ephemeralPublicRaw),
-  });
-  const key = Buffer.from(
-    hkdfSync('sha256', shared, Buffer.concat([ephemeralPublicRaw, clientPublicRaw]), WRAP_INFO, 32),
-  );
-  shared.fill(0);
-  const decipher = createDecipheriv('aes-256-gcm', key, nonce);
-  decipher.setAAD(Buffer.from(aad, 'utf8'));
-  decipher.setAuthTag(ciphertextAndTag.subarray(ciphertextAndTag.byteLength - 16));
-  const plaintext = Buffer.concat([
-    decipher.update(ciphertextAndTag.subarray(0, ciphertextAndTag.byteLength - 16)),
-    decipher.final(),
-  ]);
-  key.fill(0);
-  return plaintext;
+  const ciphertext = decodeBase64(envelope.ct);
+  if (clientPublicRaw.length !== publicKeyBytes || ciphertext.length < 16) throw new Error('invalid-seal');
+  return openXWing(clientPublicRaw, privateKey, encapsulation, nonce, ciphertext, aad);
 }
 
 /** Encrypts a single direct-session frame and binds it to its session cursor. */
@@ -357,15 +329,11 @@ function verifyMeshMachineMac(key: Buffer, message: string, signature: unknown):
   return matches;
 }
 
-export function newMeshMachineEphemeralIdentity(): {
-  privateKey: KeyObject;
-  clientPublicRaw: Buffer;
-  clientPublicKey: string;
-} {
-  const { privateKey, publicKey } = generateKeyPairSync('x25519');
-  const clientPublicRaw = rawPublicKey(publicKey);
+export function newMeshMachineEphemeralIdentity() {
+  const { publicKey, secretKey } = xwing.keygen();
+  const clientPublicRaw = Buffer.from(publicKey);
   return {
-    privateKey,
+    privateKey: secretKey,
     clientPublicRaw,
     clientPublicKey: clientPublicRaw.toString('base64'),
   };
@@ -1107,7 +1075,7 @@ export async function connectMeshMachineHost(
           info.hostEnrollmentId !== host.enrollmentId ||
           info.machineId !== host.machineId ||
           info.endpointGeneration !== host.endpointGeneration ||
-          !info.capabilities.includes('machine.session/1') ||
+          !info.capabilities.includes('machine.session/2') ||
           !info.capabilities.includes('machine.stream/1')
         ) {
           throw new Error('protocol-mismatch');
@@ -1139,15 +1107,34 @@ async function bootstrapMachineRoute(
   fetchImpl: typeof fetch,
 ): Promise<MeshMachineSessionConnection> {
   const identity = newMeshMachineEphemeralIdentity();
+  try {
+    return await bootstrapMachineRouteWithIdentity(host, route, info, context, fetchImpl, identity);
+  } finally {
+    identity.privateKey.fill(0);
+  }
+}
+
+async function bootstrapMachineRouteWithIdentity(
+  host: MeshMachineHost,
+  route: MeshMachineRoute,
+  info: MeshMachineEndpointInfo,
+  context: MeshMachineAdmissionContext,
+  fetchImpl: typeof fetch,
+  identity: ReturnType<typeof newMeshMachineEphemeralIdentity>,
+): Promise<MeshMachineSessionConnection> {
   const bootstrapChallenge = randomBytes(32).toString('base64url');
   const capabilities = (
-    ['machine.session/1', 'machine.stream/1', 'machine.stream-handoff/1'] as const
+    [
+      'machine.session/2',
+      'machine.stream/1',
+      'machine.stream-handoff/1',
+        ] as const
   ).filter((capability) => host.capabilities.includes(capability));
   const operations = CLIENT_MACHINE_OPERATIONS.filter((operation) =>
     host.operations.includes(operation),
   );
   if (
-    !capabilities.includes('machine.session/1') ||
+    !capabilities.includes('machine.session/2') ||
     !capabilities.includes('machine.stream/1') ||
     operations.length === 0
   ) {

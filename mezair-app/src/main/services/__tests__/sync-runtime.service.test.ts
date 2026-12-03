@@ -1,3 +1,5 @@
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -146,7 +148,7 @@ function descriptorFixture(
     deploymentId,
     displayName: 'Test backend',
     protocols: [PROTOCOL],
-    profiles: ['sync/2'],
+    profiles: ['sync/3'],
     apiPath: 'v1',
     socketPath: 'v1/connect',
     authModes: ['enrollment-code'],
@@ -522,6 +524,15 @@ describe('sign-out fencing and session/backend binding', () => {
  * In-process backend implementing the contract auth routes. The runtime's
  * real `postAuthRoute`/`rpc` transport exercises it through injected fetch.
  */
+function newPublicIdentity(): string {
+  const classical = generateKeyPairSync('x25519').publicKey.export({ format: 'der', type: 'spki' });
+  return Buffer.concat([
+    classical.subarray(-32),
+    xwing.keygen().publicKey,
+    ml_dsa65.keygen().publicKey,
+  ]).toString('base64');
+}
+
 interface FakeSession {
   accountId: string;
   enrollmentId: string;
@@ -908,7 +919,7 @@ function fakeBackend(
           challenge.identityPub !== identityPub ||
           Date.parse(challenge.expiresAt) <= Date.now() ||
           typeof params?.proof !== 'string' ||
-          !/^[A-Za-z0-9_-]{43}$/.test(params.proof)
+          !/^[A-Za-z0-9_-]{4455}$/.test(params.proof)
         ) {
           return Response.json(
             { requestId, error: { code: 'conflict', retryable: false } },
@@ -1169,7 +1180,7 @@ function fakeBackend(
         revision: 1,
         schemaVersion: 1,
         sequence: ++remoteSequence,
-        payload: { v: 1, enrollmentId: candidate.enrollmentId, pub: identityPub },
+        payload: { v: 2, enrollmentId: candidate.enrollmentId, pub: identityPub },
       },
     });
   };
@@ -1657,11 +1668,6 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     const sourceDir = mkdtempSync(join(tmpdir(), 'sync-runtime-source-'));
     const recipientDir = mkdtempSync(join(tmpdir(), 'sync-runtime-recipient-'));
     const fetchFn = workosFetch(backend);
-    const newPublicIdentity = () =>
-      generateKeyPairSync('x25519')
-        .publicKey.export({ format: 'der', type: 'spki' })
-        .subarray(-32)
-        .toString('base64');
     const candidate = (
       enrollmentId: string,
       enrollmentClass: 'device' | 'ephemeral' = 'device',
@@ -1848,13 +1854,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       proofMethod: 'workos-device' as const,
       enrollmentClass: 'device' as const,
     };
-    backend.seedRemoteIdentity(
-      peer,
-      generateKeyPairSync('x25519')
-        .publicKey.export({ format: 'der', type: 'spki' })
-        .subarray(-32)
-        .toString('base64'),
-    );
+    backend.seedRemoteIdentity(peer, newPublicIdentity());
     initSyncRuntime(dir, { fetchFn });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
     await signInWithWorkOSDevice({ startRuntime: false, timeoutMs: 10_000 });

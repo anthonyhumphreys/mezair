@@ -1,3 +1,4 @@
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 /**
  * browser-workspace/1 transport acceptance gate.
  *
@@ -37,7 +38,7 @@ function fixture(label: string) {
   };
 }
 
-const BROWSER_PUB = btoa('b'.repeat(32));
+const BROWSER_PUB = btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes));
 const NONCE = btoa('0123456789ab');
 const GRANT_CT = btoa('opaque-dashboard-session-key');
 
@@ -48,11 +49,11 @@ function futureIso(milliseconds = 10 * 60_000): string {
 function grant(requestId: string, expiresAt: string) {
   return {
     v: 1 as const,
-    enc: 'x25519-aes-256-gcm' as const,
+    enc: XWING_RECIPIENT_SEAL,
     requestId,
     browserPub: BROWSER_PUB,
     expiresAt,
-    ephPub: btoa('e'.repeat(32)),
+    ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
     nonce: NONCE,
     ct: GRANT_CT,
   };

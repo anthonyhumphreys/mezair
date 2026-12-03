@@ -176,8 +176,8 @@ export function validatePublicDescriptor(descriptor, target) {
   const checks = [
     ['descriptorVersion', descriptor?.descriptorVersion === 1],
     ['protocol mezair-backend/1', has('protocols', 'mezair-backend/1')],
-    ['profile sync/2', has('profiles', 'sync/2')],
-    ['profile mesh/2', has('profiles', 'mesh/2')],
+    ['profile sync/3', has('profiles', 'sync/3')],
+    ['profile mesh/3', has('profiles', 'mesh/3')],
     ['WorkOS device auth', has('authModes', 'workos-device')],
     ['legacy enrollment auth disabled', !has('authModes', 'enrollment-code')],
     ['WorkOS issuer target', descriptor?.auth?.issuer === target?.issuer],

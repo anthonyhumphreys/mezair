@@ -1,7 +1,8 @@
+import { sealRecipientEnvelope } from './recipient-seal.service.js';
 // DASH-01: trusted-device dashboard grant service.
 //
 // A signed-in browser never receives account key material. It submits a
-// bounded authorization request (ephemeral X25519 pub, scopes, expiry,
+// bounded authorization request (X-Wing pub, scopes, expiry,
 // origin hint) through the hosted channel; a trusted device observes the
 // request via `dashboard.requests`, the user approves or denies it in
 // settings, and on approval this device mints a Dashboard Session Key
@@ -55,7 +56,6 @@ import type { JobListResult } from '../../../cloud/contract/jobs.js';
 import type { SyncScope } from '../../shared/sync-mesh.js';
 import {
   sealJsonEnvelope,
-  sealToRecipientPub,
   unsealJsonEnvelope,
   unwrapSecretBytes,
   wrapSecretBytes,
@@ -522,20 +522,17 @@ async function approveRememberedRenewal(
     browserPub: request.browserPub,
     expiresAt: sessionExpiresAt,
   });
-  const wrapped = sealToRecipientPub(
+  const wrapped = sealRecipientEnvelope(
     request.browserPub,
     Buffer.from(JSON.stringify(inner), 'utf8'),
     aad,
   );
   const grant: DashboardGrantPayload = {
     v: 1,
-    enc: 'x25519-aes-256-gcm',
     requestId: request.requestId,
     browserPub: request.browserPub,
     expiresAt: sessionExpiresAt,
-    ephPub: wrapped.ephPub,
-    nonce: wrapped.nonce,
-    ct: wrapped.ct,
+    ...wrapped,
   };
   const snapshot = sealSnapshot(
     scope,
@@ -840,7 +837,7 @@ export function verifyDashboardMachineBootstrapProof(
     claims.scope.repositoryIds.slice().sort().join('\0') !== grant.repositoryIds.slice().sort().join('\0') ||
     claims.scope.scopes.slice().sort().join('\0') !== grant.scopes.slice().sort().join('\0') ||
     claims.scope.operations.slice().sort().join('\0') !== grant.sessionScope.operations.slice().sort().join('\0') ||
-    !claims.capabilities.includes('machine.session/1')
+    !claims.capabilities.includes('machine.session/2')
   ) {
     return false;
   }
@@ -2099,20 +2096,17 @@ export async function approveDashboardRequest(
     browserPub: request.browserPub,
     expiresAt,
   });
-  const wrapped = sealToRecipientPub(
+  const wrapped = sealRecipientEnvelope(
     request.browserPub,
     Buffer.from(JSON.stringify(inner), 'utf8'),
     aad,
   );
   const grant: DashboardGrantPayload = {
     v: 1,
-    enc: 'x25519-aes-256-gcm',
     requestId,
     browserPub: request.browserPub,
     expiresAt,
-    ephPub: wrapped.ephPub,
-    nonce: wrapped.nonce,
-    ct: wrapped.ct,
+    ...wrapped,
   };
   const snapshot = sealSnapshot(scope, requestId, dsk, 1, await buildDashboardSnapshot(scope));
   await dashRpc<DashboardDecideResult>('dashboard.decide', {

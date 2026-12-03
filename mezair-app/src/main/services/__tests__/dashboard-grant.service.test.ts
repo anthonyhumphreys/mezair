@@ -1,3 +1,4 @@
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import Database from 'better-sqlite3';
 import { createHmac, randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,6 +54,11 @@ db.exec(SCHEMA_SQL);
 const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: 'epoch-1' };
 const expiry = new Date(Date.now() + 60_000).toISOString();
 
+function newBrowserPublicKey(): string {
+  const pair = xwing.keygen();
+  return Buffer.from(pair.publicKey).toString('base64');
+}
+
 function insertWorkspace(): void {
   db.prepare(
     `INSERT INTO workspaces (id, name, created_at, updated_at)
@@ -74,7 +80,7 @@ function insertPendingGrant(
 ): DashboardRequest {
   const request = {
     requestId,
-    browserPub: randomBytes(32).toString('base64'),
+    browserPub: newBrowserPublicKey(),
     challenge: 'challenge',
     scopes: ['workspace-read', 'workspace-write'],
     expiresAt: expiry,
@@ -120,7 +126,7 @@ async function createRememberedTrust(): Promise<{
   scopes: DashboardScope[];
   proofKey: Buffer;
 }> {
-  const browserPub = randomBytes(32).toString('base64');
+  const browserPub = newBrowserPublicKey();
   const origin = 'https://mezair.dev';
   const targetEnrollmentId = 'enrollment-1';
   const challenge = 'first-pairing-challenge';
@@ -233,7 +239,7 @@ function renewalRequest(
 function insertApprovedGrant(dsk: Buffer, grantId = 'grant-1'): void {
   const request = {
     requestId: grantId,
-    browserPub: randomBytes(32).toString('base64'),
+    browserPub: newBrowserPublicKey(),
     challenge: 'challenge',
     scopes: ['workspace-read'],
     expiresAt: expiry,
@@ -376,7 +382,7 @@ describe('remembered browser trust', () => {
   it('falls back to a session-only approval when secure storage is unavailable', async () => {
     rpcState.secureStorageAvailable = false;
     insertPendingGrant('pairing-temporary', {
-      browserPub: randomBytes(32).toString('base64'),
+      browserPub: newBrowserPublicKey(),
       origin: 'https://mezair.dev',
       targetEnrollmentId: 'enrollment-1',
       scopes: [],
@@ -411,7 +417,7 @@ describe('remembered browser trust', () => {
   it.each([
     { name: 'account', change: { accountId: 'account-other' } },
     { name: 'origin', change: { origin: 'https://other.example' } },
-    { name: 'browser key', change: { browserPub: randomBytes(32).toString('base64') } },
+    { name: 'browser key', change: { browserPub: newBrowserPublicKey() } },
     { name: 'target enrollment', change: { targetEnrollmentId: 'enrollment-other' } },
     { name: 'scopes', change: { scopes: ['workspace-read'] as DashboardScope[] } },
     { name: 'proof key', change: { proofKey: randomBytes(32) } },

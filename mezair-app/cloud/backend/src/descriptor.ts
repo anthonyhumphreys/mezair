@@ -22,8 +22,8 @@ type DescriptorEnvironment = {
 
 /**
  * Public discovery descriptor. Must satisfy `validateDescriptor` in
- * `../contract/discovery.ts`. sync/2 requires encrypted snapshot recovery;
- * mesh/2 adds the compact history and batched cancellation contract.
+ * `../contract/discovery.ts`. Sync and Mesh profile 3 add hybrid recipient
+ * sealing and the versioned Sync identity and recovery formats.
  *
  * authModes advertise only what the deployment actually supports. Hosted
  * accounts and WorkOS deployments use provider sign-in; human enrollment
@@ -48,7 +48,7 @@ export function buildDescriptor(env?: DescriptorEnvironment): BackendDescriptor 
     deploymentId: env?.MEZAIR_DEPLOYMENT_ID?.trim() || SPIKE_DEPLOYMENT_ID,
     displayName: env?.MEZAIR_DEPLOYMENT_NAME?.trim() || SPIKE_DEPLOYMENT_NAME,
     protocols: [PROTOCOL],
-    profiles: ['sync/2', 'mesh/2'],
+    profiles: ['sync/3', 'mesh/3'],
     features: [
       'browser-workspace/1',
       'mesh-job-capability-requirements/1',

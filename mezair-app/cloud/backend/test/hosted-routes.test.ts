@@ -1,3 +1,4 @@
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 import { env, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -342,7 +343,7 @@ describe('hosted dashboard contract relay', () => {
     await setSyncAccountLink(hostedDb(), billing.id, accountId);
     const device = await deviceOnAccount(accountId);
     const requestId = crypto.randomUUID();
-    const browserPub = btoa('b'.repeat(32));
+    const browserPub = btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes));
     const request = await signedHostedPost('/internal/hosted/dashboard-request', {
       ...identity,
       request: {
@@ -372,11 +373,11 @@ describe('hosted dashboard contract relay', () => {
           decision: 'approved',
           grant: {
             v: 1,
-            enc: 'x25519-aes-256-gcm',
+            enc: XWING_RECIPIENT_SEAL,
             requestId,
             browserPub,
             expiresAt: new Date(Date.now() + 600_000).toISOString(),
-            ephPub: btoa('e'.repeat(32)),
+            ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
             nonce: btoa('n'.repeat(12)),
             ct: btoa('sealed-grant'),
           },

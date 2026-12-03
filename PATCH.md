@@ -588,7 +588,7 @@ is the existing trusted Electron automation daemon on a supported, awake host.
 Activation must prepare that service successfully and keep it installed while
 factory work needs it; no standalone headless server deployment is claimed.
 
-Organisation definitions and runs use recipient-encrypted snapshots. Authorise
+Organisation definitions and runs use snapshots with per-recipient X-Wing key wraps. Authorise
 and CAS registry metadata separately from encrypted payload claims; only the
 designated executor may claim jobs, publish runs or consume commands. Verified
 owners/admins revise and activate policies through the authoritative registry.
@@ -747,6 +747,12 @@ and account socket hints, Mesh client/runtime/session services, network monitor
 and advertisement integration, mobile account/session/network adapters and the
 existing connection status surfaces. Verification and outstanding physical cases
 are recorded in `mezair-app/docs/plans/sync-mesh/lan-first-connectivity.md`.
+
+Mesh protocol v2 requires X-Wing for every direct-session bootstrap. Hosts
+advertise `machine.session/2`, and clients require the v2 endpoint and hybrid
+recipient seal. The admission, origin, session authorization and handoff
+rules above continue to apply. See
+`mezair-app/docs/plans/sync-mesh/post-quantum-cryptography.md`.
 
 ### C11: Mezair identity and coordinated namespace cutover
 

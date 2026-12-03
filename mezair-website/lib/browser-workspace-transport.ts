@@ -37,8 +37,10 @@ import {
   generateBrowserKeypair,
   hmacSha256,
   randomRequestId,
-  x25519,
+  openBrowserRecipientSeal,
 } from "@/lib/mesh-crypto";
+
+import { XWING_RECIPIENT_SEAL } from "../../mezair-app/cloud/contract/recipient-seal";
 
 const encoder = new TextEncoder();
 const SOCKET_AUTH_TIMEOUT_MS = 5_000;
@@ -188,12 +190,7 @@ function base64Length(value: string): number | null {
   return (value.length / 4) * 3 - padding;
 }
 
-function concatenate(left: Uint8Array, right: Uint8Array): Uint8Array {
-  const bytes = new Uint8Array(left.byteLength + right.byteLength);
-  bytes.set(left, 0);
-  bytes.set(right, left.byteLength);
-  return bytes;
-}
+
 
 function encodeBase64Url(bytes: Uint8Array): string {
   return encodeBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -324,7 +321,7 @@ export function isUsableBrowserMachineRoute(
 export function browserMachineRouteCandidates(host: MeshMachineHost | undefined, now = Date.now()): MeshMachineRoute[] {
   if (!host || !host.online || host.protocolVersion !== MESH_MACHINE_PROTOCOL_VERSION) return [];
   if (Date.parse(host.reachableUntil) <= now) return [];
-  if (!host.capabilities.includes("machine.session/1") || !host.capabilities.includes("machine.stream/1")) return [];
+  if (!host.capabilities.includes("machine.session/2") || !host.capabilities.includes("machine.stream/1")) return [];
   const order: Record<MeshMachineRoute["kind"], number> = { private: 0, https: 1, managed: 2 };
   return host.routes
     .filter((route) =>
@@ -404,7 +401,7 @@ export function validateBrowserMachineClaims(
     JSON.stringify([...scope.operations].sort()) !== JSON.stringify([...expectedOperations].sort()) ||
     !scope.operations.every((item) => (MESH_MACHINE_OPERATIONS as readonly string[]).includes(item) || (BROWSER_WORKSPACE_OPERATIONS as readonly string[]).includes(item)) ||
     !Array.isArray(value.capabilities) ||
-    !value.capabilities.includes("machine.session/1") ||
+    !value.capabilities.includes("machine.session/2") ||
     !value.capabilities.includes("machine.stream/1")
   ) return false;
   const issuedAt = Date.parse(value.issuedAt);
@@ -460,39 +457,14 @@ export async function openBrowserMachineSessionToken(
   clientPrivateKey: Uint8Array,
   clientPublicKey: Uint8Array,
   aad: string,
+  sessionId: string,
 ): Promise<{ v: 1; sessionId: string; sessionToken: Uint8Array } | null> {
   try {
-    if (sealed.enc !== "x25519-aes-256-gcm") return null;
-    const ephPub = decodeBase64(sealed.ephPub);
-    const nonce = decodeBase64(sealed.nonce);
-    const ciphertext = decodeBase64(sealed.ct);
-    if (ephPub.byteLength !== 32 || nonce.byteLength !== 12 || ciphertext.byteLength < 16) return null;
-    const sharedSecret = x25519(clientPrivateKey, ephPub);
-    const rawKey = await crypto.subtle.importKey("raw", sharedSecret as BufferSource, "HKDF", false, ["deriveKey"]);
-    const salt = concatenate(ephPub, clientPublicKey);
-    const key = await crypto.subtle.deriveKey(
-      {
-        name: "HKDF",
-        hash: "SHA-256",
-        salt: salt as BufferSource,
-        info: encoder.encode("mezair/keyring-wrap/v1") as BufferSource,
-      },
-      rawKey,
-      { name: "AES-GCM", length: 256 },
-      false,
-      ["decrypt"],
-    );
-    const plaintext = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: nonce as BufferSource, additionalData: encoder.encode(aad) as BufferSource },
-      key,
-      ciphertext as BufferSource,
-    );
-    const inner: unknown = JSON.parse(new TextDecoder().decode(plaintext));
-    if (
-      !isRecord(inner) || inner.v !== 1 || typeof inner.sessionId !== "string" ||
-      typeof inner.sessionToken !== "string" || base64Length(inner.sessionToken) !== 32
-    ) return null;
-    return { v: 1, sessionId: inner.sessionId, sessionToken: decodeBase64(inner.sessionToken) };
+    if (sealed.enc !== XWING_RECIPIENT_SEAL) return null;
+    const plaintext = await openBrowserRecipientSeal(sealed, clientPrivateKey, clientPublicKey, aad);
+    if (plaintext.length === 32) return { v: 1, sessionId, sessionToken: plaintext };
+    plaintext.fill(0);
+    return null;
   } catch {
     return null;
   }
@@ -576,7 +548,7 @@ export class BrowserMachineWorkspaceTransport {
     if (!isUsableBrowserMachineRoute(authorization.route, protocol, now)) {
       throw new BrowserMachineTransportError("route-unusable", "No browser-safe direct host route is available.");
     }
-    const keypair = generateBrowserKeypair();
+    const keypair = await generateBrowserKeypair();
     const transport = new BrowserMachineWorkspaceTransport(
       { ...authorization, dsk: new Uint8Array(authorization.dsk) },
       new Uint8Array(keypair.priv),
@@ -723,7 +695,7 @@ export class BrowserMachineWorkspaceTransport {
       bootstrap.sessionClaims.endpointGeneration !== claims.endpointGeneration ||
       bootstrap.sessionClaims.sessionId !== bootstrap.sessionId ||
       !sameDashboardPrincipal(bootstrap.sessionClaims.principal, claims.principal) ||
-      !isRecord(bootstrap.sessionToken) || bootstrap.sessionToken.enc !== "x25519-aes-256-gcm" ||
+      !isRecord(bootstrap.sessionToken) || bootstrap.sessionToken.enc !== XWING_RECIPIENT_SEAL ||
       typeof bootstrap.sessionToken.ephPub !== "string" ||
       typeof bootstrap.sessionToken.nonce !== "string" ||
       typeof bootstrap.sessionToken.ct !== "string" ||
@@ -736,11 +708,11 @@ export class BrowserMachineWorkspaceTransport {
     ) {
       throw new BrowserMachineTransportError("invalid-session", "The direct host returned an invalid session.");
     }
-    const responseWithoutHostProof = {
+    const responseWithoutHostProof: Omit<MeshMachineBootstrapResponse, "hostProof"> = {
       v: 1 as const,
       sessionId: bootstrap.sessionId,
       sessionToken: {
-        enc: bootstrap.sessionToken.enc,
+        enc: XWING_RECIPIENT_SEAL,
         ephPub: bootstrap.sessionToken.ephPub,
         nonce: bootstrap.sessionToken.nonce,
         ct: bootstrap.sessionToken.ct,
@@ -777,6 +749,7 @@ export class BrowserMachineWorkspaceTransport {
       this.clientPrivateKey,
       this.clientPublicKey,
       browserMachineSessionTokenAssociatedData(bootstrap.sessionClaims),
+      bootstrap.sessionId,
     );
     if (tokenInner === null || tokenInner.sessionId !== bootstrap.sessionId) {
       throw new BrowserMachineTransportError("invalid-session-token", "The direct host session token could not be authenticated.");

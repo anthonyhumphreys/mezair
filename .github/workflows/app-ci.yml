@@ -107,6 +107,10 @@ jobs:
       - name: Build headless daemon
         run: pnpm build:daemon
 
+      - name: Install website dependencies for browser cryptography tests
+        working-directory: mezair-website
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
       - name: Test
         run: pnpm test
 

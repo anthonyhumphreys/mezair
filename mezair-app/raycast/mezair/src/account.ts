@@ -293,7 +293,7 @@ export async function resolveAccountMachine(): Promise<AccountMachineTarget> {
   );
   const currentProtocolHosts = onlineHosts.filter(
     (host) =>
-      host.capabilities.includes('machine.session/1') &&
+      host.capabilities.includes('machine.session/2') &&
       host.capabilities.includes('machine.stream/1') &&
       host.operations.includes('read.snapshot'),
   );

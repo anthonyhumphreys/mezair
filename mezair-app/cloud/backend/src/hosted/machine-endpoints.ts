@@ -1,4 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
+import {
+  isXWingPublicKey,
+  XWING_RECIPIENT,
+  XWING_RECIPIENT_SEAL,
+} from '../../../contract/recipient-seal';
 
 import {
   MESH_MACHINE_CAPABILITIES,
@@ -560,7 +566,7 @@ export class MachineEndpointCoordinator extends DurableObject<Env> {
       proofBytes = crypto.getRandomValues(new Uint8Array(32));
       proofKey = encodeBase64Url(proofBytes);
       try {
-        sealedProofKey = await sealToX25519PublicKey(
+        sealedProofKey = await sealToAdmissionClient(
           input.clientPublicKey,
           proofBytes,
           meshMachineAdmissionProofKeyAssociatedData(claims),
@@ -1015,7 +1021,7 @@ function isAdmissionIssueInput(value: unknown): value is AdmissionIssueInput {
     typeof value['endpointGeneration'] !== 'string' ||
     !HOST_GENERATION.test(value['endpointGeneration']) ||
     typeof value['clientPublicKey'] !== 'string' ||
-    decodeCanonicalBase64(value['clientPublicKey'], 32) === null ||
+    !isXWingPublicKey(value['clientPublicKey']) ||
     typeof value['bootstrapChallenge'] !== 'string' ||
     !/^[A-Za-z0-9_-]{32,128}$/.test(value['bootstrapChallenge']) ||
     typeof value['requestId'] !== 'string' ||
@@ -1299,35 +1305,31 @@ function emptyView(machineId: string, endpointGeneration: string): MachineEndpoi
   return { machineId, endpointGeneration, allocationGeneration: 0, state: 'unallocated' };
 }
 
-async function sealToX25519PublicKey(
+async function sealToAdmissionClient(
   clientPublicKey: string,
   plaintext: Uint8Array,
   associatedData: string,
 ): Promise<MeshMachineSealedValue> {
-  const recipientBytes = decodeCanonicalBase64(clientPublicKey, 32);
-  if (recipientBytes === null) throw new Error('invalid public key');
-  const recipient = await crypto.subtle.importKey('raw', recipientBytes, { name: 'X25519' }, false, []);
-  const ephemeral = (await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])) as CryptoKeyPair;
-  const ephemeralPublicBuffer = (await crypto.subtle.exportKey('raw', ephemeral.publicKey)) as ArrayBuffer;
-  const ephemeralPublic = new Uint8Array(ephemeralPublicBuffer);
-  // WebCrypto's runtime dictionary property is named `public`; some
-  // Workers type definitions spell this as `$public` to work around the JS
-  // reserved-word declaration, which is not the key accepted at runtime.
-  const deriveParams = { name: 'X25519', public: recipient };
-  const shared = new Uint8Array(
-    await crypto.subtle.deriveBits(deriveParams, ephemeral.privateKey, 256),
-  );
-  const salt = new Uint8Array(ephemeralPublic.length + recipientBytes.length);
-  salt.set(ephemeralPublic);
-  salt.set(recipientBytes, ephemeralPublic.length);
-  const material = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
-  shared.fill(0);
+  if (!isXWingPublicKey(clientPublicKey)) {
+    throw new Error('invalid public key');
+  }
+  const recipientBytes = Uint8Array.from(atob(clientPublicKey), (character) => character.charCodeAt(0));
+  const { cipherText: encapsulation, sharedSecret: shared } = xwing.encapsulate(recipientBytes);
+  const salt = new Uint8Array(encapsulation.length + recipientBytes.length);
+  salt.set(encapsulation);
+  salt.set(recipientBytes, encapsulation.length);
+  let material: CryptoKey;
+  try {
+    material = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+  } finally {
+    shared.fill(0);
+  }
   const wrappingKey = await crypto.subtle.deriveKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
       salt,
-      info: new TextEncoder().encode('mezair/keyring-wrap/v1'),
+      info: new TextEncoder().encode(XWING_RECIPIENT.info),
     },
     material,
     { name: 'AES-GCM', length: 256 },
@@ -1341,22 +1343,11 @@ async function sealToX25519PublicKey(
     plaintext,
   );
   return {
-    enc: 'x25519-aes-256-gcm',
-    ephPub: encodeBase64(ephemeralPublic),
+    enc: XWING_RECIPIENT_SEAL,
+    ephPub: encodeBase64(encapsulation),
     nonce: encodeBase64(nonce),
     ct: encodeBase64(new Uint8Array(ciphertext)),
   };
-}
-
-function decodeCanonicalBase64(value: string, expectedBytes: number): Uint8Array | null {
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return null;
-  try {
-    const binary = atob(value);
-    if (binary.length !== expectedBytes || btoa(binary) !== value) return null;
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  } catch {
-    return null;
-  }
 }
 
 function encodeBase64(bytes: Uint8Array): string {

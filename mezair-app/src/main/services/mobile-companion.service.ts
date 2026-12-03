@@ -111,7 +111,9 @@ import {
   refreshDashboardGrantMachineSession,
   verifyDashboardMachineBootstrapProof,
 } from './dashboard-grant.service.js';
-import { isMeshMachineEndpointEnabled } from './mesh-machine-endpoint.service.js';
+import {
+  isMeshMachineEndpointEnabled,
+} from './mesh-machine-endpoint.service.js';
 import {
   startManagedEndpointForHost,
   stopManagedEndpointForHost,
@@ -4090,7 +4092,7 @@ function isMeshSessionHttpPath(path: string): boolean {
     path === MESH_MACHINE_ROUTE_PATHS.info ||
     path === MESH_MACHINE_ROUTE_PATHS.challenge ||
     path === MESH_MACHINE_ROUTE_PATHS.bootstrap ||
-    path.startsWith('/api/machine/v1/sessions/')
+    path.startsWith('/api/machine/v2/sessions/')
   );
 }
 

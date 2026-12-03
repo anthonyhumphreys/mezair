@@ -851,7 +851,7 @@ async function handleRpcInternal(
     case 'dashboard.decide':
     case 'dashboard.publish':
     case 'dashboard.revoke':
-    // browser-workspace operations are part of the required mesh/2 profile
+    // browser-workspace operations are part of the required mesh/3 profile
     // and remain authenticated/account-scoped through the same RPC path.
     case 'dashboard.command.claim':
     case 'dashboard.command.complete':
@@ -860,7 +860,7 @@ async function handleRpcInternal(
     case 'handoff.get':
     case 'handoff.advance':
     case 'handoff.cancel':
-    // Data portability (sync/2): paged export, staged import, op status.
+    // Data portability (sync/3): paged export, staged import, op status.
     case 'data.export.begin':
     case 'data.export.page':
     case 'data.import.preview':

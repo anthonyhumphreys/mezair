@@ -3,8 +3,11 @@
 // must not depend on Node, Electron, or a provider runtime.
 
 import { canonicalizeJson } from './sync';
+import { ML_DSA_65_PUBLIC_KEY_BYTES, ML_DSA_65_SIGNATURE_BYTES } from './recipient-seal';
 
 export const DEVICE_SECURITY_SCHEMA_VERSION = 1 as const;
+export const HYBRID_RECOVERY_PUBLIC_KEY_BYTES = 32 + ML_DSA_65_PUBLIC_KEY_BYTES;
+export const HYBRID_RECOVERY_SIGNATURE_BYTES = 64 + ML_DSA_65_SIGNATURE_BYTES;
 export const RECOVERY_ENVELOPE_ALGORITHM = 'aes-256-gcm' as const;
 export const RECOVERY_CODE_PREFIX = 'mezair-recovery-' as const;
 export const RECOVERY_ENVELOPE_MAX_CIPHERTEXT_LENGTH = 512 * 1024;
@@ -23,10 +26,10 @@ export type DeviceTrustSource =
 export type TrustSource = DeviceTrustSource;
 
 export interface RecoveryEnvelope {
-  v: typeof DEVICE_SECURITY_SCHEMA_VERSION;
+  v: 2;
   algorithm: typeof RECOVERY_ENVELOPE_ALGORITHM;
   recoveryId: string;
-  /** Unpadded base64url encoded raw Ed25519 public key (32 bytes). */
+  /** Base64url Ed25519 public key, followed by the ML-DSA-65 public key. */
   publicKey: string;
   /** Standard base64 encoded 96-bit AES-GCM nonce. */
   nonce: string;
@@ -52,7 +55,7 @@ export interface RecoveryRequestBinding {
   accountId: string;
   backendId: string;
   enrollmentId: string;
-  /** Device identity public key, normally an unpadded base64url encoded raw X25519 key. */
+  /** Canonical standard-base64 encoded enrollment public identity. */
   identityPub: string;
   recoveryId: string;
   revision: number;
@@ -61,9 +64,9 @@ export interface RecoveryRequestBinding {
   payloadHash: string;
 }
 
-/** One-use possession challenge for binding an X25519 key to this enrollment. */
+/** One-use possession challenge for binding the public identity to this enrollment. */
 export interface DeviceIdentityChallengeRequest {
-  /** Canonical standard base64 encoded raw X25519 public key (32 bytes). */
+  /** Canonical standard-base64 encoded enrollment public identity. */
   identityPub: string;
 }
 
@@ -82,9 +85,9 @@ export interface DeviceIdentityChallengeResult {
 
 export interface BindDeviceIdentityRequest {
   challengeId: string;
-  /** Canonical standard base64 encoded raw X25519 public key (32 bytes). */
+  /** Canonical standard-base64 encoded enrollment public identity. */
   identityPub: string;
-  /** Unpadded base64url encoded HMAC-SHA-256 proof (32 bytes). */
+  /** Base64url encoding of the HMAC-SHA-256 proof and ML-DSA-65 signature. */
   proof: string;
 }
 
@@ -98,7 +101,7 @@ export interface BindDeviceIdentityResult {
 /** Security roster fields used to decide whether authenticated auto-trust can run. */
 export interface DeviceIdentityEnrollmentSummary {
   enrollmentId: string;
-  /** Canonical standard base64 raw X25519 public key; null until bound. */
+  /** Canonical standard-base64 enrollment public identity, null until bound. */
   identityPub: string | null;
   identityBoundAt: string | null;
   proofMethod: 'oidc-pkce' | 'workos-device' | 'enrollment-code';
@@ -171,17 +174,21 @@ export function isRecoveryCode(value: unknown): value is string {
   return typeof value === 'string' && normalizeRecoveryCode(value) !== null;
 }
 
+export function isHybridRecoveryPublicKey(value: unknown): value is string {
+  return isCanonicalBase64Url(value, HYBRID_RECOVERY_PUBLIC_KEY_BYTES);
+}
+
 export function isRecoveryEnvelope(value: unknown): value is RecoveryEnvelope {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   const fields = Object.keys(record).sort();
   if (fields.join(',') !== 'algorithm,ct,nonce,publicKey,recoveryId,v') return false;
   return (
-    record.v === DEVICE_SECURITY_SCHEMA_VERSION &&
+    record.v === 2 &&
     record.algorithm === RECOVERY_ENVELOPE_ALGORITHM &&
     isNonEmptyString(record.recoveryId) &&
     UUID_V4.test(record.recoveryId) &&
-    (isCanonicalBase64(record.publicKey, 32) || isCanonicalBase64Url(record.publicKey, 32)) &&
+    isHybridRecoveryPublicKey(record.publicKey) &&
     isCanonicalBase64(record.nonce, 12) &&
     isCanonicalBase64(record.ct) &&
     record.ct.length >= 24 &&
@@ -243,14 +250,15 @@ export function recoveryEnvelopeAssociatedData(input: {
   accountId: string;
   backendId: string;
   recoveryId: string;
+  hybridPublicKey: string;
 }): string {
-  return [
-    'mezair/device-security/recovery-envelope/v1',
+  return canonicalizeJson([
+    'mezair/device-security/recovery-envelope/v2',
     input.backendId,
     input.accountId,
     input.recoveryId,
-    String(DEVICE_SECURITY_SCHEMA_VERSION),
-  ].join('|');
+    input.hybridPublicKey,
+  ]);
 }
 
 /** Alias used by callers that treat the envelope as a recovery seal. */

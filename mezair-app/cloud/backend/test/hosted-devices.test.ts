@@ -1,3 +1,4 @@
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 // BILL-04: website-facing device management + data/deletion routes under
 // /internal/hosted/* (HMAC service channel) backed by the new
 // SessionCoordinator *-for-account / delete-account-by-id internal routes.
@@ -161,7 +162,7 @@ describe('hosted devices', () => {
       request: {
         requestId: crypto.randomUUID(),
         targetEnrollmentId: enrollmentId,
-        browserPub: btoa('0123456789abcdef0123456789abcdef'),
+        browserPub: btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes)),
         challenge: 'target-device-check',
         scopes: [],
         workspaceBindings: [],
@@ -206,7 +207,7 @@ describe('hosted devices', () => {
       ...identity,
       request: {
         requestId,
-        browserPub: btoa('0123456789abcdef0123456789abcdef'),
+        browserPub: btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes)),
         challenge: 'session-only-dashboard-revoke',
         scopes: ['read-dashboard'],
         expiresAt,
@@ -221,11 +222,11 @@ describe('hosted devices', () => {
         decision: 'approved',
         grant: {
           v: 1,
-          enc: 'x25519-aes-256-gcm',
+          enc: XWING_RECIPIENT_SEAL,
           requestId,
-          browserPub: btoa('0123456789abcdef0123456789abcdef'),
+          browserPub: btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes)),
           expiresAt,
-          ephPub: btoa('fedcba9876543210fedcba9876543210'),
+          ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
           nonce: btoa('0123456789ab'),
           ct: btoa('sealed-dashboard-session-key'),
         },

@@ -1,3 +1,5 @@
+import type { RecipientSealedValue } from './recipient-seal.js';
+
 /** Server-authorized organisation discovery and recipient-bound encrypted snapshots. */
 export type OrganizationFactoryRole = 'viewer' | 'operator' | 'owner';
 export interface OrganizationFactoryPolicy {
@@ -31,11 +33,7 @@ export function factorySourceKey(source: FactorySource): string {
       ])
     : `${source.host}/${source.owner}/${source.repo}`.toLowerCase();
 }
-export interface FactoryKeyWrap {
-  ephemeral: string;
-  nonce: string;
-  tag: string;
-  ciphertext: string;
+export interface FactoryKeyWrap extends RecipientSealedValue {
   publicKey: string;
 }
 export interface SealedFactorySnapshot {

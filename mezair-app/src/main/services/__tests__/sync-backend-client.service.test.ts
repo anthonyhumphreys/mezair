@@ -501,7 +501,7 @@ describe('sync-backend.service association', () => {
     const prompt = getIntegrationPrompt();
     expect(prompt).toContain(TEST_APP_VERSION);
     expect(prompt).toContain('mezair-backend/1');
-    expect(prompt).toContain('sync/2');
+    expect(prompt).toContain('sync/3');
     expect(prompt).toContain('stand-in');
   });
 

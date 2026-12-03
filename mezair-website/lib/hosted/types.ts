@@ -260,7 +260,7 @@ export interface HostedDeleteAccountResult {
 
 // ---- Dashboard authorization -------------------------------------------------
 // These mirror mezair-app/cloud/contract/dashboard.ts and sealed.ts. The
-// browser posts an ephemeral X25519 request, polls status for the sealed
+// browser posts an X-Wing request, polls status for the sealed
 // DSK grant, then pulls sealed snapshots — every envelope is opaque to the
 // coordinator and this channel.
 
@@ -364,16 +364,7 @@ export interface HostedDashboardRequestResult {
 }
 
 /** Sealed DSK wrap minted by the approving device (contract DashboardGrantPayload). */
-export interface DashboardGrantPayload {
-  v: 1;
-  enc: "x25519-aes-256-gcm";
-  requestId: string;
-  browserPub: string;
-  expiresAt: string;
-  ephPub: string;
-  nonce: string;
-  ct: string;
-}
+export type DashboardGrantPayload = import("../../../mezair-app/cloud/contract/sealed").DashboardGrantPayload;
 
 /** AES-256-GCM snapshot under the DSK (contract SealedDashboardSnapshot). */
 export interface SealedDashboardSnapshot {

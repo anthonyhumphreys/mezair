@@ -1,3 +1,4 @@
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
@@ -14,7 +15,7 @@ describe('browser-workspace/1 command relay', () => {
     const requestId = crypto.randomUUID();
     const commandId = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
-    const browserPub = btoa('0123456789abcdef0123456789abcdef');
+    const browserPub = btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes));
     const sourceAuth = spikeBearer(ids.accountId, ids.enrollmentId);
     const request = await accountStub(ids.accountId).fetch(
       new Request('https://internal.mezair/internal/dashboard-request', {
@@ -43,11 +44,11 @@ describe('browser-workspace/1 command relay', () => {
           workspaceBindings: [{ workspaceId: 'ws-1', repositoryIds: ['repo-1'] }],
           grant: {
             v: 1,
-            enc: 'x25519-aes-256-gcm',
+            enc: XWING_RECIPIENT_SEAL,
             requestId,
             browserPub,
             expiresAt,
-            ephPub: btoa('fedcba9876543210fedcba9876543210'),
+            ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
             nonce: btoa('0123456789ab'),
             ct: btoa('sealed-dashboard-session-key'),
           },
@@ -125,7 +126,7 @@ describe('browser-workspace/1 command relay', () => {
     const requestId = crypto.randomUUID();
     const commandId = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
-    const browserPub = btoa('0123456789abcdef0123456789abcdef');
+    const browserPub = btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes));
     const sourceAuth = spikeBearer(ids.accountId, ids.enrollmentId);
     await accountStub(ids.accountId).fetch(
       new Request('https://internal.mezair/internal/dashboard-request', {
@@ -152,11 +153,11 @@ describe('browser-workspace/1 command relay', () => {
           workspaceBindings: [{ workspaceId: 'ws-1', repositoryIds: ['repo-1'] }],
           grant: {
             v: 1,
-            enc: 'x25519-aes-256-gcm',
+            enc: XWING_RECIPIENT_SEAL,
             requestId,
             browserPub,
             expiresAt,
-            ephPub: btoa('fedcba9876543210fedcba9876543210'),
+            ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
             nonce: btoa('0123456789ab'),
             ct: btoa('sealed-dashboard-session-key'),
           },
@@ -284,7 +285,7 @@ describe('browser-workspace/1 command relay', () => {
     const ids = uniqueIds('browser-workspace-limits');
     const requestId = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
-    const browserPub = btoa('0123456789abcdef0123456789abcdef');
+    const browserPub = btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes));
     const auth = spikeBearer(ids.accountId, ids.enrollmentId);
     const request = await accountStub(ids.accountId).fetch(
       new Request('https://internal.mezair/internal/dashboard-request', {
@@ -312,11 +313,11 @@ describe('browser-workspace/1 command relay', () => {
           workspaceBindings: [{ workspaceId: 'ws-1', repositoryIds: ['repo-1'] }],
           grant: {
             v: 1,
-            enc: 'x25519-aes-256-gcm',
+            enc: XWING_RECIPIENT_SEAL,
             requestId,
             browserPub,
             expiresAt,
-            ephPub: btoa('fedcba9876543210fedcba9876543210'),
+            ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
             nonce: btoa('0123456789ab'),
             ct: btoa('sealed-dashboard-session-key'),
           },

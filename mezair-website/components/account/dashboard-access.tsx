@@ -337,7 +337,7 @@ export function DashboardAccess() {
     setBusy(true);
     setError(null);
     try {
-      const keypair = generateBrowserKeypair();
+      const keypair = await generateBrowserKeypair();
       const expiresAt = new Date(Date.now() + REQUEST_TTL_MS).toISOString();
       const session: BrowserSession = {
         requestId: randomRequestId(),

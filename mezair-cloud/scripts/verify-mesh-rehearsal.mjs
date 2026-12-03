@@ -438,12 +438,12 @@ try {
           );
         }
         if (
-          !d.profiles.includes("sync/2") ||
-          !d.profiles.includes("mesh/2") ||
+          !d.profiles.includes("sync/3") ||
+          !d.profiles.includes("mesh/3") ||
           !d.authModes.includes("enrollment-code")
         ) {
           throw new Error(
-            "descriptor must advertise sync/2 + mesh/2 + enrollment-code",
+            "descriptor must advertise sync/3 + mesh/3 + enrollment-code",
           );
         }
         return { deploymentId: d.deploymentId, profiles: d.profiles };

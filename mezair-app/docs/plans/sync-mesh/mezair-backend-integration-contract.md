@@ -166,7 +166,7 @@ The socket only accelerates delivery. Durable job reads and event cursors recove
 
 ### Host-local machine sessions
 
-The account socket remains the durable control notification channel. The separate `mezair.machine.v1`
+The account socket remains the durable control notification channel. The separate `mezair.machine.v2`
 protocol serves supported live reads, commands and event streams directly from an enrolled host.
 Private and managed routes are scoped to a stable machine identity and listener generation.
 Managed reachability is independently gated and requires operator configuration and capacity review.

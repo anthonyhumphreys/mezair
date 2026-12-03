@@ -72,7 +72,7 @@ describe('organisation skill recommendations', () => {
       'skills.recommendations.set',
     ] as const) {
       expect(OPERATIONS).toContain(operation);
-      expect(OPERATION_PROFILE[operation]).toBe('sync/2');
+      expect(OPERATION_PROFILE[operation]).toBe('sync/3');
       expect(OPERATION_ROLE[operation]).toBe('user');
       expect(HOSTED_OPERATION_CLASS[operation]).toBe('control');
     }

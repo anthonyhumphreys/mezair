@@ -1,7 +1,7 @@
 // Browser dashboard authorization: scoped, encrypted projections of
 // account state for web clients — NOT enrollment, NOT an account key.
 //
-// Model: the browser generates a non-exportable ephemeral X25519 keypair
+// Model: the browser generates an X-Wing keypair
 // and submits a bounded authorization request (challenge, scopes, expiry,
 // origin) through the signed hosted channel. A trusted device polls
 // `dashboard.requests`, shows the user the exact browser identity and

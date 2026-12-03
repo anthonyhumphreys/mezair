@@ -11,6 +11,13 @@
 // here. `/internal/validate` is how the worker turns a device bearer into a
 // verified {accountId, enrollmentId} for routing.
 
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import {
+  CLASSICAL_DEVICE_PUBLIC_KEY_BYTES,
+  decodeDeviceIdentityPublicKey,
+  HYBRID_DEVICE_SIGNING_KEY_OFFSET,
+  ML_DSA_65_SIGNATURE_BYTES,
+} from '../../contract/recipient-seal';
 import { DurableObject } from 'cloudflare:workers';
 
 import {
@@ -2201,19 +2208,12 @@ export class SessionCoordinator extends DurableObject<Env> {
     return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   }
 
-  private validIdentityPub(value: unknown): value is string {
-    if (typeof value !== 'string' || value.length > 128) return false;
-    const decoded = decodeBase64Url(value);
-    return decoded !== null && decoded.byteLength === 32;
-  }
-
   private validDeviceIdentityPub(value: unknown): value is string {
-    if (typeof value !== 'string' || value.length > 128) return false;
-    const decoded = decodeBase64Url(value);
-    if (decoded === null || decoded.byteLength !== 32) return false;
-    let binary = '';
-    for (const byte of decoded) binary += String.fromCharCode(byte);
-    if (value !== btoa(binary)) return false;
+    const decoded = decodeDeviceIdentityPublicKey(value)?.subarray(
+      0,
+      CLASSICAL_DEVICE_PUBLIC_KEY_BYTES,
+    );
+    if (decoded === undefined) return false;
     if (((decoded[31] ?? 0) & 0x80) !== 0) return false;
     let coordinate = 0n;
     for (let index = decoded.length - 1; index >= 0; index -= 1) {
@@ -2223,9 +2223,15 @@ export class SessionCoordinator extends DurableObject<Env> {
   }
 
   private validIdentityProof(value: unknown): value is string {
-    if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
+    const length = 32 + ML_DSA_65_SIGNATURE_BYTES;
+    if (
+      typeof value !== 'string' ||
+      value.length !== Math.ceil((length * 4) / 3) ||
+      !/^[A-Za-z0-9_-]+$/.test(value)
+    )
+      return false;
     const decoded = decodeBase64Url(value);
-    return decoded !== null && decoded.byteLength === 32 && encodeBase64Url(decoded) === value;
+    return decoded !== null && decoded.byteLength === length && encodeBase64Url(decoded) === value;
   }
 
   private eligibleIdentityEnrollment(row: SessionRow): boolean {
@@ -2243,8 +2249,11 @@ export class SessionCoordinator extends DurableObject<Env> {
     privateKey: CryptoKey,
     identityPub: string,
   ): Promise<Uint8Array | null> {
-    const publicBytes = decodeBase64Url(identityPub);
-    if (publicBytes === null || publicBytes.byteLength !== 32) return null;
+    const publicBytes = decodeDeviceIdentityPublicKey(identityPub)?.subarray(
+      0,
+      CLASSICAL_DEVICE_PUBLIC_KEY_BYTES,
+    );
+    if (publicBytes === undefined) return null;
     try {
       const publicKey = await crypto.subtle.importKey(
         'raw',
@@ -2270,6 +2279,8 @@ export class SessionCoordinator extends DurableObject<Env> {
     challenge: DeviceIdentityChallengeRow,
     proofValue: unknown,
   ): Promise<boolean> {
+    const identity = decodeDeviceIdentityPublicKey(challenge.identity_pub);
+    if (identity === null) return false;
     if (!this.validIdentityProof(proofValue)) return false;
     const privateBytes = decodeBase64Url(challenge.server_private_key);
     const challengeBytes = decodeBase64Url(challenge.challenge);
@@ -2279,8 +2290,7 @@ export class SessionCoordinator extends DurableObject<Env> {
       challengeBytes === null ||
       proofBytes === null ||
       privateBytes.byteLength === 0 ||
-      challengeBytes.byteLength !== 32 ||
-      proofBytes.byteLength !== 32
+      challengeBytes.byteLength !== 32
     ) {
       return false;
     }
@@ -2312,18 +2322,26 @@ export class SessionCoordinator extends DurableObject<Env> {
         false,
         ['verify'],
       );
-      return await crypto.subtle.verify(
-        { name: 'HMAC' },
-        macKey,
-        proofBytes,
-        deviceIdentityBindingMessage({
-          accountId: challenge.account_id,
-          challenge: challenge.challenge,
-          challengeId: challenge.challenge_id,
-          enrollmentId: challenge.enrollment_id,
-          identityPub: challenge.identity_pub,
-          serverPublicKey: challenge.server_public_key,
-        }),
+      const message = deviceIdentityBindingMessage({
+        accountId: challenge.account_id,
+        challenge: challenge.challenge,
+        challengeId: challenge.challenge_id,
+        enrollmentId: challenge.enrollment_id,
+        identityPub: challenge.identity_pub,
+        serverPublicKey: challenge.server_public_key,
+      });
+      return (
+        (await crypto.subtle.verify(
+          { name: 'HMAC' },
+          macKey,
+          proofBytes.subarray(0, 32),
+          message,
+        )) &&
+        ml_dsa65.verify(
+          proofBytes.subarray(32),
+          message,
+          identity.subarray(HYBRID_DEVICE_SIGNING_KEY_OFFSET),
+        )
       );
     } catch {
       return false;
@@ -2546,7 +2564,7 @@ export class SessionCoordinator extends DurableObject<Env> {
       return rpcErrorResponse(undefined, 'conflict', { reason: 'backend-scope-mismatch' });
     }
     const identityPub = body['identityPub'];
-    if (!this.validIdentityPub(identityPub)) return authError('malformed-request');
+    if (!this.validDeviceIdentityPub(identityPub)) return authError('malformed-request');
     const challengeId = `sch_${crypto.randomUUID()}`;
     const challenge = randomChallenge();
     const now = Date.now();

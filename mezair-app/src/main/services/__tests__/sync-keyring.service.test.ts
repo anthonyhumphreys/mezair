@@ -1,3 +1,4 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { retireDeferredSyncWork } from '../sync-deferred-work.js';
 import { CheckpointLeaseBusyError } from '../chat-checkpoint-locks.js';
 import Database from 'better-sqlite3';
@@ -12,6 +13,11 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
 import type { SyncScope } from '../../../shared/sync-mesh';
+import {
+  HYBRID_DEVICE_PUBLIC_KEY_BYTES,
+  HYBRID_DEVICE_SIGNING_KEY_OFFSET,
+  XWING_RECIPIENT_SEAL,
+} from '../../../../cloud/contract/recipient-seal';
 import { canonicalizeJson } from '../../../../cloud/contract/sync';
 import {
   CRYPTO_ENTITY_DEVICE_IDENTITY,
@@ -397,7 +403,7 @@ describe('provisioning gate', () => {
 });
 
 describe('device identity + key wrap', () => {
-  it('proves the bound device identity with the challenge-specific X25519 key', () => {
+  it('proves possession of both authentication keys for the bound hybrid identity', () => {
     activateEnrollment();
     const identity = ensureDeviceIdentity(SCOPE, ENROLLMENT);
     const server = generateKeyPairSync('x25519');
@@ -420,7 +426,7 @@ describe('device identity + key wrap', () => {
       publicKey: createPublicKey({
         key: Buffer.concat([
           Buffer.from('302a300506032b656e032100', 'hex'),
-          Buffer.from(identity.pub, 'base64'),
+          Buffer.from(identity.pub, 'base64').subarray(0, 32),
         ]),
         format: 'der',
         type: 'spki',
@@ -445,10 +451,15 @@ describe('device identity + key wrap', () => {
       serverPublicKey: challenge.serverPublicKey,
       v: 1,
     });
-    expect(proof).toBe(
-      createHmac('sha256', proofKey).update(canonicalMessage, 'utf8').digest('base64url'),
+    const proofBytes = Buffer.from(proof, 'base64url');
+    expect(proofBytes.subarray(0, 32)).toEqual(
+      createHmac('sha256', proofKey).update(canonicalMessage, 'utf8').digest(),
     );
-    expect(proof).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(ml_dsa65.verify(
+      proofBytes.subarray(32),
+      Buffer.from(canonicalMessage, 'utf8'),
+      Buffer.from(identity.pub, 'base64').subarray(HYBRID_DEVICE_SIGNING_KEY_OFFSET),
+    )).toBe(true);
     expect(() =>
       createDeviceIdentityBindingProof(SCOPE, ENROLLMENT, {
         ...challenge,
@@ -470,28 +481,28 @@ describe('device identity + key wrap', () => {
     const payloads = outboxPayloads(CRYPTO_ENTITY_DEVICE_IDENTITY);
     expect(payloads).toHaveLength(1);
     const payload = payloads[0] as { v: number; enrollmentId: string; pub: string };
-    expect(payload.v).toBe(1);
+    expect(payload.v).toBe(2);
     expect(payload.enrollmentId).toBe(ENROLLMENT);
-    expect(Buffer.from(payload.pub, 'base64')).toHaveLength(32);
+    expect(Buffer.from(payload.pub, 'base64')).toHaveLength(HYBRID_DEVICE_PUBLIC_KEY_BYTES);
   });
 
   it('pins an enrollment identity and rejects a changed key before wrapping', () => {
     activateEnrollment();
     provisionAccountKey(SCOPE);
     const peer = 'enr-peer-pinned';
-    const pubA = randomBytes(32).toString('base64');
+    const pubA = ensureDeviceIdentity(SCOPE, 'peer-key-a').pub;
     setDeviceTrust(SCOPE, peer, 'trusted');
     handleCryptoBoundaryEntity(SCOPE, ENROLLMENT, CRYPTO_ENTITY_DEVICE_IDENTITY, peer, {
-      v: 1,
+      v: 2,
       enrollmentId: peer,
       pub: pubA,
     });
     db.prepare('DELETE FROM sync_outbox').run();
     db.prepare('DELETE FROM sync_keyring_deliveries').run();
 
-    const pubB = Buffer.alloc(32, 0x42).toString('base64');
+    const pubB = ensureDeviceIdentity(SCOPE, 'peer-key-b').pub;
     handleCryptoBoundaryEntity(SCOPE, ENROLLMENT, CRYPTO_ENTITY_DEVICE_IDENTITY, peer, {
-      v: 1,
+      v: 2,
       enrollmentId: peer,
       pub: pubB,
     });
@@ -521,7 +532,7 @@ describe('device identity + key wrap', () => {
     setDeviceTrust(SCOPE, 'enr-recipient', 'trusted');
     wrapAccountKeyFor(SCOPE, 'enr-recipient', recipient.pub);
     const wrap = outboxPayloads(CRYPTO_ENTITY_KEYRING_WRAP)[0] as KeyringWrapPayload;
-    expect(wrap.enc).toBe('x25519-aes-256-gcm');
+    expect(wrap.enc).toBe(XWING_RECIPIENT_SEAL);
     // This device is itself the recipient (own enrollment) → unwraps.
     setDeviceTrust(SCOPE, ENROLLMENT, 'trusted');
     wrapAccountKeyFor(SCOPE, ENROLLMENT, ensureDeviceIdentity(SCOPE, ENROLLMENT).pub);
@@ -574,6 +585,72 @@ describe('device identity + key wrap', () => {
     expect(accountKeyFor(SCOPE, 1)).not.toBeNull();
   });
 
+  it('pins hybrid enrollment identities and rejects unsigned or downgraded ADK wraps', () => {
+    const issuer = 'enr-hybrid-issuer';
+    const recipient = 'enr-hybrid-recipient';
+    activateEnrollment(issuer);
+    publishDeviceIdentity(SCOPE, issuer);
+    provisionAccountKey(SCOPE);
+    const adk = currentAccountKey(SCOPE)!;
+    const { pub } = ensureDeviceIdentity(SCOPE, recipient);
+    const advertised = outboxPayloads(CRYPTO_ENTITY_DEVICE_IDENTITY)[0] as {
+      pub: string;
+      v: number;
+    };
+    expect(advertised.v).toBe(2);
+    expect(Buffer.from(pub, 'base64')).toHaveLength(3200);
+    expect(trustAuthenticatedDeviceIdentity(SCOPE, recipient, pub)).toBe(true);
+    expect(
+      wrapAccountKeyFor(
+        SCOPE,
+        recipient,
+        Buffer.from(pub, 'base64').subarray(0, 32).toString('base64'),
+      ),
+    ).toBe(false);
+    expect(wrapAccountKeyFor(SCOPE, recipient, pub)).toBe(true);
+    const wrap = outboxPayloads(CRYPTO_ENTITY_KEYRING_WRAP)[0] as KeyringWrapPayload;
+    expect(wrap.enc).toBe('xwing-hkdf-sha256-aes-256-gcm-v2');
+    expect(Buffer.from(wrap.senderSignature!, 'base64')).toHaveLength(3309);
+    db.prepare('DELETE FROM sync_keyring').run();
+    activateEnrollment(recipient);
+
+    const deliver = (payload: unknown) =>
+      handleCryptoBoundaryEntity(
+        SCOPE,
+        recipient,
+        CRYPTO_ENTITY_KEYRING_WRAP,
+        recipient,
+        payload,
+      );
+
+    deliver({ ...wrap, senderSignature: undefined });
+    expect(hasAccountKey(SCOPE)).toBe(false);
+    const forged = Buffer.from(wrap.senderSignature!, 'base64');
+    forged[0] ^= 1;
+    deliver({ ...wrap, senderSignature: forged.toString('base64') });
+    expect(hasAccountKey(SCOPE)).toBe(false);
+    deliver({ ...wrap, enc: 'x25519-aes-256-gcm' });
+    expect(hasAccountKey(SCOPE)).toBe(false);
+    deliver(wrap);
+    expect(accountKeyFor(SCOPE, adk.version)).toEqual(adk.key);
+
+    const grant = sealCredentialGrant({
+      recipientPubB64: pub,
+      jobId: 'job-1',
+      attemptId: 'attempt-1',
+      fence: 1,
+      targetEnrollmentId: recipient,
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      kind: 'env',
+      env: { BUILD_TOKEN: 'fixture-value' },
+    });
+    expect(grant.enc).toBe(wrap.enc);
+    expect(unsealCredentialGrant(SCOPE, recipient, grant)?.env).toEqual({
+      BUILD_TOKEN: 'fixture-value',
+    });
+    expect(unsealCredentialGrant(SCOPE, recipient, { ...grant, fence: 2 })).toBeNull();
+  });
+
   it('never reopens a revoked authenticated binding', () => {
     activateEnrollment();
     const peer = ensureDeviceIdentity(SCOPE, 'enr-revoked');
@@ -595,7 +672,7 @@ describe('device identity + key wrap', () => {
     expect(hasAccountKey(SCOPE)).toBe(false);
   });
 
-  it('rejects forged sender fields and unsigned legacy wraps', () => {
+  it('rejects forged sender fields and wraps missing authentication', () => {
     activateEnrollment();
     provisionAccountKey(SCOPE);
     const recipient = ensureDeviceIdentity(SCOPE, 'enr-recipient');
@@ -929,7 +1006,7 @@ describe('credential grants (ENV-06)', () => {
   it('round-trips a sealed grant to the recipient identity', () => {
     activateEnrollment();
     const grant = sealGrant();
-    expect(grant.enc).toBe('x25519-aes-256-gcm');
+    expect(grant.enc).toBe(XWING_RECIPIENT_SEAL);
     const inner = unsealCredentialGrant(SCOPE, ENROLLMENT, grant);
     expect(inner?.kind).toBe('credential-name');
     expect(inner?.env).toEqual({ OPENAI_API_KEY: 'sk-test', GITHUB_TOKEN: 'ghp_t' });

@@ -1,8 +1,8 @@
 // Provider-neutral Mezair RPC envelope and Sync/Mesh capability constants.
 //
-// The JSON RPC envelope is unchanged. sync/2 and mesh/2 are required,
-// explicitly negotiated capability profiles with incompatible Sync recovery
-// semantics; old profile names are no longer advertised.
+// The JSON RPC envelope is unchanged. sync/3 and mesh/3 are required,
+// explicitly negotiated capability profiles for hybrid Sync identities and
+// recovery, and for hybrid-only Mesh machine sessions.
 
 /** Wire-major protocol identifier sent in every RPC envelope. */
 export const PROTOCOL = 'mezair-backend/1' as const;
@@ -10,7 +10,7 @@ export const PROTOCOL = 'mezair-backend/1' as const;
 export type ProtocolName = typeof PROTOCOL;
 
 /** Capability profiles a backend may advertise in discovery. */
-export const PROFILES = ['sync/2', 'mesh/2'] as const;
+export const PROFILES = ['sync/3', 'mesh/3'] as const;
 
 export type ProfileName = (typeof PROFILES)[number];
 

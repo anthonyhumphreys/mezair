@@ -1,3 +1,10 @@
+import {
+  ML_DSA_65_SIGNATURE_BYTES,
+  decodeDeviceIdentityPublicKey,
+  isXWingPublicKey,
+  XWING_RECIPIENT,
+  XWING_RECIPIENT_SEAL,
+} from '../../contract/recipient-seal';
 import { isPermissionMode } from '../../contract/permissions.js';
 import { DurableObject } from 'cloudflare:workers';
 
@@ -2204,7 +2211,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         case 'dashboard.revoke':
           return this.handleDashboardRevoke(auth, rpc.requestId, rpc.params);
         // browser-workspace/1 relay. These additive operations intentionally
-        // stay outside the mesh/2 operation inventory; only the approving grant
+        // stay outside the mesh/3 operation inventory; only the approving grant
         // issuer may claim or complete its opaque command envelopes.
         case 'dashboard.command.claim':
           return this.handleDashboardCommandClaim(auth, rpc.requestId, rpc.params);
@@ -2221,7 +2228,7 @@ export class AccountCoordinator extends DurableObject<Env> {
           return this.handleHandoffAdvance(auth, rpc.requestId, rpc.params);
         case 'handoff.cancel':
           return this.handleHandoffCancel(auth, rpc.requestId, rpc.params);
-        // Data portability (sync/2): paged entity export, staged import
+        // Data portability (sync/3): paged entity export, staged import
         // preview/commit, durable operation status.
         case 'data.export.begin':
           return this.handleDataExportBegin(auth, rpc.requestId, rpc.params);
@@ -3728,7 +3735,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     return nextSequence > 1 ? nextSequence - 1 : 0;
   }
 
-  // ---- data portability (sync/2) --------------------------------------
+  // ---- data portability (sync/3) --------------------------------------
   //
   // Export reuses the scan paging discipline (watermark snapshot, entity
   // cursor, byte-bounded pages) on a durable `data_operations` row so a
@@ -12816,14 +12823,17 @@ function cryptoBoundaryPayloadIssue(
   if (!isRecord(payload)) return 'payload-object';
 
   switch (entityType) {
-    case CRYPTO_ENTITY_DEVICE_IDENTITY:
-      if (payload['v'] !== 1) return 'device-identity-version';
+    case CRYPTO_ENTITY_DEVICE_IDENTITY: {
+      const identity = decodeDeviceIdentityPublicKey(payload['pub']);
+      if (identity === null) return 'device-identity-pub';
+      if (payload['v'] !== 2) return 'device-identity-version';
       if (!isBoundedId(payload['enrollmentId']) || payload['enrollmentId'] !== entityId) {
         return 'device-identity-enrollment';
       }
-      return base64ByteLengthValue(payload['pub'], 32, 'device-identity-pub');
-    case CRYPTO_ENTITY_KEYRING_WRAP:
-      if (payload['v'] !== 1 || payload['enc'] !== 'x25519-aes-256-gcm') {
+      return null;
+    }
+    case CRYPTO_ENTITY_KEYRING_WRAP: {
+      if (payload['v'] !== 1 || payload['enc'] !== XWING_RECIPIENT_SEAL) {
         return 'keyring-wrap-version';
       }
       if (
@@ -12834,7 +12844,11 @@ function cryptoBoundaryPayloadIssue(
         return 'keyring-wrap-key-version';
       }
       {
-        const ephIssue = base64ByteLengthValue(payload['ephPub'], 32, 'keyring-wrap-eph-pub');
+        const ephIssue = base64ByteLengthValue(
+          payload['ephPub'],
+          XWING_RECIPIENT.encapsulationBytes,
+          'keyring-wrap-eph-pub',
+        );
         if (ephIssue !== null) return ephIssue;
         const nonceIssue = base64ByteLengthValue(
           payload['nonce'],
@@ -12846,14 +12860,15 @@ function cryptoBoundaryPayloadIssue(
       const ctIssue = base64ByteLengthAtLeast(payload['ct'], 16, 'keyring-wrap-ct');
       if (ctIssue !== null) return ctIssue;
       if (!isBoundedId(payload['senderEnrollmentId'])) return 'keyring-wrap-sender';
-      const senderPubIssue = base64ByteLengthValue(
-        payload['senderPub'],
-        32,
-        'keyring-wrap-sender-pub',
-      );
-      if (senderPubIssue !== null) return senderPubIssue;
+      const sender = decodeDeviceIdentityPublicKey(payload['senderPub']);
+      if (sender === null) return 'keyring-wrap-sender-pub';
       if (base64UrlByteLength(payload['senderMac']) !== 32) return 'keyring-wrap-sender-mac';
-      return null;
+      return base64ByteLengthValue(
+        payload['senderSignature'],
+        ML_DSA_65_SIGNATURE_BYTES,
+        'keyring-wrap-signature',
+      );
+    }
     case CRYPTO_ENTITY_KEYRING_PAIRING:
       if (payload['v'] !== 1 || payload['enc'] !== 'pairing-aes-256-gcm') {
         return 'keyring-pairing-version';
@@ -12872,10 +12887,7 @@ function cryptoBoundaryPayloadIssue(
       if (!isBoundedId(payload['enrollmentId']) || payload['enrollmentId'] !== entityId) {
         return 'keyring-paired-enrollment';
       }
-      {
-        const pubIssue = base64ByteLengthValue(payload['pub'], 32, 'keyring-paired-pub');
-        if (pubIssue !== null) return pubIssue;
-      }
+      if (decodeDeviceIdentityPublicKey(payload['pub']) === null) return 'keyring-paired-pub';
       if (!isBoundedId(payload['proofNonce'])) return 'keyring-paired-proof';
       if (base64UrlByteLength(payload['mac']) !== 32) return 'keyring-paired-mac';
       return null;
@@ -14513,9 +14525,14 @@ function parseCredentialDeliverParams(params: unknown): { grant: CredentialGrant
     throw new RpcFailure('malformed-request', { reason: 'grant' });
   }
   const grant = params['grant'];
-  if (grant['v'] !== 1 || grant['enc'] !== 'x25519-aes-256-gcm') {
+  if (grant['v'] !== 1 || grant['enc'] !== XWING_RECIPIENT_SEAL) {
     throw new RpcFailure('malformed-request', { reason: 'grant-version' });
   }
+  if (
+    typeof grant['ephPub'] !== 'string' ||
+    base64ByteLength(grant['ephPub']) !== XWING_RECIPIENT.encapsulationBytes
+  )
+    throw new RpcFailure('malformed-request', { reason: 'grant-ephPub' });
   if (!isBoundedId(grant['jobId'])) {
     throw new RpcFailure('malformed-request', { reason: 'jobId' });
   }
@@ -14569,8 +14586,6 @@ function parseCredentialPullParams(params: unknown): {
 
 // ---- E2EE task-key / keyring / dashboard param parsing -----------------------
 
-const X25519_PUBLIC_KEY_BYTES = 32;
-const DASHBOARD_GRANT_ENC = 'x25519-aes-256-gcm';
 const MAX_TASK_WRAP_BYTES = 8 * 1024;
 const MAX_DASHBOARD_GRANT_BYTES = 8 * 1024;
 const MAX_DASHBOARD_FIELD_CHARS = 512;
@@ -14581,7 +14596,7 @@ function parseTaskKeyWrap(value: unknown): TaskKeyWrapPayload {
   if (!isRecord(value)) {
     throw new RpcFailure('malformed-request', { reason: 'wrap' });
   }
-  if (value['v'] !== 1 || value['enc'] !== DASHBOARD_GRANT_ENC) {
+  if (value['v'] !== 1 || value['enc'] !== XWING_RECIPIENT_SEAL) {
     throw new RpcFailure('malformed-request', { reason: 'wrap-version' });
   }
   if (!isBoundedId(value['jobId'])) {
@@ -14591,7 +14606,7 @@ function parseTaskKeyWrap(value: unknown): TaskKeyWrapPayload {
     throw new RpcFailure('malformed-request', { reason: 'wrap-targetEnrollmentId' });
   }
   const ephPub = value['ephPub'];
-  if (typeof ephPub !== 'string' || base64ByteLength(ephPub) !== X25519_PUBLIC_KEY_BYTES) {
+  if (typeof ephPub !== 'string' || base64ByteLength(ephPub) !== XWING_RECIPIENT.encapsulationBytes) {
     throw new RpcFailure('malformed-request', { reason: 'wrap-ephPub' });
   }
   const nonce = value['nonce'];
@@ -14688,22 +14703,22 @@ function parseDashboardGrant(value: unknown): DashboardGrantPayload {
   if (!isRecord(value)) {
     throw new RpcFailure('malformed-request', { reason: 'grant' });
   }
-  if (value['v'] !== 1 || value['enc'] !== DASHBOARD_GRANT_ENC) {
+  const browserPub = value['browserPub'];
+  if (value['v'] !== 1 || !isXWingPublicKey(browserPub) || value['enc'] !== XWING_RECIPIENT_SEAL) {
     throw new RpcFailure('malformed-request', { reason: 'grant-version' });
   }
   if (!isBoundedId(value['requestId'])) {
     throw new RpcFailure('malformed-request', { reason: 'grant-requestId' });
-  }
-  const browserPub = value['browserPub'];
-  if (typeof browserPub !== 'string' || base64ByteLength(browserPub) !== X25519_PUBLIC_KEY_BYTES) {
-    throw new RpcFailure('malformed-request', { reason: 'grant-browserPub' });
   }
   const expiresAt = value['expiresAt'];
   if (typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt))) {
     throw new RpcFailure('malformed-request', { reason: 'grant-expiresAt' });
   }
   const ephPub = value['ephPub'];
-  if (typeof ephPub !== 'string' || base64ByteLength(ephPub) !== X25519_PUBLIC_KEY_BYTES) {
+  if (
+    typeof ephPub !== 'string' ||
+    base64ByteLength(ephPub) !== XWING_RECIPIENT.encapsulationBytes
+  ) {
     throw new RpcFailure('malformed-request', { reason: 'grant-ephPub' });
   }
   const nonce = value['nonce'];
@@ -15056,7 +15071,7 @@ function parseHostedDashboardRequestInput(body: unknown): ParsedHostedDashboardR
     throw new RpcFailure('malformed-request', { reason: 'accountId' });
   }
   const browserPub = body['browserPub'];
-  if (typeof browserPub !== 'string' || base64ByteLength(browserPub) !== X25519_PUBLIC_KEY_BYTES) {
+  if (!isXWingPublicKey(browserPub)) {
     throw new RpcFailure('malformed-request', { reason: 'browserPub' });
   }
   const targetEnrollmentId = body['targetEnrollmentId'];

@@ -67,8 +67,14 @@ export default function SyncPage() {
               </h1>
               <div>
                 <p className="cine-lede md:max-w-[60ch] lg:max-w-[46ch]">
-                  Sync keeps your setup the same on every machine, end-to-end encrypted. Mesh runs jobs across them and
-                  moves sessions between them.
+                  Sync keeps your setup the same on every machine. Mesh runs jobs and moves sessions across them.
+                  Synced content and live Mesh sessions are end-to-end encrypted.
+                </p>
+                <p className="cine-fine mt-3">
+                  <Link href="/docs/sync/encryption#post-quantum-readiness" className="cine-link">
+                    Post-quantum readiness
+                  </Link>{" "}
+                  is built into Sync & Mesh key establishment.
                 </p>
                 <p className="mt-4 text-[0.9375rem] leading-relaxed">
                   Free to self-host, or{" "}

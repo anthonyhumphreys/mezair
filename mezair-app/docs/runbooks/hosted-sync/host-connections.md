@@ -55,7 +55,7 @@ endpoint generation, requested operations, client key and bootstrap challenge.
 The host checks its local device policy before admitting the session. Revoked
 or denied devices fail closed.
 
-The broker seals the admission proof key to the client's ephemeral X25519 public
+The broker seals the admission proof key to the client's X-Wing public
 key. The client sends an HMAC over the ticket claims and host challenge. After
 consuming the one-use ticket, the host checks that HMAC and returns an HMAC over
 the complete bootstrap response under the same proof key. The client verifies
@@ -93,8 +93,8 @@ enable Mesh job execution. Explicit `false` process settings remain operator
 controls for temporarily disabling host sessions or the managed connector.
 
 The current backend descriptor uses the `mezair-backend/1` envelope and the
-required `sync/2` and `mesh/2` profiles. The host protocol has its own
-`machine.session/1` and `machine.stream/1` capabilities. Confirm the selected
+required `sync/3` and `mesh/3` profiles. The host protocol has its own
+`machine.session/2` and `machine.stream/1` capabilities. Confirm the selected
 backend advertises the current profiles before signing in. See [deployment](deploy.md)
 and [staging acceptance](staging-acceptance.md) for environment selection and
 the backend checks.

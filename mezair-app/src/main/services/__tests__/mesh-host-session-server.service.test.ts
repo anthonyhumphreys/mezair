@@ -77,7 +77,7 @@ function makeEnrollmentClaims(clientPublicKey: string): MeshMachineEnrollmentAdm
     principal: {
       kind: 'enrollment',
       sourceEnrollmentId: 'mobile-enrollment',
-      requestedCapabilities: ['machine.session/1', 'machine.stream/1'],
+      requestedCapabilities: ['machine.session/2', 'machine.stream/1'],
       operations: ['read.snapshot'],
       scopes: [],
     },
@@ -164,7 +164,7 @@ describe('Mesh host session HTTP adapter', () => {
     try {
       const browserChallenge = await postJson(server, {
         method: 'POST',
-        url: '/api/machine/v1/sessions/challenge',
+        url: '/api/machine/v2/sessions/challenge',
         host: 'mesh.example.net',
         origin: 'https://mezair.dev',
       }, {
@@ -179,7 +179,7 @@ describe('Mesh host session HTTP adapter', () => {
 
       const nativeChallenge = await postJson(server, {
         method: 'POST',
-        url: '/api/machine/v1/sessions/challenge',
+        url: '/api/machine/v2/sessions/challenge',
         host: 'mesh.example.net',
       }, {
         v: 1,
@@ -207,7 +207,7 @@ describe('Mesh host session HTTP adapter', () => {
     try {
       const response = await postJson(server, {
         method: 'POST',
-        url: '/api/machine/v1/sessions/challenge',
+        url: '/api/machine/v2/sessions/challenge',
         host: 'attacker.example',
       }, {});
       expect(response.statusCode).toBe(421);

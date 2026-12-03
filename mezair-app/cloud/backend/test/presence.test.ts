@@ -67,7 +67,7 @@ function machineAd(
       machineId,
       endpointGeneration,
       protocolVersion: MESH_MACHINE_PROTOCOL_VERSION,
-      capabilities: ['machine.session/1'],
+      capabilities: ['machine.session/2'],
       operations: [...MESH_MACHINE_OPERATIONS],
       hostEnrollmentId,
     },

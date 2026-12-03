@@ -1,5 +1,6 @@
 "use client";
 
+import { isXWingPublicKey } from "../../mezair-app/cloud/contract/recipient-seal";
 import type {
   BrowserWorkspaceCommandEnvelope,
   BrowserWorkspaceOperation,
@@ -10,11 +11,9 @@ import type {
 /**
  * Browser-workspace key persistence.
  *
- * X25519 is implemented in mesh-crypto.ts because it is not consistently
- * available in WebCrypto. This store therefore keeps the raw scalar encrypted
- * at rest. IndexedDB stores the AES wrapping key as a non-exportable
- * CryptoKey, so closing and reopening the browser can resume an approved
- * request without putting the X25519 scalar or DSK in sessionStorage.
+ * IndexedDB stores the X-Wing secret encrypted under a non-exportable AES
+ * wrapping key. A browser can resume an approved request after reopening
+ * without storing the X-Wing secret or DSK in sessionStorage.
  *
  * If IndexedDB is unavailable, callers get an explicit memory-only result.
  * The UI can explain that memory-only browsers need to authorize again after
@@ -325,6 +324,7 @@ async function decryptTrust(
   key: CryptoKey,
   stored: StoredTrustCiphertext
 ): Promise<BrowserWorkspaceTrustRecord> {
+  if (!isXWingPublicKey(stored.browserPub)) throw new Error("Invalid browser trust key.");
   const metadata = {
     accountScope: stored.accountScope,
     trustId: stored.trustId,
@@ -364,6 +364,7 @@ async function decryptPrivateKey(
   stored: Pick<StoredCiphertext, "nonce" | "ct">,
   record: BrowserWorkspaceKeyRecord
 ): Promise<Uint8Array> {
+  if (!isXWingPublicKey(record.browserPub)) throw new Error("Invalid browser recipient key.");
   const plaintext = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
@@ -373,9 +374,9 @@ async function decryptPrivateKey(
     key,
     b64decode(stored.ct) as BufferSource
   );
-  const scalar = new Uint8Array(plaintext);
-  if (scalar.byteLength !== 32) throw new Error("Stored browser key has the wrong size.");
-  return scalar;
+  const secret = new Uint8Array(plaintext);
+  if (secret.byteLength !== 32) throw new Error("Stored browser key has the wrong size.");
+  return secret;
 }
 
 async function encryptPendingCommand(
@@ -672,6 +673,9 @@ export class BrowserWorkspaceKeyStore {
   }
 
   async save(record: BrowserWorkspaceKeyRecord): Promise<BrowserWorkspacePersistence> {
+    if (!isXWingPublicKey(record.browserPub) || record.privateKey.byteLength !== 32) {
+      throw new Error("Invalid browser recipient key.");
+    }
     const normalized = { ...record, accountScope: safeScope(record.accountScope) };
     const id = keyId(normalized.accountScope, normalized.requestId);
     const previous = memory.get(id);
@@ -692,6 +696,9 @@ export class BrowserWorkspaceKeyStore {
   }
 
   async saveTrust(record: BrowserWorkspaceTrustRecord): Promise<BrowserWorkspacePersistence> {
+    if (!isXWingPublicKey(record.browserPub) || record.privateKey.byteLength !== 32) {
+      throw new Error("Invalid browser recipient key.");
+    }
     const normalized: BrowserWorkspaceTrustRecord = {
       ...record,
       accountScope: safeScope(record.accountScope),

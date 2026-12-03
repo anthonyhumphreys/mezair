@@ -33,11 +33,9 @@ These limitations affect how the current implementation behaves:
   envelopes. It round-trips correctly into an account holding the ADK but is
   not human-readable. Details:
   [Data portability](/docs/sync/data-portability).
-- **Pairing requires mutual SAS confirmation in upgraded clients.** The
-  9-digit MITM verification code is available through Compare & approve in
-  the Devices list. Unsigned legacy wraps are rejected; resend the pairing or
-  complete manual verification after upgrading. Details: [Encryption and
-  keys](/docs/sync/encryption).
+- **Manual device verification uses a shared nine-digit code.** Use
+  Compare & approve in the Devices list to compare the code on both devices.
+  Details are in [Encryption and keys](/docs/sync/encryption).
 
 ## Functional limits
 

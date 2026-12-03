@@ -1,15 +1,7 @@
 import type { FactoryRunPageRequest, FactoryRunPage } from '../../shared/factories.js';
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  diffieHellman,
-  generateKeyPairSync,
-  hkdfSync,
-  createPrivateKey,
-  createPublicKey,
-  randomBytes,
-} from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
+import { openRecipientEnvelope, sealRecipientEnvelope } from './recipient-seal.service.js';
 import { factoryDelivery } from '../../shared/factories.js';
 import type { FactoryDefinition, FactoryRun, FactoryAction } from '../../shared/factories.js';
 import type {
@@ -86,7 +78,7 @@ const members = async (organizationId: string) =>
       { organizationId },
     )
   ).members;
-function keyForOrg(organizationId: string): { privateKey: Buffer; publicKey: string } {
+function keyForOrg(organizationId: string): { privateKey: Uint8Array; publicKey: string } {
   const { scope } = identity(),
     key = currentAccountKey(scope);
   if (!key)
@@ -98,74 +90,62 @@ function keyForOrg(organizationId: string): { privateKey: Buffer; publicKey: str
       'sha256',
       key.key,
       Buffer.from(scope.backendId),
-      Buffer.from(`mezair/factory-access/v1/${organizationId}`),
+      Buffer.from(`mezair/factory-access/v2/${organizationId}`),
       32,
     ),
   );
-  const privateKey = Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), seed]);
-  const priv = createPrivateKey({ key: privateKey, format: 'der', type: 'pkcs8' });
-  const pub = createPublicKey(priv)
-    .export({ format: 'der', type: 'spki' })
-    .subarray(-32)
-    .toString('base64');
-  return { privateKey, publicKey: pub };
+  try {
+    const pair = xwing.keygen(seed);
+    return { privateKey: pair.secretKey, publicKey: Buffer.from(pair.publicKey).toString('base64') };
+  } finally {
+    seed.fill(0);
+  }
 }
-const PUB = Buffer.from('302a300506032b656e032100', 'hex');
+
+function factoryWrapAssociatedData(factoryId: string, revision: number, userId: string): string {
+  return JSON.stringify(['mezair/factory-key-wrap/v2', factoryId, revision, userId]);
+}
+
 function seal(
   payload: unknown,
   factoryId: string,
   revision: number,
   recipientKeys: Array<{ userId: string; publicKey: string }>,
 ): SealedFactorySnapshot {
-  const contentKey = randomBytes(32),
-    nonce = randomBytes(12),
-    aad = Buffer.from(`mezair/factory-snapshot/v1/${factoryId}/${revision}`);
-  const cipher = createCipheriv('aes-256-gcm', contentKey, nonce);
-  cipher.setAAD(aad);
-  const ciphertext = Buffer.concat([
-    cipher.update(Buffer.from(JSON.stringify(payload))),
-    cipher.final(),
-  ]);
-  const keys: SealedFactorySnapshot['keys'] = {};
-  for (const recipient of recipientKeys) {
-    const pub = createPublicKey({
-      key: Buffer.concat([PUB, Buffer.from(recipient.publicKey, 'base64')]),
-      format: 'der',
-      type: 'spki',
-    });
-    const eph = generateKeyPairSync('x25519'),
-      shared = diffieHellman({ privateKey: eph.privateKey, publicKey: pub });
-    const wrapKey = Buffer.from(
-      hkdfSync(
-        'sha256',
-        shared,
-        Buffer.from(factoryId),
-        Buffer.from(`mezair/factory-key-wrap/v1/${revision}/${recipient.userId}`),
-        32,
-      ),
+  const contentKey = randomBytes(32);
+  try {
+    const nonce = randomBytes(12);
+    const aad = Buffer.from(`mezair/factory-snapshot/v1/${factoryId}/${revision}`);
+    const cipher = createCipheriv('aes-256-gcm', contentKey, nonce);
+    cipher.setAAD(aad);
+    const ciphertext = Buffer.concat([
+      cipher.update(Buffer.from(JSON.stringify(payload))),
+      cipher.final(),
+    ]);
+    const keys = Object.fromEntries(
+      recipientKeys.map(({ userId, publicKey }) => [
+        userId,
+        {
+          publicKey,
+          ...sealRecipientEnvelope(
+            publicKey,
+            contentKey,
+            factoryWrapAssociatedData(factoryId, revision, userId),
+          ),
+        },
+      ]),
     );
-    const wrapNonce = randomBytes(12),
-      wrap = createCipheriv('aes-256-gcm', wrapKey, wrapNonce);
-    wrap.setAAD(aad);
-    const wrapped = Buffer.concat([wrap.update(contentKey), wrap.final()]);
-    keys[recipient.userId] = {
-      ephemeral: eph.publicKey
-        .export({ format: 'der', type: 'spki' })
-        .subarray(-32)
-        .toString('base64'),
-      publicKey: recipient.publicKey,
-      nonce: wrapNonce.toString('base64'),
-      tag: wrap.getAuthTag().toString('base64'),
-      ciphertext: wrapped.toString('base64'),
+    return {
+      nonce: nonce.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      ciphertext: ciphertext.toString('base64'),
+      keys,
     };
+  } finally {
+    contentKey.fill(0);
   }
-  return {
-    nonce: nonce.toString('base64'),
-    tag: cipher.getAuthTag().toString('base64'),
-    ciphertext: ciphertext.toString('base64'),
-    keys,
-  };
 }
+
 export function sealFactorySnapshot(
   payload: unknown,
   factoryId: string,
@@ -179,46 +159,36 @@ export function openFactorySnapshotWithPrivateKey<T>(
   factoryId: string,
   revision: number,
   userId: string,
-  privateKey: Buffer,
+  privateKey: Uint8Array,
 ): T {
+  if (!Object.hasOwn(sealed.keys, userId)) {
+    throw new Error('No factory snapshot key is available for this account.');
+  }
   const wrap = sealed.keys[userId];
-  if (!wrap) throw new Error('No factory snapshot key is available for this account.');
-  const aad = Buffer.from(`mezair/factory-snapshot/v1/${factoryId}/${revision}`);
-  const eph = createPublicKey({
-    key: Buffer.concat([PUB, Buffer.from(wrap.ephemeral, 'base64')]),
-    format: 'der',
-    type: 'spki',
-  });
-  const shared = diffieHellman({
-    privateKey: createPrivateKey({ key: privateKey, format: 'der', type: 'pkcs8' }),
-    publicKey: eph,
-  });
-  const wrapKey = Buffer.from(
-    hkdfSync(
-      'sha256',
-      shared,
-      Buffer.from(factoryId),
-      Buffer.from(`mezair/factory-key-wrap/v1/${revision}/${userId}`),
-      32,
-    ),
+  const publicKey = Buffer.from(xwing.getPublicKey(privateKey));
+  if (wrap.publicKey !== publicKey.toString('base64')) {
+    throw new Error('Factory snapshot recipient key does not match this account.');
+  }
+  const contentKey = openRecipientEnvelope(
+    publicKey,
+    privateKey,
+    wrap,
+    factoryWrapAssociatedData(factoryId, revision, userId),
   );
-  const unwrap = createDecipheriv('aes-256-gcm', wrapKey, Buffer.from(wrap.nonce, 'base64'));
-  unwrap.setAAD(aad);
-  unwrap.setAuthTag(Buffer.from(wrap.tag, 'base64'));
-  const contentKey = Buffer.concat([
-    unwrap.update(Buffer.from(wrap.ciphertext, 'base64')),
-    unwrap.final(),
-  ]);
-  if (contentKey.byteLength !== 32) throw new Error('Factory snapshot key is malformed.');
-  const decipher = createDecipheriv('aes-256-gcm', contentKey, Buffer.from(sealed.nonce, 'base64'));
-  decipher.setAAD(aad);
-  decipher.setAuthTag(Buffer.from(sealed.tag, 'base64'));
-  return JSON.parse(
-    Buffer.concat([
-      decipher.update(Buffer.from(sealed.ciphertext, 'base64')),
-      decipher.final(),
-    ]).toString('utf8'),
-  ) as T;
+  try {
+    if (contentKey.byteLength !== 32) throw new Error('Factory snapshot key is malformed.');
+    const decipher = createDecipheriv('aes-256-gcm', contentKey, Buffer.from(sealed.nonce, 'base64'));
+    decipher.setAAD(Buffer.from(`mezair/factory-snapshot/v1/${factoryId}/${revision}`));
+    decipher.setAuthTag(Buffer.from(sealed.tag, 'base64'));
+    return JSON.parse(
+      Buffer.concat([
+        decipher.update(Buffer.from(sealed.ciphertext, 'base64')),
+        decipher.final(),
+      ]).toString('utf8'),
+    ) as T;
+  } finally {
+    contentKey.fill(0);
+  }
 }
 function open<T>(
   sealed: SealedFactorySnapshot,
@@ -226,18 +196,26 @@ function open<T>(
   revision: number,
   organizationId: string,
 ): T {
-  const { privateKey } = keyForOrg(organizationId),
-    { userId } = registeredKey(organizationId);
-  return openFactorySnapshotWithPrivateKey<T>(sealed, factoryId, revision, userId, privateKey);
+  const { privateKey, publicKey } = keyForOrg(organizationId);
+  try {
+    const { userId } = registeredKey(organizationId, publicKey);
+    return openFactorySnapshotWithPrivateKey<T>(sealed, factoryId, revision, userId, privateKey);
+  } finally {
+    privateKey.fill(0);
+  }
 }
 const registered = new Map<string, { userId: string; publicKey: string }>();
-function registrationCacheKey(organizationId: string) {
-  const { scope } = identity(),
-    key = keyForOrg(organizationId);
-  return `${scope.backendId}:${scope.accountId}:${organizationId}:${createHash('sha256').update(key.publicKey).digest('hex')}`;
+function registrationCacheKey(organizationId: string, publicKey: string) {
+  const { scope } = identity();
+  return `${scope.backendId}:${scope.accountId}:${organizationId}:${createHash('sha256').update(publicKey).digest('hex')}`;
 }
-function registeredKey(organizationId: string) {
-  const value = registered.get(registrationCacheKey(organizationId));
+function factoryPublicKey(organizationId: string): string {
+  const key = keyForOrg(organizationId);
+  key.privateKey.fill(0);
+  return key.publicKey;
+}
+function registeredKey(organizationId: string, publicKey = factoryPublicKey(organizationId)) {
+  const value = registered.get(registrationCacheKey(organizationId, publicKey));
   if (!value) throw new Error('Factory recipient key has not been registered.');
   return value;
 }
@@ -245,15 +223,15 @@ export async function registerRemoteFactoryKey(
   organizationId: string,
   requireSourceIdentity = false,
 ): Promise<string> {
-  const key = keyForOrg(organizationId),
-    result = await rpc<{ userId: string }>('factory.key.register', {
-      organizationId,
-      publicKey: key.publicKey,
-      githubToken: requireSourceIdentity ? await optionalToken() : undefined,
-    });
-  registered.set(registrationCacheKey(organizationId), {
+  const publicKey = factoryPublicKey(organizationId);
+  const result = await rpc<{ userId: string }>('factory.key.register', {
+    organizationId,
+    publicKey,
+    githubToken: requireSourceIdentity ? await optionalToken() : undefined,
+  });
+  registered.set(registrationCacheKey(organizationId, publicKey), {
     userId: result.userId,
-    publicKey: key.publicKey,
+    publicKey,
   });
   return result.userId;
 }

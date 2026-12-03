@@ -1,20 +1,13 @@
-// Browser-side E2EE for the hosted dashboard — the mirror image of
-// mezair-app's sealToRecipientPub / sealJsonEnvelope (src/main/services/
-// sync-keyring.service.ts). The interop contract:
-//
-//   DSK wrap : X25519 ephemeral DH → HKDF-SHA256
-//              (salt = ephPub‖browserPub, info = 'mezair/keyring-wrap/v1')
-//              → AES-256-GCM under the grant AAD
-//   snapshot : AES-256-GCM under the DSK, AAD authenticates the seq
-//
-// X25519 runs as a pure-TS Montgomery ladder (RFC 7748) because WebCrypto
-// X25519 is not yet universal; HKDF and AES-GCM use WebCrypto. The keypair
-// is generated in the browser. Browser-workspace callers may persist the
-// private bytes encrypted under a non-exportable IndexedDB CryptoKey so a
-// closed tab can resume without ever storing an unencrypted private scalar.
+// Browser-side recipient decapsulation and AES-GCM for the hosted dashboard.
+// Private key bytes can be held in an encrypted vault between approved sessions.
 
 "use client";
 
+import {
+  XWING_RECIPIENT,
+  XWING_RECIPIENT_SEAL,
+  type RecipientSealedValue,
+} from "../../mezair-app/cloud/contract/recipient-seal";
 import type {
   BrowserWorkspaceCommandEnvelope,
   BrowserWorkspaceOperation,
@@ -40,105 +33,37 @@ function b64decode(value: string): Uint8Array {
   return bytes;
 }
 
-// ---- X25519 (RFC 7748) --------------------------------------------------------
-
-const P = (1n << 255n) - 19n;
-const A24 = 121665n;
-
-function feMod(x: bigint): bigint {
-  const r = x % P;
-  return r >= 0n ? r : r + P;
+export async function generateBrowserKeypair(): Promise<{ priv: Uint8Array; pub: Uint8Array }> {
+  const { ml_kem768_x25519 } = await import("@noble/post-quantum/hybrid.js");
+  const { publicKey, secretKey } = ml_kem768_x25519.keygen();
+  return { priv: secretKey, pub: publicKey };
 }
 
-function feInv(x: bigint): bigint {
-  // Fermat inversion: x^(p-2) mod p.
-  let base = feMod(x);
-  let exp = P - 2n;
-  let result = 1n;
-  while (exp > 0n) {
-    if (exp & 1n) result = feMod(result * base);
-    base = feMod(base * base);
-    exp >>= 1n;
+export async function openBrowserRecipientSeal(
+  seal: RecipientSealedValue,
+  priv: Uint8Array,
+  pub: Uint8Array,
+  aad: string,
+): Promise<Uint8Array> {
+  const { encapsulationBytes, info, publicKeyBytes } = XWING_RECIPIENT;
+  if (pub.length !== publicKeyBytes || seal.enc !== XWING_RECIPIENT_SEAL) {
+    throw new Error("Invalid X-Wing recipient seal");
   }
-  return result;
-}
-
-function decodeUCoord(bytes: Uint8Array): bigint {
-  const masked = new Uint8Array(bytes);
-  masked[31] &= 0x7f; // X25519 ignores the high bit of the u-coordinate.
-  let u = 0n;
-  for (let i = 31; i >= 0; i--) u = (u << 8n) | BigInt(masked[i]);
-  return u;
-}
-
-function encodeUCoord(u: bigint): Uint8Array {
-  const bytes = new Uint8Array(32);
-  let v = feMod(u);
-  for (let i = 0; i < 32; i++) {
-    bytes[i] = Number(v & 0xffn);
-    v >>= 8n;
+  const encapsulation = decodeFixedBase64(seal.ephPub, encapsulationBytes, "encapsulation");
+  const nonce = decodeFixedBase64(seal.nonce, 12, "nonce");
+  const ct = assertCiphertext(seal.ct, "recipient ciphertext");
+  const { ml_kem768_x25519 } = await import("@noble/post-quantum/hybrid.js");
+  const shared = ml_kem768_x25519.decapsulate(encapsulation, priv);
+  try {
+    const salt = new Uint8Array(encapsulation.length + pub.length);
+    salt.set(encapsulation);
+    salt.set(pub, encapsulation.length);
+    const key = await hkdfSha256(shared, salt, info);
+    return await aesGcmOpen(key, nonce, aad, ct);
+  } finally {
+    shared.fill(0);
   }
-  return bytes;
 }
-
-function clampScalar(bytes: Uint8Array): Uint8Array {
-  const scalar = new Uint8Array(bytes);
-  scalar[0] &= 248;
-  scalar[31] &= 0x7f;
-  scalar[31] |= 0x40;
-  return scalar;
-}
-
-/** X25519 scalar multiplication — Montgomery ladder over GF(2^255-19). */
-export function x25519(scalarBytes: Uint8Array, uBytes: Uint8Array): Uint8Array {
-  const scalar = clampScalar(scalarBytes);
-  const x1 = decodeUCoord(uBytes);
-  let x2 = 1n;
-  let z2 = 0n;
-  let x3 = x1;
-  let z3 = 1n;
-  let swap = 0n;
-  for (let t = 254; t >= 0; t--) {
-    const bit = (BigInt(scalar[t >> 3]) >> BigInt(t & 7)) & 1n;
-    swap ^= bit;
-    if (swap === 1n) {
-      [x2, x3] = [x3, x2];
-      [z2, z3] = [z3, z2];
-    }
-    swap = bit;
-    const a = feMod(x2 + z2);
-    const aa = feMod(a * a);
-    const b = feMod(x2 - z2);
-    const bb = feMod(b * b);
-    const e = feMod(aa - bb);
-    const c = feMod(x3 + z3);
-    const d = feMod(x3 - z3);
-    const da = feMod(d * a);
-    const cb = feMod(c * b);
-    const t1 = feMod(da + cb);
-    const t2 = feMod(da - cb);
-    x3 = feMod(t1 * t1);
-    z3 = feMod(x1 * t2 * t2);
-    x2 = feMod(aa * bb);
-    z2 = feMod(e * (aa + A24 * e));
-  }
-  if (swap === 1n) {
-    [x2, x3] = [x3, x2];
-    [z2, z3] = [z3, z2];
-  }
-  return encodeUCoord(x2 * feInv(z2));
-}
-
-const X25519_BASE = new Uint8Array(32).fill(0);
-X25519_BASE[0] = 9;
-
-/** Ephemeral dashboard keypair — 32-byte private scalar + raw public key. */
-export function generateBrowserKeypair(): { priv: Uint8Array; pub: Uint8Array } {
-  const priv = crypto.getRandomValues(new Uint8Array(32));
-  return { priv, pub: x25519(priv, X25519_BASE) };
-}
-
-// ---- WebCrypto wrappers -------------------------------------------------------
 
 async function hkdfSha256(
   ikm: Uint8Array,
@@ -205,15 +130,11 @@ async function importDsk(dsk: Uint8Array, usages: KeyUsage[]): Promise<CryptoKey
 
 // ---- Dashboard envelopes ------------------------------------------------------
 
-export interface DashboardGrantEnvelope {
+export interface DashboardGrantEnvelope extends RecipientSealedValue {
   v: 1;
-  enc: "x25519-aes-256-gcm";
   requestId: string;
   browserPub: string;
   expiresAt: string;
-  ephPub: string;
-  nonce: string;
-  ct: string;
 }
 
 export interface DashboardGrantInner {
@@ -513,13 +434,6 @@ export async function unwrapDashboardGrant(
   aadParts: { backendId: string; accountId: string }
 ): Promise<DashboardGrantInner | null> {
   try {
-    const ephPub = b64decode(grant.ephPub);
-    if (ephPub.length !== 32 || b64encode(browserPub) !== grant.browserPub) return null;
-    const shared = x25519(priv, ephPub);
-    const salt = new Uint8Array(64);
-    salt.set(ephPub, 0);
-    salt.set(browserPub, 32);
-    const wrapKey = await hkdfSha256(shared, salt, "mezair/keyring-wrap/v1");
     const aad = grantAssociatedData({
       backendId: aadParts.backendId,
       accountId: aadParts.accountId,
@@ -527,7 +441,8 @@ export async function unwrapDashboardGrant(
       browserPub: grant.browserPub,
       expiresAt: grant.expiresAt
     });
-    const plaintext = await aesGcmOpen(wrapKey, b64decode(grant.nonce), aad, b64decode(grant.ct));
+    if (grant.browserPub !== b64encode(browserPub)) return null;
+    const plaintext = await openBrowserRecipientSeal(grant, priv, browserPub, aad);
     const inner = JSON.parse(decoder.decode(plaintext)) as DashboardGrantInner;
     if (inner.v !== 1 || typeof inner.dsk !== "string") return null;
     const dsk = b64decode(inner.dsk);

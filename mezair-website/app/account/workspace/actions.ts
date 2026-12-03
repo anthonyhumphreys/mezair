@@ -29,6 +29,7 @@ import type {
   HostedDashboardRequestResult,
   HostedDashboardStatus
 } from "@/lib/hosted/types";
+import { isXWingPublicKey } from "../../../../mezair-app/cloud/contract/recipient-seal";
 import type { MeshMachineAdmissionIssueResponse } from "../../../../mezair-app/cloud/contract/machine.js";
 import { workosConfigured } from "@/lib/workos-env";
 
@@ -43,7 +44,6 @@ const NOT_CONFIGURED: BrowserWorkspaceActionResult<never> = {
 };
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,80}$/;
-const KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
 const SCOPE_ID_PATTERN = /^[A-Za-z0-9_-]{1,200}$/;
 const COMMAND_ID_PATTERN = /^[A-Za-z0-9_-]{8,100}$/;
 const COMMAND_TTL_MIN_MS = 1_000;
@@ -174,7 +174,7 @@ export async function requestBrowserWorkspaceAccessAction(
   if (!isRecord(input)) {
     return { ok: false, code: "malformed-request", message: "Choose a valid workspace." };
   }
-  if (!REQUEST_ID_PATTERN.test(input.requestId) || !KEY_PATTERN.test(input.browserPub)) {
+  if (!REQUEST_ID_PATTERN.test(input.requestId) || !isXWingPublicKey(input.browserPub)) {
     return { ok: false, code: "malformed-request", message: "Malformed browser key request." };
   }
   if (!isBase64(input.challenge) || decodedBase64Bytes(input.challenge) !== 32) {
@@ -305,8 +305,7 @@ export async function issueBrowserWorkspaceMachineAdmissionAction(
     !isRecord(input) ||
     typeof input.machineId !== "string" || !SCOPE_ID_PATTERN.test(input.machineId) ||
     typeof input.endpointGeneration !== "string" || !SCOPE_ID_PATTERN.test(input.endpointGeneration) ||
-    typeof input.clientPublicKey !== "string" || !KEY_PATTERN.test(input.clientPublicKey) ||
-    decodedBase64Bytes(input.clientPublicKey) !== 32 ||
+    typeof input.clientPublicKey !== "string" || !isXWingPublicKey(input.clientPublicKey) ||
     typeof input.bootstrapChallenge !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(input.bootstrapChallenge) ||
     typeof input.grantId !== "string" || !REQUEST_ID_PATTERN.test(input.grantId)
   ) {

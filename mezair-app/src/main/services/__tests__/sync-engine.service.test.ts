@@ -1,3 +1,4 @@
+import { HYBRID_DEVICE_PUBLIC_KEY_BYTES } from '../../../../cloud/contract/recipient-seal';
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
@@ -1178,9 +1179,9 @@ describe('runSyncCycle pull — ENTITY-01 types', () => {
       entityId: 'peer-identity',
       operation: 'create',
       payload: {
-        v: 1,
+        v: 2,
         enrollmentId: 'peer-identity',
-        pub: Buffer.alloc(32, 0x42).toString('base64'),
+        pub: Buffer.alloc(HYBRID_DEVICE_PUBLIC_KEY_BYTES, 0x42).toString('base64'),
       },
       revision: 1,
       schemaVersion: 1,

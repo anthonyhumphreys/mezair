@@ -1,3 +1,4 @@
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VerifiedAuth } from '../src/auth';
@@ -89,11 +90,11 @@ async function call(operation: string, input: unknown, actingAuth: VerifiedAuth 
   };
 }
 const wrap = (pub: string) => ({
-  ephemeral: pub,
+  enc: XWING_RECIPIENT_SEAL,
+  ephPub: Buffer.alloc(XWING_RECIPIENT.encapsulationBytes, 6).toString('base64'),
   publicKey: pub,
   nonce: Buffer.alloc(12, 3).toString('base64'),
-  tag: Buffer.alloc(16, 4).toString('base64'),
-  ciphertext: Buffer.alloc(48, 5).toString('base64'),
+  ct: Buffer.alloc(48, 5).toString('base64'),
 });
 const sealed = (keys: Record<string, string>) => ({
   nonce: Buffer.alloc(12, 1).toString('base64'),
@@ -112,7 +113,7 @@ const upsert = (factoryId: string, options: Record<string, unknown> = {}) =>
     definitionDigest: 'a'.repeat(64),
     status: 'draft',
     activeRevision: null,
-    snapshot: sealed({ [userId]: Buffer.alloc(32, 7).toString('base64') }),
+    snapshot: sealed({ [userId]: Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64') }),
     githubToken: 'github-test-token',
     ...options,
   });
@@ -172,8 +173,8 @@ describe('hosted organisation factories', () => {
     const viewer = 'workos_roles_viewer',
       viewerAccount = 'sync_roles_viewer';
     await addMember(viewer, viewerAccount);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      viewerPub = Buffer.alloc(32, 9).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      viewerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 9).toString('base64');
     expect((await call('factory.key.register', { organizationId, publicKey: ownerPub })).ok).toBe(
       true,
     );
@@ -247,8 +248,8 @@ describe('hosted organisation factories', () => {
     const operator = 'workos_roles_operator',
       account = 'sync_roles_operator';
     await addMember(operator, account);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      operatorPub = Buffer.alloc(32, 9).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      operatorPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 9).toString('base64');
     const operatorAuth = { accountId: account, enrollmentId: 'device_roles_operator' };
     await call('factory.key.register', { organizationId, publicKey: ownerPub });
     await call('factory.key.register', { organizationId, publicKey: operatorPub }, operatorAuth);
@@ -293,7 +294,7 @@ describe('hosted organisation factories', () => {
     expect(github).not.toHaveBeenCalled();
   });
   it('claims provider-native string IDs without collisions between issue trackers', async () => {
-    const ownerPub = Buffer.alloc(32, 7).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64');
     await call('factory.key.register', { organizationId, publicKey: ownerPub });
     const rolesPolicy = { ...policy, authorization: 'mezair' };
     const adoSource = {
@@ -354,7 +355,7 @@ describe('hosted organisation factories', () => {
     ).toBe(true);
   });
   it('requires current organization membership and keeps recipient keys stable', async () => {
-    const publicKey = Buffer.alloc(32, 7).toString('base64');
+    const publicKey = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64');
     expect(
       (
         await call(
@@ -390,7 +391,7 @@ describe('hosted organisation factories', () => {
     ).toMatchObject({ github_login: 'factory-owner' });
     const conflict = await call('factory.key.register', {
       organizationId,
-      publicKey: Buffer.alloc(32, 8).toString('base64'),
+      publicKey: Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 8).toString('base64'),
       githubToken: 'github-test-token',
     });
     expect(conflict.ok).toBe(false);
@@ -411,7 +412,7 @@ describe('hosted organisation factories', () => {
       'factory.key.register',
       {
         organizationId,
-        publicKey: Buffer.alloc(32, 15).toString('base64'),
+        publicKey: Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 15).toString('base64'),
         githubToken: 'github-test-token',
       },
       { accountId: deletedAccount, enrollmentId: 'device_factory_deleted' },
@@ -429,7 +430,7 @@ describe('hosted organisation factories', () => {
   });
 
   it('pins the GitHub source and rejects stale snapshot revisions and run versions', async () => {
-    const publicKey = Buffer.alloc(32, 7).toString('base64');
+    const publicKey = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey,
@@ -533,8 +534,8 @@ describe('hosted organisation factories', () => {
     const viewer = 'workos_factory_viewer',
       viewerAccount = 'sync_factory_viewer';
     await addMember(viewer, viewerAccount);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      viewerPub = Buffer.alloc(32, 9).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      viewerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 9).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -602,8 +603,8 @@ describe('hosted organisation factories', () => {
     const operator = 'workos_factory_operator',
       operatorAccount = 'sync_factory_operator';
     await addMember(operator, operatorAccount);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      operatorPub = Buffer.alloc(32, 10).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      operatorPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 10).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -669,7 +670,7 @@ describe('hosted organisation factories', () => {
 
   it('keeps organization-wide discovery while redacting repositories from users without source access', async () => {
     const digest = 'd'.repeat(64);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -707,8 +708,8 @@ describe('hosted organisation factories', () => {
     const memberId = 'workos_factory_named',
       memberAccount = 'sync_factory_named';
     await addMember(memberId, memberAccount);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      memberPub = Buffer.alloc(32, 8).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      memberPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 8).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -773,8 +774,8 @@ describe('hosted organisation factories', () => {
     const operator = 'workos_factory_operator_queue',
       operatorAccount = 'sync_factory_operator_queue';
     await addMember(operator, operatorAccount);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      operatorPub = Buffer.alloc(32, 11).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      operatorPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 11).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -828,7 +829,7 @@ describe('hosted organisation factories', () => {
   });
 
   it('denies cross-factory runs and requires current authoritative registry state for execution', async () => {
-    const ownerPub = Buffer.alloc(32, 7).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -944,8 +945,8 @@ describe('hosted organisation factories', () => {
     const member = 'workos_factory_team',
       account = 'sync_factory_team';
     await addMember(member, account);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      memberPub = Buffer.alloc(32, 12).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      memberPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 12).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -1002,7 +1003,7 @@ describe('hosted organisation factories', () => {
   });
 
   it('deduplicates commands and fences completion with the active lease token', async () => {
-    const ownerPub = Buffer.alloc(32, 7).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -1079,8 +1080,8 @@ describe('hosted organisation factories', () => {
     const member = 'workos_factory_history',
       account = 'sync_factory_history';
     await addMember(member, account);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      memberPub = Buffer.alloc(32, 13).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      memberPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 13).toString('base64');
     await call('factory.key.register', {
       organizationId,
       publicKey: ownerPub,
@@ -1163,7 +1164,7 @@ describe('hosted organisation factories', () => {
 
   it('routes snapshot envelope rewrap through the public RPC operation inventory', async () => {
     expect(OPERATIONS).toContain('factory.snapshot.rewrap');
-    expect(OPERATION_PROFILE['factory.snapshot.rewrap']).toBe('sync/2');
+    expect(OPERATION_PROFILE['factory.snapshot.rewrap']).toBe('sync/3');
     expect(OPERATION_ROLE['factory.snapshot.rewrap']).toBe('user');
     expect(HOSTED_OPERATION_CLASS['factory.snapshot.rewrap']).toBe('mutating');
     env.MEZAIR_DEV_SPIKE = 'true';
@@ -1185,8 +1186,8 @@ describe('hosted organisation factories', () => {
     const member = 'workos_factory_rpc',
       account = 'sync_factory_rpc';
     await addMember(member, account);
-    const ownerPub = Buffer.alloc(32, 7).toString('base64'),
-      memberPub = Buffer.alloc(32, 14).toString('base64');
+    const ownerPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64'),
+      memberPub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 14).toString('base64');
     const rpc = async (
       operation: string,
       params: Record<string, unknown>,
@@ -1302,7 +1303,7 @@ describe('hosted organisation factories', () => {
 });
 
 it('pages encrypted run snapshots with stable tie cursors and rechecks membership on every page', async () => {
-  const pub = Buffer.alloc(32, 7).toString('base64');
+  const pub = Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 7).toString('base64');
   expect(
     (
       await call('factory.key.register', {
@@ -1314,7 +1315,7 @@ it('pages encrypted run snapshots with stable tie cursors and rechecks membershi
   ).toBe(true);
   expect((await upsert('factory_paged')).ok).toBe(true);
   const snapshot = JSON.stringify(
-    sealed({ [userId]: pub, other_user: Buffer.alloc(32, 9).toString('base64') }),
+    sealed({ [userId]: pub, other_user: Buffer.alloc(XWING_RECIPIENT.publicKeyBytes, 9).toString('base64') }),
   );
   await db.batch(
     Array.from({ length: 105 }, (_, n) =>

@@ -10,7 +10,7 @@ describe('validateDescriptor', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.descriptor.apiPath).toBe('v1');
-      expect(result.descriptor.profiles).toEqual(['sync/2', 'mesh/2']);
+      expect(result.descriptor.profiles).toEqual(['sync/3', 'mesh/3']);
     }
   });
 
@@ -57,10 +57,10 @@ describe('validateDescriptor', () => {
   });
 
   it('rejects unknown profiles, auth modes, and bad limits', () => {
-    const profiles = validateDescriptor({ ...validDescriptor, profiles: ['sync/2', 'quantum/9'] });
+    const profiles = validateDescriptor({ ...validDescriptor, profiles: ['sync/3', 'quantum/9'] });
     expect(profiles.ok).toBe(false);
 
-    const legacyProfile = validateDescriptor({ ...validDescriptor, profiles: ['sync/1'] });
+    const legacyProfile = validateDescriptor({ ...validDescriptor, profiles: ['sync/2', 'mesh/2'] });
     expect(legacyProfile.ok).toBe(false);
 
     const authModes = validateDescriptor({ ...validDescriptor, authModes: ['api-key'] });

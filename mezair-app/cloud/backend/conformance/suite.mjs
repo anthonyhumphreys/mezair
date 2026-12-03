@@ -181,7 +181,7 @@ await check('discovery descriptor advertises the frozen contract', async () => {
   const d = await res.json();
   assertEq(d.descriptorVersion, 1, 'descriptorVersion');
   assert(Array.isArray(d.protocols) && d.protocols.includes(PROTOCOL), `protocols must include ${PROTOCOL}`);
-  assert(Array.isArray(d.profiles) && d.profiles.includes('sync/2'), 'profiles must include sync/2');
+  assert(Array.isArray(d.profiles) && d.profiles.includes('sync/3'), 'profiles must include sync/3');
   assert(Array.isArray(d.authModes) && d.authModes.length > 0, 'authModes non-empty');
   for (const key of ['entityBytes', 'pageBytes', 'batchChanges', 'liveFrameBytes']) {
     assert(Number.isInteger(d.limits?.[key]) && d.limits[key] > 0, `limits.${key} positive int`);

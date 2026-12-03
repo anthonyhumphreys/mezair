@@ -12,12 +12,16 @@
 //   entity payloads: AES-256-GCM under a versioned 256-bit account data
 //     key (ADK), random 96-bit nonce, associated data binding the
 //     envelope to account/entity/operation/schema/key version.
-//   key distribution: X25519 device identity + HKDF-SHA256 + AES-256-GCM
+//   key distribution: X-Wing + HKDF-SHA256 + AES-256-GCM
 //     wrap, or a one-time pairing secret conveyed out of band.
 //   share links: AES-256-GCM under a per-share random key carried in the
 //     URL fragment (never sent to the server).
 
 import { canonicalizeJson } from './sync';
+import {
+  XWING_RECIPIENT_SEAL,
+  type RecipientSealedValue,
+} from './recipient-seal';
 import type { BrowserWorkspaceBinding } from './browser-workspace';
 
 export const SEALED_ENTITY_ALG = 'aes-256-gcm';
@@ -99,33 +103,28 @@ export function isCryptoBoundaryEntityType(entityType: string): boolean {
 
 /** device-identity payload: entityId is the enrollment id. Plaintext. */
 export interface DeviceIdentityPayload {
-  v: 1;
+  v: 2;
   enrollmentId: string;
-  /** base64 raw X25519 public key (32 bytes). */
+  /** Base64 enrollment identity containing the static X25519, X-Wing and ML-DSA-65 keys. */
   pub: string;
 }
 
 /**
  * keyring-wrap payload: entityId is the *recipient* enrollment id. The ADK
- * bundle is sealed to the recipient's X25519 identity via an ephemeral
- * sender key.
+ * bundle is sealed to the enrolled recipient's X-Wing key.
  */
-export interface KeyringWrapPayload {
+export interface KeyringWrapPayload extends RecipientSealedValue {
   v: 1;
-  enc: 'x25519-aes-256-gcm';
   /** Highest ADK version contained inside (bundle ceiling). */
   keyVersion: number;
-  /** base64 ephemeral X25519 public key. */
-  ephPub: string;
-  /** base64 12-byte GCM nonce. */
-  nonce: string;
-  /** base64 sealed KeyringWrapInner JSON. */
-  ct: string;
-  /** Sender enrollment and pinned X25519 identity. */
+
+  /** Sender enrollment and pinned device identity. */
   senderEnrollmentId: string;
   senderPub: string;
   /** base64url HMAC-SHA256 over the exact envelope and account scope. */
   senderMac: string;
+  /** Base64 ML-DSA-65 signature over the wrap transcript and recipient identity. */
+  senderSignature: string;
 }
 
 /**
@@ -138,7 +137,7 @@ export interface KeyringWrapPayload {
 export interface KeyringWrapInner {
   v: 1;
   keys: Array<{ keyVersion: number; /** base64 ADK bytes. */ adk: string }>;
-  /** Issuing device's enrollment and X25519 public key, for SAS verification. */
+  /** Issuing device's enrollment and full public identity. */
   issuerEnrollmentId: string;
   issuerPub: string;
 }
@@ -156,22 +155,10 @@ export interface PairingKeyringPayload {
   ct: string;
 }
 
-/**
- * Plaintext carried inside a pairing keyring blob. v1 carries a single
- * `{keyVersion, adk}`; v2 writers also carry `keys` (the full bundle) and
- * `proofNonce` — a fresh random value the redeemer echoes in its
- * authenticated keyring-paired entity so the issuer can promote the new
- * enrollment to trusted membership. The issuer identity is authenticated by
- * the pairing secret and pinned by the recipient.
- */
+/** The authenticated pairing bundle and its redemption challenge. */
 export interface PairingKeyringInner {
   v: 1;
-  keyVersion?: number;
-  /** base64 ADK bytes (v1 single-key form). */
-  adk?: string;
-  /** Full ADK version bundle (v2). */
-  keys?: Array<{ keyVersion: number; /** base64 ADK bytes. */ adk: string }>;
-  /** Issuing device's enrollment and X25519 public key, for SAS verification. */
+  keys: Array<{ keyVersion: number; /** base64 ADK bytes. */ adk: string }>;
   issuerEnrollmentId: string;
   issuerPub: string;
   /** Random redemption proof the new device echoes in `keyring-paired`. */
@@ -187,7 +174,7 @@ export interface PairingKeyringInner {
 export interface KeyringPairedPayload {
   v: 1;
   enrollmentId: string;
-  /** base64 raw X25519 public key of the new device. */
+  /** Base64 public identity of the new device. */
   pub: string;
   /** Echo of `PairingKeyringInner.proofNonce`. */
   proofNonce: string;
@@ -213,7 +200,7 @@ export interface KeyringRotationPayload {
 
 // ---- Per-attempt credential grants (ENV-06) --------------------------------
 // Model/provider credentials delivered to a cloud environment AFTER it
-// claims a job: sealed to the environment's X25519 device identity, bound
+// claims a job: sealed to the environment's enrolled X-Wing key, bound
 // to exactly one (job, attempt, fence), and TTL'd. Grants are stored on the
 // account object until the target pulls them or they expire — they are
 // never journaled, never sync entities, and never readable by the backend.
@@ -267,9 +254,8 @@ export function isValidProviderCredentialGrant(inner: CredentialGrantInner): boo
  * backend can enforce stale-fence rejection without opening the seal; the
  * secrets live exclusively in `ct`.
  */
-export interface CredentialGrantPayload {
+export interface CredentialGrantPayload extends RecipientSealedValue {
   v: 1;
-  enc: 'x25519-aes-256-gcm';
   jobId: string;
   attemptId: string;
   /** Attempt fence at claim time — a re-fenced attempt rejects the grant. */
@@ -277,12 +263,6 @@ export interface CredentialGrantPayload {
   targetEnrollmentId: string;
   /** ISO-8601; the backend drops undelivered grants past this instant. */
   expiresAt: string;
-  /** base64 ephemeral X25519 public key. */
-  ephPub: string;
-  /** base64 12-byte GCM nonce. */
-  nonce: string;
-  /** base64 sealed CredentialGrantInner JSON. */
-  ct: string;
 }
 
 /**
@@ -320,7 +300,7 @@ export interface CredentialPullResult {
 // envelope under a random 256-bit task content key (TCK) minted by the
 // source (a trusted device or an approved dashboard client). The TCK is
 // delivered to the resolved target — and to designated result recipients —
-// as a job-scoped wrap sealed to the recipient's X25519 identity. Unlike
+// as a job-scoped wrap sealed to the recipient's enrolled X-Wing key. Unlike
 // credential grants, task wraps are NOT fence-bound: retries of the same
 // immutable job reuse the same key, and result recipients never hold a
 // claim fence. Ephemeral workers receive TCKs; they never receive ADKs.
@@ -338,17 +318,10 @@ export interface TaskKeyInner {
  * can index deliveries and compute `keyDelivery` state; the key itself
  * lives exclusively in `ct`.
  */
-export interface TaskKeyWrapPayload {
+export interface TaskKeyWrapPayload extends RecipientSealedValue {
   v: 1;
-  enc: 'x25519-aes-256-gcm';
   jobId: string;
   targetEnrollmentId: string;
-  /** base64 ephemeral X25519 public key. */
-  ephPub: string;
-  /** base64 12-byte GCM nonce. */
-  nonce: string;
-  /** base64 sealed TaskKeyInner JSON. */
-  ct: string;
 }
 
 /**
@@ -419,7 +392,7 @@ export function sealedTaskEnvelopeIssue(value: unknown): string | null {
 
 // ---- Dashboard grant/snapshot envelopes --------------------------------------
 // The browser's dashboard session key (DSK) is minted by the approving
-// trusted device and sealed to the browser's ephemeral X25519 public key
+// trusted device and sealed to the browser's X-Wing public key
 // exactly like a task key — but the wrap rides the dashboard grant
 // channel, not sync entities. Snapshots are sealed under the DSK.
 
@@ -461,18 +434,11 @@ export interface DashboardGrantInner {
  * identity (pub), request id, and expiry. The coordinator stores and
  * relays it but cannot open it.
  */
-export interface DashboardGrantPayload {
+export interface DashboardGrantPayload extends RecipientSealedValue {
   v: 1;
-  enc: 'x25519-aes-256-gcm';
   requestId: string;
   browserPub: string;
   expiresAt: string;
-  /** base64 ephemeral X25519 public key. */
-  ephPub: string;
-  /** base64 12-byte GCM nonce. */
-  nonce: string;
-  /** base64 sealed DashboardGrantInner JSON. */
-  ct: string;
 }
 
 /** A sealed dashboard snapshot — AES-256-GCM under the DSK. */
@@ -590,7 +556,7 @@ export function keyringWrapAssociatedData(input: {
   ].join('|');
 }
 
-/** Canonical input authenticated by a sender's static X25519 MAC key. */
+/** Canonical wrap transcript authenticated by the sender MAC and ML-DSA-65 signature. */
 export function keyringWrapAuthenticationData(input: {
   backendId: string;
   accountId: string;
@@ -606,7 +572,7 @@ export function keyringWrapAuthenticationData(input: {
     'mezair/keyring-wrap-auth/v1',
     canonicalizeJson({
       v: 1,
-      enc: 'x25519-aes-256-gcm',
+      enc: XWING_RECIPIENT_SEAL,
       backendId: input.backendId,
       accountId: input.accountId,
       recipientEnrollmentId: input.recipientEnrollmentId,

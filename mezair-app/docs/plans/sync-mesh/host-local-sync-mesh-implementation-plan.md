@@ -336,7 +336,7 @@ and update the relevant root `PATCH.md` entry.
 ### Protocol cutover and rollout
 
 The generic RPC envelope is `mezair-backend/1`; current clients require the `sync/2` and `mesh/2`
-profiles. Host routes advertise `machine.session/1` and `machine.stream/1` capabilities separately.
+profiles. Host routes advertise `machine.session/2` and `machine.stream/1` capabilities separately.
 Negotiate supported operations per connection and bind a job's execution protocol to its attempt
 generation. Keep the coordinator path for durable decisions, accepted-job recovery and other current
 operations it supports. Direct host-only reads still require a reachable host. Never shadow-execute

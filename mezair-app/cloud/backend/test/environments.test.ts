@@ -1,3 +1,4 @@
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
@@ -481,13 +482,13 @@ describe('credential grants', () => {
   function grantEnvelope(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return {
       v: 1,
-      enc: 'x25519-aes-256-gcm',
+      enc: XWING_RECIPIENT_SEAL,
       jobId: 'job_x',
       attemptId: 'att_x',
       fence: 1,
       targetEnrollmentId: 'enr_x',
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      ephPub: Buffer.alloc(32, 1).toString('base64'),
+      ephPub: Buffer.alloc(XWING_RECIPIENT.encapsulationBytes, 1).toString('base64'),
       nonce: Buffer.alloc(12, 2).toString('base64'),
       ct: Buffer.from('sealed-test', 'utf8').toString('base64'),
       ...overrides,

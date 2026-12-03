@@ -34,6 +34,7 @@ import type {
 import {
   MESH_MACHINE_CAPABILITIES,
   MESH_MACHINE_OPERATIONS,
+  MESH_MACHINE_PROTOCOL_VERSION,
   type MeshMachineHost,
   type MeshMachineHostsResponse,
   type MeshMachineRoute,
@@ -119,7 +120,7 @@ function isMeshMachineHost(value: unknown): value is MeshMachineHost {
     typeof value.enrollmentId !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(value.enrollmentId) ||
     typeof value.machineId !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(value.machineId) ||
     typeof value.endpointGeneration !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(value.endpointGeneration) ||
-    value.protocolVersion !== 1 ||
+    value.protocolVersion !== MESH_MACHINE_PROTOCOL_VERSION ||
     typeof value.online !== "boolean" || typeof value.lastSeenAt !== "string" ||
     typeof value.reachableUntil !== "string" || !Number.isFinite(Date.parse(value.reachableUntil)) ||
     !["disabled", "unallocated", "allocating", "ready", "retiring", "failed"].includes(String(value.allocationState)) ||
@@ -353,7 +354,7 @@ export function listDevices(identity: HostedIdentity): Promise<HostedDeviceListR
 /** Signed, WorkOS-scoped discovery for browser clients that hold no device bearer. */
 export async function listMeshHosts(identity: HostedIdentity): Promise<MeshMachineHost[]> {
   const result = await hostedCall<MeshMachineHostsResponse>("/internal/hosted/mesh-hosts", identity);
-  if (!isRecord(result) || result.v !== 1 || !Array.isArray(result.hosts)) return [];
+  if (!isRecord(result) || result.v !== MESH_MACHINE_PROTOCOL_VERSION || !Array.isArray(result.hosts)) return [];
   return result.hosts.filter(isMeshMachineHost);
 }
 

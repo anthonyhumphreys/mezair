@@ -23,8 +23,8 @@ const host = () => ({
   enrollmentId: 'host',
   machineId: 'machine',
   endpointGeneration: 'one',
-  protocolVersion: 1,
-  capabilities: ['machine.session/1', 'machine.stream/1', 'machine.stream-handoff/1'],
+  protocolVersion: 2,
+  capabilities: ['machine.session/2', 'machine.stream/1', 'machine.stream-handoff/1'],
   operations: ['read.snapshot', 'command.cancel'],
   routes: [route('private', 'lan'), route('managed')],
   online: true,
@@ -303,7 +303,7 @@ test('an uncertain command is never retried on a second route', async () => {
 
 test('old hosts connect but do not start proactive migration', async () => {
   const f = fixture();
-  f.setRoster([{ ...host(), capabilities: ['machine.session/1', 'machine.stream/1'] }]);
+  f.setRoster([{ ...host(), capabilities: ['machine.session/2', 'machine.stream/1'] }]);
   const release = f.manager.subscribe('host', handlers());
   try {
     await tick();

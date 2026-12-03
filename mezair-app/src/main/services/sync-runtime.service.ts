@@ -2774,7 +2774,7 @@ export async function beginDeviceAuthorizationSignIn(
 
 /**
  * E2E bootstrap after any successful enrollment: publishes this device's
- * X25519 identity and, when the enrollment carried a pairing payload,
+ * device identity and, when the enrollment carried a pairing payload,
  * registers the pairing secret so the issuer's keyring blob can be
  * unwrapped on the next pull. Best-effort — a failure here defers sealing
  * rather than breaking the session.
@@ -3406,7 +3406,7 @@ function deviceIdentityBindingCacheKey(
   return `${runtimeScopeKey(scope)}\u0000${enrollmentId}\u0000${identityPub}`;
 }
 
-/** Binds the current session to its own stored X25519 key, never caller data. */
+/** Binds the current session to its own stored device identity, never caller data. */
 async function bindCurrentDeviceIdentity(fence: {
   scope: SyncScope;
   enrollmentId: string;
@@ -3902,7 +3902,7 @@ function isProviderAuthenticatedDurableDevice(
 /**
  * Applies the explicit account opt-in only after a provider-authenticated,
  * durable enrollment's backend-bound identity matches the independently
- * synced X25519 identity. This grants local keyring membership, not backend
+ * synced device identity. This grants local keyring membership, not backend
  * access to the ADK.
  */
 function applyAutomaticAuthenticatedTrust(
@@ -4071,7 +4071,7 @@ async function flushRotationReports(scope: SyncScope): Promise<void> {
 /**
  * Short authentication string for verifying a sibling device: both
  * devices derive the same 9-digit code from the account id and their
- * X25519 identity public keys, so matching codes on both screens prove
+ * full device public identities, so matching codes on both screens prove
  * neither enrollment's identity was substituted. Throws when the peer's
  * identity has not been seen yet (arrives via sync).
  */

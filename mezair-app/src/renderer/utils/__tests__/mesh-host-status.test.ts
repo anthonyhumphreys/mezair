@@ -8,8 +8,8 @@ const baseHost: MeshMachineHostStatus = {
   state: 'listening',
   machineId: 'machine-secret-id',
   endpointGeneration: 'generation-secret-id',
-  protocolVersion: 1,
-  capabilities: ['machine.session/1'],
+  protocolVersion: 2,
+  capabilities: ['machine.session/2'],
   activeSessions: 0,
   managedOrigin: null,
 };

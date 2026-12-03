@@ -307,7 +307,7 @@ describe('mobile companion network exposure', () => {
     const previous = process.env[MESH_MACHINE_ENDPOINT_FLAG];
     try {
       process.env[MESH_MACHINE_ENDPOINT_FLAG] = 'true';
-      const retiredRoute = await api('/api/machine/v1/grants/grant-1/info', {
+      const retiredRoute = await api('/api/machine/v2/grants/grant-1/info', {
         token: PAIRED_TOKEN,
       });
       expect(retiredRoute.status).toBe(404);

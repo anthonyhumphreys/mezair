@@ -8,7 +8,7 @@ dependency. Validators are hand-rolled (no zod/ajv); the only crypto touchpoint
 (`hashChange`) takes an injected `sha256Hex` function.
 
 - Protocol: `mezair-backend/1` (`version.ts`)
-- Profiles: `sync/2`, `mesh/2`; socket subprotocol `mezair.mesh.v1`
+- Profiles: `sync/3`, `mesh/3`; socket subprotocol `mezair.mesh.v1`
 - Descriptor version: `1`
 
 ## Freeze policy

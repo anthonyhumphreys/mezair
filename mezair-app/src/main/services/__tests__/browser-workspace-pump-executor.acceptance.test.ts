@@ -1,3 +1,4 @@
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { execFileSync } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -84,7 +85,6 @@ const WEBSITE_CRYPTO_MODULE = pathToFileURL(
   path.resolve(process.cwd(), '../mezair-website/lib/mesh-crypto.ts'),
 ).href;
 type WebsiteCrypto = {
-  generateBrowserKeypair: () => { priv: Uint8Array; pub: Uint8Array };
   openBrowserWorkspaceResult: (
     dsk: Uint8Array,
     envelope: unknown,
@@ -95,6 +95,11 @@ type WebsiteCrypto = {
     input: Record<string, unknown>,
   ) => Promise<DashboardWorkspaceCommand>;
 };
+
+function browserKeypair() {
+  const pair = xwing.keygen();
+  return { priv: Buffer.from(pair.secretKey), pub: Buffer.from(pair.publicKey) };
+}
 
 async function websiteCrypto(): Promise<WebsiteCrypto> {
   return (await import(/* @vite-ignore */ WEBSITE_CRYPTO_MODULE)) as unknown as WebsiteCrypto;
@@ -268,7 +273,7 @@ beforeEach(async () => {
   seedWorkspace();
   db.exec('INSERT OR IGNORE INTO settings (id) VALUES (1)');
   db.prepare("UPDATE settings SET codex_mode = 'on-request' WHERE id = 1").run();
-  browser = cryptoImpl.generateBrowserKeypair();
+  browser = browserKeypair();
   dsk = Buffer.alloc(32, 0x37);
   queued = [];
   publications = [];

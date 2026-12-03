@@ -43,7 +43,7 @@ import {
   openMeshSealedBytes,
   sealMeshMachineFrame,
 } from '../mesh-host-client.service.js';
-import { sealToRecipientPub } from '../sync-keyring.service.js';
+import { sealToXWing } from '../recipient-seal.service.js';
 
 const accountId = 'account-wire-test';
 const clientEnrollmentId = 'enrollment-client-wire-test';
@@ -102,14 +102,11 @@ function issueTicket(request: MeshMachineAdmissionIssueRequest): {
       v: 1,
       ticket,
       claims,
-      sealedProofKey: {
-        enc: 'x25519-aes-256-gcm',
-        ...sealToRecipientPub(
-          claims.clientPublicKey,
-          proofKey,
-          meshMachineAdmissionProofKeyAssociatedData(claims),
-        ),
-      },
+      sealedProofKey: sealToXWing(
+        Buffer.from(claims.clientPublicKey, 'base64'),
+        proofKey,
+        meshMachineAdmissionProofKeyAssociatedData(claims),
+      ),
     },
     stored: { claims, proofKey },
   };
@@ -328,7 +325,7 @@ describe('Mesh host wire integration', () => {
     vi.restoreAllMocks();
   });
 
-  it('round-trips encrypted reads, mutations, events and cursor replay over a real loopback socket', async () => {
+  it('round-trips encrypted reads, mutations and replay over a hybrid session', async () => {
     const tickets = new Map<string, IssuedTicket>();
     const ticketResponses: MeshMachineAdmissionIssueResponse[] = [];
     const hostOrigins: Array<string | undefined> = [];
@@ -426,7 +423,7 @@ describe('Mesh host wire integration', () => {
         enrollmentId: hostEnrollmentId,
         machineId,
         endpointGeneration,
-        protocolVersion: 1,
+        protocolVersion: 2,
         capabilities: [...MESH_MACHINE_CAPABILITIES],
         operations: [...MESH_MACHINE_OPERATIONS],
         online: true,
@@ -552,7 +549,7 @@ describe('Mesh host wire integration', () => {
         kind: 'enrollment',
         endpointGeneration,
         clientPublicKey: ephemeral.clientPublicKey,
-        requestedCapabilities: ['machine.session/1', 'machine.stream/1'],
+        requestedCapabilities: ['machine.session/2', 'machine.stream/1'],
         operations: ['read.snapshot'],
         scopes: [],
         bootstrapChallenge: randomBytes(32).toString('base64url'),

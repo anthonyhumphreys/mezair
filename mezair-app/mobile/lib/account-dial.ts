@@ -1,3 +1,4 @@
+import { MESH_MACHINE_PROTOCOL_VERSION } from '../../cloud/contract/machine';
 import {
   getAccountConnection,
   listMeshMachineHosts,
@@ -40,8 +41,8 @@ export async function dialAccountHosts(): Promise<DialedHost[]> {
     if (host.enrollmentId === account.session.enrollmentId || !host.online) continue;
     const displayName = `Mezair host ${host.machineId.slice(0, 8)}`;
     if (
-      host.protocolVersion !== 1 ||
-      !host.capabilities.includes('machine.session/1') ||
+      host.protocolVersion !== MESH_MACHINE_PROTOCOL_VERSION ||
+      !host.capabilities.includes('machine.session/2') ||
       !host.capabilities.includes('machine.stream/1') ||
       !host.operations.includes('read.snapshot')
     ) {

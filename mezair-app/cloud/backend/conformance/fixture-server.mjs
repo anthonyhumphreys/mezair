@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Mezair Sync & Mesh — non-Cloudflare reference fixture (BYOB-02).
 //
-// A minimal IN-MEMORY backend implementing the `sync/2` profile over plain
+// A minimal IN-MEMORY backend implementing the `sync/3` profile over plain
 // Node http: no Cloudflare, no Durable Objects, no R2 — proving the frozen
 // wire contract is provider-neutral. It exists so the conformance suite
 // (suite.mjs) has a second implementation to run against, and so the
@@ -9,7 +9,7 @@
 //
 // Deliberately a fixture, not a production backend: state is per-process
 // memory, tokens are stored as SHA-256 hashes but everything else trades
-// durability for clarity. Advertised profiles: ['sync/2'] only.
+// durability for clarity. Advertised profiles: ['sync/3'] only.
 //
 //   node fixture-server.mjs [--port 8790]
 //   ADMIN_TOKEN default: 'fixture-admin-token'
@@ -810,7 +810,7 @@ async function route(method, path, headers, body) {
       deploymentId: 'fixture-0000-0000-0000-nodeinmemory',
       displayName: 'Mezair conformance fixture (in-memory Node)',
       protocols: [PROTOCOL],
-      profiles: ['sync/2'],
+      profiles: ['sync/3'],
       apiPath: 'v1',
       socketPath: 'v1/connect',
       authModes: ['enrollment-code'],
@@ -965,6 +965,6 @@ const server = createServer((req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   const bound = server.address();
   const port = typeof bound === 'object' && bound !== null ? bound.port : PORT;
-  console.log(`mezair conformance fixture (sync/2, in-memory) on http://127.0.0.1:${port}`);
+  console.log(`mezair conformance fixture (sync/3, in-memory) on http://127.0.0.1:${port}`);
   console.log(`admin token: ${ADMIN_TOKEN}`);
 });

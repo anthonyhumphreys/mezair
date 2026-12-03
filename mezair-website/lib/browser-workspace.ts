@@ -840,7 +840,16 @@ export function useBrowserWorkspace(options: BrowserWorkspaceHookOptions) {
         wipeTrustMaterial(trust);
         return staleResult;
       }
-      const keypair = trust === null ? generateBrowserKeypair() : undefined;
+      let keypair: Awaited<ReturnType<typeof generateBrowserKeypair>> | undefined;
+      if (trust === null) {
+        try {
+          keypair = await generateBrowserKeypair();
+        } catch {
+          const message = "This browser could not generate an encryption key.";
+          if (isCurrent()) setError(message);
+          return { ok: false, code: "encryption-unavailable", message };
+        }
+      }
       const expiresAt = new Date(Date.now() + REQUEST_TTL_MS).toISOString();
       const record: BrowserWorkspaceKeyRecord = {
         accountScope,

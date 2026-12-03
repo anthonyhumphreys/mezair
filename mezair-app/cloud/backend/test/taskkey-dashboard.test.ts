@@ -1,3 +1,4 @@
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
@@ -61,10 +62,10 @@ const SEALED_RESULT: SealedTaskPayload = {
 function wrapFor(jobId: string, targetEnrollmentId: string): TaskKeyWrapPayload {
   return {
     v: 1,
-    enc: 'x25519-aes-256-gcm',
+    enc: XWING_RECIPIENT_SEAL,
     jobId,
     targetEnrollmentId,
-    ephPub: btoa('0123456789abcdef0123456789abcdef'),
+    ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
     nonce: btoa('0123456789ab'),
     ct: btoa('wrapped-task-key-material'),
   };
@@ -365,7 +366,7 @@ describe('keyring.report', () => {
 });
 
 describe('dashboard grants', () => {
-  const BROWSER_PUB = btoa('0123456789abcdef0123456789abcdef');
+  const BROWSER_PUB = btoa('b'.repeat(XWING_RECIPIENT.publicKeyBytes));
   const CHALLENGE = 'browser-challenge-1';
 
   function snapshot(seq: number): SealedDashboardSnapshot {
@@ -383,11 +384,11 @@ describe('dashboard grants', () => {
   ): DashboardGrantPayload {
     return {
       v: 1,
-      enc: 'x25519-aes-256-gcm',
+      enc: XWING_RECIPIENT_SEAL,
       requestId,
       browserPub: BROWSER_PUB,
       expiresAt,
-      ephPub: btoa('fedcba9876543210fedcba9876543210'),
+      ephPub: btoa('e'.repeat(XWING_RECIPIENT.encapsulationBytes)),
       nonce: btoa('0123456789ab'),
       ct: btoa('sealed-dashboard-session-key'),
     };
@@ -559,7 +560,7 @@ describe('dashboard grants', () => {
     const fx = fixture('dash-grant-bind');
     const requestId = crypto.randomUUID();
     await postHostedDashboardRequest(fx.accountId, requestId);
-    const wrong = { ...grant(requestId), browserPub: btoa('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz') };
+    const wrong = { ...grant(requestId), browserPub: btoa('z'.repeat(XWING_RECIPIENT.publicKeyBytes)) };
     const response = await postRpc(
       'dashboard.decide',
       { requestId, decision: 'approved', grant: wrong, snapshot: snapshot(1) },

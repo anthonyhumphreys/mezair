@@ -28,15 +28,15 @@ jobs:
         working-directory: mezair-app
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Clear inherited renderer measurements
         run: rm -f docs/performance/ci-before.json docs/performance/ci-after.json docs/performance/ci-bundles-before.json docs/performance/ci-bundles-after.json
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10.32.1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22.16.0
           cache: pnpm
@@ -68,7 +68,7 @@ jobs:
         run: |
           node scripts/performance/run.mjs docs/performance/ci-after.json docs/performance/ci-before.json
           node scripts/performance/check-budgets.mjs docs/performance/ci-before.json docs/performance/ci-after.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: paired-renderer-evidence
@@ -83,15 +83,15 @@ jobs:
         working-directory: mezair-app
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Clear inherited native measurements
         run: rm -f docs/performance/native-windows-before.json docs/performance/native-windows-after.json
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10.32.1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22.16.0
           cache: pnpm
@@ -114,7 +114,7 @@ jobs:
           PERF_OUT_DIR="$RUNNER_TEMP/perf-after" pnpm exec vite build --config scripts/performance/vite.config.mjs
           PERF_SOURCE_SHA="${{ github.sha }}" node scripts/performance/native-profile.mjs "$RUNNER_TEMP/native-after/win-unpacked/Mezair.exe" "$RUNNER_TEMP/perf-after" docs/performance/native-windows-after.json 1800
           node scripts/performance/check-budgets.mjs docs/performance/native-windows-before.json docs/performance/native-windows-after.json native
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: native-windows-evidence

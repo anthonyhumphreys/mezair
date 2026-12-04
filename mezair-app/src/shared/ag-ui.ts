@@ -17,6 +17,7 @@ export interface ExternalAgentThreadStatus {
     question: string;
     kind: 'approval' | 'input';
     expiresAt?: string;
+    responseSchema?: string;
   }>;
 }
 

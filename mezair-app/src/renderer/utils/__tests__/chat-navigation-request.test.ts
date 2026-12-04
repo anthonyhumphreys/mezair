@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createChatNavigationRequests } from '../chat-navigation-request';
+import { canReloadChatHistory, createChatNavigationRequests } from '../chat-navigation-request';
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -64,5 +64,36 @@ describe('async chat navigation ownership', () => {
     expect(current()).toBe(true);
     requests.invalidate();
     expect(current()).toBe(false);
+  });
+
+  it('keeps a delayed thread selection when an external run finishes in the outgoing thread', async () => {
+    const history = deferred<void>();
+    let activeThreadId = 'external';
+    const requestedHistory = { threadId: 'next-thread', loadVersion: 2 };
+    const navigation = history.promise.then(() => {
+      activeThreadId = requestedHistory.threadId;
+    });
+    // The old thread is still visible when the new thread's history is being fetched.
+    expect(
+      canReloadChatHistory({
+        threadId: 'external',
+        activeThreadId,
+        version: 2,
+        currentVersion: 2,
+        requestedHistory,
+      }),
+    ).toBe(false);
+    history.resolve();
+    await navigation;
+    expect(activeThreadId).toBe('next-thread');
+    expect(
+      canReloadChatHistory({
+        threadId: 'next-thread',
+        activeThreadId,
+        version: 2,
+        currentVersion: 2,
+        requestedHistory,
+      }),
+    ).toBe(true);
   });
 });

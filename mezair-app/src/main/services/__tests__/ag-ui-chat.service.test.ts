@@ -76,7 +76,9 @@ describe('external agent chat', () => {
     await runExternalAgentTurn(thread.id, { message: 'Inspect.' }, events);
     expect(externalAgentThreadStatus(thread.id)).toMatchObject({
       busy: false,
-      interrupts: [{ id: 'decision', kind: 'input' }],
+      interrupts: [
+        { id: 'decision', kind: 'input', responseSchema: expect.stringContaining('"decision"') },
+      ],
     });
     expect(loadChatHistory(thread.id).map(({ content }) => content)).toEqual([
       'Inspect.',
@@ -102,5 +104,38 @@ describe('external agent chat', () => {
     expect(received[1]?.runId).not.toBe(received[0]?.runId);
     expect(externalAgentThreadStatus(thread.id).interrupts).toEqual([]);
     expect(loadChatHistory(thread.id)).toHaveLength(2);
+  });
+
+  it('includes a previously sent question in the next turn after a failed stream', async () => {
+    const connection = addExternalAgentConnection({
+      name: 'Flaky agent',
+      endpoint: 'https://agent.example.com/run',
+    });
+    const thread = createExternalAgentThread('workspace', 'coder', connection.id);
+    const received: string[][] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const input = JSON.parse(String(init.body)) as {
+        threadId: string;
+        runId: string;
+        messages: Array<{ role: string; content: string }>;
+      };
+      received.push(
+        input.messages.filter(({ role }) => role === 'user').map(({ content }) => content),
+      );
+      const ids = { threadId: input.threadId, runId: input.runId };
+      const events = [
+        { type: 'RUN_STARTED', ...ids, protocolVersion: '1.0' },
+        ...(received.length > 1 ? [{ type: 'RUN_FINISHED', ...ids }] : []),
+      ];
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    const emit = vi.fn();
+    await runExternalAgentTurn(thread.id, { message: 'What happened?' }, emit);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'status', status: 'error' }));
+    await runExternalAgentTurn(thread.id, { message: 'Try again.' }, emit);
+    expect(received).toEqual([['What happened?'], ['What happened?', 'Try again.']]);
+    expect(loadChatHistory(thread.id).map(({ content }) => content)).toEqual(received[1]);
   });
 });

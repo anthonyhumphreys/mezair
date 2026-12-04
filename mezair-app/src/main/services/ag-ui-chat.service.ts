@@ -78,12 +78,20 @@ export function externalAgentThreadStatus(threadId: string): ExternalAgentThread
   const { interrupts } = readState(threadId);
   return {
     busy: activeRuns.has(threadId),
-    interrupts: interrupts.map((interrupt) => ({
-      id: interrupt.id,
-      question: (interrupt.message || 'The external agent requested a response.').slice(0, 4_000),
-      kind: approvalPayloadType(interrupt) ? 'approval' : 'input',
-      ...(interrupt.expiresAt ? { expiresAt: interrupt.expiresAt } : {}),
-    })),
+    interrupts: interrupts.map((interrupt) => {
+      const approval = approvalPayloadType(interrupt);
+      const responseSchema =
+        !approval && interrupt.responseSchema !== undefined
+          ? JSON.stringify(interrupt.responseSchema, null, 2).slice(0, 6_000)
+          : undefined;
+      return {
+        id: interrupt.id,
+        question: (interrupt.message || 'The external agent requested a response.').slice(0, 4_000),
+        kind: approval ? 'approval' : 'input',
+        expiresAt: interrupt.expiresAt,
+        responseSchema,
+      };
+    }),
   };
 }
 
@@ -150,11 +158,14 @@ export async function runExternalAgentTurn(
 
   try {
     if (userMessage) {
-      saveChatEntry(threadId, null, null, {
-        ...userMessage,
-        timestamp,
-        personaId: thread.personaId,
-      });
+      getDb().transaction(() => {
+        saveChatEntry(threadId, null, null, {
+          ...userMessage,
+          timestamp,
+          personaId: thread.personaId,
+        });
+        writeState(threadId, { ...previous, messages });
+      })();
     }
     sendEvent({ type: 'status', status: 'thinking' });
     const result = await streamExternalAgent({
@@ -341,13 +352,12 @@ function commitTurn(thread: ChatThread, previous: Message[], result: AgentState)
         });
       }
     }
-    db.prepare('UPDATE chat_threads SET ag_ui_state_json = ? WHERE id = ?').run(
-      JSON.stringify({
-        messages: result.messages,
-        state: result.state,
-        interrupts: result.interrupts,
-      }),
-      thread.id,
-    );
+    writeState(thread.id, result);
   })();
+}
+
+function writeState(threadId: string, { messages, state, interrupts }: AgentState): void {
+  getDb()
+    .prepare('UPDATE chat_threads SET ag_ui_state_json = ? WHERE id = ?')
+    .run(JSON.stringify({ messages, state, interrupts }), threadId);
 }

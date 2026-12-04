@@ -1042,11 +1042,13 @@ export function registerChatHandlers(): void {
   );
 
   ipcMain.handle('chat:clear-history', (_event, threadId: string): void => {
-    if (
-      getChatThread(threadId)?.externalAgentConnectionId &&
-      externalAgentThreadStatus(threadId).busy
-    ) {
-      throw new Error('Stop the external agent before clearing the conversation.');
+    if (getChatThread(threadId)?.externalAgentConnectionId) {
+      const { busy, interrupts } = externalAgentThreadStatus(threadId);
+      if (busy || interrupts.length) {
+        throw new Error(
+          'Finish the external agent run or dismiss its requests before clearing the conversation.',
+        );
+      }
     }
     clearChatHistory(threadId);
   });

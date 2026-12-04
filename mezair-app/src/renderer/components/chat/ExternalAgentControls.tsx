@@ -193,9 +193,17 @@ export function ExternalAgentInterrupts({
       }}
     >
       <p className="text-sm font-medium">External agent requests</p>
-      {interrupts.map(({ id, question, kind, expiresAt }) => (
+      {interrupts.map(({ id, question, kind, expiresAt, responseSchema }) => (
         <fieldset key={id} disabled={busy} className="space-y-1">
           <legend className="text-sm text-text-secondary">{question}</legend>
+          {responseSchema && (
+            <details className="text-xs text-text-secondary">
+              <summary>Expected JSON response</summary>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all py-2">
+                {responseSchema}
+              </pre>
+            </details>
+          )}
           {(expiresAt && Date.parse(expiresAt) <= Date.now()) || kind === 'approval' ? (
             <select
               aria-label="Decision"

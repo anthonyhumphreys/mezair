@@ -7,7 +7,10 @@ import {
 } from '../components/chat/thread-access';
 import { ChatStateChannels } from './ChatChannels';
 import { isPendingChatUserEntry } from '../utils/chat-entry-order';
-import { createChatNavigationRequests } from '../utils/chat-navigation-request';
+import {
+  canReloadChatHistory,
+  createChatNavigationRequests,
+} from '../utils/chat-navigation-request';
 import {
   createContext,
   useCallback,
@@ -309,6 +312,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [historyReady, setHistoryReady] = useState(true);
   const historyResolutionsRef = useRef<{
     threadId: string;
+    loadVersion: number;
     messages: Map<string, ChatMessage>;
   } | null>(null);
   const [historyLoadingEarlier, setHistoryLoadingEarlier] = useState(false);
@@ -419,7 +423,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const threadsRef = useRef<ChatThread[]>([]);
   threadsRef.current = scopedThreads;
   const activeThreadRef = useRef<ChatThread | null>(null);
-  const externalRunErrors = useRef(new Map<string, string>());
   activeThreadRef.current = activeThread;
   const lastSelectedThreadIdsRef = useRef<Record<string, string>>(loadThreadSelectionPreferences());
   const liveSessionsByThreadIdRef = useRef<Record<string, CodexSession>>({});
@@ -668,7 +671,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       discardPendingStreamEntry();
       setHistoryReady(false);
       historyPageRef.current = null;
-      historyResolutionsRef.current = { threadId, messages: new Map() };
+      historyResolutionsRef.current = { threadId, loadVersion, messages: new Map() };
       setHistoryCursor(null);
       const thread = (availableThreads ?? threadsRef.current).find(
         (candidate) => candidate.id === threadId,
@@ -819,6 +822,37 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       rememberThreadSelection(lastSelectedThreadIdsRef.current, threadPreferenceKey, thread.id);
     },
     [activeWorkspace?.id, discardPendingStreamEntry, personas, repos, setLiveThreadStatus],
+  );
+
+  const reloadExternalAgentThread = useCallback(
+    async (id: string, errorMessage?: string) => {
+      const thread = threadsRef.current.find((candidate) => candidate.id === id);
+      if (!thread) return;
+      const version = threadLoadVersionRef.current;
+      const rows = await window.mezair.chat.listThreads(thread.workspaceId ?? null);
+      const updated = rows.find((candidate) => candidate.id === id);
+      if (!updated) return;
+      applyThreadState(updated);
+      if (
+        !canReloadChatHistory({
+          threadId: id,
+          activeThreadId: activeThreadRef.current?.id,
+          version,
+          currentVersion: threadLoadVersionRef.current,
+          requestedHistory: historyResolutionsRef.current,
+        })
+      )
+        return;
+      await loadThreadIntoState(id, rows);
+      if (
+        activeThreadRef.current?.id === id &&
+        threadLoadVersionRef.current === version + 1 &&
+        errorMessage
+      ) {
+        setError(errorMessage);
+      }
+    },
+    [applyThreadState, loadThreadIntoState],
   );
 
   const createThreadRecord = useCallback(
@@ -1723,11 +1757,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           const running = event.status === 'thinking';
           if (active && !running) flushPendingStreamEntry();
           setLiveThreadStatus(id, running ? 'busy' : null);
-          if (event.errorMessage) externalRunErrors.current.set(id, event.errorMessage);
           if (active) {
             setBusy(running);
             if (event.errorMessage) setError(event.errorMessage);
           }
+          if (!running) void reloadExternalAgentThread(id, event.errorMessage).catch(console.error);
         } else if (active && event.type === 'text' && event.text) {
           queueStreamEntry('assistant', event.text, { itemId: event.itemId });
         }
@@ -2090,6 +2124,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     persistThreadGoal,
     persistThreadPlan,
     queueStreamEntry,
+    reloadExternalAgentThread,
     setLiveThreadStatus,
   ]);
 
@@ -2218,42 +2253,33 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const runExternalAgent = useCallback(
     async (thread: ChatThread, input: { message: string } | { answers: ExternalAgentAnswer[] }) => {
+      let pendingEntryId: string | undefined;
       try {
+        threadLoadVersionRef.current += 1;
         setError(null);
         const run = window.mezair.externalAgent.run(thread.id, input);
         if ('message' in input) {
+          const id = generateId();
+          pendingEntryId = id;
           setEntries((previous) => [
             ...previous,
-            {
-              kind: 'user',
-              content: input.message,
-              id: generateId(),
-              timestamp: new Date().toISOString(),
-            },
+            { kind: 'user', content: input.message, id, timestamp: new Date().toISOString() },
           ]);
         }
         await run;
-        const state = await window.mezair.chat.listThreads(thread.workspaceId ?? null);
-        const updated = state.find(({ id }) => id === thread.id);
-        if (updated) applyThreadState(updated);
-        if (activeThreadRef.current?.id === thread.id) {
-          const previousError = externalRunErrors.current.get(thread.id);
-          await loadThreadIntoState(thread.id, state);
-          if (activeThreadRef.current?.id === thread.id && previousError) setError(previousError);
-        }
-        externalRunErrors.current.delete(thread.id);
         return true;
       } catch (error) {
         if (activeThreadRef.current?.id === thread.id) {
-          await loadThreadIntoState(thread.id).catch(console.error);
-          if (activeThreadRef.current?.id === thread.id) {
-            setError(error instanceof Error ? error.message : 'External agent run failed.');
-          }
+          if (pendingEntryId)
+            setEntries((entries) =>
+              entries.filter((entry) => entry.kind !== 'user' || entry.id !== pendingEntryId),
+            );
+          setError(error instanceof Error ? error.message : 'External agent run failed.');
         }
         return false;
       }
     },
-    [applyThreadState, loadThreadIntoState],
+    [],
   );
 
   const answerExternalAgent = useCallback(
@@ -4101,6 +4127,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       );
     } catch (err) {
       console.error('Failed to clear history:', err);
+      if (
+        activeThreadRef.current?.id === activeThreadId &&
+        activeThreadRef.current.externalAgentConnectionId
+      ) {
+        setError(err instanceof Error ? err.message : 'Could not clear external agent history.');
+      }
     }
   }, [activeThreadId, scaffoldModeActive]);
 

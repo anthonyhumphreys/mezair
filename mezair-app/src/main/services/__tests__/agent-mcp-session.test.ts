@@ -72,6 +72,10 @@ vi.mock('node:child_process', () => ({
     return proc;
   }),
 }));
+vi.mock('../cursor-runtime.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../cursor-runtime.js')>();
+  return { ...actual, resolveCursorRuntime: vi.fn(async () => actual.LEGACY_CURSOR_RUNTIME) };
+});
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/mezair-test', getVersion: () => '0.0.0-test' },
   BrowserWindow: { getAllWindows: () => [] },

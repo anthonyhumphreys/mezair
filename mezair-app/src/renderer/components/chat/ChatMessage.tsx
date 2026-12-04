@@ -1236,7 +1236,7 @@ function CursorQuestionRequestEvent({ event }: { event: CodexEvent & { sessionId
     >
       <div className="border-b border-border-subtle px-4 py-3">
         <p className="text-sm font-semibold text-text-primary">
-          {request?.title ?? 'Cursor needs your input'}
+          {request?.title ?? 'Grok Build needs your input'}
         </p>
       </div>
       <div className="space-y-4 p-4">
@@ -1326,10 +1326,10 @@ function CursorPlanRequestEvent({ event }: { event: CodexEvent & { sessionId?: s
     >
       <div className="border-b border-border-subtle px-4 py-3">
         <p className="text-sm font-semibold text-text-primary">
-          {request?.title ?? 'Cursor plan approval'}
+          {request?.title ?? 'Grok Build plan approval'}
         </p>
         <p className="mt-1 text-xs text-text-tertiary">
-          Cursor is waiting for approval before continuing.
+          Grok Build is waiting for approval before continuing.
         </p>
       </div>
       <div className="max-h-80 overflow-auto p-4">

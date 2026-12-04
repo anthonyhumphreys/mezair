@@ -60,8 +60,8 @@ const AGENT_PROVIDER_OPTIONS: Array<{
   },
   {
     id: 'cursor',
-    label: 'Cursor CLI',
-    description: 'Cursor models and agent tools through cursor-agent.',
+    label: 'Grok Build',
+    description: 'Models and agent tools through Grok Build or the legacy Cursor CLI.',
   },
   {
     id: 'claude',
@@ -692,8 +692,9 @@ export function ProvidersCategory() {
 
         {enabledProviders.includes('cursor') && (
           <p className="text-sm text-text-secondary">
-            Cursor CLI uses <code>cursor-agent acp</code> for chat and the local Cursor login.
-            Install Cursor CLI and run <code>cursor-agent login</code> before use.
+            Sign in with <code>grok login</code> for Grok Build CLI 2.x, or run{' '}
+            <code>cursor-agent login</code> for the legacy Cursor CLI. Mezair uses the legacy CLI
+            for new runs when both are installed.
           </p>
         )}
 
@@ -943,7 +944,7 @@ export function ProvidersCategory() {
 
         {provider === 'cursor' && (
           <div className="space-y-2 rounded-md border border-border bg-bg-primary p-4">
-            <label className="block text-sm text-text-secondary">Primary Cursor model</label>
+            <label className="block text-sm text-text-secondary">Primary Grok Build model</label>
             <input
               list="settings-cursor-models"
               value={settings.openaiModel ?? 'auto'}
@@ -959,10 +960,10 @@ export function ProvidersCategory() {
             </datalist>
             <p className="text-xs text-text-tertiary">
               {cursorStatus?.installed
-                ? `${cursorStatus.version ?? 'Cursor CLI installed'} · ${
+                ? `${cursorStatus.runtime === 'legacy' ? 'Legacy Cursor CLI' : 'Grok Build CLI'}${cursorStatus.version ? ` · ${cursorStatus.version}` : ''} · ${
                     cursorStatus.models.length
                   } models detected`
-                : 'Cursor CLI was not detected. Install it or enter a model id manually.'}
+                : 'Install Grok Build CLI 2.x or the legacy Cursor CLI.'}
             </p>
           </div>
         )}

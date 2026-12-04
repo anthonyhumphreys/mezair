@@ -1,5 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import {
+  cursorAcpArgs,
+  cursorAcpAuthentication,
+  cursorRuntimeEnv,
+  resolveCursorRuntime,
+  type CursorRuntime,
+} from './cursor-runtime.js';
 import type { CursorCliStatus, CursorDetectedModel } from '../../shared/types.js';
 
 const execFileAsync = promisify(execFile);
@@ -28,9 +35,10 @@ export function parseCursorAcpModels(output: string): CursorDetectedModel[] {
       const message = JSON.parse(line) as Record<string, unknown>;
       const result = isRecord(message.result) ? message.result : undefined;
       const modelCatalog = isRecord(result?.models) ? result.models : undefined;
-      const availableModels = Array.isArray(modelCatalog?.availableModels)
-        ? modelCatalog.availableModels
-        : [];
+      const meta = isRecord(result?._meta) ? result._meta : undefined;
+      const modelState = isRecord(meta?.modelState) ? meta.modelState : undefined;
+      const catalog = modelCatalog?.availableModels ?? modelState?.availableModels;
+      const availableModels = Array.isArray(catalog) ? catalog : [];
 
       for (const candidate of availableModels) {
         if (!isRecord(candidate) || typeof candidate.modelId !== 'string') continue;
@@ -58,58 +66,51 @@ export async function detectCursorCli(force = false): Promise<CursorCliStatus> {
     return cachedStatus.status;
   }
 
-  const whichCommand = process.platform === 'win32' ? 'where' : 'which';
-  try {
-    const [{ stdout: pathOutput }, { stdout: versionOutput }] = await Promise.all([
-      execFileAsync(whichCommand, ['cursor-agent'], { timeout: 5_000 }),
-      execFileAsync('cursor-agent', ['--version'], { timeout: 5_000 }),
-    ]);
-    const path = String(pathOutput).trim().split(/\r?\n/)[0];
-    let models: CursorDetectedModel[] = [];
-    let error: string | undefined;
-    const acpCatalog = await discoverCursorAcpModels();
-    models = acpCatalog.models;
-    error = acpCatalog.error;
-
-    if (models.length === 0) {
+  const runtime = await resolveCursorRuntime(undefined, force);
+  if (runtime) {
+    const acpCatalog = await discoverCursorAcpModels(runtime);
+    let { models, error } = acpCatalog;
+    if (models.length === 0 && runtime.kind === 'legacy') {
       try {
-        const result = await execFileAsync('cursor-agent', ['models'], {
+        const result = await execFileAsync(runtime.executable, ['models'], {
+          env: cursorRuntimeEnv(runtime.kind),
           timeout: 15_000,
           maxBuffer: 1024 * 1024,
         });
-        models = parseCursorModels(String(result.stdout));
+        models = parseCursorModels(result.stdout);
         if (models.length > 0) error = undefined;
       } catch (caught) {
-        error ??=
-          caught instanceof Error
-            ? `Cursor models unavailable: ${caught.message}`
-            : 'Cursor models unavailable.';
+        error ??= caught instanceof Error ? caught.message : 'Grok Build models unavailable.';
       }
     }
     const status: CursorCliStatus = {
       installed: true,
-      path,
-      version: String(versionOutput).trim() || undefined,
+      runtime: runtime.kind,
+      path: runtime.path,
+      version: runtime.version,
       models,
       error,
     };
     cachedStatus = { at: Date.now(), status };
     return status;
-  } catch {
+  } else {
     const status: CursorCliStatus = { installed: false, models: [] };
     cachedStatus = { at: Date.now(), status };
     return status;
   }
 }
 
-async function discoverCursorAcpModels(): Promise<{
+async function discoverCursorAcpModels(runtime: CursorRuntime): Promise<{
   models: CursorDetectedModel[];
   error?: string;
 }> {
   return new Promise((resolve) => {
-    const child = spawn('cursor-agent', ['acp'], {
+    const env = cursorRuntimeEnv(runtime.kind);
+    const child = spawn(runtime.executable, cursorAcpArgs(runtime.kind), {
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    let initializeModels: CursorDetectedModel[] = [];
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -125,7 +126,7 @@ async function discoverCursorAcpModels(): Promise<{
 
     const send = (id: number, method: string, params: Record<string, unknown>) => {
       if (!child.stdin) {
-        finish([], 'Cursor ACP unavailable: stdin is not writable.');
+        finish([], 'Grok Build ACP unavailable: stdin is not writable.');
         return;
       }
       try {
@@ -133,7 +134,7 @@ async function discoverCursorAcpModels(): Promise<{
       } catch (caught) {
         finish(
           [],
-          caught instanceof Error ? `Cursor ACP unavailable: ${caught.message}` : undefined,
+          caught instanceof Error ? `Grok Build ACP unavailable: ${caught.message}` : undefined,
         );
       }
     };
@@ -146,21 +147,29 @@ async function discoverCursorAcpModels(): Promise<{
         return;
       }
 
+      if (message.id !== 1 && message.id !== 2 && message.id !== 3) return;
       if (message.error) {
         const error = isRecord(message.error) ? message.error : undefined;
         finish(
           [],
-          `Cursor ACP unavailable: ${typeof error?.message === 'string' ? error.message : 'request failed'}`,
+          `Grok Build ACP unavailable: ${typeof error?.message === 'string' ? error.message : 'request failed'}`,
         );
         return;
       }
 
       if (message.id === 1) {
-        send(2, 'authenticate', { methodId: 'cursor_login' });
+        initializeModels = parseCursorAcpModels(line);
+        const auth = cursorAcpAuthentication(runtime.kind, message.result, !!env.XAI_API_KEY);
+        if (auth) {
+          send(2, 'authenticate', auth);
+        } else {
+          send(3, 'session/new', { cwd: process.cwd(), mcpServers: [] });
+        }
       } else if (message.id === 2) {
         send(3, 'session/new', { cwd: process.cwd(), mcpServers: [] });
       } else if (message.id === 3) {
-        finish(parseCursorAcpModels(JSON.stringify(message)));
+        const models = parseCursorAcpModels(line);
+        finish(models.length > 0 ? models : initializeModels);
       }
     };
 
@@ -174,7 +183,10 @@ async function discoverCursorAcpModels(): Promise<{
       stderr += chunk.toString();
     });
     child.on('error', (caught) => {
-      finish([], caught instanceof Error ? `Cursor ACP unavailable: ${caught.message}` : undefined);
+      finish(
+        [],
+        caught instanceof Error ? `Grok Build ACP unavailable: ${caught.message}` : undefined,
+      );
     });
     child.on('exit', () => {
       if (!settled) {
@@ -182,12 +194,12 @@ async function discoverCursorAcpModels(): Promise<{
         if (finalLine) handleLine(finalLine);
       }
       if (!settled) {
-        finish([], stderr.trim() ? `Cursor ACP unavailable: ${stderr.trim()}` : undefined);
+        finish([], stderr.trim() ? `Grok Build ACP unavailable: ${stderr.trim()}` : undefined);
       }
     });
 
     timeout = setTimeout(() => {
-      finish([], 'Cursor ACP model discovery timed out.');
+      finish([], 'Grok Build ACP model discovery timed out.');
     }, ACP_MODEL_DISCOVERY_TIMEOUT_MS);
 
     send(1, 'initialize', {

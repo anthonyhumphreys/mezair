@@ -175,7 +175,7 @@ async function assertChatProviderAvailable(provider: AgentProvider): Promise<voi
     const status = await detectCursorCli();
     if (!status.installed) {
       throw new Error(
-        'Cursor CLI is not installed. Install it and run `cursor-agent login` before starting a Cursor chat.',
+        'Install Grok Build CLI 2.x and run `grok login`, or sign in to the legacy Cursor CLI with `cursor-agent login`.',
       );
     }
     return;

@@ -21,7 +21,7 @@ const reel = [...desktopProviders];
 const agents = [
   { name: "Codex", plan: "Your ChatGPT plan" },
   { name: "Claude Code", plan: "Your Claude plan" },
-  { name: "Cursor", plan: "Your Cursor plan" },
+  { name: "Grok Build", plan: "Your Grok Build plan" },
   { name: "Devin", plan: "Your Devin plan" }
 ];
 
@@ -76,7 +76,7 @@ export default function HomePage() {
         <section className="home-hero cine-lit" aria-labelledby="hero-title">
           <div className="home-wide home-hero-copy">
             <h1 id="hero-title" className="home-display home-cast">
-              <span className="sr-only">Codex, Claude Code, Cursor, Devin and more. </span>
+              <span className="sr-only">Codex, Claude Code, Grok Build, Devin and more. </span>
               <span className="home-reel" aria-hidden="true">
                 {/* Two copies, so the loop wraps without a seam. */}
                 <span className="home-reel-track">

@@ -255,7 +255,7 @@ export function chatAccessOptionsForProvider(
       appliedMode: 'agent',
       label: 'Full access',
       description:
-        'Auto-approve Cursor tool requests. Provider-enforced sandbox and deny rules still apply.',
+        'Auto-approve Grok Build tool requests. Provider-enforced sandbox and deny rules still apply.',
       elevated: true,
     });
   }

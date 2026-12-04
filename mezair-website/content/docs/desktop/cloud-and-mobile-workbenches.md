@@ -29,7 +29,7 @@ The workbench shows the exact command, working directory, duration, exit state, 
 
 Desktop can store an encrypted connection to an authenticated Mezair Cloud execution endpoint. From that connection it can test access, list execution leases, and start a run from a committed read-only repository snapshot.
 
-During a run, Desktop can read event batches, resolve approval requests, steer the execution with another message, collect the result, or terminate the lease. The selected authentication mode may use Codex or Cursor subscription-backed login inside the worker, or a cloud-managed provider.
+During a run, Desktop can read event batches, resolve approval requests, steer the execution with another message, collect the result, or terminate the lease. The selected authentication mode may use Codex or Grok Build subscription-backed login inside the worker, or a cloud-managed provider.
 
 Remote execution is separate from normal Chat and disabled by default. Review the uploaded commit, endpoint, authentication mode, requested approval, and returned evidence before acting on the result.
 

@@ -25,7 +25,7 @@ const mono = JetBrains_Mono({
 
 const title = "Mezair: every coding agent, one set of reins";
 const description =
-  "The free, open-source desktop app for Codex, Claude Code, Cursor and Devin. Sign in with the plans you already pay for.";
+  "The free, open-source desktop app for Codex, Claude Code, Grok Build and Devin. Sign in with the plans you already pay for.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -39,7 +39,7 @@ export const metadata: Metadata = {
     "AI coding",
     "Codex",
     "Claude Code",
-    "Cursor",
+    "Grok Build",
     "Devin",
     "desktop app",
     "open source",

@@ -5,6 +5,15 @@ import { listDojoPrices, recordDojoExecutionEvent } from './dojo-analytics.servi
 import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
 import { ClaudeAgentProcess } from './claude-agent-process.js';
+import {
+  LEGACY_CURSOR_RUNTIME,
+  cursorAcpArgs,
+  cursorAcpAuthentication,
+  cursorRuntimeEnv,
+  decodeCursorSessionId,
+  encodeCursorSessionId,
+  resolveCursorRuntime,
+} from './cursor-runtime.js';
 import { resolveClaudeModel } from '../../shared/claude-models.js';
 
 import { randomUUID } from 'node:crypto';
@@ -129,15 +138,12 @@ import {
 } from './agent-mcp/injection.js';
 
 const ACP_PROVIDER_LABELS: Record<AcpAgentProvider, string> = {
-  cursor: 'Cursor',
+  cursor: 'Grok Build',
   devin: 'Devin',
   claude: 'Claude Code',
 };
 
-const ACP_AUTH_METHODS: Record<Exclude<AcpAgentProvider, 'claude'>, string> = {
-  cursor: 'cursor_login',
-  devin: 'devin-browser',
-};
+const DEVIN_AUTH_METHOD = 'devin-browser';
 
 interface ManagedSession {
   id: string;
@@ -175,6 +181,7 @@ interface ManagedSession {
   acpAuthRetried?: boolean;
   /** True when the ACP agent advertised `agentCapabilities.loadSession` at initialize. */
   acpLoadSession?: boolean;
+  grok?: { hasApiKey: boolean; resumeRequest?: { requestId: string; sessionId: string } };
   /** `agentCapabilities.mcpCapabilities` from the ACP initialize result. */
   acpMcpCapabilities?: AcpMcpCapabilities;
   acpAccessModes?: string[];
@@ -387,7 +394,7 @@ function acpProviderLabel(provider: ManagedSession['provider']): string {
 
 function acpProcessLabel(provider: ManagedSession['provider']): string {
   if (provider === 'claude') return 'Claude Code';
-  if (provider === 'cursor') return 'cursor-agent acp';
+  if (provider === 'cursor') return 'Grok Build ACP';
   if (provider === 'devin') return 'devin acp';
   return 'codex app-server';
 }
@@ -545,16 +552,36 @@ async function startManagedSession(
   const provider: ManagedSession['provider'] = isAcpAgentProvider(agentProvider)
     ? agentProvider
     : 'codex';
-  const command =
+  const cursorBinding =
+    provider === 'cursor' && options?.providerThreadId
+      ? decodeCursorSessionId(options.providerThreadId)
+      : undefined;
+  const cloudCursorCredential = provider === 'cursor' && !!runtime?.extraEnv?.CURSOR_API_KEY;
+  const requiredCursor = cloudCursorCredential ? 'legacy' : cursorBinding?.kind;
+  const cursorRuntime =
     provider === 'cursor'
-      ? 'cursor-agent'
-      : provider === 'devin'
-        ? 'devin'
-        : agentProvider === 'llmgateway'
-          ? await resolveCodexRuntime()
-          : 'codex';
+      ? ((await resolveCursorRuntime(requiredCursor)) ??
+        (requiredCursor === 'unified' ? undefined : await resolveCursorRuntime()) ??
+        LEGACY_CURSOR_RUNTIME)
+      : undefined;
+  if (requiredCursor === 'unified' && cursorRuntime?.kind !== 'unified') {
+    throw new Error('Install Grok Build CLI 2.x and run grok login to resume this chat.');
+  }
+  if (cloudCursorCredential && cursorRuntime?.kind !== 'legacy') {
+    throw new Error('This cloud credential requires the legacy Cursor CLI (cursor-agent).');
+  }
+
+  const command =
+    cursorRuntime?.executable ??
+    (provider === 'devin'
+      ? 'devin'
+      : agentProvider === 'llmgateway'
+        ? await resolveCodexRuntime()
+        : 'codex');
   const args = isAcpAgentProvider(provider)
-    ? ['acp']
+    ? cursorRuntime
+      ? cursorAcpArgs(cursorRuntime.kind)
+      : ['acp']
     : agentProvider === 'azure'
       ? ['app-server', '-c', 'model_provider="azure"']
       : agentProvider === 'openai'
@@ -583,7 +610,9 @@ async function startManagedSession(
   // OpenAI: pass the API key via environment.
   let env: Record<string, string>;
   try {
-    env = await buildCodexProcessEnvironment(agentProvider, settings, runtime?.extraEnv);
+    env = cursorRuntime
+      ? cursorRuntimeEnv(cursorRuntime.kind, runtime?.extraEnv)
+      : await buildCodexProcessEnvironment(agentProvider, settings, runtime?.extraEnv);
   } catch (err) {
     revokeAgentMcpToken(id);
     throw err;
@@ -645,6 +674,7 @@ async function startManagedSession(
     ...(process.platform !== 'win32' && proc.pid !== undefined ? { processGroupId: proc.pid } : {}),
     provider,
     agentProvider,
+    grok: cursorRuntime?.kind === 'unified' ? { hasApiKey: !!env.XAI_API_KEY } : undefined,
     gatewayModels: gatewayConfig?.models,
     model,
     systemPrompt,
@@ -749,15 +779,20 @@ async function startManagedSession(
       // `devin auth login` credentials, so authenticate is only sent after an
       // auth-related failure (see onRequestError) — never eagerly, since
       // devin-browser opens a browser window.
-      if (provider === 'cursor') {
-        sendCodexJsonRpc(proc, 'authenticate', { methodId: ACP_AUTH_METHODS.cursor });
+      if (cursorRuntime?.kind === 'legacy') {
+        sendCodexJsonRpc(proc, 'authenticate', { methodId: 'cursor_login' });
       }
-      if (options?.providerThreadId) {
+      const resumeId = cursorBinding
+        ? cursorBinding.kind === cursorRuntime?.kind
+          ? cursorBinding.id
+          : undefined
+        : options?.providerThreadId;
+      if (resumeId) {
         // Resume goes through ACP session/load, but only when the agent
         // advertises agentCapabilities.loadSession — known once the initialize
         // result arrives, so the session call is deferred to
         // observeAcpInitializeResult (which falls back to session/new).
-        session.acpPendingSessionStart = { resumeSessionId: options.providerThreadId };
+        session.acpPendingSessionStart = { resumeSessionId: resumeId };
         session.continuity = 'resumed';
       } else {
         // session/new also waits for the initialize result: the advertised
@@ -765,7 +800,10 @@ async function startManagedSession(
         session.acpPendingSessionStart = {};
         // ACP cannot fork a provider thread: a "fork" is a new session the
         // renderer seeds from the transcript — record that honestly.
-        session.continuity = options?.forkFromProviderThreadId ? 'transcript-seeded' : 'new';
+        session.continuity =
+          options?.forkFromProviderThreadId || options?.providerThreadId
+            ? 'transcript-seeded'
+            : 'new';
       }
     } else {
       // Step 1: Send initialize
@@ -992,12 +1030,15 @@ export async function sendMessage(
         // H1: feed the persona-clamped session.mode (read-only for
         // canWriteFiles:false personas and plan mode), not raw settings.codexMode,
         // or a read-only persona would still run in agent/smart mode.
-        const acpModeId = providerAccessMode(
-          session.provider,
-          effectiveMode,
-          options?.collaborationMode,
-          effectiveProfile,
-        );
+        const acpModeId =
+          session.grok && effectiveMode === 'read-only'
+            ? 'ask'
+            : providerAccessMode(
+                session.provider,
+                effectiveMode,
+                options?.collaborationMode,
+                effectiveProfile,
+              );
         if (session.acpAccessModes && !session.acpAccessModes.includes(acpModeId))
           throw new Error(
             `${acpProviderLabel(session.provider)} does not advertise access mode ${acpModeId}. Choose another mode.`,
@@ -2337,25 +2378,64 @@ function observeAcpInitializeResult(session: ManagedSession, line: string): void
   // protocolVersion is the field both ACP agents return there.
   if (!capabilities && typeof result?.protocolVersion !== 'number') return;
   session.acpPendingSessionStart = undefined;
-  if (pending.resumeSessionId && session.acpLoadSession) {
-    session.acpResumeAttempted = true;
-    session.continuity = 'resumed';
-    sendAcpStartupRequest(session, 'session/load', {
-      sessionId: pending.resumeSessionId,
-      cwd: session.cwd,
-      mcpServers: acpMcpServers(session),
-      _meta: { systemPrompt: session.systemPrompt },
-    });
-    return;
+  const begin = () => {
+    if (pending.resumeSessionId && session.acpLoadSession) {
+      session.acpResumeAttempted = true;
+      session.continuity = 'resumed';
+      const params = {
+        sessionId: pending.resumeSessionId,
+        cwd: session.cwd,
+        mcpServers: acpMcpServers(session),
+        _meta: { systemPrompt: session.systemPrompt },
+      };
+      if (session.grok) {
+        // ACP session/load can acknowledge success without returning a session ID.
+        const requestId = randomUUID();
+        session.grok.resumeRequest = { requestId, sessionId: pending.resumeSessionId };
+        try {
+          assertProviderContentScope(session, 'session/load');
+          if (!sendCodexJsonRpcWithId(session.process, 'session/load', params, requestId))
+            throw new Error('Grok Build ACP could not accept session/load.');
+        } catch (error) {
+          failProviderStartup(session, error);
+        }
+      } else {
+        sendAcpStartupRequest(session, 'session/load', params);
+      }
+      return;
+    }
+    if (pending.resumeSessionId) session.continuity = 'transcript-seeded';
+    sendAcpSessionNew(session);
+  };
+  const auth = session.grok
+    ? cursorAcpAuthentication('unified', result, session.grok.hasApiKey)
+    : undefined;
+  if (auth) {
+    void sendProviderRequestAndWait(session, 'authenticate', auth)
+      .then(begin)
+      .catch((error: unknown) => failProviderStartup(session, error));
+  } else {
+    begin();
   }
-  // Agent cannot load sessions (or none was requested): start fresh and say so.
-  if (pending.resumeSessionId) session.continuity = 'transcript-seeded';
-  sendAcpSessionNew(session);
 }
 
 function handleServerMessage(session: ManagedSession, line: string): void {
   try {
     const reply = JSON.parse(line);
+    const grok = session.grok;
+    const resume = grok?.resumeRequest;
+    // ACP load replays history before the acknowledgement. Mezair already has
+    // the transcript, and Mesh must treat only live updates as this turn's output.
+    if (resume && reply.method === 'session/update') return;
+    if (grok && resume && reply.id === resume.requestId && !reply.method) {
+      grok.resumeRequest = undefined;
+      if (!reply.error && Object.hasOwn(reply, 'result')) {
+        line = JSON.stringify({
+          ...reply,
+          result: { ...reply.result, sessionId: resume.sessionId },
+        });
+      }
+    }
     if (reply.error && reply.id !== undefined) {
       const key = buildPendingRequestKey(session.id, reply.id);
       pendingAccessTransitions.delete(key);
@@ -2557,6 +2637,13 @@ function handleServerMessage(session: ManagedSession, line: string): void {
       if (rejectPendingProviderResponse(session.id, error.requestId, error.message)) return true;
       if (failPendingProviderFollowUp(session, error)) return true;
       if (failPendingUserTurnRequest(session, error)) return true;
+      if (session.grok && !session.threadId && isAcpAuthError(error.message)) {
+        failProviderStartup(
+          session,
+          new Error('Run grok login before starting a Grok Build chat.'),
+        );
+        return true;
+      }
       // Devin only needs `authenticate` when stored credentials are missing or
       // expired. Retry the handshake once via devin-browser, which opens a
       // browser sign-in — triggered by failure, never eagerly.
@@ -2569,7 +2656,7 @@ function handleServerMessage(session: ManagedSession, line: string): void {
         session.acpAuthRetried = true;
         if (session.acpResumeAttempted) session.continuity = 'transcript-seeded';
         sendCodexJsonRpc(session.process, 'authenticate', {
-          methodId: ACP_AUTH_METHODS.devin,
+          methodId: DEVIN_AUTH_METHOD,
         });
         sendAcpSessionNew(session);
         return true;
@@ -3018,7 +3105,10 @@ function sessionToPublic(session: ManagedSession): CodexSession {
     mode: session.mode,
     requestedMode: session.modeOverride ?? session.mode,
     appliedMode: session.appliedMode,
-    providerThreadId: session.threadId ?? undefined,
+    providerThreadId:
+      session.grok && session.threadId
+        ? encodeCursorSessionId('unified', session.threadId)
+        : (session.threadId ?? undefined),
     currentTurnId: session.turnId ?? undefined,
     resumable: !!session.threadId && sessionSupportsResume(session),
     queuedSendCount: queueDepth(session.id),

@@ -280,9 +280,9 @@ export function OrchestrationPanel({
                         'Auto uses your Claude Code configuration. Other models follow your Claude plan.'
                       ) : profile.provider === 'cursor' ? (
                         cursorStatus?.models.length ? (
-                          `${cursorStatus.models.length} models detected from Cursor CLI.`
+                          `${cursorStatus.models.length} models detected from Grok Build.`
                         ) : (
-                          "Cursor's model catalog is unavailable. Auto uses Cursor's default."
+                          "Grok Build's model catalog is unavailable. Auto uses Grok Build's default."
                         )
                       ) : profile.provider === 'devin' ? (
                         devinStatus?.models.length ? (
@@ -346,7 +346,7 @@ export function OrchestrationPanel({
                         ? 'Claude Code'
                         : profile.provider === 'devin'
                           ? 'Devin'
-                          : 'Cursor'}{' '}
+                          : 'Grok Build'}{' '}
                       reasoning is selected through its model ID.
                     </p>
                   )}

@@ -90,13 +90,13 @@ describe('buildChatModelOptions', () => {
       expect.objectContaining({
         provider: 'cursor',
         id: 'auto',
-        label: 'Auto (Cursor default)',
+        label: 'Auto (Grok Build default)',
       }),
       {
         provider: 'cursor',
         id: 'claude-fable-5-thinking-high',
         label: 'Fable 5 1M Thinking High',
-        description: 'Detected from the local Cursor CLI model catalog.',
+        description: 'Detected from the local Grok Build CLI model catalog.',
         supportedReasoningEfforts: [],
         defaultReasoningEffort: 'medium',
         serviceTiers: [],
@@ -115,7 +115,7 @@ describe('buildChatModelOptions', () => {
       expect.objectContaining({
         provider: 'cursor',
         id: 'auto',
-        label: 'Auto (Cursor default)',
+        label: 'Auto (Grok Build default)',
       }),
     );
   });

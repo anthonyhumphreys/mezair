@@ -741,7 +741,7 @@ const PROVIDER_LABELS: Record<WorkspaceExecutionControls["providers"][number]["p
   codex: "Codex",
   openai: "OpenAI API",
   azure: "Azure Foundry",
-  cursor: "Cursor",
+  cursor: "Grok Build",
   devin: "Devin",
   llmgateway: "LLM Gateway",
 };

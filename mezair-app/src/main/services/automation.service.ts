@@ -10,6 +10,7 @@ import {
   repairTargetInstructions,
   type AutomationRepairTarget,
 } from './automation-remote-publishing.service.js';
+import { constrainPermissionMode } from '../../../cloud/contract/permissions.js';
 import { previewBuild } from '../../shared/preview-build.js';
 import { app } from 'electron';
 import {
@@ -21,6 +22,7 @@ import {
 import { isAcpAgentProvider, type AcpAgentProvider } from '../../shared/agent-providers.js';
 import { providerSpawnEnv } from './agent-spawn-env.js';
 import { acpProviderLabel, buildAcpPrintInvocation } from './acp-print-cli.js';
+import { cursorRuntimeEnv, resolveCursorRuntime, type CursorRuntime } from './cursor-runtime.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import type {
@@ -482,13 +484,20 @@ async function runCodexAutomation(
   },
 ): Promise<{ assistantMessage: string }> {
   const settings = getSettings();
+  const defaultMode = settings.codexMode ?? 'on-request';
+  const cursorRuntime =
+    settings.llmProvider === 'cursor' ? await resolveCursorRuntime() : undefined;
+  const liveMode =
+    settings.llmProvider === 'cursor'
+      ? constrainPermissionMode(defaultMode, getSettings().codexMode ?? 'on-request')
+      : defaultMode;
   const pathOverrides = Object.fromEntries(
     worktrees.map((worktree) => [worktree.repoId, worktree.path]),
   );
   const personaId = options?.personaId ?? automation.personaId;
   // A later edit can narrow an active run, never expand its original grants.
   automation = currentAutomationPolicy(automation);
-  const accessMode = automationAccessMode(automation, settings.codexMode ?? 'on-request');
+  const accessMode = automationAccessMode(automation, liveMode);
   const systemPrompt = [
     buildSystemPrompt(personaId, automation.repoIds, automation.workspaceId, pathOverrides),
     buildAutomationInstructions(automation, worktrees, personaId),
@@ -523,6 +532,7 @@ async function runCodexAutomation(
       prompt,
       model: settings.openaiModel,
       accessMode,
+      cursorRuntime,
     });
   }
 
@@ -648,6 +658,7 @@ async function runCodexAutomation(
 async function runAcpPrintAutomation(input: {
   runId: string;
   provider: AcpAgentProvider;
+  cursorRuntime?: CursorRuntime;
   cwd: string;
   personaId: string;
   systemPrompt: string;
@@ -657,8 +668,10 @@ async function runAcpPrintAutomation(input: {
 }): Promise<{ assistantMessage: string }> {
   const label = acpProviderLabel(input.provider);
   const policy = resolvePersonaCodexPolicy(input.accessMode, input.personaId);
+  const cursorRuntime = input.cursorRuntime;
   const { executable, args } = buildAcpPrintInvocation({
     provider: input.provider,
+    cursorRuntime,
     model: input.model,
     mode: input.accessMode,
     policy,
@@ -672,7 +685,7 @@ async function runAcpPrintAutomation(input: {
   );
   const proc = spawn(executable, args, {
     cwd: input.cwd,
-    env: providerSpawnEnv(),
+    env: cursorRuntime ? cursorRuntimeEnv(cursorRuntime.kind) : providerSpawnEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

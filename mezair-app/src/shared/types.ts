@@ -543,6 +543,7 @@ export interface CursorDetectedModel {
 
 export interface CursorCliStatus {
   installed: boolean;
+  runtime?: 'legacy' | 'unified';
   version?: string;
   path?: string;
   models: CursorDetectedModel[];

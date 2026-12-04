@@ -56,8 +56,8 @@ describe('getRunSettingsDetail', () => {
 describe('getAcpReasoningSummary', () => {
   it('names each agent-client provider in its own reasoning wording', () => {
     const cursor = getAcpReasoningSummary('cursor', 'composer-2');
-    expect(cursor.value).toBe('Set by the Cursor model');
-    expect(cursor.hint).toMatch(/^Cursor model IDs/);
+    expect(cursor.value).toBe('Set by the Grok Build model');
+    expect(cursor.hint).toMatch(/^Grok Build model IDs/);
 
     const devin = getAcpReasoningSummary('devin', 'swe-2');
     expect(devin.value).toBe('Set by the Devin model');
@@ -128,9 +128,11 @@ describe('Cursor model labels', () => {
   });
 
   it('keeps automatic model routing distinct from the build mode', () => {
-    expect(getCompactModelLabel('auto', 'Auto (current, default)', 'cursor')).toBe('Cursor auto');
+    expect(getCompactModelLabel('auto', 'Auto (current, default)', 'cursor')).toBe(
+      'Grok Build auto',
+    );
     expect(getCursorModelReasoningEffort('auto')).toBeUndefined();
-    expect(getRunSettingsLabel('Cursor auto', 'default')).toBe('Build · Cursor auto');
+    expect(getRunSettingsLabel('Grok Build auto', 'default')).toBe('Build · Grok Build auto');
   });
 });
 

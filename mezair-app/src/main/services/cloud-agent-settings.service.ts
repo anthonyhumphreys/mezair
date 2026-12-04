@@ -293,7 +293,7 @@ function providerStatus(provider: AgentProvider, settings: AppSettings): CloudAg
         enabled: isEnabled,
         connected: false,
         connectionState: 'expired',
-        detail: 'Cursor key expired. Connect again.',
+        detail: 'Grok Build key expired. Connect again.',
       };
     }
     const key = decryptCredential('cursor');
@@ -414,15 +414,15 @@ export async function connectCloudAgentProvider(
         openBrowser: async (loginUrl: string) => {
           const url = new URL(loginUrl);
           if (url.protocol !== 'https:' || !['cursor.com', 'www.cursor.com'].includes(url.hostname))
-            throw new Error('Cursor returned an unexpected sign-in URL.');
+            throw new Error('Grok Build returned an unexpected sign-in URL.');
           await shell.openExternal(url.toString());
         },
       });
-      if (abortController.signal.aborted) throw new Error('Cursor connection cancelled.');
+      if (abortController.signal.aborted) throw new Error('Grok Build connection cancelled.');
       if (!result.apiKey?.trim() || result.apiKey.length > 16_384)
-        throw new Error('Cursor login returned an invalid API key.');
+        throw new Error('Grok Build login returned an invalid API key.');
       if (!Number.isFinite(result.apiKeyExpiresAtMs) || result.apiKeyExpiresAtMs <= Date.now())
-        throw new Error('Cursor login returned an expired API key.');
+        throw new Error('Grok Build login returned an expired API key.');
       saveCredential(provider, result.apiKey, result.apiKeyExpiresAtMs);
     } else {
       let content = decryptCredential('devin')?.secret ?? readDevinCredentials();
@@ -439,7 +439,7 @@ export async function connectCloudAgentProvider(
     return { snapshot: getCloudAgentSettings() };
   } catch (error) {
     const message = abortController.signal.aborted
-      ? `${provider === 'cursor' ? 'Cursor' : 'Devin'} connection ${timedOut ? 'timed out.' : 'cancelled.'}`
+      ? `${provider === 'cursor' ? 'Grok Build' : 'Devin'} connection ${timedOut ? 'timed out.' : 'cancelled.'}`
       : provider === 'cursor'
         ? 'Cursor sign-in could not be completed. Check the browser flow and try again.'
         : error instanceof Error

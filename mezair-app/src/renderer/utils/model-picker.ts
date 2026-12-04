@@ -6,7 +6,7 @@ export const MODEL_PROVIDER_LABELS: Record<AgentProvider, string> = {
   codex: 'Codex CLI',
   openai: 'OpenAI',
   azure: 'Azure Foundry',
-  cursor: 'Cursor CLI',
+  cursor: 'Grok Build',
   claude: 'Claude Code',
   devin: 'Devin CLI',
   llmgateway: 'LLMGateway',

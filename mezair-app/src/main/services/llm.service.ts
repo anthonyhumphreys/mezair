@@ -1,3 +1,5 @@
+import { buildGrokPrintArgs } from './acp-print-cli.js';
+import { LEGACY_CURSOR_RUNTIME, cursorRuntimeEnv, resolveCursorRuntime } from './cursor-runtime.js';
 import { AzureOpenAI, OpenAI } from 'openai';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -350,10 +352,16 @@ async function callCursor(
   options?: LlmCallOptions,
   model = 'auto',
 ): Promise<string> {
-  options?.onProgress?.('Generating with Cursor…');
-  return runUtilityCli('cursor-agent', buildCursorPrintArgs(prompt.replace(/\0/g, ''), model), {
+  options?.onProgress?.('Generating with Grok Build…');
+  const runtime = (await resolveCursorRuntime()) ?? LEGACY_CURSOR_RUNTIME;
+  const cleanPrompt = prompt.replace(/\0/g, '');
+  const args =
+    runtime.kind === 'unified'
+      ? buildGrokPrintArgs(cleanPrompt, model)
+      : buildCursorPrintArgs(cleanPrompt, model);
+  return runUtilityCli(runtime.executable, args, {
     cwd: options?.cwd,
-    env: providerSpawnEnv(),
+    env: cursorRuntimeEnv(runtime.kind),
     signal: options?.signal,
   });
 }

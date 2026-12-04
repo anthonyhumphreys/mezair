@@ -28,7 +28,7 @@ export function isAcpAgentProvider(
 export function agentProviderLabel(provider: AgentProvider | undefined): string | null {
   if (!provider) return null;
   if (provider === 'claude') return 'Claude Code';
-  if (provider === 'cursor') return 'Cursor';
+  if (provider === 'cursor') return 'Grok Build';
   if (provider === 'devin') return 'Devin';
   return 'Codex';
 }

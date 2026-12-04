@@ -17,9 +17,9 @@ const PROVIDERS: Array<{ id: AgentProvider; label: string; description: string }
   },
   {
     id: 'cursor',
-    label: 'Cursor',
+    label: 'Grok Build',
     description:
-      'Connect Cursor once to use it from Mezair Cloud Agents or your own cloud machines.',
+      'Connect Grok Build once to use it from Mezair Cloud Agents or your own cloud machines.',
   },
   {
     id: 'devin',
@@ -209,7 +209,7 @@ export function CloudAgentSettingsPanel(): ReactNode {
                     }
                   >
                     <Plug size={12} />
-                    {id === 'cursor' ? 'Connect Cursor' : 'Connect Devin'}
+                    {id === 'cursor' ? 'Connect Grok Build' : 'Connect Devin'}
                   </button>
                 ))}
             </div>

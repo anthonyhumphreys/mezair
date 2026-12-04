@@ -88,11 +88,11 @@ export function buildProviderModelOptions(
               label:
                 provider === 'devin'
                   ? `Auto (${devinStatus?.defaultModel ?? 'Devin'} default)`
-                  : 'Auto (Cursor default)',
+                  : 'Auto (Grok Build default)',
               description:
                 provider === 'devin'
                   ? 'Let Devin pick the model for each session.'
-                  : "Use Cursor's default model selection.",
+                  : "Use Grok Build's default model selection.",
               supportedReasoningEfforts: [],
               defaultReasoningEffort: 'medium' as ReasoningEffort,
               serviceTiers: [],
@@ -101,7 +101,7 @@ export function buildProviderModelOptions(
               provider,
               id: model.id,
               label: model.label,
-              description: `Detected from the local ${provider === 'devin' ? 'Devin' : 'Cursor'} CLI model catalog.`,
+              description: `Detected from the local ${provider === 'devin' ? 'Devin' : 'Grok Build'} CLI model catalog.`,
               supportedReasoningEfforts: [],
               defaultReasoningEffort: 'medium' as ReasoningEffort,
               serviceTiers: [],
@@ -111,11 +111,11 @@ export function buildProviderModelOptions(
             {
               provider,
               id: 'auto',
-              label: `Auto (${provider === 'devin' ? 'Devin' : 'Cursor'} default)`,
+              label: `Auto (${provider === 'devin' ? 'Devin' : 'Grok Build'} default)`,
               description:
                 provider === 'devin'
                   ? 'Devin model catalog unavailable. Use the Devin default model, or sign in to list specific models.'
-                  : "Cursor model catalog unavailable. Use Cursor's default model, or sign in to list specific models.",
+                  : "Grok Build model catalog unavailable. Use Grok Build's default model, or sign in to list specific models.",
               supportedReasoningEfforts: [],
               defaultReasoningEffort: 'medium' as ReasoningEffort,
               serviceTiers: [],
@@ -144,7 +144,7 @@ export function buildProviderModelOptions(
       // Plain-text descriptions (rendered inside option labels, no links) —
       // name the owning panel: Settings → Providers & models.
       description: isAcpAgentProvider(provider)
-        ? `Custom ${provider === 'devin' ? 'Devin' : 'Cursor'} model selected under Settings → Providers & models.`
+        ? `Custom ${provider === 'devin' ? 'Devin' : 'Grok Build'} model selected under Settings → Providers & models.`
         : provider === 'llmgateway'
           ? 'Selected model is unavailable in the LLMGateway catalog. Refresh models under Settings → Providers & models.'
           : 'Custom model or deployment selected under Settings → Providers & models.',

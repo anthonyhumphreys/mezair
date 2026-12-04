@@ -24,7 +24,7 @@ Choose one primary provider for new Chat threads and app-level AI work, then ena
 
 - Codex CLI status, model, reasoning effort, and maximum agent threads
 - [Claude Code](/docs/desktop/claude-code) installation and sign-in status, CLI model discovery, and selectable models including the CLI default
-- Cursor CLI status and the locally reported model catalog
+- Grok Build CLI status and the locally reported model catalog
 - OpenAI API credentials and model selection
 - Azure AI Foundry configuration through the Codex provider configuration
 - optional local helper routing through Apple Foundation Models, Ollama, or LM Studio

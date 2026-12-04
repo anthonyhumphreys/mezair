@@ -10,6 +10,8 @@ import type {
   AgentExecutionHttpResponse,
 } from "./execution-http.js";
 
+import type { AgentUiHttpHandler } from "./ag-ui-http.js";
+
 const DEFAULT_MAX_BODY_BYTES = 384 * 1024 * 1024;
 
 export type AgentExecutionNodeHttpServerOptions = {
@@ -19,6 +21,7 @@ export type AgentExecutionNodeHttpServerOptions = {
   host?: string;
   port?: number;
   maxBodyBytes?: number;
+  agUi?: AgentUiHttpHandler;
   authenticateHeaders?(
     request: Omit<AgentExecutionHttpRequest, "body">,
   ): boolean | Promise<boolean>;
@@ -62,6 +65,14 @@ export async function startAgentExecutionNodeHttpServer(
         query: url.searchParams,
       };
       if (
+        await options.agUi?.(
+          requestMetadata,
+          () => readJsonBody(request, 512 * 1024),
+          response,
+        )
+      )
+        return;
+      if (
         options.authenticateHeaders &&
         !(await options.authenticateHeaders(requestMetadata))
       ) {
@@ -83,6 +94,11 @@ export async function startAgentExecutionNodeHttpServer(
 
       writeJson(response, result.status, result.body);
     } catch (error) {
+      if (response.destroyed || response.writableEnded) return;
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
       const tooLarge =
         error instanceof AgentExecutionNodeHttpError && error.status === 413;
       writeJson(response, tooLarge ? 413 : 400, {

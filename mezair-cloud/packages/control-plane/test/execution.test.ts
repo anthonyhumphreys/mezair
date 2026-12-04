@@ -23,6 +23,7 @@ import {
   AgentExecutionControlPlane,
   AgentExecutionControlPlaneError,
   createAgentExecutionHttpHandler,
+  createAgentUiHttpHandler,
   createAgentExecutionWorkerHttpHandler,
   createHttpAgentExecutionControlPlane,
   createHttpAgentExecutionSourceClient,
@@ -39,6 +40,140 @@ import {
 } from "../src/index.js";
 
 describe("AgentExecutionControlPlane", () => {
+  it("streams a published read-only execution and resumes its scoped approval over AG-UI", async () => {
+    const plane = createPlane();
+    const token = "ag-ui-test-agent-token-12345";
+    const signingKey = "ag-ui-test-operator-token-12345";
+    const { clientToken: _clientToken, ...template } = createRequest({
+      filesystem: "read",
+      mode: "read-only",
+    });
+    const endpoint = await startAgentExecutionNodeHttpServer({
+      port: 0,
+      handler: async () => ({ status: 404, body: {} }),
+      authenticateHeaders: (request) =>
+        request.headers?.authorization === `Bearer ${signingKey}`,
+      agUi: createAgentUiHttpHandler({
+        api: plane,
+        alias: "review",
+        token,
+        signingKey,
+        template,
+      }),
+    });
+    const start = {
+      threadId: "thread-alpha",
+      runId: "run-one",
+      protocolVersion: "1.0",
+      messages: [
+        { id: "message", role: "user", content: "Explain the repository." },
+      ],
+      forwardedProps: {
+        workspace: "other-workspace",
+        policy: { mode: "read-write" },
+      },
+    };
+    async function post(body: unknown, bearer = token) {
+      return fetch(`${endpoint.url}/v1/ag-ui/review`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    }
+    async function events(response: Response) {
+      expect(response.headers.get("content-type")).toBe("text/event-stream");
+      return (await response.text())
+        .split("\n")
+        .filter((line) => line.startsWith("data: "))
+        .map(
+          (line) =>
+            JSON.parse(line.slice(6)) as {
+              type: string;
+              outcome?: { type: string; interrupts?: Array<{ id: string }> };
+            },
+        );
+    }
+    try {
+      expect((await post(start, signingKey)).status).toBe(401);
+      expect(
+        (
+          await fetch(`${endpoint.url}/v1/executions`, {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+        ).status,
+      ).toBe(401);
+      expect(await plane.listExecutions()).toHaveLength(0);
+      const first = await events(await post(start));
+      expect(first.map((event) => event.type)).toEqual([
+        "RUN_STARTED",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "RUN_FINISHED",
+      ]);
+      const interrupt = first.at(-1)?.outcome?.interrupts?.[0];
+      expect(first.at(-1)?.outcome?.type).toBe("interrupt");
+      const resume = {
+        ...start,
+        runId: "run-two",
+        resume: [
+          {
+            interruptId: interrupt?.id,
+            status: "resolved",
+            payload: { approved: true },
+          },
+        ],
+      };
+      expect((await post({ ...resume, threadId: "thread-beta" })).status).toBe(
+        409,
+      );
+      expect((await post({ ...resume, resume: [] })).status).toBe(409);
+      expect((await post(start)).status).toBe(409);
+      expect((await events(await post(resume))).at(-1)?.outcome?.type).toBe(
+        "success",
+      );
+      expect((await post(resume)).status).toBe(409);
+      const leases = await plane.listExecutions();
+      expect(leases).toHaveLength(1);
+      expect(leases[0]).toMatchObject({
+        request: {
+          workspace: template.workspace,
+          policy: { mode: "read-only" },
+        },
+        cleanup: { status: "verified" },
+      });
+
+      const second = { ...start, runId: "run-three" };
+      const waiting = await events(await post(second));
+      const pending = (await plane.listExecutions()).find(
+        ({ status }) => status === "waiting-for-approval",
+      );
+      expect(pending).toBeDefined();
+      await plane.terminate(pending!.id);
+      const dismissal = {
+        ...start,
+        runId: "run-four",
+        resume: [
+          {
+            interruptId: waiting.at(-1)?.outcome?.interrupts?.[0]?.id,
+            status: "cancelled",
+          },
+        ],
+      };
+      expect((await events(await post(dismissal))).at(-1)?.outcome?.type).toBe(
+        "cancelled",
+      );
+      expect(
+        (await post({ ...dismissal, threadId: "thread-beta" })).status,
+      ).toBe(409);
+    } finally {
+      await endpoint.close();
+    }
+  });
+
   it("passes the deterministic approval, cursor, patch, and teardown conformance loop", async () => {
     const result = await runAgentExecutionConformance();
 

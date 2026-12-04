@@ -18,6 +18,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import type { ExternalAgentAnswer } from '../../shared/ag-ui';
 import type { AgentUIIntent, AgentUIPlanIntent } from '../../shared/agent-ui-intents';
 import type {
   AgentProvider,
@@ -124,6 +125,9 @@ export interface ChatContextValue {
   reasoningOptions: ReasoningEffort[];
   threads: ChatThread[];
   activeThread: ChatThread | null;
+  startExternalAgentThread: (connectionId: string) => Promise<void>;
+  answerExternalAgent: (answers: ExternalAgentAnswer[]) => Promise<void>;
+
   isTemporaryChat: boolean;
   startTemporaryChat: () => Promise<void>;
   resumeTemporaryChat: () => Promise<void>;
@@ -415,6 +419,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const threadsRef = useRef<ChatThread[]>([]);
   threadsRef.current = scopedThreads;
   const activeThreadRef = useRef<ChatThread | null>(null);
+  const externalRunErrors = useRef(new Map<string, string>());
   activeThreadRef.current = activeThread;
   const lastSelectedThreadIdsRef = useRef<Record<string, string>>(loadThreadSelectionPreferences());
   const liveSessionsByThreadIdRef = useRef<Record<string, CodexSession>>({});
@@ -797,7 +802,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }
       } else {
         setSession(null);
-        setBusy(false);
+        if (thread.externalAgentConnectionId) {
+          const { busy } = await window.mezair.externalAgent
+            .status(thread.id)
+            .catch(() => ({ busy: false }));
+          if (loadVersion !== threadLoadVersionRef.current) return;
+          setBusy(busy);
+        } else {
+          setBusy(false);
+        }
       }
 
       const threadPreferenceKey = thread.workItemId
@@ -816,22 +829,31 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       primaryRepo?: RepoInfo | null;
       workItem?: Pick<WorkItem, 'id' | 'provider' | 'title'>;
       isCurrent?: () => boolean;
+      externalAgentConnectionId?: string;
     }) => {
       const persona = opts?.persona ?? activePersona;
-      if (!persona) return null;
+      if (!persona || (opts?.externalAgentConnectionId && !activeWorkspace)) return null;
 
       const repoSelection = opts?.repoSelection ?? activeReposState;
-      const primaryRepo = opts?.primaryRepo ?? activeRepoState ?? repoSelection[0] ?? null;
-      const created = await window.mezair.chat.createThread({
-        workspaceId: activeWorkspace?.id ?? null,
-        personaId: persona.id,
-        title: opts?.title,
-        workItemId: opts?.workItem?.id,
-        workItemProvider: opts?.workItem?.provider,
-        workItemTitle: opts?.workItem?.title,
-        repoIds: repoSelection.map((repo) => repo.id),
-        activeRepoId: primaryRepo?.id ?? null,
-      });
+      const primaryRepo = opts?.externalAgentConnectionId
+        ? null
+        : (opts?.primaryRepo ?? activeRepoState ?? repoSelection[0] ?? null);
+      const created = opts?.externalAgentConnectionId
+        ? await window.mezair.externalAgent.createThread(
+            activeWorkspace?.id ?? '',
+            persona.id,
+            opts.externalAgentConnectionId,
+          )
+        : await window.mezair.chat.createThread({
+            workspaceId: activeWorkspace?.id ?? null,
+            personaId: persona.id,
+            title: opts?.title,
+            workItemId: opts?.workItem?.id,
+            workItemProvider: opts?.workItem?.provider,
+            workItemTitle: opts?.workItem?.title,
+            repoIds: repoSelection.map((repo) => repo.id),
+            activeRepoId: primaryRepo?.id ?? null,
+          });
 
       applyThreadState(created);
       if (opts?.isCurrent && !opts.isCurrent()) return null;
@@ -1694,6 +1716,23 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         rawEvent as CodexEvent & { sessionId?: string; appThreadId?: string },
       );
       const eventSessionId = event.sessionId;
+      if (event.externalAgent && event.appThreadId) {
+        const id = event.appThreadId;
+        const active = activeThreadRef.current?.id === id;
+        if (event.type === 'status') {
+          const running = event.status === 'thinking';
+          if (active && !running) flushPendingStreamEntry();
+          setLiveThreadStatus(id, running ? 'busy' : null);
+          if (event.errorMessage) externalRunErrors.current.set(id, event.errorMessage);
+          if (active) {
+            setBusy(running);
+            if (event.errorMessage) setError(event.errorMessage);
+          }
+        } else if (active && event.type === 'text' && event.text) {
+          queueStreamEntry('assistant', event.text, { itemId: event.itemId });
+        }
+        return;
+      }
       if (event.type === 'access_update' && event.access && eventSessionId) {
         const threadId = findThreadIdForSession(eventSessionId);
         const current = threadId ? liveSessionsByThreadIdRef.current[threadId] : undefined;
@@ -2177,6 +2216,54 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const runExternalAgent = useCallback(
+    async (thread: ChatThread, input: { message: string } | { answers: ExternalAgentAnswer[] }) => {
+      try {
+        setError(null);
+        const run = window.mezair.externalAgent.run(thread.id, input);
+        if ('message' in input) {
+          setEntries((previous) => [
+            ...previous,
+            {
+              kind: 'user',
+              content: input.message,
+              id: generateId(),
+              timestamp: new Date().toISOString(),
+            },
+          ]);
+        }
+        await run;
+        const state = await window.mezair.chat.listThreads(thread.workspaceId ?? null);
+        const updated = state.find(({ id }) => id === thread.id);
+        if (updated) applyThreadState(updated);
+        if (activeThreadRef.current?.id === thread.id) {
+          const previousError = externalRunErrors.current.get(thread.id);
+          await loadThreadIntoState(thread.id, state);
+          if (activeThreadRef.current?.id === thread.id && previousError) setError(previousError);
+        }
+        externalRunErrors.current.delete(thread.id);
+        return true;
+      } catch (error) {
+        if (activeThreadRef.current?.id === thread.id) {
+          await loadThreadIntoState(thread.id).catch(console.error);
+          if (activeThreadRef.current?.id === thread.id) {
+            setError(error instanceof Error ? error.message : 'External agent run failed.');
+          }
+        }
+        return false;
+      }
+    },
+    [applyThreadState, loadThreadIntoState],
+  );
+
+  const answerExternalAgent = useCallback(
+    async (answers: ExternalAgentAnswer[]) => {
+      const thread = activeThreadRef.current;
+      if (thread?.externalAgentConnectionId) await runExternalAgent(thread, { answers });
+    },
+    [runExternalAgent],
+  );
+
   const send = useCallback(
     async (
       message: string,
@@ -2184,6 +2271,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       modelContext?: string,
       fastMode = false,
     ) => {
+      const externalThread = activeThreadRef.current;
+      if (externalThread?.externalAgentConnectionId) {
+        if (attachments.length || modelContext) {
+          setError('External agent chats accept plain messages.');
+          return false;
+        }
+        return runExternalAgent(externalThread, { message });
+      }
       const displayMessage = normaliseOutgoingMessage(message, attachments);
       const attachmentPrompt = buildAttachmentPrompt(displayMessage, attachments);
       const modelMessage = modelContext
@@ -2519,6 +2614,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       return true;
     },
     [
+      runExternalAgent,
       session,
       forgetLiveSession,
       activePersona,
@@ -3318,7 +3414,39 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [activePersona, createThreadRecord, detachLiveSession, scaffoldModeActive],
   );
 
+  const startExternalAgentThread = useCallback(
+    async (connectionId: string) => {
+      if (!activeWorkspace || scaffoldModeActive || !activePersona || chatLayout !== 'classic')
+        return;
+      const isCurrent = navigationRequests.current.begin();
+      const created = await createThreadRecord({
+        externalAgentConnectionId: connectionId,
+        repoSelection: [],
+        isCurrent,
+      });
+      if (!created || !isCurrent()) return;
+      detachLiveSession();
+      setEntries([]);
+      setActiveArtifacts([]);
+      setAgentUIIntents([]);
+      setError(null);
+      setIsTemporaryChat(false);
+    },
+    [
+      activeWorkspace,
+      scaffoldModeActive,
+      activePersona,
+      chatLayout,
+      createThreadRecord,
+      detachLiveSession,
+    ],
+  );
+
   const interrupt = useCallback(async () => {
+    if (activeThreadRef.current?.externalAgentConnectionId) {
+      await window.mezair.externalAgent.stop(activeThreadRef.current.id);
+      return;
+    }
     if (!session) return;
     try {
       await window.mezair.chat.interrupt(session.id);
@@ -3631,6 +3759,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const isNavigationCurrent = navigationRequests.current.begin();
       if (scaffoldModeActive || !activePersona || chatLayout === 'workitems') return null;
 
+      if (activeThreadRef.current?.externalAgentConnectionId) return null;
       const sourceId = activeThreadRef.current?.id;
       if (expectedSourceId && expectedSourceId !== sourceId)
         throw new Error('The source conversation changed. Your edit is kept.');
@@ -4081,6 +4210,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     returnFromSideQuestion,
     switchPersona,
     interrupt,
+    startExternalAgentThread,
+    answerExternalAgent,
     stopSession: stopSessionLive,
     invalidateThreadAccess: stopThreadLiveSession,
     startNewSession,

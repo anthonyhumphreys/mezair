@@ -738,7 +738,7 @@ export class AgentExecutionControlPlane implements AgentExecutionControlPlaneApi
   }
 }
 
-function validateExecutionRequest(request: AgentExecutionRequest): void {
+export function validateExecutionRequest(request: AgentExecutionRequest): void {
   const value = request as unknown;
 
   if (
@@ -1083,7 +1083,7 @@ function sanitizeId(value: string): string {
   );
 }
 
-function isTerminal(status: AgentExecutionStatus): boolean {
+export function isTerminal(status: AgentExecutionStatus): boolean {
   return ["completed", "failed", "cancelled", "expired"].includes(status);
 }
 

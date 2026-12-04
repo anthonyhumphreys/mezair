@@ -139,6 +139,7 @@ interface ChatThreadRow {
   preview: string | null;
   message_count: number;
   provider_thread_id: string | null;
+  ag_ui_connection_id?: string | null;
   active_plan_json: string | null;
   active_plan_updated_at: string | null;
   active_goal_json: string | null;
@@ -318,6 +319,7 @@ function mapThreadRow(row: ChatThreadRow): ChatThread {
     preview: row.preview?.trim() ? row.preview : undefined,
     messageCount: Number(row.message_count ?? 0),
     providerThreadId: row.provider_thread_id ?? undefined,
+    ...(row.ag_ui_connection_id ? { externalAgentConnectionId: row.ag_ui_connection_id } : {}),
     activePlan: parsePlanSnapshot(row.active_plan_json),
     activeGoal: parseGoalSnapshot(row.active_goal_json),
     attentionState: parseAttentionState(row.attention_state),
@@ -366,6 +368,7 @@ export function listChatThreads(workspaceId: string | null, personaId?: string):
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
          t.active_goal_json,
@@ -424,6 +427,7 @@ export function listWorkItemChatThreads(workspaceId: string | null): ChatThread[
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
          t.active_goal_json,
@@ -484,6 +488,7 @@ export function getChatThread(threadId: string): ChatThread | null {
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
          t.active_goal_json,
@@ -536,6 +541,7 @@ export function findWorkItemChatThread(
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
          t.active_goal_json,
@@ -1174,7 +1180,7 @@ export function clearChatHistory(threadId: string): void {
     db.prepare('DELETE FROM chat_sessions WHERE thread_id = ?').run(threadId);
     db.prepare(
       `UPDATE chat_threads
-       SET updated_at = ?, last_message_at = NULL
+       SET updated_at = ?, last_message_at = NULL, ag_ui_state_json = NULL
        WHERE id = ?`,
     ).run(new Date().toISOString(), threadId);
   });

@@ -610,6 +610,8 @@ async function commandExecutionsServe(context: CliContext): Promise<void> {
     },
   });
 
+  const agentUiBase = publicUrl ?? server.url;
+  const agentUiSeparator = agentUiBase.endsWith("/") ? "" : "/";
   writeJsonOrHuman(
     context,
     {
@@ -621,7 +623,7 @@ async function commandExecutionsServe(context: CliContext): Promise<void> {
         authentication: "bearer-env",
         ...(publication
           ? {
-              agUiUrl: `${(publicUrl ?? server.url).replace(/\/+$/, "")}/v1/ag-ui/${publication.alias}`,
+              agUiUrl: `${agentUiBase}${agentUiSeparator}v1/ag-ui/${publication.alias}`,
             }
           : {}),
       },

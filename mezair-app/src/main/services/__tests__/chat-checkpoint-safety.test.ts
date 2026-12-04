@@ -84,13 +84,21 @@ describe('checkpoint restore safety', () => {
 it('fences concurrent rewinds and new turns until recovery finishes', async () => {
   await captureTurnCheckpoints('thread', 'message', ['repo']);
   fs.writeFileSync(path.join(repo, 'a.txt'), 'current work\n');
-  const pending = restoreCheckpoint('thread', 'message');
-  await vi.waitFor(() =>
-    expect(() => assertNoCheckpointRestore(['repo'])).toThrow('Wait for file rewind'),
-  );
-  expect(() => assertNoCheckpointRestore(['repo'])).toThrow('Wait for file rewind');
-  await expect(restoreCheckpoint('thread', 'message')).rejects.toThrow('Wait for file rewind');
-  await pending;
+  const release = acquireCheckpointPaths([repo]);
+  try {
+    await expect(restoreCheckpoint('thread', 'message')).rejects.toThrow('Wait for file rewind');
+  } finally {
+    release();
+  }
+  let checks = 0;
+  await restoreCheckpoint('thread', 'message', {
+    assertCanRestore: () => {
+      // Rewind checks access first before it locks, then again before writing.
+      if (++checks === 2)
+        expect(() => assertNoCheckpointRestore(['repo'])).toThrow('Wait for file rewind');
+    },
+  });
+  expect(checks).toBe(2);
   expect(() => assertNoCheckpointRestore(['repo'])).not.toThrow();
 });
 

@@ -3646,7 +3646,7 @@ async function commandMeshAccount(
           }
         : { enrollmentId };
   const result = await meshAccountRequest(context, url, token, "/v1/rpc", {
-    protocol: "mezair-backend/1",
+    protocol: "mezair-backend/2",
     requestId: randomUUID(),
     operation,
     params,

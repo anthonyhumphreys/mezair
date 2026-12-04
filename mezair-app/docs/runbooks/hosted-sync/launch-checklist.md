@@ -10,9 +10,8 @@ or production passed them and does not authorize production resource changes.
 
 - [ ] Record the full candidate SHA. Backend, desktop, daemon, website, and
       optional client builds used for acceptance identify that same source.
-- [ ] The staging descriptor advertises `mezair-backend/1`, `sync/3`,
-      `mesh/3`, and the current staging identity mode. Do not use an older
-      client path as a fallback.
+- [ ] The staging descriptor advertises `mezair-backend/2` and the
+      current staging identity mode.
 - [ ] The default staging workflow deploys the backend only. Cloud Agents,
       its provisioner and container image deployment are off. Staging managed
       tunnels use the separately saved rollout choice and required secrets.

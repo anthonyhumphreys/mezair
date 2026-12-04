@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 123;
+export const SCHEMA_VERSION = 124;
 
 export const CHECKPOINT_CLEANUP_TRIGGER_SQL = `
 DROP TRIGGER IF EXISTS queue_chat_checkpoint_cleanup;
@@ -1588,7 +1588,6 @@ CREATE TABLE IF NOT EXISTS sync_backends (
   base_url TEXT NOT NULL,
   deployment_id TEXT,
   display_name TEXT,
-  profiles_json TEXT NOT NULL,
   auth_modes_json TEXT NOT NULL,
   pinned_descriptor_json TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('active','paused','disconnected')),
@@ -4291,6 +4290,7 @@ CREATE INDEX IF NOT EXISTS idx_checkpoint_ref_manifest_parent ON chat_checkpoint
   PRIMARY KEY(thread_id, repo_id)
 );
 `,
+  124: `ALTER TABLE sync_backends DROP COLUMN profiles_json;`,
 };
 
 // Development builds could stamp v68 or v69 without the sync table migration.

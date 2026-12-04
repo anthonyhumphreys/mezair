@@ -1413,7 +1413,7 @@ describe('socket observation', () => {
     socket.accept();
     const hello = await waitForFrame(frames, (fr) => (fr['type'] === 'hello' ? fr : null));
     expect(hello['enrollmentId']).toBe(f.sourceEnrollmentId);
-    expect(Array.isArray(hello['profiles'])).toBe(true);
+    expect(hello).not.toHaveProperty('profiles');
     socket.close(1000, 'done');
   });
 

@@ -851,8 +851,7 @@ async function handleRpcInternal(
     case 'dashboard.decide':
     case 'dashboard.publish':
     case 'dashboard.revoke':
-    // browser-workspace operations are part of the required mesh/3 profile
-    // and remain authenticated/account-scoped through the same RPC path.
+    // Browser workspace commands use the same authenticated, account-scoped RPC path.
     case 'dashboard.command.claim':
     case 'dashboard.command.complete':
     // SESSION-03 session ownership handoff.
@@ -860,7 +859,7 @@ async function handleRpcInternal(
     case 'handoff.get':
     case 'handoff.advance':
     case 'handoff.cancel':
-    // Data portability (sync/3): paged export, staged import, op status.
+    // Data portability: paged export, staged import, op status.
     case 'data.export.begin':
     case 'data.export.page':
     case 'data.import.preview':

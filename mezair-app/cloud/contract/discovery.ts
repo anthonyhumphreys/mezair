@@ -4,11 +4,9 @@
 // authenticates the origin, while displayName/deploymentId never establish
 // trust. Validation here is purely structural; trust decisions stay in the app.
 
-import { DESCRIPTOR_VERSION, PROFILES, PROTOCOL } from './version';
+import { DESCRIPTOR_VERSION, PROTOCOL } from './version';
 
 export type KnownProtocol = typeof PROTOCOL;
-
-export type KnownProfile = (typeof PROFILES)[number];
 
 export type AuthMode = 'oidc-pkce' | 'workos-device' | 'enrollment-code';
 
@@ -37,13 +35,12 @@ export interface BackendDescriptor {
   deploymentId: string;
   displayName: string;
   protocols: string[];
-  profiles: string[];
   apiPath: string;
   socketPath: string;
   authModes: string[];
   auth: DescriptorAuth;
   limits: DescriptorLimits;
-  /** Optional additive features negotiated independently of frozen profiles. */
+  /** Optional additive features supported by this deployment. */
   features?: string[];
 }
 
@@ -120,17 +117,6 @@ export function validateDescriptor(input: unknown): DescriptorValidationResult {
     errors.push(`protocols must include ${PROTOCOL}`);
   } else if (!input['protocols'].every(isNonEmptyString)) {
     errors.push('protocols must be non-empty strings');
-  }
-
-  if (!Array.isArray(input['profiles']) || input['profiles'].length === 0) {
-    errors.push('profiles must be a non-empty array');
-  } else {
-    const known: readonly string[] = PROFILES;
-    for (const profile of input['profiles']) {
-      if (typeof profile !== 'string' || !known.includes(profile)) {
-        errors.push(`unknown profile: ${String(profile)}`);
-      }
-    }
   }
 
   validateRelativePath('apiPath', input['apiPath'], errors);

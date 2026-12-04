@@ -127,8 +127,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_API_TOKEN }}
         run: |
           pnpm exec wrangler secret list --format json --config .wrangler/mesh/mezair-sync-hosted-production/wrangler.jsonc > .wrangler/production-secret-names.json
-          node --input-type=module <<'JS'
+          node --experimental-strip-types --input-type=module <<'JS'
           import { readFileSync } from 'node:fs';
+          import { DESCRIPTOR_VERSION, PROTOCOL } from '../contract/version.ts';
           const target = JSON.parse(readFileSync('.wrangler/hosted-targets.json', 'utf8')).environments.production;
           const vars = JSON.parse(readFileSync(`.wrangler/mesh/${target.workerName}/vars.json`, 'utf8'));
           const names = new Set(JSON.parse(readFileSync('.wrangler/production-secret-names.json', 'utf8')).map(secret => secret.name));
@@ -142,10 +143,8 @@ jobs:
           const response = await fetch(`${target.baseUrl}/.well-known/mezair-backend`);
           if (!response.ok) throw new Error(`Production descriptor returned ${response.status}`);
           const descriptor = await response.json();
-          if (descriptor.descriptorVersion !== 1 ||
-              !descriptor.protocols?.includes('mezair-backend/1') ||
-              !descriptor.profiles?.includes('sync/3') ||
-              !descriptor.profiles?.includes('mesh/3') ||
+          if (descriptor.descriptorVersion !== DESCRIPTOR_VERSION ||
+              !Array.isArray(descriptor.protocols) || !descriptor.protocols.includes(PROTOCOL) ||
               descriptor.deploymentId !== target.deploymentId ||
               descriptor.auth?.publicClientId !== target.workos.desktopClientId ||
               !descriptor.authModes?.includes('workos-device') ||

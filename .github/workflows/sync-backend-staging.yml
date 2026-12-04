@@ -170,16 +170,21 @@ jobs:
           curl --fail --silent --show-error --retry 3 \
             "$backend_url/.well-known/mezair-backend" \
             > .wrangler/staging-descriptor.json
-          jq -e --slurpfile targets hosted-targets.ci.json '
-            .descriptorVersion == 1 and
-            .deploymentId == $targets[0].environments.staging.deploymentId and
-            (.protocols | index("mezair-backend/1")) and
-            (.profiles | index("sync/3")) and
-            (.profiles | index("mesh/3")) and
-            (.authModes | index("workos-device")) and
-            (.authModes | index("enrollment-code") | not) and
-            .auth.publicClientId == $targets[0].environments.staging.workos.desktopClientId
-          ' .wrangler/staging-descriptor.json
+          node --experimental-strip-types --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { DESCRIPTOR_VERSION, PROTOCOL } from '../contract/version.ts';
+          const target = JSON.parse(readFileSync('hosted-targets.ci.json', 'utf8')).environments.staging;
+          const descriptor = JSON.parse(readFileSync('.wrangler/staging-descriptor.json', 'utf8'));
+          if (descriptor.descriptorVersion !== DESCRIPTOR_VERSION ||
+              !Array.isArray(descriptor.protocols) || !descriptor.protocols.includes(PROTOCOL) ||
+              descriptor.deploymentId !== target.deploymentId ||
+              descriptor.auth?.publicClientId !== target.workos.desktopClientId ||
+              !descriptor.authModes?.includes('workos-device') ||
+              descriptor.authModes?.includes('enrollment-code')) {
+            throw new Error('Staging descriptor identity does not match the selected target');
+          }
+          console.log('Verified isolated staging identity and protocol.');
+          JS
       - name: Record staging deployment
         env:
           MANAGED_ENDPOINTS: ${{ steps.staging_config.outputs.managed_endpoints }}

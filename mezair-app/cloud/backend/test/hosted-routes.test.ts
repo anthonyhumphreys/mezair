@@ -1,3 +1,4 @@
+import { PROTOCOL } from '../../contract/version';
 import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 import { env, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -405,7 +406,7 @@ describe('hosted dashboard contract relay', () => {
         Authorization: `Bearer ${device.accessToken}`,
       },
       body: JSON.stringify({
-        protocol: 'mezair-backend/1',
+        protocol: PROTOCOL,
         requestId: crypto.randomUUID(),
         operation: 'dashboard.decide',
         params: {

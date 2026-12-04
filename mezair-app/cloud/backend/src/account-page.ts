@@ -1,3 +1,5 @@
+import { PROTOCOL } from '../../contract/version';
+
 /**
  * Small operator surface for self-hosted deployments. Credentials are entered
  * by the operator and kept in the browser's memory only; no credential is
@@ -18,7 +20,7 @@ body{font:16px system-ui,sans-serif;max-width:58rem;margin:3rem auto;padding:0 1
 const $=id=>document.getElementById(id); const output=$('bootstrap-output');
 async function call(path,token,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer '+token},body:JSON.stringify(body)});const p=await r.json().catch(()=>({}));if(!r.ok||p.error)throw new Error(p.error?.code||('HTTP '+r.status));return p}
 $('bootstrap').onclick=async()=>{const button=$('bootstrap');button.disabled=true;output.textContent='Issuing…';try{const p=await call('/v1/enrollment-codes',$('admin').value,{accountId:$('account').value.trim()});output.textContent='Enrollment code: '+p.code+' · expires '+new Date(p.expiresAt).toLocaleString();$('admin').value='';$('account').value=''}catch(e){output.textContent='Error: '+e.message}finally{button.disabled=false}};
-$('refresh').onclick=async()=>{const button=$('refresh'),box=$('devices');button.disabled=true;box.textContent='Loading…';try{const p=await call('/v1/rpc',$('access').value,{protocol:'mezair-backend/1',requestId:crypto.randomUUID(),operation:'device.list',params:{}});box.innerHTML='';for(const d of p.result.devices||[]){const row=document.createElement('p');row.textContent=(d.revoked?'revoked':'active')+' · '+d.enrollmentId+' · '+(d.displayName||'(unnamed)');box.append(row)}}catch(e){box.textContent='Error: '+e.message}finally{button.disabled=false}};
+$('refresh').onclick=async()=>{const button=$('refresh'),box=$('devices');button.disabled=true;box.textContent='Loading…';try{const p=await call('/v1/rpc',$('access').value,{protocol:${JSON.stringify(PROTOCOL)},requestId:crypto.randomUUID(),operation:'device.list',params:{}});box.innerHTML='';for(const d of p.result.devices||[]){const row=document.createElement('p');row.textContent=(d.revoked?'revoked':'active')+' · '+d.enrollmentId+' · '+(d.displayName||'(unnamed)');box.append(row)}}catch(e){box.textContent='Error: '+e.message}finally{button.disabled=false}};
 </script></main></body></html>`;
   return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", 'referrer-policy': 'no-referrer' } });
 }

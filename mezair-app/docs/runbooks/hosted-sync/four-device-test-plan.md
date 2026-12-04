@@ -7,7 +7,7 @@ trust and companion policy checks; it does not replace those gates.
 
 Use the same clean source commit and current candidate build on both computers
 and every optional client. Confirm the backend advertises
-`mezair-backend/1`, `sync/3`, and `mesh/3` before sign-in. Use a new disposable
+`mezair-backend/2` before sign-in. Use a new disposable
 staging account, fresh app data on Device B, and harmless named test data.
 Never copy a working-tree archive, `.env`, database, recovery code, device
 code, bearer token, or provider credential to another device or into the test

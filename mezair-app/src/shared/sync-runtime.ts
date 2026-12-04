@@ -431,7 +431,6 @@ export interface SyncRemoteAccountStats {
 export interface SyncDiagnostics {
   generatedAt: string;
   protocol: string;
-  profile: string;
   schemaVersion: number;
   /** Opaque device identifier used to correlate reports with installations. */
   installationId: string;

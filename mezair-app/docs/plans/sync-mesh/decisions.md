@@ -65,7 +65,7 @@ acceptance limits.
 
 ## Architecture boundary
 
-- The current backend contract is `mezair-backend/1` with required `sync/3` and `mesh/3` profiles.
+- The current backend contract is `mezair-backend/2`.
   This is a greenfield cutover for current clients. Older-host compatibility and legacy hosted-state
   migration are not launch requirements.
 - The execution host owns live work. Clients use an encrypted WebSocket directly over an authorised

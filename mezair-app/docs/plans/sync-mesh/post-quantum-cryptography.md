@@ -15,7 +15,7 @@ short-lived admission proof keys. Session traffic keys stay at the endpoints.
   sender MAC and an ML-DSA-65 signature that also binds the recipient.
 - Mesh protocol v2 requires X-Wing for the broker admission proof key and
   the host session token. LAN and relayed routes share that protocol. The
-  backend advertises the `sync/3` and `mesh/3` profiles.
+  backend advertises `mezair-backend/2`.
 - Recovery v2 derives separate encryption, Ed25519 and ML-DSA-65 keys from
   the recovery code. The AES-GCM bundle binds the verifier in its associated
   data, and recovery authorisation requires both signatures.

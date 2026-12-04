@@ -81,7 +81,7 @@ options are documented in [secret-inputs.md](secret-inputs.md).
 ## Verify staging
 
 The workflow checks the deployed descriptor after applying the Worker. It
-must advertise `mezair-backend/1`, `sync/3`, and `mesh/3`, along with the
+must advertise `mezair-backend/2`, along with the
 current staging `workos-device` identity. A successful workflow proves
 deployment and descriptor shape only. Complete the live gates in
 [staging-acceptance.md](staging-acceptance.md), including two physical hosts
@@ -96,6 +96,10 @@ does not grant access.
 See [entitlement incidents](entitlement-incidents.md) for denied-write recovery.
 
 ## Production
+
+Deploy the matching Worker before publishing Desktop. The release workflows
+check the production discovery endpoint for `mezair-backend/2` before packaging.
+After updating, rediscover saved backends to refresh the pinned descriptor.
 
 Use `.github/workflows/sync-backend-production.yml` from `main` with the protected
 `mezair-production` environment and a reviewed provider-evidence reference. The

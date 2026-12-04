@@ -25,7 +25,6 @@ export interface SyncBackendDescriptor {
   deploymentId: string;
   displayName: string;
   protocols: string[];
-  profiles: string[];
   apiPath: string;
   socketPath: string;
   authModes: string[];
@@ -59,7 +58,6 @@ export interface SyncBackendStatus {
   baseUrl: string | null;
   deploymentId: string | null;
   displayName: string | null;
-  profiles: string[];
   authModes: string[];
   state: SyncBackendState | null;
   /** Endpoint or issuer changed under the same deployment ID; re-review needed. */

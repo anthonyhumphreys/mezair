@@ -98,7 +98,7 @@ import type {
   DevicePresenceResult,
   SessionAttestResult,
 } from '../../../cloud/contract/companion.js';
-import { PROFILES, PROTOCOL } from '../../../cloud/contract/version.js';
+import { PROTOCOL } from '../../../cloud/contract/version.js';
 import { executeWithMeshHostCommandReceipt } from './mesh-host-command-receipts.service.js';
 import {
   SPIKE_DATASET_EPOCH,
@@ -547,7 +547,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   devSpikeEnabled = options.devSpikeEnabled === true;
   fetchOverride = options.fetchFn;
   createSocketOverride = options.createSocket;
-  // Saved descriptors can predate this build's capability profiles. Validate
+  // Saved descriptors can predate this build's backend protocol. Validate
   // before configuring consumers that synchronously request backend paths.
   const savedBackend = getActiveBackend();
   if (savedBackend !== null) {
@@ -5043,7 +5043,6 @@ export async function exportSyncDiagnostics(): Promise<SyncDiagnostics> {
   return {
     generatedAt: new Date().toISOString(),
     protocol: PROTOCOL,
-    profile: PROFILES[0],
     schemaVersion: SCHEMA_VERSION,
     installationId: getOrCreateInstallationId(),
     status: getRuntimeStatus(),

@@ -53,7 +53,7 @@ available by default. Each host needs a trusted
 
 Keep the pilot off until its controlled domain, scoped Cloudflare token, and
 trusted host connector are ready. The workflow's descriptor check requires
-`mezair-backend/1`, `sync/3`, `mesh/3`, `workos-device`, and the staging public
+`mezair-backend/2`, `workos-device`, and the staging public
 client.
 
 ## Production deployment inputs

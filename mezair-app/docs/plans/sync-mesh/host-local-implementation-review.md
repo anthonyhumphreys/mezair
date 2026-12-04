@@ -84,7 +84,7 @@ AES-256-GCM keys. The broker does not relay live session frames.
 The check counts below are historical validation evidence from the reviewed revisions. They do not
 establish signed-in staging or physical WAN acceptance.
 
-- Current clients require `mezair-backend/1`, `sync/3` and `mesh/3`. Direct hosts advertise their
+- Current clients require `mezair-backend/2`. Direct hosts advertise their
   machine-session and stream capabilities separately.
 - The current coordinator remains responsible for durable acceptance, ownership, approval,
   cancellation, handoff and recovery operations it supports. Live host-only reads still require a

@@ -59,6 +59,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: mezair-app/pnpm-lock.yaml
 
+      - name: Verify production backend protocol
+        if: github.ref_type == 'tag'
+        run: node --experimental-strip-types scripts/verify-hosted-protocol.mjs
+
       - name: Install Linux packaging tools
         shell: bash
         run: |

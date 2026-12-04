@@ -62,7 +62,7 @@ The initial API does not require Postgres, Redis, Queues, Workers AI, a central 
 
 1. Inventory Worker names, domains, D1 IDs, R2 buckets, WorkOS client IDs and current website environment selection. Record identifiers and secret names only.
 2. Resolve the staging name/ID discrepancy against [the identity cutover contract](mezair-identity-cutover.md). Retain old resources and data while deciding whether to retain an existing staging target or provision a fresh Mezair staging environment. Do not silently reuse old ciphertext, account namespaces or enrollment credentials.
-3. Make the chosen staging descriptor return HTTP 200 with `mezair-backend/1`, `sync/3`, `mesh/3` and the intended WorkOS identity. Make staging website sign-in return to the matching candidate.
+3. Make the chosen staging descriptor return HTTP 200 with `mezair-backend/2` and the intended WorkOS identity. Make staging website sign-in return to the matching candidate.
 4. Run [staging acceptance](../mezair-app/docs/runbooks/hosted-sync/staging-acceptance.md) on the source revision intended for release, including two physical machines on separate WANs. An older successful workflow is insufficient.
 
 Exit: a recorded staging resource map, functioning identity flow and current acceptance results. Do not switch the public website to production services to work around broken staging.

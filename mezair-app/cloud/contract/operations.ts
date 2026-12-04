@@ -1,10 +1,5 @@
-// v2 RPC operation inventory (integration-contract section 6).
-//
-// `sync/3` covers discovery-adjacent session/account/device handling plus
-// compact sync and data portability. `mesh/3` requires `sync/3` plus execution,
-// observation, handoff, and artifacts. Actor roles enforce that a user
-// controller cannot report another worker's state and a worker cannot
-// self-authorize approvals.
+// Sync & Mesh RPC operation inventory (integration-contract section 6).
+// Actor roles protect worker state and keep approvals under user control.
 
 export const OPERATIONS = [
   'skills.recommendations.list',
@@ -115,104 +110,7 @@ export const OPERATIONS = [
 
 export type OperationName = (typeof OPERATIONS)[number];
 
-export type OperationProfile = 'sync/3' | 'mesh/3';
-
 export type ActorRole = 'user' | 'worker' | 'either';
-
-export const OPERATION_PROFILE: Record<OperationName, OperationProfile> = {
-  'skills.recommendations.list': 'sync/3',
-  'skills.recommendations.set': 'sync/3',
-  'factory.organizations': 'sync/3',
-  'factory.source.check': 'sync/3',
-  'factory.key.register': 'sync/3',
-  'factory.members': 'sync/3',
-  'factory.registry.upsert': 'sync/3',
-  'factory.registry.list': 'sync/3',
-  'factory.registry.read': 'sync/3',
-  'factory.registry.authorize': 'sync/3',
-  'factory.snapshot.publish': 'sync/3',
-  'factory.snapshot.rewrap': 'sync/3',
-  'factory.run.list': 'sync/3',
-  'factory.run.read': 'sync/3',
-  'factory.command.send': 'sync/3',
-  'factory.command.take': 'sync/3',
-  'factory.command.complete': 'sync/3',
-  'factory.issue.claim': 'sync/3',
-
-  'session.describe': 'sync/3',
-  'session.attest': 'sync/3',
-  'account.delete': 'sync/3',
-  'account.deletionStatus': 'sync/3',
-  'device.list': 'sync/3',
-  'device.rename': 'sync/3',
-  'device.revoke': 'sync/3',
-  'device.policy.publish': 'sync/3',
-  'device.advertise': 'sync/3',
-  'device.presence': 'sync/3',
-  'sync.push': 'sync/3',
-  'sync.pull': 'sync/3',
-  'sync.scan.begin': 'sync/3',
-  'sync.scan.page': 'sync/3',
-  'sync.scan.finish': 'sync/3',
-  'sync.snapshot.begin': 'sync/3',
-  'sync.snapshot.chunk.put': 'sync/3',
-  'sync.snapshot.verify': 'sync/3',
-  'sync.snapshot.commit': 'sync/3',
-  'sync.snapshot.get': 'sync/3',
-  'sync.snapshot.chunk.get': 'sync/3',
-  'data.export.begin': 'sync/3',
-  'data.export.page': 'sync/3',
-  'data.import.preview': 'sync/3',
-  'data.import.commit': 'sync/3',
-  'data.operationStatus': 'sync/3',
-  'worker.connect': 'mesh/3',
-  'worker.describe': 'mesh/3',
-  'worker.capabilities.publish': 'mesh/3',
-  'worker.replica.publish': 'mesh/3',
-  'job.create': 'mesh/3',
-  'job.get': 'mesh/3',
-  'job.list': 'mesh/3',
-  'job.claim': 'mesh/3',
-  'attempt.renew': 'mesh/3',
-  'attempt.report': 'mesh/3',
-  'job.cancel': 'mesh/3',
-  'event.append': 'mesh/3',
-  'event.pull': 'mesh/3',
-  'approval.get': 'mesh/3',
-  'approval.decide': 'mesh/3',
-  'handoff.create': 'mesh/3',
-  'handoff.get': 'mesh/3',
-  'handoff.advance': 'mesh/3',
-  'handoff.cancel': 'mesh/3',
-  'artifact.reserve': 'mesh/3',
-  'artifact.finalize': 'mesh/3',
-  'artifact.get': 'mesh/3',
-  'artifact.list': 'mesh/3',
-  'artifact.delete': 'mesh/3',
-  'environment.report': 'mesh/3',
-  'environment.get': 'mesh/3',
-  'environment.list': 'mesh/3',
-  'environment.limits': 'mesh/3',
-  'environment.reap': 'mesh/3',
-  'environment.bootstrap': 'mesh/3',
-  'environment.suspend': 'mesh/3',
-  'environment.resume': 'mesh/3',
-  'credential.deliver': 'mesh/3',
-  'credential.pull': 'mesh/3',
-  'taskkey.deliver': 'mesh/3',
-  'taskkey.pull': 'mesh/3',
-  'keyring.report': 'mesh/3',
-  'dashboard.requests': 'mesh/3',
-  'dashboard.decide': 'mesh/3',
-  'dashboard.publish': 'mesh/3',
-  'dashboard.revoke': 'mesh/3',
-  'share.audiences': 'sync/3',
-  'share.create': 'sync/3',
-  'share.finalize': 'sync/3',
-  'share.list': 'sync/3',
-  'share.revoke': 'sync/3',
-  'share.update': 'sync/3',
-};
 
 /**
  * Which actor may invoke each operation. `user` is the initiating
@@ -313,10 +211,6 @@ export const OPERATION_ROLE: Record<OperationName, ActorRole> = {
   'share.revoke': 'user',
   'share.update': 'user',
 };
-
-export function profileForOperation(operation: OperationName): OperationProfile {
-  return OPERATION_PROFILE[operation];
-}
 
 export function requiredActorRole(operation: OperationName): ActorRole {
   return OPERATION_ROLE[operation];

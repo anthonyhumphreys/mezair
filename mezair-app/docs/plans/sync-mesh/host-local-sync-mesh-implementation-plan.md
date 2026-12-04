@@ -320,13 +320,13 @@ host sessions are available by default; production backend provisioning remains 
 
 | Increment | Current status | Remaining acceptance |
 | --- | --- | --- |
-| 0. Baseline and capability contract | Current profiles, host protocol, stream epochs and typed capabilities are in the working tree. | Measure representative hosted requests, duration, rows, storage and network recovery; reconcile with a real provider bill. |
+| 0. Baseline and capability contract | Backend protocol, host protocol, stream epochs and typed capabilities are in the working tree. | Measure representative hosted requests, duration, rows, storage and network recovery; reconcile with a real provider bill. |
 | 1. Private host sessions | Scoped bootstrap, proof verification, trust checks, revocation and session expiry are integrated and available by default once the signed-in Sync scope is active. | Verify physical two-host behavior, including replay, cross-account and revoked-device rejection. |
 | 2. Direct interactive traffic | Host reads, commands, cursor replay and client connections are integrated across current desktop, browser, mobile and Raycast surfaces. Local checks at `e50e2a9` and the later 42-file/436-test backend run are historical preparation evidence, not verification of the current candidate. | Verify network loss, reconnect, acknowledgements and coordinator recovery on physical devices. |
 | 3. Small durable Mesh state | Durable ownership, approvals, cancellation, handoff, event archives and status-poll reductions are integrated. | Verify partition, crash, eviction and handoff recovery; measure the hosted workload. Lease cadence remains unchanged. |
 | 4. Compact Sync storage | Encrypted snapshot manifests, verified chunks, publication fencing and bounded journal recovery are integrated. | Verify long-offline/new-device recovery, conflicts, tombstones, key rotation and opt-out before enabling compaction deletion. |
 | 5. Managed reachability | Loopback ingress and generation-fenced allocation are integrated. Client connectors are available by default; backend provisioning remains operator-controlled. The controlled staging pilot is enabled; production provisioning remains off. Transport results are recorded in the staging evidence. | Complete separate-WAN browser/mobile acceptance and verify permitted traffic, capacity, price and billing. |
-| 6. Protocol and rollout | Current clients require `mezair-backend/1`, `sync/3` and `mesh/3`; security review and fixes are recorded. Machine routes advertise their session and stream capabilities separately. | Resolve native mobile receive limits, complete physical acceptance, measure costs and make explicit staged-rollout decisions before enabling production provisioning. |
+| 6. Protocol and rollout | Current clients require `mezair-backend/2`; security review and fixes are recorded. Machine routes advertise their session and stream capabilities separately. | Resolve native mobile receive limits, complete physical acceptance, measure costs and make explicit staged-rollout decisions before enabling production provisioning. |
 
 Managed reachability is an operator pilot, not general availability. Do not expand Cloud Agent
 provisioning as part of it. A tunnel to a user-owned machine is not a Mezair-supplied execution
@@ -335,8 +335,7 @@ and update the relevant root `PATCH.md` entry.
 
 ### Protocol cutover and rollout
 
-The generic RPC envelope is `mezair-backend/1`; current clients require the `sync/3` and `mesh/3`
-profiles. Host routes advertise `machine.session/2` and `machine.stream/1` capabilities separately.
+The shared backend protocol is `mezair-backend/2`. Host routes advertise `machine.session/2` and `machine.stream/1` capabilities separately.
 Negotiate supported operations per connection and bind a job's execution protocol to its attempt
 generation. Keep the coordinator path for durable decisions, accepted-job recovery and other current
 operations it supports. Direct host-only reads still require a reachable host. Never shadow-execute
@@ -369,7 +368,7 @@ traffic before expanding rollout; distinguish it from direct host-session traffi
 | Private route fails, tunnel fails, socket repeatedly reconnects | Bounded network retries and current coordinator recovery where supported; request deduplication; cursors replay without silent gaps |
 | Account/device revoked during a direct session | Push closes promptly; disconnected authorisation expires within the agreed bound; blocked work cannot resume with an old grant |
 | Handoff interrupted at every durable transition | One authoritative generation, recoverable checkpoint and explicit target activation state |
-| Concurrent edits/deletes, long-offline device returns, key/dataset epoch changes | Snapshot publication and recovery preserve conflict/deletion semantics and pending local work under the current profiles |
+| Concurrent edits/deletes, long-offline device returns, key/dataset epoch changes | Snapshot publication and recovery preserve conflict/deletion semantics and pending local work under the current protocol |
 | All prior devices offline when a new device joins | Enrolment/key recovery follows the existing trust contract; recoverable Sync needs no source machine |
 | Required artifact upload fails or expires | No false recoverable-completion claim; retry and expiry states are visible; quotas remain enforced |
 | Organisation member/account switch | No accidental cross-account devices, data or privileges; no implied shared fleet |

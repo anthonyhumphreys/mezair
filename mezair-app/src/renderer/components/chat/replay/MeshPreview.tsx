@@ -227,7 +227,6 @@ const backendStatus: SyncBackendStatus = {
   baseUrl: 'https://sync.acme.example/',
   deploymentId: 'dep_acme_sync',
   displayName: 'Acme Sync (Cloudflare)',
-  profiles: ['sync/3', 'mesh/3'],
   authModes: ['oidc-pkce'],
   state: 'active',
   identityReviewRequired: false,

@@ -261,7 +261,6 @@ import {
   DEFAULT_LIMITS,
   LEASE_DURATION_MS,
   OBSERVER_INTEREST_MS,
-  PROFILES,
   SNAPSHOT_LIFETIME_MS,
   USER_JOB_DEADLINE_MS,
   WORKER_LEASE_MS,
@@ -2017,7 +2016,6 @@ export class AccountCoordinator extends DurableObject<Env> {
       ...(worker !== null && worker.incarnation !== null
         ? { workerIncarnation: worker.incarnation }
         : {}),
-      profiles: [...PROFILES],
     };
     pair[1].send(JSON.stringify(hello));
     return new Response(null, {
@@ -2211,7 +2209,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         case 'dashboard.revoke':
           return this.handleDashboardRevoke(auth, rpc.requestId, rpc.params);
         // browser-workspace/1 relay. These additive operations intentionally
-        // stay outside the mesh/3 operation inventory; only the approving grant
+        // stay outside the RPC operation inventory; only the approving grant
         // issuer may claim or complete its opaque command envelopes.
         case 'dashboard.command.claim':
           return this.handleDashboardCommandClaim(auth, rpc.requestId, rpc.params);
@@ -2228,7 +2226,7 @@ export class AccountCoordinator extends DurableObject<Env> {
           return this.handleHandoffAdvance(auth, rpc.requestId, rpc.params);
         case 'handoff.cancel':
           return this.handleHandoffCancel(auth, rpc.requestId, rpc.params);
-        // Data portability (sync/3): paged entity export, staged import
+        // Data portability: paged entity export, staged import
         // preview/commit, durable operation status.
         case 'data.export.begin':
           return this.handleDataExportBegin(auth, rpc.requestId, rpc.params);
@@ -3735,7 +3733,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     return nextSequence > 1 ? nextSequence - 1 : 0;
   }
 
-  // ---- data portability (sync/3) --------------------------------------
+  // ---- data portability --------------------------------------
   //
   // Export reuses the scan paging discipline (watermark snapshot, entity
   // cursor, byte-bounded pages) on a durable `data_operations` row so a

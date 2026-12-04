@@ -92,10 +92,9 @@ No endpoint flag is required in launchd or systemd. This availability does not
 enable Mesh job execution. Explicit `false` process settings remain operator
 controls for temporarily disabling host sessions or the managed connector.
 
-The current backend descriptor uses the `mezair-backend/1` envelope and the
-required `sync/3` and `mesh/3` profiles. The host protocol has its own
+The backend advertises `mezair-backend/2` in discovery and uses it in RPC envelopes. The host protocol has its own
 `machine.session/2` and `machine.stream/1` capabilities. Confirm the selected
-backend advertises the current profiles before signing in. See [deployment](deploy.md)
+backend advertises the current protocol before signing in. See [deployment](deploy.md)
 and [staging acceptance](staging-acceptance.md) for environment selection and
 the backend checks.
 

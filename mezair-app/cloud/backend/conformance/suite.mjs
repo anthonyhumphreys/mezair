@@ -54,7 +54,7 @@ if (hasFlag('fixture')) {
 const ADMIN = `Bearer ${ADMIN_TOKEN}`;
 process.on('exit', () => spawned?.kill());
 
-const PROTOCOL = 'mezair-backend/1';
+const PROTOCOL = 'mezair-backend/2';
 
 // ---- canonical JSON + change hashing (contract sync.ts) ----------------
 
@@ -181,7 +181,6 @@ await check('discovery descriptor advertises the frozen contract', async () => {
   const d = await res.json();
   assertEq(d.descriptorVersion, 1, 'descriptorVersion');
   assert(Array.isArray(d.protocols) && d.protocols.includes(PROTOCOL), `protocols must include ${PROTOCOL}`);
-  assert(Array.isArray(d.profiles) && d.profiles.includes('sync/3'), 'profiles must include sync/3');
   assert(Array.isArray(d.authModes) && d.authModes.length > 0, 'authModes non-empty');
   for (const key of ['entityBytes', 'pageBytes', 'batchChanges', 'liveFrameBytes']) {
     assert(Number.isInteger(d.limits?.[key]) && d.limits[key] > 0, `limits.${key} positive int`);

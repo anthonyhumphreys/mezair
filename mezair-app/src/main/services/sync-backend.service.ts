@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { app } from 'electron';
 import { normalizeBaseUrl, toPublicDescriptor } from './sync-backend-client.service.js';
 import { resolveHostedBackendUrl } from './hosted-backend-config.js';
@@ -8,7 +7,7 @@ import {
   validateDescriptor,
   type BackendDescriptor,
 } from '../../../cloud/contract/discovery.js';
-import { PROFILES, PROTOCOL } from '../../../cloud/contract/version.js';
+import { PROTOCOL } from '../../../cloud/contract/version.js';
 import type {
   SyncBackendConnectionMode,
   SyncBackendState,
@@ -30,7 +29,6 @@ export interface SyncBackendRecord {
   baseUrl: string;
   deploymentId: string | null;
   displayName: string | null;
-  profiles: string[];
   authModes: string[];
   descriptor: BackendDescriptor;
   state: SyncBackendState;
@@ -56,7 +54,6 @@ interface BackendRow {
   base_url: string;
   deployment_id: string | null;
   display_name: string | null;
-  profiles_json: string;
   auth_modes_json: string;
   pinned_descriptor_json: string;
   state: SyncBackendState;
@@ -100,7 +97,6 @@ function mapRecord(row: BackendRow): SyncBackendRecord {
     baseUrl: row.base_url,
     deploymentId: row.deployment_id,
     displayName: row.display_name,
-    profiles: JSON.parse(row.profiles_json) as string[],
     authModes: JSON.parse(row.auth_modes_json) as string[],
     descriptor: JSON.parse(row.pinned_descriptor_json) as BackendDescriptor,
     state: row.state,
@@ -164,7 +160,7 @@ export function pinBackend(input: PinBackendInput): SyncBackendRecord {
       .prepare(
         `UPDATE sync_backends
          SET base_url = ?, deployment_id = ?, display_name = ?,
-             profiles_json = ?, auth_modes_json = ?, pinned_descriptor_json = ?,
+             auth_modes_json = ?, pinned_descriptor_json = ?,
              connection_mode = ?,
              identity_review_required = ?,
              state = CASE WHEN ? THEN 'paused' ELSE state END,
@@ -175,7 +171,6 @@ export function pinBackend(input: PinBackendInput): SyncBackendRecord {
         normalized,
         descriptor.deploymentId,
         descriptor.displayName,
-        JSON.stringify(descriptor.profiles),
         JSON.stringify(descriptor.authModes),
         JSON.stringify(descriptor),
         connectionMode,
@@ -188,16 +183,15 @@ export function pinBackend(input: PinBackendInput): SyncBackendRecord {
     getDb()
       .prepare(
         `INSERT INTO sync_backends
-           (id, base_url, deployment_id, display_name, profiles_json, auth_modes_json,
+           (id, base_url, deployment_id, display_name, auth_modes_json,
             pinned_descriptor_json, state, connection_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'paused', ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 'paused', ?, ?, ?)`,
       )
       .run(
         descriptor.deploymentId,
         normalized,
         descriptor.deploymentId,
         descriptor.displayName,
-        JSON.stringify(descriptor.profiles),
         JSON.stringify(descriptor.authModes),
         JSON.stringify(descriptor),
         connectionMode,
@@ -281,7 +275,6 @@ function recordToStatus(
     baseUrl: record.baseUrl,
     deploymentId: record.deploymentId,
     displayName: record.displayName,
-    profiles: record.profiles,
     authModes: record.authModes,
     state: record.state,
     identityReviewRequired: record.identityReviewRequired,
@@ -309,7 +302,6 @@ export function getBackendStatus(): SyncBackendStatus {
     baseUrl: null,
     deploymentId: null,
     displayName: null,
-    profiles: [],
     authModes: [],
     state: null,
     identityReviewRequired: false,
@@ -332,25 +324,9 @@ export function describeBackendState(state: SyncBackendState): string {
   }
 }
 
-/**
- * Stand-in bundle digest until the frozen contract bundle digest exists:
- * sha256 over PROTOCOL joined with PROFILES (`|`-separated). Documented as
- * such in the generated prompt so it is never mistaken for bundle provenance.
- */
-function computeContractDigestStandIn(): { digest: string; preimage: string } {
-  const preimage = [PROTOCOL, ...PROFILES].join('|');
-  return { digest: createHash('sha256').update(preimage).digest('hex'), preimage };
-}
-
-/**
- * Fills the integration prompt (mirroring
- * docs/plans/sync-mesh/mezair-backend-builder-prompt.md) with this build's
- * app version, wire protocol, and the stand-in digest. Returned text is
- * safe to display and copy; it carries no secrets.
- */
+/** Build metadata and requirements for a compatible backend. */
 export function getIntegrationPrompt(): string {
   const appVersion: string = app.getVersion();
-  const { digest, preimage } = computeContractDigestStandIn();
   return [
     'Implement a backend that this existing, unmodified Mezair desktop build can connect to.',
     '',
@@ -358,11 +334,8 @@ export function getIntegrationPrompt(): string {
     '',
     `- Mezair app version/build: ${appVersion}`,
     `- Wire protocol: ${PROTOCOL}`,
-    `- Required profiles: ${PROFILES.join(', ')}`,
-    `- Contract digest (stand-in until the frozen bundle digest exists; sha256 of "${preimage}"): ${digest}`,
     '- Backend repository: <repository or new project directory>',
     "- Chosen hosting provider and database: <operator's choice>",
-    '- Required profile: <sync/3 or sync/3 plus mesh/3>',
     '- Public base URL or intended domain: <HTTPS endpoint>',
     '- Supported authentication mode: <oidc-pkce or enrollment-code>',
     "- Scale, retention, and budget constraints: <operator's values>",

@@ -105,7 +105,9 @@ try {
     stdin: {
       contents: [
         "export { runWorkOSDeviceFlow } from './src/main/services/workos-device-auth.service.ts';",
-        "export { postAuthRoute } from './src/main/services/sync-backend-client.service.ts';",
+        "export { discover, postAuthRoute } from './src/main/services/sync-backend-client.service.ts';",
+        "export { PROTOCOL } from './cloud/contract/version.ts';",
+        "export { HYBRID_RECOVERY_PUBLIC_KEY_BYTES, RECOVERY_ENVELOPE_ALGORITHM } from './cloud/contract/device-security.ts';",
       ].join('\n'),
       resolveDir: appDir,
       loader: 'ts',
@@ -118,14 +120,17 @@ try {
   });
   const clientPath = join(temporaryDir, 'client.mjs');
   await writeFile(clientPath, clientBundle.outputFiles[0].text);
-  const { runWorkOSDeviceFlow, postAuthRoute } = await import(pathToFileURL(clientPath).href);
-  const connection = { apiUrl: origin + '/v1/' };
+  const {
+    discover, runWorkOSDeviceFlow, postAuthRoute, PROTOCOL,
+    HYBRID_RECOVERY_PUBLIC_KEY_BYTES, RECOVERY_ENVELOPE_ALGORITHM,
+  } = await import(pathToFileURL(clientPath).href);
   const backendFetch = async (input, init) => {
     assert.equal(new URL(String(input)).origin, origin);
     const response = await worker.dispatchFetch(input, init);
     wireResponses.push(await response.clone().text());
     return response;
   };
+  const connection = await discover(origin, { fetchFn: backendFetch });
   const authorizationFetch = async (input, init) => {
     assert.equal(input, issuer + '/authorize/device');
     assert.equal(init.method, 'POST');
@@ -168,30 +173,37 @@ try {
       },
     });
   };
-  const rpc = async (session, operation, params = {}) => {
-    const response = await backendFetch(origin + '/v1/rpc', {
+  const sendRpc = (session, protocol, operation, params) =>
+    backendFetch(new URL('rpc', connection.apiUrl.endsWith('/') ? connection.apiUrl : connection.apiUrl + '/'), {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         authorization: 'Bearer ' + session.accessToken,
       },
-      body: JSON.stringify({
-        protocol: 'mezair-backend/1',
-        requestId: randomUUID(),
-        operation,
-        params,
-      }),
+      body: JSON.stringify({ protocol, requestId: randomUUID(), operation, params }),
     });
+
+  const rpc = async (session, operation, params = {}) => {
+    const response = await sendRpc(session, PROTOCOL, operation, params);
     const payload = await response.json();
-    assert.equal(response.status, 200, 'Expected successful Mezair RPC');
+    assert.equal(
+      response.status,
+      200,
+      'Expected successful Mezair RPC: ' + operation + ' (' + (payload.error?.code ?? 'no error code') + ')',
+    );
     assert.equal(payload.error, undefined, 'Expected successful Mezair RPC envelope');
     return payload.result;
   };
 
-  const descriptor = await (await backendFetch(origin + '/.well-known/mezair-backend')).json();
+  const { descriptor } = connection;
+  assert.deepEqual(descriptor.protocols, [PROTOCOL]);
+  assert.ok(!Object.hasOwn(descriptor, 'profiles'));
   assert.ok(descriptor.authModes.includes('workos-device'));
   assert.ok(!descriptor.authModes.includes('enrollment-code'));
   const first = await flow('first-device', ['authorization_pending', 'slow_down']);
+  const legacyRpc = await sendRpc(first, 'mezair-backend/1', 'session.describe', {});
+  assert.equal(legacyRpc.status, 400);
+  assert.equal((await legacyRpc.json()).error.code, 'unsupported-version');
   assert.ok(delays.includes(5_000));
   assert.ok(delays.includes(10_000));
   const consumedCode = lastDeviceCode;
@@ -272,17 +284,18 @@ try {
   );
   assert.equal(desktop.accountId, first.accountId);
 
+  const recoveryEnvelope = () => ({
+    v: 2,
+    algorithm: RECOVERY_ENVELOPE_ALGORITHM,
+    recoveryId: randomUUID(),
+    publicKey: randomBytes(HYBRID_RECOVERY_PUBLIC_KEY_BYTES).toString('base64url'),
+    nonce: randomBytes(12).toString('base64'),
+    ct: randomBytes(32).toString('base64'),
+  });
   await rpc(first, 'security.configure', {
     policy: 'auto-trust-authenticated',
     backendId: 'device-auth-integration',
-    envelope: {
-      v: 1,
-      algorithm: 'aes-256-gcm',
-      recoveryId: randomUUID(),
-      publicKey: randomBytes(32).toString('base64url'),
-      nonce: randomBytes(12).toString('base64'),
-      ct: randomBytes(32).toString('base64'),
-    },
+    envelope: recoveryEnvelope(),
   });
   const automatic = await flow('automatic-device');
   const automaticView = await rpc(automatic, 'security.get');
@@ -297,14 +310,7 @@ try {
   await rpc(manualFirst, 'security.configure', {
     policy: 'require-approval',
     backendId: 'device-auth-integration',
-    envelope: {
-      v: 1,
-      algorithm: 'aes-256-gcm',
-      recoveryId: randomUUID(),
-      publicKey: randomBytes(32).toString('base64url'),
-      nonce: randomBytes(12).toString('base64'),
-      ct: randomBytes(32).toString('base64'),
-    },
+    envelope: recoveryEnvelope(),
   });
   const manualSecond = await flow('manual-second-device', [], manualSubject);
   const manualView = await rpc(manualSecond, 'security.get');

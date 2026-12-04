@@ -869,6 +869,10 @@ the WorkOS AuthKit issuer. Keep the complete browser verification URL in main,
 bind enrollment to the reviewed backend, and preserve opt-in for Sync and Mesh.
 Custom OIDC browser sign-in retains the loopback PKCE contract. Older Desktop
 builds need the loopback port wildcard on their matching WorkOS application.
+Use one shared backend compatibility identifier in the discovery descriptor and
+RPC envelopes. Hosted release checks read it from the matching source and verify
+the production Worker before packaging Desktop. Optional features can vary by
+deployment. The RPC and WebSocket paths stay at `/v1/rpc` and `/v1/connect`.
 
 Owner modules: hosted target manifests and deployment workflows, the Cloudflare
 Mesh recipe and hosted Worker configuration. Verify target isolation, generated

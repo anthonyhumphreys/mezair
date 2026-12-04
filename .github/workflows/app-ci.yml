@@ -115,7 +115,7 @@ jobs:
         run: pnpm test
 
       - name: Test staging status checks
-        run: node --test scripts/staging-status.node-test.mjs
+        run: node --experimental-strip-types --test scripts/staging-status.node-test.mjs
 
       - name: Test immutable R2 publisher
         working-directory: .

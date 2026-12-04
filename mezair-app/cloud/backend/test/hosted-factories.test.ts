@@ -5,7 +5,6 @@ import type { VerifiedAuth } from '../src/auth';
 import { handleFactoryOperation } from '../src/hosted/factories';
 import {
   HOSTED_OPERATION_CLASS,
-  OPERATION_PROFILE,
   OPERATION_ROLE,
   OPERATIONS,
 } from '../../contract/operations';
@@ -1164,7 +1163,6 @@ describe('hosted organisation factories', () => {
 
   it('routes snapshot envelope rewrap through the public RPC operation inventory', async () => {
     expect(OPERATIONS).toContain('factory.snapshot.rewrap');
-    expect(OPERATION_PROFILE['factory.snapshot.rewrap']).toBe('sync/3');
     expect(OPERATION_ROLE['factory.snapshot.rewrap']).toBe('user');
     expect(HOSTED_OPERATION_CLASS['factory.snapshot.rewrap']).toBe('mutating');
     env.MEZAIR_DEV_SPIKE = 'true';

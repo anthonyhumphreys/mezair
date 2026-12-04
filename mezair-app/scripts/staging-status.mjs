@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { DESCRIPTOR_VERSION, PROTOCOL } from '../cloud/contract/version.ts';
 import { isManagedEndpointDomain } from '../cloud/backend/scripts/staging-config.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -174,10 +175,8 @@ export function validatePublicDescriptor(descriptor, target) {
   const has = (field, value) =>
     Array.isArray(descriptor?.[field]) && descriptor[field].includes(value);
   const checks = [
-    ['descriptorVersion', descriptor?.descriptorVersion === 1],
-    ['protocol mezair-backend/1', has('protocols', 'mezair-backend/1')],
-    ['profile sync/3', has('profiles', 'sync/3')],
-    ['profile mesh/3', has('profiles', 'mesh/3')],
+    ['descriptorVersion', descriptor?.descriptorVersion === DESCRIPTOR_VERSION],
+    ['protocol ' + PROTOCOL, has('protocols', PROTOCOL)],
     ['WorkOS device auth', has('authModes', 'workos-device')],
     ['legacy enrollment auth disabled', !has('authModes', 'enrollment-code')],
     ['WorkOS issuer target', descriptor?.auth?.issuer === target?.issuer],

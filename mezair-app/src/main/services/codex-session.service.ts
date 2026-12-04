@@ -6,7 +6,6 @@ import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
 import { ClaudeAgentProcess } from './claude-agent-process.js';
 import {
-  LEGACY_CURSOR_RUNTIME,
   cursorAcpArgs,
   cursorAcpAuthentication,
   cursorRuntimeEnv,
@@ -558,17 +557,27 @@ async function startManagedSession(
       : undefined;
   const cloudCursorCredential = provider === 'cursor' && !!runtime?.extraEnv?.CURSOR_API_KEY;
   const requiredCursor = cloudCursorCredential ? 'legacy' : cursorBinding?.kind;
+  const allowLocalFallback = !runtime?.headless && requiredCursor === 'legacy';
   const cursorRuntime =
     provider === 'cursor'
       ? ((await resolveCursorRuntime(requiredCursor)) ??
-        (requiredCursor === 'unified' ? undefined : await resolveCursorRuntime()) ??
-        LEGACY_CURSOR_RUNTIME)
+        (allowLocalFallback ? await resolveCursorRuntime() : undefined))
       : undefined;
-  if (requiredCursor === 'unified' && cursorRuntime?.kind !== 'unified') {
-    throw new Error('Install Grok Build CLI 2.x and run grok login to resume this chat.');
-  }
-  if (cloudCursorCredential && cursorRuntime?.kind !== 'legacy') {
-    throw new Error('This cloud credential requires the legacy Cursor CLI (cursor-agent).');
+  if (provider === 'cursor') {
+    if (cloudCursorCredential && cursorRuntime?.kind !== 'legacy') {
+      throw new Error('This cloud credential requires the legacy Cursor CLI (cursor-agent).');
+    }
+    if (runtime?.headless && cursorBinding && cursorBinding.kind !== cursorRuntime?.kind) {
+      throw new Error(
+        'This Mesh resume requires the same Grok Build CLI runtime as the original session.',
+      );
+    }
+    if (requiredCursor === 'unified' && cursorRuntime?.kind !== 'unified') {
+      throw new Error('Install Grok Build CLI 2.x and run grok login to resume this chat.');
+    }
+    if (!cursorRuntime) {
+      throw new Error('Install Grok Build CLI 2.x or the legacy Cursor CLI to start this chat.');
+    }
   }
 
   const command =
@@ -1030,15 +1039,12 @@ export async function sendMessage(
         // H1: feed the persona-clamped session.mode (read-only for
         // canWriteFiles:false personas and plan mode), not raw settings.codexMode,
         // or a read-only persona would still run in agent/smart mode.
-        const acpModeId =
-          session.grok && effectiveMode === 'read-only'
-            ? 'ask'
-            : providerAccessMode(
-                session.provider,
-                effectiveMode,
-                options?.collaborationMode,
-                effectiveProfile,
-              );
+        const acpModeId = providerAccessMode(
+          session.provider,
+          effectiveMode,
+          options?.collaborationMode,
+          effectiveProfile,
+        );
         if (session.acpAccessModes && !session.acpAccessModes.includes(acpModeId))
           throw new Error(
             `${acpProviderLabel(session.provider)} does not advertise access mode ${acpModeId}. Choose another mode.`,

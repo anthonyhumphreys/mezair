@@ -149,31 +149,28 @@ async function probeCodexCli(
   spec?: RemoteSessionSpec,
 ): Promise<string | null> {
   try {
+    let version: string;
     if (provider === 'cursor') {
       const required = spec?.extraEnv?.CURSOR_API_KEY
         ? 'legacy'
         : spec?.resumeThreadId
           ? decodeCursorSessionId(spec.resumeThreadId).kind
           : undefined;
-      const cursor =
-        (await resolveCursorRuntime(required)) ??
-        (required === 'legacy' && !spec?.extraEnv?.CURSOR_API_KEY
-          ? await resolveCursorRuntime()
-          : undefined);
-      return cursor?.version ?? null;
+      version = (await resolveCursorRuntime(required))?.version ?? '';
+    } else {
+      const command =
+        provider === 'devin'
+          ? 'devin'
+          : provider === 'llmgateway'
+            ? await resolveCodexRuntime()
+            : 'codex';
+      const { stdout } = await execFileAsync(command, ['--version'], {
+        timeout: 10_000,
+        env: providerSpawnEnv(),
+      });
+      version = String(stdout).trim();
     }
-    const command =
-      provider === 'devin'
-        ? 'devin'
-        : provider === 'llmgateway'
-          ? await resolveCodexRuntime()
-          : 'codex';
-    const { stdout } = await execFileAsync(command, ['--version'], {
-      timeout: 10_000,
-      env: providerSpawnEnv(),
-    });
-    const match = /(\d+\.\d+\.\d+)/.exec(String(stdout));
-    return match?.[1] ?? (String(stdout).trim() || null);
+    return /\d+\.\d+\.\d+/.exec(version)?.[0] ?? (version || null);
   } catch {
     return null;
   }

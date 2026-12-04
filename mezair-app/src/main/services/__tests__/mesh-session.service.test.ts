@@ -12,8 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const desktopSessionMocks = vi.hoisted(() => ({
   listener: null as
-    | ((payload: { sessionId: string; event: Record<string, unknown> }) => void)
-    | null,
+    ((payload: { sessionId: string; event: Record<string, unknown> }) => void) | null,
   startSession: vi.fn(),
   sendMessage: vi.fn(),
   resolveApproval: vi.fn(),
@@ -51,10 +50,15 @@ vi.mock('../codex-session.service.js', () => ({
   },
 }));
 vi.mock('../codex-runtime.service.js', () => ({ resolveCodexRuntime: async () => 'codex' }));
+vi.mock('../cursor-runtime.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../cursor-runtime.js')>();
+  return { ...actual, resolveCursorRuntime: vi.fn(actual.resolveCursorRuntime) };
+});
 
 import {
   configureMeshSessionForTests,
   killProcessGroup,
+  probeSessionCli,
   resetMeshSessionForTests,
   runRemoteSessionTurn,
   satisfiesCliMin,
@@ -235,6 +239,18 @@ afterEach(() => {
 });
 
 describe('mesh-session provider driver', () => {
+  it('reports a numeric version for the unified Grok CLI', async () => {
+    const { resolveCursorRuntime } = await import('../cursor-runtime.js');
+    vi.mocked(resolveCursorRuntime).mockResolvedValueOnce({
+      kind: 'unified',
+      executable: 'grok',
+      version: 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]',
+    });
+    const version = await probeSessionCli('cursor');
+    expect(version).toBe('2.0.9');
+    expect(satisfiesCliMin(version ?? '', '2.0.0')).toBe(true);
+  });
+
   it('seeds a private durable Codex home and preserves its refreshed host auth cache', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mezair-host-auth-'));
     const authHome = path.join(tempDir, 'worker-codex');

@@ -989,9 +989,10 @@ Use Grok Build as the display name for the stored `cursor` provider. Detect
 unified CLI 2.x by version because the installer can also expose it as
 `cursor-agent`. Prefer the legacy install when both are present pending
 authenticated Grok Build coverage, and record unified resume handles with a
-`grok:` prefix so ACP receives only its own session IDs. Use unified Ask for
-read-only chat and preserve the existing strict print-worker rejection.
-Cloud Cursor SDK credentials remain scoped to the legacy CLI.
+`grok:` prefix so ACP receives only its own session IDs. Mesh requires the
+original runtime when resuming. Preserve native Plan and Ask mode mappings
+and the existing strict print-worker rejection. Cloud Cursor SDK credentials
+remain scoped to the legacy CLI.
 These controls apply to Mezair-managed delegation. Provider-native subprocesses
 and arbitrary shell-launched CLIs remain subject to the provider's own controls
 and inherited process sandbox; do not claim Mezair rewrites their permission flags.

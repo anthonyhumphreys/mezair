@@ -356,7 +356,10 @@ describe('ACP session parity (cursor/devin)', () => {
         },
       },
     });
-    emit(proc, { id: resume.id, result: { modes: {} } });
+    emit(proc, {
+      id: resume.id,
+      result: { modes: { availableModes: [{ id: 'agent' }, { id: 'plan' }] } },
+    });
     expect(events.some(({ event }) => event.type === 'text' && event.text === 'History')).toBe(
       false,
     );
@@ -370,6 +373,34 @@ describe('ACP session parity (cursor/devin)', () => {
       ['--no-auto-update', 'agent', 'stdio'],
       expect.objectContaining({ cwd: '/repo' }),
     );
+    const session = await starting;
+    const plan = sendMessage(session.id, 'Plan a change', [], { collaborationMode: 'plan' });
+    await acknowledgeLastRequest(proc, 'session/set_mode');
+    expect(writtenRequests(proc, 'session/set_mode')[0]?.params).toMatchObject({ modeId: 'plan' });
+    await acknowledgeLastRequest(proc, 'session/set_config_option');
+    await plan;
+  });
+
+  it('requires the original runtime for a headless Cursor resume', async () => {
+    const { resolveCursorRuntime } = await import('../cursor-runtime.js');
+    vi.mocked(resolveCursorRuntime).mockResolvedValueOnce(undefined);
+    await expect(
+      startSession(
+        ['/repo'],
+        [],
+        'coder',
+        { providerThreadId: 'legacy-session' },
+        {
+          provider: 'cursor',
+          model: 'auto',
+          codexMode: 'on-request',
+          headless: true,
+          bypassEnabledProviderGate: true,
+        },
+      ),
+    ).rejects.toThrow('requires the same Grok Build CLI runtime');
+    expect(resolveCursorRuntime).toHaveBeenCalledExactlyOnceWith('legacy');
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it('rejects stale repository scope for ordinary and queued sends without checkpointing the replacement', async () => {

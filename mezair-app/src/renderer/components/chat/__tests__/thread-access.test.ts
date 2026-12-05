@@ -254,6 +254,18 @@ describe('chatAccessOptionsForProvider', () => {
 });
 
 describe('expectedAcpAppliedMode', () => {
+  it('offers Antigravity on-request access and handles incompatible inherited access', () => {
+    expect(chatAccessOptionsForProvider('agy', [])).toMatchObject([
+      { level: 'on-request', appliedMode: 'on-request', elevated: false },
+    ]);
+    expect(expectedAcpAppliedMode('agy', 'on-request')).toBe('on-request');
+    expect(expectedAcpAppliedMode('agy', 'read-only')).toBeUndefined();
+    expect(expectedAcpAppliedMode('agy', 'on-request', 'plan')).toBeUndefined();
+    expect(expectedAcpAppliedMode('agy', 'on-request', 'default', false)).toBeUndefined();
+    expect(
+      expectedAcpAppliedMode('agy', 'on-request', 'default', true, 'auto-review'),
+    ).toBeUndefined();
+  });
   it('is undefined for Codex-family providers', () => {
     expect(expectedAcpAppliedMode('codex', 'full-access')).toBeUndefined();
     expect(expectedAcpAppliedMode(undefined, 'full-access')).toBeUndefined();

@@ -14,13 +14,14 @@ import type {
   CodexInputResponse,
   CursorQuestion,
 } from '../../shared/types.js';
+import type { AcpAgentProvider } from '../../shared/agent-providers.js';
 
 interface AgentProviderUIContext {
   appThreadId: string;
   workspaceId?: string;
   providerThreadId?: string;
   sessionId: string;
-  provider: 'codex' | 'cursor' | 'devin' | 'claude';
+  provider: 'codex' | AcpAgentProvider;
 }
 
 export function adaptProviderEventToAgentUIIntent(

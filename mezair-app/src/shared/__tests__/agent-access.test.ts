@@ -5,6 +5,9 @@ import {
   workflowAccessMode,
   portableAgentAccess,
   inheritedPermissionProfile,
+  assertAntigravityAccess,
+  assertWorkerAccessSupported,
+  supportsPermissionProfile,
 } from '../agent-access';
 import { ACP_AGENT_PROVIDERS } from '../agent-providers';
 
@@ -24,9 +27,23 @@ describe('provider access contracts', () => {
     });
     expect(() => inheritedPermissionProfile('codex', 'dont-ask')).toThrow('cannot inherit');
   });
-  it.each(ACP_AGENT_PROVIDERS)('%s keeps planning separate from tool approval', (provider) => {
-    expect(providerAccessMode(provider, 'full-access', 'plan')).toBe('plan');
-    expect(providerAccessMode(provider, 'on-request', 'plan')).toBe('plan');
+  it.each(ACP_AGENT_PROVIDERS.filter((provider) => provider !== 'agy'))(
+    '%s keeps planning separate from tool approval',
+    (provider) => {
+      expect(providerAccessMode(provider, 'full-access', 'plan')).toBe('plan');
+      expect(providerAccessMode(provider, 'on-request', 'plan')).toBe('plan');
+    },
+  );
+  it('limits Antigravity to local interactive on-request access with default approvals', () => {
+    expect(providerAccessMode('agy', 'on-request')).toBe('on-request');
+    expect(() => providerAccessMode('agy', 'on-request', 'plan')).toThrow('on-request');
+    for (const mode of ['read-only', 'workspace-auto', 'full-access'] as const)
+      expect(() => assertAntigravityAccess(mode)).toThrow('on-request');
+    expect(supportsPermissionProfile('agy', 'auto-review')).toBe(false);
+    expect(() => assertWorkerAccessSupported('agy', 'on-request')).toThrow('interactive chat only');
+    expect(() => assertWorkerAccessSupported('agy', 'on-request', 'default', true)).toThrow(
+      'interactive chat only',
+    );
   });
   it('honours the reviewed chat override while retaining the ceiling for saved workflows', () => {
     expect(workflowAccessMode('full-access', 'on-request', true)).toBe('full-access');

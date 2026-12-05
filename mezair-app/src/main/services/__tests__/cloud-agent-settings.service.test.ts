@@ -94,6 +94,12 @@ describe('cloud agent provider settings', () => {
     expect(getCloudAgentSettings().mezairCloudAgentsEnabled).toBe(true);
   });
 
+  it('keeps the local Antigravity provider outside cloud credentials', () => {
+    expect(getCloudAgentSettings().providers.map(({ provider }) => provider)).not.toContain('agy');
+    expect(() => setCloudAgentProviderEnabled('agy', true)).toThrow('Invalid cloud agent provider');
+    expect(() => readCloudAgentCredential('agy')).toThrow('Invalid cloud agent provider');
+  });
+
   it('persists enablement, validates readiness, and maps saved API credentials to worker env', () => {
     settings.openaiApiKey = 'private-openai-key';
     setCloudAgentProviderEnabled('openai', true);

@@ -1008,6 +1008,16 @@ original runtime when resuming. Preserve native Plan and Ask mode mappings
 and the existing strict print-worker rejection. Cloud Cursor SDK credentials
 remain scoped to the legacy CLI and are labelled as such. Unified print workers
 preserve explicit Accept edits approvals. Legacy workers reject that profile.
+Antigravity uses its locally authenticated ACP CLI for Desktop chat with
+on-request access and one-time approval grants. Request the CLI's default
+approval mode before each prompt. Keep the CLI-selected model and
+reject strict sandbox modes, Plan and unattended execution before provider work.
+Offer same-device ACP resume and HTTP MCP only when the CLI advertises support.
+Keep Antigravity outside browser and Mesh execution, cloud credentials and
+factory workers. Desktop settings check only the CLI version and point to
+`agy acp --login` for local sign-in. Chat offers Auto model selection and
+on-request approvals. Workflow selectors exclude Antigravity because workflow
+execution uses unattended workers.
 These controls apply to Mezair-managed delegation. Provider-native subprocesses
 and arbitrary shell-launched CLIs remain subject to the provider's own controls
 and inherited process sandbox; do not claim Mezair rewrites their permission flags.

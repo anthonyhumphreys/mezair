@@ -8,6 +8,17 @@ import type {
 import { buildChatModelOptions } from '../chat-model-options';
 
 describe('buildChatModelOptions', () => {
+  it('offers only the Antigravity CLI default, even with a stale selected model', () => {
+    const options = buildChatModelOptions(['codex', 'agy'], 'agy', 'stale-model', null, null);
+    expect(options.filter((option) => option.provider === 'agy')).toEqual([
+      expect.objectContaining({
+        id: 'auto',
+        label: 'Auto (Antigravity default)',
+        supportedReasoningEfforts: [],
+        serviceTiers: [],
+      }),
+    ]);
+  });
   it('offers Claude CLI default and all available models without Codex reasoning controls', () => {
     const options = buildChatModelOptions(
       ['codex', 'claude'],

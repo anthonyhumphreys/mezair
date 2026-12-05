@@ -17,14 +17,15 @@ import { LLM_GATEWAY_KEY_ENV } from '../../shared/llm-gateway.js';
 import { parse as parseToml } from 'smol-toml';
 import { shell } from 'electron';
 
-const PROVIDERS: readonly AgentProvider[] = [
+const PROVIDERS = [
   'codex',
   'openai',
   'azure',
   'llmgateway',
   'cursor',
   'devin',
-];
+] as const satisfies readonly AgentProvider[];
+type CloudAgentProvider = (typeof PROVIDERS)[number];
 const CONNECTABLE: readonly CloudAgentConnectionProvider[] = ['cursor', 'devin'];
 const MAX_DEVIN_CREDENTIAL_BYTES = 64 * 1024;
 const DEVIN_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -44,8 +45,8 @@ interface CredentialRecord {
   expiresAtMs?: number;
 }
 
-function validProvider(provider: string): provider is AgentProvider {
-  return PROVIDERS.includes(provider as AgentProvider);
+function validProvider(provider: string): provider is CloudAgentProvider {
+  return PROVIDERS.some((candidate) => candidate === provider);
 }
 
 function validConnectable(provider: string): provider is CloudAgentConnectionProvider {
@@ -475,8 +476,6 @@ export function readCloudAgentCredential(provider: AgentProvider): {
   validateCloudAgentProvider(provider);
   const settings = getSettings();
   switch (provider) {
-    case 'claude':
-      throw new Error('Claude Code currently uses target-local Desktop authentication only.');
     case 'codex': {
       const token =
         settings.openaiApiKey?.trim() ||
@@ -509,7 +508,9 @@ export function readCloudAgentCredential(provider: AgentProvider): {
   }
 }
 
-export function validateCloudAgentProvider(provider: AgentProvider): void {
+export function validateCloudAgentProvider(
+  provider: AgentProvider,
+): asserts provider is CloudAgentProvider {
   if (!validProvider(provider)) throw new Error('Invalid cloud agent provider.');
   if (!enabled(provider)) throw new Error(`${provider} is disabled for cloud agents.`);
   const status = providerStatus(provider, getSettings());

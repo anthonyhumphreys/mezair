@@ -2558,6 +2558,11 @@ const ACP_REASONING: Record<
     fallback: 'Claude Code settings',
     hint: 'Mezair does not set reasoning for Claude Code. Your Claude Code settings decide how much it thinks.',
   },
+  agy: {
+    fromModelId: false,
+    fallback: 'Antigravity CLI settings',
+    hint: 'Antigravity chooses the reasoning level through its local CLI settings.',
+  },
 };
 
 /** The effort an agent-client model runs at, when its id states one. */
@@ -2584,6 +2589,7 @@ export function getCompactModelLabel(
   provider: AgentProvider,
 ): string {
   if (!isAcpAgentProvider(provider)) return label;
+  if (provider === 'agy') return 'Antigravity default';
   if (model === 'auto')
     return provider === 'claude'
       ? 'Claude default'
@@ -2818,6 +2824,8 @@ function RunSettingsFields({
             onClick={() => onCollaborationModeChange('plan')}
             className={segment(collaborationMode === 'plan', 'info')}
             aria-pressed={collaborationMode === 'plan'}
+            disabled={modelProvider === 'agy'}
+            title={modelProvider === 'agy' ? 'Plan is unavailable with Antigravity.' : undefined}
           >
             <ListChecks size={12} />
             Plan

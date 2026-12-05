@@ -31,6 +31,7 @@ import {
   SYNC_SETTINGS_ENTITY_ID,
 } from '../../shared/sync-mesh.js';
 import { getDb } from '../db/database.js';
+import { isAgentProvider } from '../../shared/agent-providers.js';
 import { normaliseModelPickerPreferences } from '../../shared/model-picker.js';
 import { decryptSecret, encryptSecret, readStoredSecret } from './auth.service.js';
 import { testLlmConnection } from './llm.service.js';
@@ -114,15 +115,6 @@ const CODEX_MODES: CodexMode[] = ['read-only', 'on-request', 'workspace-auto', '
 const CHAT_LAYOUTS: ChatLayout[] = ['classic', 'workitems'];
 const LOCAL_LLM_MODES: LocalLlmMode[] = ['off', 'prefer-simple'];
 const LOCAL_LLM_PROVIDERS: LocalLlmProvider[] = ['apple', 'ollama', 'lm-studio'];
-const AGENT_PROVIDERS: AgentProvider[] = [
-  'codex',
-  'cursor',
-  'devin',
-  'claude',
-  'openai',
-  'azure',
-  'llmgateway',
-];
 
 function normaliseTheme(
   theme: string | null | undefined,
@@ -205,12 +197,12 @@ function normaliseThreadAssistProvider(
   if (provider === 'apple' || provider === 'ollama' || provider === 'lm-studio') {
     return provider === 'apple' && process.platform !== 'darwin' ? 'ollama' : provider;
   }
-  if (AGENT_PROVIDERS.includes(provider as AgentProvider)) return provider as AgentProvider;
+  if (isAgentProvider(provider) && provider !== 'agy') return provider;
   return 'off';
 }
 
 function normaliseAgentProvider(value: string | null | undefined): AgentProvider {
-  return AGENT_PROVIDERS.includes(value as AgentProvider) ? (value as AgentProvider) : 'codex';
+  return isAgentProvider(value) ? value : 'codex';
 }
 
 function normaliseLlmGatewayBillingMode(value: string | null | undefined): LlmGatewayBillingMode {
@@ -222,11 +214,7 @@ export function normaliseEnabledLlmProviders(
   primaryProvider: AgentProvider,
 ): AgentProvider[] {
   const parsed = Array.isArray(value) ? value : safeParseSettingsJson<unknown>(value, []);
-  const providers = Array.isArray(parsed)
-    ? parsed.filter((provider): provider is AgentProvider =>
-        AGENT_PROVIDERS.includes(provider as AgentProvider),
-      )
-    : [];
+  const providers = Array.isArray(parsed) ? parsed.filter(isAgentProvider) : [];
   return [...new Set([primaryProvider, ...providers])];
 }
 
@@ -455,9 +443,11 @@ export function getSettings(): AppSettings {
     llmGatewayApiKey: decryptSecret(row.llm_gateway_api_key, 'settings.llmGatewayApiKey'),
     llmGatewayBillingMode: normaliseLlmGatewayBillingMode(row.llm_gateway_billing_mode),
     openaiModel:
-      llmProvider === 'llmgateway'
-        ? (row.openai_model?.trim() ?? '')
-        : normaliseCodexModel(row.openai_model),
+      llmProvider === 'agy'
+        ? 'auto'
+        : llmProvider === 'llmgateway'
+          ? (row.openai_model?.trim() ?? '')
+          : normaliseCodexModel(row.openai_model),
     reasoningLevel: normaliseReasoningEffort(row.reasoning_level),
     codexMode: normaliseCodexMode(row.codex_mode),
     chatLayout: normaliseChatLayout(row.chat_layout),
@@ -537,12 +527,12 @@ export function updateSettings(partial: Partial<AppSettings>): void {
   const setClauses: string[] = [];
   const values: unknown[] = [];
 
+  const primaryProvider = normaliseAgentProvider(partial.llmProvider ?? current.llmProvider);
   if (partial.llmProvider !== undefined) {
     setClauses.push('llm_provider = ?');
-    values.push(normaliseAgentProvider(partial.llmProvider));
+    values.push(primaryProvider);
   }
   if (partial.enabledLlmProviders !== undefined || partial.llmProvider !== undefined) {
-    const primaryProvider = normaliseAgentProvider(partial.llmProvider ?? current.llmProvider);
     const enabledProviders = normaliseEnabledLlmProviders(
       partial.enabledLlmProviders ?? current.enabledLlmProviders,
       primaryProvider,
@@ -618,9 +608,12 @@ export function updateSettings(partial: Partial<AppSettings>): void {
     setClauses.push('llm_gateway_billing_mode = ?');
     values.push(normaliseLlmGatewayBillingMode(partial.llmGatewayBillingMode));
   }
-  if (partial.openaiModel !== undefined) {
+  if (
+    partial.openaiModel !== undefined ||
+    (partial.llmProvider !== undefined && primaryProvider === 'agy')
+  ) {
     setClauses.push('openai_model = ?');
-    values.push(partial.openaiModel);
+    values.push(primaryProvider === 'agy' ? 'auto' : partial.openaiModel);
   }
   if (partial.reasoningLevel !== undefined) {
     setClauses.push('reasoning_level = ?');

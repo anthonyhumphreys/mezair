@@ -1,4 +1,4 @@
-import { AGENT_PROVIDERS } from './agent-providers';
+import { WORKER_AGENT_PROVIDERS } from './agent-providers';
 import { validateWorkflowTarget } from './workflow-target';
 import type {
   WorkflowAgentProfile,
@@ -78,7 +78,7 @@ export function validateOrchestration(value?: WorkflowOrchestration): void {
     validateWorkflowTarget(profile.target, profile.provider, profile.name);
     if (!profile.name?.trim() || !profile.model?.trim() || !profile.personaId?.trim())
       throw new Error('Every specialist needs a name, persona, and model.');
-    if (!AGENT_PROVIDERS.includes(profile.provider))
+    if (!WORKER_AGENT_PROVIDERS.includes(profile.provider))
       throw new Error('Unknown specialist provider.');
     if (
       !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(

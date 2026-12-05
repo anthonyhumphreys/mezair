@@ -573,6 +573,32 @@ describe('browser workspace chat lifecycle', () => {
     expect(mocks.startSession).not.toHaveBeenCalled();
   });
 
+  it('rejects attaching to or controlling an Antigravity Desktop session', async () => {
+    const agySession = { ...session, origin: 'desktop' as const, provider: 'agy' as const };
+    mocks.getCodexSession.mockReturnValue(agySession);
+    mocks.listActiveCodexSessions.mockReturnValue([agySession] as never);
+    await expect(
+      executeBrowserWorkspaceCommand(
+        command({ operation: 'chat.session.start', threadId: thread.id }),
+        context(['submit-task']),
+      ),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'unsupported' } });
+    await expect(
+      executeBrowserWorkspaceCommand(
+        command({
+          operation: 'chat.send',
+          threadId: thread.id,
+          sessionId: session.id,
+          message: 'hi',
+        }),
+        context(['submit-task']),
+      ),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'unsupported' } });
+    expect(mocks.claimSessionForBrowser).not.toHaveBeenCalled();
+    expect(mocks.startSession).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('interrupts a busy session before applying a different permission mode', async () => {
     const busySession = { ...session, status: 'busy' as const, mode: 'on-request' as const };
     mocks.getCodexSession.mockReturnValue(busySession);

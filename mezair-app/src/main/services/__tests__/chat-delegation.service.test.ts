@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowRun } from '../../../shared/types.js';
 import type { ChatDelegationInput } from '../../../shared/chat-delegation.js';
-import { AGENT_PROVIDERS } from '../../../shared/agent-providers.js';
+import { WORKER_AGENT_PROVIDERS } from '../../../shared/agent-providers.js';
 import {
   callAgentTool,
   listAgentTools,
@@ -170,13 +170,18 @@ beforeEach(async () => {
   mocks.sessions.mockReturnValue([]);
   mocks.cancelDispatch.mockResolvedValue({ state: 'cancel-requested' });
   mocks.discover.mockResolvedValue({
-    providers: AGENT_PROVIDERS.map((id) => ({
+    providers: WORKER_AGENT_PROVIDERS.map((id) => ({
       id,
       defaultModel: 'auto',
       models: [{ id: 'auto', label: 'Auto' }],
     })),
     destinations: [
-      { id: 'local', label: 'This device', target: { kind: 'local' }, providers: AGENT_PROVIDERS },
+      {
+        id: 'local',
+        label: 'This device',
+        target: { kind: 'local' },
+        providers: WORKER_AGENT_PROVIDERS,
+      },
       {
         id: 'device:worker',
         label: 'Build machine',
@@ -255,7 +260,18 @@ describe('chat-native delegation', () => {
     });
     expect(started).not.toHaveProperty('templateId');
   });
-  it.each(AGENT_PROVIDERS)('offers the same tools and approval path to %s', async (provider) => {
+  it('allows an Antigravity chat to coordinate a supported worker', async () => {
+    const session = { ...ctx, provider: 'agy' as const, mode: 'on-request' as const };
+    const input = proposal();
+    input.tasks[0].access = 'inherit';
+    mocks.scope.mockReturnValue(session);
+    await callAgentTool(session, 'delegation_propose', input);
+    expect(mocks.start.mock.calls[0][0].definition.nodes[0]).toMatchObject({
+      provider: 'codex',
+      permissionMode: 'on-request',
+    });
+  });
+  it.each(WORKER_AGENT_PROVIDERS)('offers the same tools and approval path to %s', async (provider) => {
     const input = proposal();
     input.tasks[0].provider = provider;
     const session = { ...ctx, provider, mode: 'read-only' as const };
@@ -272,7 +288,7 @@ describe('chat-native delegation', () => {
       expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionMode).toBe('read-only');
     }
   });
-  it.each(AGENT_PROVIDERS)(
+  it.each(WORKER_AGENT_PROVIDERS)(
     'inherits Full access for a local %s task when access is omitted',
     async (provider) => {
       const input = proposal();
@@ -287,7 +303,7 @@ describe('chat-native delegation', () => {
       });
     },
   );
-  it.each(AGENT_PROVIDERS)('carries auto review to a local %s delegate', async (provider) => {
+  it.each(WORKER_AGENT_PROVIDERS)('carries auto review to a local %s delegate', async (provider) => {
     const input = proposal();
     input.tasks[0].provider = provider;
     input.tasks[0].access = 'inherit';

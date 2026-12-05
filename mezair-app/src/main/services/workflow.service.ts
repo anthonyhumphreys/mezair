@@ -66,6 +66,7 @@ import { resolveLlmGatewayModelConfig } from './llm-gateway.service.js';
 import { triggerWatchtowerEvent } from './automation.service.js';
 import {
   AGENT_PROVIDERS,
+  WORKER_AGENT_PROVIDERS,
   isAcpAgentProvider,
   type AcpAgentProvider,
 } from '../../shared/agent-providers.js';
@@ -172,6 +173,8 @@ export function validateWorkflowGraph(nodes: WorkflowNode[], edges: WorkflowEdge
     if (!node.model?.trim()) throw new Error(`${node.name} needs a model.`);
     if (node.provider && !AGENT_PROVIDERS.includes(node.provider))
       throw new Error('Unknown workflow provider.');
+    if (node.provider === 'agy')
+      throw new Error('Antigravity supports local interactive chat only.');
     if (!getPersonaById(node.personaId)) throw new Error(`Unknown persona: ${node.personaId}`);
     validateWorkflowTarget(node.target, node.provider ?? 'codex', node.name);
     if (node.target && node.target.kind !== 'local')
@@ -414,9 +417,11 @@ export function deleteWorkflowTemplate(id: string): void {
 export async function draftWorkflowTemplate(request: string): Promise<WorkflowTemplateInput> {
   if (!request.trim()) throw new Error('Describe the workflow you want Mezair to draft.');
   const settings = getSettings();
-  const enabledProviders = settings.enabledLlmProviders?.length
-    ? settings.enabledLlmProviders
-    : [settings.llmProvider];
+  const enabledProviders = (
+    settings.enabledLlmProviders?.length ? settings.enabledLlmProviders : [settings.llmProvider]
+  ).filter((provider) => WORKER_AGENT_PROVIDERS.includes(provider));
+  const defaultProvider = settings.llmProvider === 'agy' ? enabledProviders[0] : settings.llmProvider;
+  if (!defaultProvider) throw new Error('Enable a workflow provider in Settings → AI connections.');
   const response = await callLlm(
     [
       'Design a reusable developer workflow as strict JSON.',
@@ -429,7 +434,7 @@ export async function draftWorkflowTemplate(request: string): Promise<WorkflowTe
       'dependsOn is an array of step ids. Build a directed acyclic graph. Branch and merge when the work benefits from it.',
       'Allowed personas: coder, mentor, architect, security, reviewer, docs, ba, workshop-planner, design, db-expert, service-desk, technical-support, incident-manager, problem-manager, change-manager, service-manager.',
       'Allowed models: gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.3-codex-spark.',
-      `Allowed providers: ${enabledProviders.join(', ')}. Use ${settings.llmProvider} unless another enabled provider materially improves a step.`,
+      `Allowed providers: ${enabledProviders.join(', ')}. Use ${defaultProvider} unless another enabled provider materially improves a step.`,
       'Allowed reasoning: none, minimal, low, medium, high, xhigh, max, ultra.',
       'Allowed execution strategies: focused, adaptive, parallel, review-team.',
       'Prompts must be concrete and end with a useful downstream handoff.',
@@ -483,7 +488,7 @@ export async function draftWorkflowTemplate(request: string): Promise<WorkflowTe
       personaId: getPersonaById(step.personaId ?? '') ? step.personaId! : 'coder',
       provider: enabledProviders.includes(step.provider as AgentProvider)
         ? (step.provider as AgentProvider)
-        : settings.llmProvider,
+        : defaultProvider,
       model,
       reasoningEffort: resolveCodexReasoningEffort(model, step.reasoningEffort),
       executionStrategy: strategy,
@@ -1278,6 +1283,8 @@ async function runAcpCliThread(input: {
 async function runAgentThread(
   input: Omit<Parameters<typeof runCodexThread>[0], 'provider'> & { provider: AgentProvider },
 ): Promise<CodexThreadResult> {
+  if (input.provider === 'agy')
+    throw new Error('Antigravity supports local interactive chat only.');
   const paths = input.repoRows.map((repo) => repo.path);
   const cwd = resolveSessionCwd(
     paths,

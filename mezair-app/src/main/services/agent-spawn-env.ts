@@ -99,6 +99,22 @@ export function meshExecEnv(): Record<string, string> {
   return env;
 }
 
+/** Preserve local Antigravity config paths without forwarding API keys or Git credentials. */
+export function agySpawnEnv(): Record<string, string> {
+  const env = meshExecEnv();
+  for (const key of [
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'XDG_CACHE_HOME',
+    'LOCALAPPDATA',
+    'APPDATA',
+  ]) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
 /**
  * Allowlisted environment for a local provider CLI spawn. Never spreads
  * `process.env`. `extra` wins over ambient values for explicit bindings.

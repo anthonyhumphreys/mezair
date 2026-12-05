@@ -9,6 +9,7 @@ export const MODEL_PROVIDER_LABELS: Record<AgentProvider, string> = {
   cursor: 'Grok Build',
   claude: 'Claude Code',
   devin: 'Devin CLI',
+  agy: 'Antigravity',
   llmgateway: 'LLMGateway',
 };
 

@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { selectPrimaryAgentProvider } from '../agent-provider-settings';
 
 describe('selectPrimaryAgentProvider', () => {
+  it('uses Antigravity Auto when switching from another provider and restores the Codex default when leaving it', () => {
+    const selection = selectPrimaryAgentProvider(
+      { llmProvider: 'codex', openaiModel: 'gpt-5.6-terra' },
+      'agy',
+    );
+    expect(selection).toMatchObject({
+      llmProvider: 'agy',
+      openaiModel: 'auto',
+      enabledLlmProviders: ['agy', 'codex'],
+    });
+    expect(selectPrimaryAgentProvider(selection, 'codex').openaiModel).toBe('gpt-5.6-sol');
+  });
   it('uses the CLI default on first selecting Claude and preserves an explicit Claude model', () => {
     expect(
       selectPrimaryAgentProvider({ llmProvider: 'codex', openaiModel: 'gpt-5.6-sol' }, 'claude'),

@@ -74,6 +74,11 @@ const AGENT_PROVIDER_OPTIONS: Array<{
     description: 'Devin models and agent tools through the local Devin CLI.',
   },
   {
+    id: 'agy',
+    label: 'Antigravity',
+    description: 'Interactive Desktop chat through the local Antigravity CLI.',
+  },
+  {
     id: 'openai',
     label: 'OpenAI API',
     description: 'Direct API-key route for app utilities and Codex sessions.',
@@ -175,8 +180,9 @@ function AgentProviderManager({
         </select>
       </label>
       <p className="text-sm text-text-secondary">
-        Applies to new conversations and app AI tasks. Existing conversations keep their provider
-        and model.
+        {primaryProvider === 'agy'
+          ? 'Antigravity is the default for new local chats. App-level AI tasks require a different primary provider.'
+          : 'Applies to new conversations and app AI tasks. Existing conversations keep their provider and model.'}
       </p>
       <details className="border-b border-border-subtle pb-3">
         <summary className="cursor-pointer text-sm font-medium text-text-primary">
@@ -227,6 +233,11 @@ export function ProvidersCategory() {
   const [claudeSigningIn, setClaudeSigningIn] = useState(false);
   const [devinStatus, setDevinStatus] = useState<DevinCliStatus | null>(null);
   const [devinSigningIn, setDevinSigningIn] = useState(false);
+  const [agyStatus, setAgyStatus] = useState<{ installed: boolean; version?: string } | null>(
+    null,
+  );
+  const [agyChecking, setAgyChecking] = useState(false);
+  const [agyStatusError, setAgyStatusError] = useState(false);
   const [llmGatewayStatus, setLlmGatewayStatus] = useState<LlmGatewayStatus | null>(null);
   const [llmGatewayConnecting, setLlmGatewayConnecting] = useState(false);
   const llmGatewayRequestId = useRef(0);
@@ -294,10 +305,28 @@ export function ProvidersCategory() {
   const enabledProviders = [
     ...new Set<AgentProvider>([provider, ...(settings.enabledLlmProviders ?? [])]),
   ];
+  const agyEnabled = enabledProviders.includes('agy');
+  const refreshAgyStatus = useCallback(async () => {
+    setAgyChecking(true);
+    setAgyStatusError(false);
+    try {
+      setAgyStatus(await window.mezair.settings.getAgyStatus());
+    } catch {
+      setAgyStatusError(true);
+    } finally {
+      setAgyChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (agyEnabled) void refreshAgyStatus();
+  }, [agyEnabled, refreshAgyStatus]);
 
   const codexModelOptions = buildCodexModelOptions(codexStatus);
   const selectedModelId =
-    settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL);
+    provider === 'agy'
+      ? 'auto'
+      : (settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL));
   const selectedModel = codexModelOptions.find((model) => model.id === selectedModelId);
   const selectedLlmGatewayModel = llmGatewayStatus?.models.find(
     (model) => model.id === selectedModelId,
@@ -626,9 +655,7 @@ export function ProvidersCategory() {
           onToggle={toggleProvider}
         />
         <p className="text-xs text-text-tertiary">
-          Primary controls new chats and app-level AI tasks. Active providers can be assigned
-          independently to workflow steps; agents can also invoke their CLIs from prompts when
-          appropriate.
+          Workflow steps can use any enabled provider that supports workflow execution.
         </p>
 
         {enabledProviders.includes('codex') && (
@@ -737,6 +764,33 @@ export function ProvidersCategory() {
               </span>
             </div>
             {devinStatus?.error && <p className="text-xs text-error">{devinStatus.error}</p>}
+          </div>
+        )}
+
+        {agyEnabled && (
+          <div className="space-y-2 rounded-md border border-border bg-bg-primary p-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="secondary"
+                disabled={agyChecking}
+                onClick={() => void refreshAgyStatus()}
+              >
+                Check Antigravity CLI
+              </Button>
+              <span role="status" className="text-sm text-text-secondary">
+                {agyChecking || (!agyStatus && !agyStatusError)
+                  ? 'Checking for the Antigravity CLI…'
+                  : agyStatusError
+                    ? 'Could not check the Antigravity CLI.'
+                    : agyStatus?.installed
+                      ? `Antigravity CLI detected${agyStatus.version ? ` · ${agyStatus.version}` : ''}`
+                      : 'Antigravity CLI was not detected. Install the agy CLI and check again.'}
+              </span>
+            </div>
+            <p className="text-xs text-text-tertiary">
+              Sign in from a local terminal with <code>agy acp --login</code>. Antigravity uses
+              on-request tool approvals in Desktop chat.
+            </p>
           </div>
         )}
 
@@ -895,7 +949,7 @@ export function ProvidersCategory() {
 
         <CredentialSaveControls keys={PROVIDER_CREDENTIAL_KEYS} />
 
-        {provider !== 'azure' && (
+        {provider !== 'azure' && provider !== 'agy' && (
           <TestButton
             status={llmStatus}
             onClick={testLlm}
@@ -911,6 +965,11 @@ export function ProvidersCategory() {
         saveKeys={['openaiModel', 'reasoningLevel']}
         autosave
       >
+        {provider === 'agy' && (
+          <p className="text-sm text-text-secondary">
+            Auto uses the model and reasoning selected by the Antigravity CLI.
+          </p>
+        )}
         {provider === 'claude' && (
           <div className="space-y-2 rounded-md border border-border bg-bg-primary p-4">
             <label className="block text-sm text-text-secondary" htmlFor="settings-claude-model">
@@ -1435,7 +1494,9 @@ export function ProvidersCategory() {
               onClick={() => draft.update('threadAssistProvider', 'apple')}
             />
           )}
-          {AGENT_PROVIDER_OPTIONS.filter((option) => enabledProviders.includes(option.id)).map(
+          {AGENT_PROVIDER_OPTIONS.filter(
+            (option) => option.id !== 'agy' && enabledProviders.includes(option.id),
+          ).map(
             (option) => (
               <ProviderButton
                 key={option.id}

@@ -20,7 +20,7 @@ import type {
   SyncDevice,
 } from '../../../shared/sync-runtime';
 import { DEFAULT_CODEX_MODEL, getCodexModelReasoningOptions } from '../../../shared/codex-models';
-import { isAcpAgentProvider } from '../../../shared/agent-providers';
+import { agentProviderLabel, isAcpAgentProvider } from '../../../shared/agent-providers';
 import { supportsRemoteWorkflowProvider } from '../../../shared/workflow-target';
 import {
   orchestrationConfig,
@@ -103,9 +103,10 @@ export function OrchestrationPanel({
         <h4 className="text-sm font-semibold text-text-primary">Specialist pool</h4>
         <button
           className="inline-flex items-center gap-1 text-xs text-accent"
+          disabled={providers.length === 0}
           onClick={() => {
             const id = crypto.randomUUID();
-            const provider = providers[0] ?? 'codex';
+            const provider = providers[0];
             const model = buildProviderModelOptions(
               provider,
               null,
@@ -244,8 +245,8 @@ export function OrchestrationPanel({
                       }}
                     >
                       {[...new Set([...providers, profile.provider])].map((provider) => (
-                        <option key={provider} value={provider}>
-                          {provider}
+                        <option key={provider} value={provider} disabled={provider === 'agy'}>
+                          {provider === 'agy' ? agentProviderLabel(provider) : provider}
                         </option>
                       ))}
                     </select>

@@ -1207,7 +1207,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (req.method === 'POST' && pathParts[0] === 'api' && pathParts[1] === 'sessions') {
     const sessionId = pathParts[2];
     if (sessionId && pathParts[3] === 'interrupt') {
-      interruptTurn(sessionId);
+      interruptCompanionTurn(sessionId);
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -1250,7 +1250,7 @@ async function handleCarPlayRequest(
   if (req.method === 'POST' && pathParts[2] === 'sessions') {
     const sessionId = pathParts[3];
     if (sessionId && pathParts[4] === 'pause') {
-      interruptTurn(sessionId);
+      interruptCompanionTurn(sessionId);
       pushCompanionNotification(
         'sessions',
         'Paused',
@@ -1264,7 +1264,7 @@ async function handleCarPlayRequest(
 
     if (pathParts[3] === 'pause-all') {
       for (const session of listActiveCodexSessions()) {
-        interruptTurn(session.id);
+        if (session.provider !== 'agy') interruptTurn(session.id);
       }
       pushCompanionNotification(
         'sessions',
@@ -2020,7 +2020,7 @@ export function resolveMeshCarPlayApproval(input: {
 export function pauseMeshCarPlaySession(sessionId: string): { ok: true } {
   if (!sessionId.trim() || sessionId.length > 256)
     throw new Error('A valid session id is required.');
-  interruptTurn(sessionId);
+  interruptCompanionTurn(sessionId);
   pushCompanionNotification(
     'sessions',
     'Paused',
@@ -2032,7 +2032,9 @@ export function pauseMeshCarPlaySession(sessionId: string): { ok: true } {
 }
 
 export function pauseAllMeshCarPlaySessions(): { ok: true } {
-  for (const session of listActiveCodexSessions()) interruptTurn(session.id);
+  for (const session of listActiveCodexSessions()) {
+    if (session.provider !== 'agy') interruptTurn(session.id);
+  }
   pushCompanionNotification(
     'sessions',
     'Paused',
@@ -2881,8 +2883,18 @@ export function resolveMeshCompanionApproval(
 export function interruptMeshCompanionSession(sessionId: string): { ok: true } {
   if (!sessionId.trim() || sessionId.length > 256)
     throw new Error('A valid session id is required.');
-  interruptTurn(sessionId);
+  interruptCompanionTurn(sessionId);
   return { ok: true };
+}
+
+function interruptCompanionTurn(sessionId: string): void {
+  assertCompanionSessionProvider(sessionId);
+  interruptTurn(sessionId);
+}
+
+function assertCompanionSessionProvider(sessionId: string): void {
+  if (getCodexSession(sessionId)?.provider === 'agy')
+    throw new Error('Antigravity supports local Desktop chat only.');
 }
 
 export function openMeshCompanionDesktop(): { opened: true } {
@@ -2940,21 +2952,23 @@ async function sendMobileMessage(
   const targetSessionId =
     input.sessionId ??
     listMobileChatThreads().find((thread) => thread.id === threadId)?.activeSessionId;
-  if (!targetSessionId || !getCodexSession(targetSessionId)) {
+  const session = targetSessionId ? getCodexSession(targetSessionId) : null;
+  if (!targetSessionId || !session) {
     throw new Error('This thread does not have an active desktop Codex session.');
   }
-  const session = getCodexSession(targetSessionId);
+  if (session.provider === 'agy')
+    throw new Error('Antigravity supports local Desktop chat only.');
   const thread = getChatThread(threadId);
   const timestamp = new Date().toISOString();
   const attachments = prepareChatAttachments(input.attachments ?? []);
   if (thread) {
-    saveChatEntry(threadId, session?.repoId ?? null, targetSessionId, {
+    saveChatEntry(threadId, session.repoId ?? null, targetSessionId, {
       id: randomUUID(),
       role: 'user',
       content: message.trim(),
       attachments,
       timestamp,
-      personaId: session?.personaId ?? thread.personaId,
+      personaId: session.personaId,
       sessionId: targetSessionId,
       threadId,
     });
@@ -2986,7 +3000,10 @@ export async function startMobileWorkflow(
   const message = input.message?.trim() || action?.prompt;
   if (!message) throw new Error('Message is required.');
 
-  const activeWorkspaceId = getSettings().activeWorkspaceId;
+  const settings = getSettings();
+  if (settings.llmProvider === 'agy')
+    throw new Error('Antigravity supports local Desktop chat only.');
+  const activeWorkspaceId = settings.activeWorkspaceId;
   const targetWorkspaceId = input.workspaceId ?? activeWorkspaceId;
   const workspace = targetWorkspaceId ? safeGetWorkspace(targetWorkspaceId) : undefined;
 
@@ -3020,6 +3037,7 @@ export async function startMobileWorkflow(
   try {
     session = await startSession(repoPaths, repoIds, personaId, {
       threadId: thread.id,
+      provider: settings.llmProvider,
       workspace: workspace ? { workspaceId: workspace.id } : undefined,
     });
   } catch (err) {
@@ -3888,6 +3906,7 @@ function resolveMobileApproval(
   decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel' | undefined,
   optionId?: string,
 ): void {
+  assertCompanionSessionProvider(sessionId);
   if (!decision) throw new Error('Approval decision is required.');
   const approval = listPendingApprovalRequests().find(
     (candidate) => candidate.sessionId === sessionId && candidate.requestKey === requestKey,

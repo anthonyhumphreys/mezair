@@ -68,6 +68,21 @@ const ACP_MCP_EVIDENCE =
  * 'transcript-seeded' on the session's continuity field.
  */
 const PROVIDER_CAPABILITIES: Record<AgentProvider, ProviderCapability> = {
+  agy: {
+    provider: 'agy',
+    modes: [
+      { mode: 'native-resume', scope: 'same-home', verified: false },
+      { mode: 'summary-continuation', scope: 'same-home', verified: false },
+    ],
+    evidence:
+      'Antigravity CLI 1.5.25 acknowledged ACP initialization, default approval mode, and a live turn. Desktop attempts native resume when advertised.',
+    caveat: 'Antigravity uses the local CLI login and its selected model.',
+    agentTools: {
+      transport: 'fallback',
+      verified: false,
+      evidence: 'Desktop only attaches MCP when the Antigravity CLI advertises HTTP support.',
+    },
+  },
   claude: {
     provider: 'claude',
     cliMinVersion: '2.1.316',
@@ -220,6 +235,9 @@ export function getAgentToolsCapability(
       verified: true,
       evidence: 'Mezair MCP endpoint not attached to this session',
     };
+  }
+  if (provider === 'agy' && runtime?.acpHttpAdvertised === true) {
+    return { transport: 'mcp-http', verified: false, evidence: ACP_MCP_EVIDENCE };
   }
   if (runtime?.acpHttpAdvertised === false && (provider === 'cursor' || provider === 'devin')) {
     return {

@@ -19,6 +19,29 @@ beforeEach(() => {
 });
 afterAll(() => db.close());
 
+describe('persisted Antigravity settings', () => {
+  it('keeps the provider enabled and honors the CLI model default across settings updates', () => {
+    updateSettings({ llmProvider: 'agy', enabledLlmProviders: ['codex'] });
+    expect(getSettings()).toMatchObject({
+      llmProvider: 'agy',
+      enabledLlmProviders: ['agy', 'codex'],
+      openaiModel: 'auto',
+    });
+
+    db.prepare('UPDATE settings SET openai_model = ?').run('stale-model');
+    expect(getSettings().openaiModel).toBe('auto');
+    updateSettings({ openaiModel: 'another-model' });
+    expect(db.prepare('SELECT openai_model FROM settings').pluck().get()).toBe('auto');
+
+    updateSettings({ llmProvider: 'codex', openaiModel: 'gpt-5.6-terra' });
+    expect(getSettings()).toMatchObject({
+      llmProvider: 'codex',
+      enabledLlmProviders: ['codex', 'agy'],
+      openaiModel: 'gpt-5.6-terra',
+    });
+  });
+});
+
 describe('persisted model picker preferences', () => {
   it('round-trips cross-provider presets without changing the current model', () => {
     const preferences: ModelPickerPreferences = {

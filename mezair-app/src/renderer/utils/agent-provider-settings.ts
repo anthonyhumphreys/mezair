@@ -16,12 +16,13 @@ export function selectPrimaryAgentProvider(
       (CLAUDE_MODEL_OPTIONS.some((model) => model.id === currentModel) ||
         currentModel.startsWith('claude-') ||
         currentProvider === 'claude')) ||
-    (acpModelIds[provider] ?? []).includes(currentModel);
+    (provider !== 'agy' && (acpModelIds[provider] ?? []).includes(currentModel));
   const model = isAcpAgentProvider(nextProvider)
     ? knownAcpModel(nextProvider)
       ? currentModel
       : 'auto'
-    : isAcpAgentProvider(currentProvider) && knownAcpModel(currentProvider)
+    : isAcpAgentProvider(currentProvider) &&
+        (currentProvider === 'agy' || knownAcpModel(currentProvider))
       ? DEFAULT_CODEX_MODEL
       : currentModel;
 

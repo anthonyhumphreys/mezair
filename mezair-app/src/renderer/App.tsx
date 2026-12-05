@@ -370,7 +370,7 @@ function AppContent() {
 
       // Run tests in parallel for configured services
       const results = await Promise.allSettled([
-        hasLlm
+          hasLlm && settings.llmProvider !== 'agy'
           ? window.mezair.settings.testFoundryConnection().then((r) => r.ok)
           : Promise.resolve(null),
         hasAdo

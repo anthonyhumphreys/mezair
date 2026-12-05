@@ -380,7 +380,8 @@ function requireScope(context: BrowserWorkspaceExecutionContext, scope: string):
 }
 
 const BROWSER_CHAT_PROVIDERS: readonly BrowserWorkspaceAgentProvider[] = AGENT_PROVIDERS.filter(
-  (provider): provider is BrowserWorkspaceAgentProvider => provider !== 'claude',
+  (provider): provider is BrowserWorkspaceAgentProvider =>
+    provider !== 'claude' && provider !== 'agy',
 );
 
 function toModelOption(id: string, label = id): BrowserWorkspaceExecutionModelOption {
@@ -731,6 +732,12 @@ function assertSession(context: BrowserWorkspaceExecutionContext, sessionId: str
   const session = getCodexSession(sessionId);
   if (!session || session.workspaceId !== context.workspaceId) {
     throw new BrowserWorkspaceCommandError('not-found', 'Chat session not found.');
+  }
+  if (session.provider === 'agy') {
+    throw new BrowserWorkspaceCommandError(
+      'unsupported',
+      'Antigravity supports local Desktop chat only.',
+    );
   }
   if (session.repoId && !context.repoIds.includes(session.repoId)) {
     throw new BrowserWorkspaceCommandError(

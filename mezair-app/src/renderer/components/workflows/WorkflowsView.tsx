@@ -72,7 +72,7 @@ import type {
   WorkflowTemplate,
 } from '../../../shared/types';
 import { DEFAULT_CODEX_MODEL, getCodexModelReasoningOptions } from '../../../shared/codex-models';
-import { isAcpAgentProvider } from '../../../shared/agent-providers';
+import { isAcpAgentProvider, WORKER_AGENT_PROVIDERS } from '../../../shared/agent-providers';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { buildProviderModelOptions, cursorCatalogName } from '../../utils/chat-model-options';
 import { SettingsLink } from '../shared/SettingsLink';
@@ -98,6 +98,7 @@ const PROVIDER_LABELS: Record<AgentProvider, string> = {
   cursor: 'Grok Build',
   claude: 'Claude Code',
   devin: 'Devin',
+  agy: 'Antigravity',
   openai: 'OpenAI',
   azure: 'Azure',
   llmgateway: 'LLMGateway',
@@ -208,6 +209,11 @@ export function WorkflowsView() {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [agentSettings, setAgentSettings] = useState<AppSettings | null>(null);
+  const workflowProviders = (
+    agentSettings?.enabledLlmProviders?.length
+      ? agentSettings.enabledLlmProviders
+      : [agentSettings?.llmProvider ?? 'codex']
+  ).filter((provider) => WORKER_AGENT_PROVIDERS.includes(provider));
   const [codexStatus, setCodexStatus] = useState<CodexCliStatus | null>(null);
   const [cursorStatus, setCursorStatus] = useState<CursorCliStatus | null>(null);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeCliStatus | null>(null);
@@ -456,7 +462,11 @@ export function WorkflowsView() {
   const addStep = () => {
     const id = crypto.randomUUID();
     const count = draft.nodes.length;
-    const provider = agentSettings?.llmProvider ?? 'codex';
+    const provider = workflowProviders[0];
+    if (!provider) {
+      setError('Enable a workflow provider in Settings → AI connections.');
+      return;
+    }
     const node: WorkflowNode = {
       id,
       name: `Step ${count + 1}`,
@@ -465,7 +475,8 @@ export function WorkflowsView() {
       provider,
       model: isAcpAgentProvider(provider)
         ? 'auto'
-        : (agentSettings?.openaiModel ?? DEFAULT_CODEX_MODEL),
+        : ((provider === agentSettings?.llmProvider ? agentSettings.openaiModel : undefined) ??
+          (provider === 'llmgateway' ? (llmGatewayStatus?.models[0]?.id ?? '') : DEFAULT_CODEX_MODEL)),
       reasoningEffort: 'medium',
       executionStrategy: 'focused',
       teamStrategy: 'manual',
@@ -575,9 +586,18 @@ export function WorkflowsView() {
   };
 
   const loadPreset = (kind: WorkflowPreset) => {
-    const provider = agentSettings?.llmProvider ?? 'codex';
+    const provider = workflowProviders[0];
+    if (!provider) {
+      setError('Enable a workflow provider in Settings → AI connections.');
+      return;
+    }
     const model =
-      agentSettings?.openaiModel ?? (isAcpAgentProvider(provider) ? 'auto' : DEFAULT_CODEX_MODEL);
+      (provider === agentSettings?.llmProvider ? agentSettings.openaiModel : undefined) ??
+      (isAcpAgentProvider(provider)
+        ? 'auto'
+        : provider === 'llmgateway'
+          ? (llmGatewayStatus?.models[0]?.id ?? '')
+          : DEFAULT_CODEX_MODEL);
     const profiles = orchestrationConfig(draft.orchestration).profiles;
     const generated = createOrchestrationPreset(
       kind,
@@ -1052,10 +1072,7 @@ export function WorkflowsView() {
                   .finally(() => setLoading(false));
               }}
               profileCount={orchestrationConfig(draft.orchestration).profiles.length || 3}
-              providerSummary={(agentSettings?.enabledLlmProviders?.length
-                ? agentSettings.enabledLlmProviders
-                : [agentSettings?.llmProvider ?? 'codex']
-              )
+              providerSummary={workflowProviders
                 .map((provider) => PROVIDER_LABELS[provider])
                 .join(' / ')}
               workspaceName={activeWorkspace?.name}
@@ -1181,11 +1198,7 @@ export function WorkflowsView() {
                   })),
                 }))
               }
-              providers={
-                agentSettings?.enabledLlmProviders?.length
-                  ? agentSettings.enabledLlmProviders
-                  : [agentSettings?.llmProvider ?? 'codex']
-              }
+              providers={workflowProviders}
               personas={personas}
               codexStatus={codexStatus}
               cursorStatus={cursorStatus}
@@ -1198,11 +1211,7 @@ export function WorkflowsView() {
               node={selectedNode}
               profiles={orchestrationConfig(draft.orchestration).profiles}
               personas={personas}
-              enabledProviders={
-                agentSettings?.enabledLlmProviders?.length
-                  ? agentSettings.enabledLlmProviders
-                  : [agentSettings?.llmProvider ?? 'codex']
-              }
+              enabledProviders={workflowProviders}
               codexStatus={codexStatus}
               cursorStatus={cursorStatus}
               devinStatus={devinStatus}

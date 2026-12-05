@@ -397,6 +397,10 @@ export function useChatRunTarget(input: {
     async (prompt: string, attachments: ChatAttachment[] = []) => {
       const workspaceId = input.workspaceId;
       if (!workspaceId || !cacheScopeKey || busy || !prompt.trim()) return false;
+      if (!record && input.provider === 'agy') {
+        setError('Choose This device to run Antigravity, or select another provider.');
+        return false;
+      }
       if (
         !hostedAgentsEnabled &&
         (target === HOSTED_CHAT_TARGET || record?.environmentId !== undefined)

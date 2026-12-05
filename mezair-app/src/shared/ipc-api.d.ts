@@ -926,6 +926,7 @@ export interface MezairAPI {
     getCursorStatus: () => Promise<CursorCliStatus>;
     getClaudeStatus: (force?: boolean) => Promise<ClaudeCliStatus>;
     startClaudeLogin: () => Promise<{ ok: boolean; error?: string }>;
+    getAgyStatus: () => Promise<{ installed: boolean; version?: string }>;
     getDevinStatus: () => Promise<DevinCliStatus>;
     startDevinLogin: () => Promise<{ ok: boolean; error?: string }>;
     getLlmGatewayStatus: (

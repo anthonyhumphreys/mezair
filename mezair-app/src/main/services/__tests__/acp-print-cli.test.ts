@@ -52,6 +52,16 @@ describe('resolveCursorPrintModeArgs', () => {
 });
 
 describe('buildAcpPrintInvocation', () => {
+  it('rejects unattended Antigravity runs before choosing a print command', () => {
+    expect(() =>
+      buildAcpPrintInvocation({
+        provider: 'agy',
+        mode: 'on-request',
+        policy: WRITING,
+        prompt: 'inspect',
+      }),
+    ).toThrow('Antigravity supports local interactive chat only.');
+  });
   it('runs Claude with a selected model and honors the persona access ceiling', () => {
     const invocation = buildAcpPrintInvocation({
       provider: 'claude',

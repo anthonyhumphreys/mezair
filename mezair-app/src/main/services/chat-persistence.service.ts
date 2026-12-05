@@ -18,6 +18,7 @@ import type {
   WorkItemProvider,
 } from '../../shared/types.js';
 import { getDb } from '../db/database.js';
+import { isAgentProvider } from '../../shared/agent-providers.js';
 import { revokeThreadSharesInBackground } from './share-deletion-hooks.js';
 
 interface TemporaryChatRecord {
@@ -959,16 +960,7 @@ export function getChatThreadProviderBinding(
   const provider = row.provider_thread_provider;
   return {
     providerThreadId: row.provider_thread_id,
-    provider:
-      provider === 'azure' ||
-      provider === 'openai' ||
-      provider === 'cursor' ||
-      provider === 'devin' ||
-      provider === 'claude' ||
-      provider === 'codex' ||
-      provider === 'llmgateway'
-        ? provider
-        : 'codex',
+    provider: isAgentProvider(provider) ? provider : 'codex',
   };
 }
 

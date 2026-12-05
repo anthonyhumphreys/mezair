@@ -154,6 +154,14 @@ export function sendCodexJsonRpcResult(
   });
 }
 
+export function sendCodexMethodNotFound(proc: AgentProcess, requestId: JsonRpcRequestId): void {
+  writeCodexJsonRpcLine(proc, {
+    jsonrpc: '2.0',
+    id: requestId,
+    error: { code: -32601, message: 'Method not found' },
+  });
+}
+
 function writeCodexJsonRpcLine(proc: AgentProcess, payload: Record<string, unknown>): boolean {
   const stdin = proc.stdin;
   if (!stdin) return false;

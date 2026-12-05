@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { normaliseEnabledLlmProviders } from '../settings.service';
 
 describe('normaliseEnabledLlmProviders', () => {
+  it('round-trips Antigravity as a primary or additional provider', () => {
+    const saved = JSON.stringify(['codex', 'agy', 'agy', 'unknown']);
+    expect(normaliseEnabledLlmProviders(saved, 'agy')).toEqual(['agy', 'codex']);
+    expect(normaliseEnabledLlmProviders(saved, 'codex')).toEqual(['codex', 'agy']);
+  });
   it('preserves Claude Code as primary and as an additional provider', () => {
     expect(normaliseEnabledLlmProviders(['codex', 'claude'], 'claude')).toEqual([
       'claude',

@@ -496,6 +496,7 @@ async function submitExactRequest(
 }
 
 export async function createRemoteChat(input: CreateRemoteChatInput): Promise<RemoteChatRecord> {
+  if (input.provider === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
   const ctx = context();
   if (input.target === 'mezair-hosted-cloud') {
     assertMezairCloudAgentsEnabled();

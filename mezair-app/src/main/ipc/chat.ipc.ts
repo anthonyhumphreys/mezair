@@ -114,6 +114,7 @@ import { getPersonas } from '../services/persona.service.js';
 import { detectCodexCli, getCodexInstallInstructions } from '../services/codex-bridge.service.js';
 import { resolveCodexRuntime } from '../services/codex-runtime.service.js';
 import { detectCursorCli } from '../services/cursor-bridge.service.js';
+import { detectAgyCli } from '../services/agy-bridge.service.js';
 import { detectDevinCli } from '../services/devin-bridge.service.js';
 import {
   createChatSession,
@@ -180,6 +181,16 @@ const LOCAL_LLM_CHAT_MAX_PROMPT_CHARS = 8_000;
 const LOCAL_LLM_STREAM_HOLDBACK_CHARS = 48;
 
 async function assertChatProviderAvailable(provider: AgentProvider): Promise<void> {
+  if (provider === 'agy') {
+    const { installed } = await detectAgyCli();
+    if (!installed) {
+      throw new Error(
+        'Antigravity CLI was not detected. Install the agy CLI and run `agy acp --login` in a terminal before starting an Antigravity chat.',
+      );
+    }
+    return;
+  }
+
   if (provider === 'cursor') {
     const status = await detectCursorCli();
     if (!status.installed) {

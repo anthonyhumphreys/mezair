@@ -11,6 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@ag-ui/core": "1.0.5",
+    "@ag-ui/encoder": "1.0.5",
     "@mezair-cloud/runtime": "workspace:*"
   }
 }

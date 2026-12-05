@@ -22,6 +22,8 @@ import { ChatInput, type ChatSlashCommand } from './ChatInput';
 import { ChatThreadRail } from './ChatThreadRail';
 import { WorkItemThreadRail } from './WorkItemThreadRail';
 import { ChatHeader } from './ChatHeader';
+import { ExternalAgentInterrupts, ExternalAgentLauncher } from './ExternalAgentControls';
+import type { ExternalAgentThreadStatus } from '../../../shared/ag-ui';
 import { ChatTranscript } from './ChatTranscript';
 import { deriveChatPaneState, type ChatPaneKind } from './ChatPaneState';
 import { ChatPersonaPicker } from './ChatPersonaPicker';
@@ -168,6 +170,8 @@ export function ChatView({ userRole }: ChatViewProps) {
     error,
     threads,
     activeThread,
+    startExternalAgentThread,
+    answerExternalAgent,
     activeThreadId,
     isTemporaryChat,
     endTemporaryChat,
@@ -938,12 +942,50 @@ export function ChatView({ userRole }: ChatViewProps) {
     [liveThreadStatuses, runTarget.threadStatuses],
   );
 
+  const externalThreadId = activeThread?.externalAgentConnectionId ? activeThread.id : undefined;
+  const [externalStatus, setExternalStatus] = useState<{
+    threadId: string;
+    interrupts: ExternalAgentThreadStatus['interrupts'];
+  }>();
+  useEffect(() => {
+    if (!externalThreadId) return;
+    let current = true;
+    let version = 0;
+    const refresh = () => {
+      const request = ++version;
+      void window.mezair.externalAgent
+        .status(externalThreadId)
+        .then(({ interrupts }) => {
+          if (current && request === version)
+            setExternalStatus({ threadId: externalThreadId, interrupts });
+        })
+        .catch(console.error);
+    };
+    refresh();
+    const unsubscribe = window.mezair.chat.onEvent((event) => {
+      if (
+        event.externalAgent &&
+        event.appThreadId === externalThreadId &&
+        event.type === 'status' &&
+        event.status !== 'thinking'
+      )
+        refresh();
+    });
+    return () => {
+      current = false;
+      unsubscribe();
+    };
+  }, [externalThreadId]);
+  const externalInterrupts =
+    externalStatus?.threadId === externalThreadId ? (externalStatus?.interrupts ?? []) : [];
+
   const sendInFlight = useRef(false);
   const handleChatInputSend = useCallback(
     async (message: string, attachments: ChatAttachment[] = []): Promise<boolean> => {
       if (sendInFlight.current) return false;
       sendInFlight.current = true;
       try {
+        if (externalThreadId) return await send(message, attachments);
         if (runTarget.remote) return await runTarget.send(message, attachments);
         if (busy) {
           setSendNotice(
@@ -958,7 +1000,7 @@ export function ChatView({ userRole }: ChatViewProps) {
         sendInFlight.current = false;
       }
     },
-    [busy, handleComposerSend, runTarget.remote, runTarget.send],
+    [busy, externalThreadId, handleComposerSend, runTarget.remote, runTarget.send, send],
   );
 
   const handleCollaborationChange = useCallback(
@@ -1632,6 +1674,15 @@ export function ChatView({ userRole }: ChatViewProps) {
     <div className="flex h-full flex-col">
       {/* CH4 — title + PR chip + one segmented Panels control. */}
       <ChatHeader
+        externalAgentControl={
+          activeWorkspace &&
+          !scaffoldModeActive &&
+          !isTemporaryChat &&
+          !isWorkItemLayout &&
+          featureAvailability.chatEnabled ? (
+            <ExternalAgentLauncher onOpenThread={startExternalAgentThread} />
+          ) : undefined
+        }
         title={
           isTemporaryChat
             ? 'Temporary chat'
@@ -1640,22 +1691,24 @@ export function ChatView({ userRole }: ChatViewProps) {
               : 'New thread'
         }
         workspaceName={
-          isTemporaryChat
-            ? 'Temporary chat'
-            : [
-                activeWorkspace?.name ?? 'No workspace',
-                // Name each repository's checkout branch, so a worktree thread says where it works.
-                activeRepos
-                  .map(
-                    (repo) =>
-                      activeThread?.checkouts?.find((checkout) => checkout.repoId === repo.id)
-                        ?.branch || repo.defaultBranch,
-                  )
+          externalThreadId
+            ? 'External AG-UI agent'
+            : isTemporaryChat
+              ? 'Temporary chat'
+              : [
+                  activeWorkspace?.name ?? 'No workspace',
+                  // Name each repository's checkout branch, so a worktree thread says where it works.
+                  activeRepos
+                    .map(
+                      (repo) =>
+                        activeThread?.checkouts?.find((checkout) => checkout.repoId === repo.id)
+                          ?.branch || repo.defaultBranch,
+                    )
+                    .filter(Boolean)
+                    .join(', '),
+                ]
                   .filter(Boolean)
-                  .join(', '),
-              ]
-                .filter(Boolean)
-                .join(' · ')
+                  .join(' · ')
         }
         scaffoldModeActive={scaffoldModeActive}
         scaffoldStatus={scaffoldStatus}
@@ -1814,15 +1867,17 @@ export function ChatView({ userRole }: ChatViewProps) {
               isBaPersona={isBaPersona}
               personaName={activePersona?.name ?? 'Assistant'}
               personaColour={personaColour}
-              onBranch={isTemporaryChat || isWorkItemLayout ? undefined : handleBranch}
+              onBranch={
+                isTemporaryChat || isWorkItemLayout || externalThreadId ? undefined : handleBranch
+              }
               onReuseMessage={handleReuseMessage}
               changesRepos={isTemporaryChat ? [] : repos}
               changesPreferredRepoId={isTemporaryChat ? undefined : activeThread?.activeRepoId}
               error={error}
-              errorProviders={errorRecovery.providers}
-              onErrorRetry={errorRecovery.onRetry}
+              errorProviders={externalThreadId ? [] : errorRecovery.providers}
+              onErrorRetry={externalThreadId ? undefined : errorRecovery.onRetry}
               errorRetryLabel={errorRecovery.retryLabel}
-              onSwitchProvider={errorRecovery.onSwitchProvider}
+              onSwitchProvider={externalThreadId ? undefined : errorRecovery.onSwitchProvider}
               messagesContainerRef={messagesContainerRef}
               messagesEndRef={messagesEndRef}
               showJumpToLatest={showJumpToLatest}
@@ -1830,7 +1885,7 @@ export function ChatView({ userRole }: ChatViewProps) {
               checkpointIds={checkpointIds}
               onRewind={isTemporaryChat ? undefined : handleRewind}
               onEditResend={
-                isTemporaryChat || isWorkItemLayout || runTarget.remote
+                isTemporaryChat || isWorkItemLayout || runTarget.remote || externalThreadId
                   ? undefined
                   : (sourceIndex, messageId, text, restoreFiles, attachments) =>
                       handleEditResend(sourceIndex, messageId, text, restoreFiles, attachments)
@@ -1868,98 +1923,125 @@ export function ChatView({ userRole }: ChatViewProps) {
 
           {/* One attention area above the composer: the most urgent item, then quiet status. */}
           <ChatAttentionSlot items={attentionItems} status={composerStatus} />
-          <ChatInput
-            onSend={handleChatInputSend}
-            followUpCapabilities={runTarget.remote ? undefined : session?.capabilities?.followUp}
-            onFollowUp={runTarget.remote ? undefined : followUp}
-            sideQuestionAvailable={
-              !isTemporaryChat &&
-              !runTarget.remote &&
-              !scaffoldModeActive &&
-              !isWorkItemLayout &&
-              session?.capabilities?.readOnlySession === true &&
-              activeThread?.purpose !== 'side-question'
-            }
-            onSideQuestion={startSideQuestion}
-            onStop={runTarget.remote ? stopRemote : interrupt}
-            disabled={
-              chatInputDisabled ||
-              pendingWorkflowAction !== null ||
-              runTarget.record?.state === 'ended'
-            }
-            busy={runTarget.remote ? runTarget.busy : busy}
-            personaColour={personaColour}
-            model={runTarget.record?.model ?? model}
-            modelProvider={runTarget.record?.provider ?? modelProvider}
-            modelOptions={availableChatModelOptions}
-            modelPickerPreferences={modelPickerPreferences}
-            onModelChange={runTarget.record ? undefined : handleModelChange}
-            reasoningLevel={reasoningLevel}
-            reasoningOptions={reasoningOptions}
-            onReasoningChange={handleReasoningChange}
-            executionStrategy={executionStrategy}
-            onExecutionStrategyChange={runTarget.remote ? undefined : setExecutionStrategy}
-            codexMode={
-              isTemporaryChat || isItsmPersona || activeThread?.purpose === 'side-question'
-                ? 'read-only'
-                : threadAccess.level
-            }
-            onCodexModeChange={
-              scaffoldModeActive || isTemporaryChat
-                ? undefined
-                : (mode) =>
-                    handleAccessOptionSelect({
-                      level: mode,
-                      label: '',
-                      description: '',
-                      elevated: false,
-                    })
-            }
-            codexModeDisabled={
-              threadAccess.changing ||
-              (runTarget.remote ? runTarget.busy : busy) ||
-              isTemporaryChat ||
-              personaReadOnly ||
-              isItsmPersona ||
-              activeThread?.purpose === 'side-question'
-            }
-            accessOptions={accessOptions}
-            accessAppliedMode={accessAppliedMode}
-            accessRequestedMode={requestedAccessMode}
-            accessSelectionError={accessSelectionError}
-            onAccessOptionSelect={scaffoldModeActive ? undefined : handleAccessOptionSelect}
-            collaborationMode={runTarget.remote ? 'default' : collaborationMode}
-            onCollaborationModeChange={
-              scaffoldModeActive || isTemporaryChat || runTarget.remote
-                ? undefined
-                : handleCollaborationChange
-            }
-            fastMode={fastMode}
-            fastModeAvailable={!runTarget.remote && fastModeTarget.available}
-            onFastModeChange={scaffoldModeActive || runTarget.remote ? undefined : setFastMode}
-            showSyntaxHint={isEmpty}
-            setupSummary={[
-              activePersona?.name ?? 'Agent',
-              runTarget.hosted
-                ? 'Mezair Cloud Agents'
-                : runTarget.remote
-                  ? (runTarget.devices.find((device) => device.enrollmentId === runTarget.target)
-                      ?.displayName ?? 'Remote device')
-                  : 'This device',
-            ].join(' · ')}
-            leadingControls={composerLeadingControls}
-            contextControls={contextControls}
-            prefill={isTemporaryChat ? null : composerPrefill}
-            onPrefillApplied={acknowledgePrefill}
-            onPrefillTextApplied={markPrefillTextApplied}
-            draftKey={isTemporaryChat ? undefined : composerDraftKey}
-            allowAttachments={!isTemporaryChat}
-            mentionRepoIds={mentionRepoIds}
-            slashCommands={isTemporaryChat ? undefined : slashCommands}
-            focusRequest={composerFocusRequest}
-            busyEnterAction={busyEnterAction}
-            contextUsage={runTarget.remote ? null : contextUsage}
-          />
+          {externalThreadId ? (
+            <>
+              <ExternalAgentInterrupts
+                key={externalThreadId}
+                interrupts={externalInterrupts}
+                busy={busy}
+                onAnswer={answerExternalAgent}
+              />
+              <ChatInput
+                key={externalThreadId}
+                onSend={handleChatInputSend}
+                onStop={interrupt}
+                disabled={chatInputDisabled || externalInterrupts.length > 0}
+                busy={busy}
+                personaColour={personaColour}
+                allowAttachments={false}
+                draftKey={composerDraftKey}
+                setupSummary="External AG-UI agent"
+                messagePlaceholder="Message the external agent…"
+                focusRequest={composerFocusRequest}
+                prefill={composerPrefill}
+                onPrefillApplied={acknowledgePrefill}
+                onPrefillTextApplied={markPrefillTextApplied}
+              />
+            </>
+          ) : (
+            <ChatInput
+              onSend={handleChatInputSend}
+              followUpCapabilities={runTarget.remote ? undefined : session?.capabilities?.followUp}
+              onFollowUp={runTarget.remote ? undefined : followUp}
+              sideQuestionAvailable={
+                !isTemporaryChat &&
+                !runTarget.remote &&
+                !scaffoldModeActive &&
+                !isWorkItemLayout &&
+                session?.capabilities?.readOnlySession === true &&
+                activeThread?.purpose !== 'side-question'
+              }
+              onSideQuestion={startSideQuestion}
+              onStop={runTarget.remote ? stopRemote : interrupt}
+              disabled={
+                chatInputDisabled ||
+                pendingWorkflowAction !== null ||
+                runTarget.record?.state === 'ended'
+              }
+              busy={runTarget.remote ? runTarget.busy : busy}
+              personaColour={personaColour}
+              model={runTarget.record?.model ?? model}
+              modelProvider={runTarget.record?.provider ?? modelProvider}
+              modelOptions={availableChatModelOptions}
+              modelPickerPreferences={modelPickerPreferences}
+              onModelChange={runTarget.record ? undefined : handleModelChange}
+              reasoningLevel={reasoningLevel}
+              reasoningOptions={reasoningOptions}
+              onReasoningChange={handleReasoningChange}
+              executionStrategy={executionStrategy}
+              onExecutionStrategyChange={runTarget.remote ? undefined : setExecutionStrategy}
+              codexMode={
+                isTemporaryChat || isItsmPersona || activeThread?.purpose === 'side-question'
+                  ? 'read-only'
+                  : threadAccess.level
+              }
+              onCodexModeChange={
+                scaffoldModeActive || isTemporaryChat
+                  ? undefined
+                  : (mode) =>
+                      handleAccessOptionSelect({
+                        level: mode,
+                        label: '',
+                        description: '',
+                        elevated: false,
+                      })
+              }
+              codexModeDisabled={
+                threadAccess.changing ||
+                (runTarget.remote ? runTarget.busy : busy) ||
+                isTemporaryChat ||
+                personaReadOnly ||
+                isItsmPersona ||
+                activeThread?.purpose === 'side-question'
+              }
+              accessOptions={accessOptions}
+              accessAppliedMode={accessAppliedMode}
+              accessRequestedMode={requestedAccessMode}
+              accessSelectionError={accessSelectionError}
+              onAccessOptionSelect={scaffoldModeActive ? undefined : handleAccessOptionSelect}
+              collaborationMode={runTarget.remote ? 'default' : collaborationMode}
+              onCollaborationModeChange={
+                scaffoldModeActive || isTemporaryChat || runTarget.remote
+                  ? undefined
+                  : handleCollaborationChange
+              }
+              fastMode={fastMode}
+              fastModeAvailable={!runTarget.remote && fastModeTarget.available}
+              onFastModeChange={scaffoldModeActive || runTarget.remote ? undefined : setFastMode}
+              showSyntaxHint={isEmpty}
+              setupSummary={[
+                activePersona?.name ?? 'Agent',
+                runTarget.hosted
+                  ? 'Mezair Cloud Agents'
+                  : runTarget.remote
+                    ? (runTarget.devices.find((device) => device.enrollmentId === runTarget.target)
+                        ?.displayName ?? 'Remote device')
+                    : 'This device',
+              ].join(' · ')}
+              leadingControls={composerLeadingControls}
+              contextControls={contextControls}
+              prefill={isTemporaryChat ? null : composerPrefill}
+              onPrefillApplied={acknowledgePrefill}
+              onPrefillTextApplied={markPrefillTextApplied}
+              draftKey={isTemporaryChat ? undefined : composerDraftKey}
+              allowAttachments={!isTemporaryChat}
+              mentionRepoIds={mentionRepoIds}
+              slashCommands={isTemporaryChat ? undefined : slashCommands}
+              focusRequest={composerFocusRequest}
+              busyEnterAction={busyEnterAction}
+              contextUsage={runTarget.remote ? null : contextUsage}
+            />
+          )}
         </div>
 
         {sidePanels}

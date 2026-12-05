@@ -1,6 +1,10 @@
 import type { LogEntry } from "@mezair-cloud/runtime";
 
 export {
+  createAgentUiHttpHandler,
+  type AgentUiHttpOptions,
+} from "./ag-ui-http.js";
+export {
   AgentExecutionControlPlane,
   AgentExecutionControlPlaneError,
   type AgentExecutionCleanupReceipt,

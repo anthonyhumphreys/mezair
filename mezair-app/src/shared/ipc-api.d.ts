@@ -383,6 +383,23 @@ export interface MezairAPI {
     ) => () => void;
   };
 
+  externalAgent: {
+    list: () => Promise<import('./ag-ui').ExternalAgentConnection[]>;
+    add: (
+      input: import('./ag-ui').ExternalAgentConnectionInput,
+    ) => Promise<import('./ag-ui').ExternalAgentConnection>;
+    createThread: (
+      workspaceId: string,
+      personaId: string,
+      connectionId: string,
+    ) => Promise<ChatThread>;
+    status: (threadId: string) => Promise<import('./ag-ui').ExternalAgentThreadStatus>;
+    run: (
+      threadId: string,
+      input: { message: string } | { answers: import('./ag-ui').ExternalAgentAnswer[] },
+    ) => Promise<void>;
+    stop: (threadId: string) => Promise<void>;
+  };
   chat: {
     listDelegations(threadId: string): Promise<import('./chat-delegation').ChatDelegationRun[]>;
     readDelegation(

@@ -251,7 +251,7 @@ execution. The Node service rejects invalid control-plane bearer headers before
 buffering snapshot bodies. The raw grant token and the Desktop control-plane
 bearer are never written to leases, events, results, or renderer state.
 
-## Use a Codex or Grok Build subscription
+## Use a Codex or Cursor subscription
 
 The execution contract supports two model-auth modes:
 
@@ -264,10 +264,9 @@ The execution contract supports two model-auth modes:
 machines](https://learn.chatgpt.com/docs/auth#login-on-headless-devices). A
 compatible worker can therefore ask the user to approve a one-time device flow,
 keep the refreshed login only inside the sandbox session, and destroy it during
-cleanup. [The legacy Cursor CLI supports browser sign-in for Grok Build accounts](https://docs.grok.com/build/agents-window/security/api-keys), but its
-public Background Agents API still uses API keys. Mezair therefore requires each
-worker image to advertise `codex` and/or `cursor` subscription support instead
-of claiming they are interchangeable.
+cleanup. Worker images that advertise `cursor` subscription support use the
+legacy Cursor CLI login. Cloud-managed Cursor credentials use a separate
+[API key](https://docs.grok.com/build/agents-window/security/api-keys).
 
 The AWS adapter advertises no subscription providers by default. Operators set
 `MEZAIR_AWS_AGENT_SUBSCRIPTION_PROVIDERS=codex,cursor` only for login flows the

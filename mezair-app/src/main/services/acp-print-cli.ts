@@ -68,11 +68,15 @@ export function resolveCursorPrintModeArgs(mode: CodexMode, policy: AcpAccessPol
 function grokPrintModeArgs(
   mode: CodexMode,
   policy: AcpAccessPolicy,
-  autoReview: boolean,
+  profile: import('../../shared/agent-access.js').PermissionProfile | undefined,
 ): string[] {
   if (policy.sandbox === 'read-only' || mode === 'read-only') return ['--mode', 'ask'];
   if (mode === 'full-access') return ['--always-approve'];
-  return ['--permission-mode', autoReview || mode === 'workspace-auto' ? 'auto' : 'default'];
+  if (profile === 'accept-edits') return ['--permission-mode', 'acceptEdits'];
+  return [
+    '--permission-mode',
+    profile === 'auto-review' || mode === 'workspace-auto' ? 'auto' : 'default',
+  ];
 }
 
 export function buildGrokPrintArgs(
@@ -183,10 +187,14 @@ export function buildAcpPrintInvocation(input: {
       args: buildGrokPrintArgs(
         input.prompt,
         input.model,
-        grokPrintModeArgs(input.mode, input.policy, profile === 'auto-review'),
+        grokPrintModeArgs(input.mode, input.policy, profile),
       ),
     };
   }
+  if (profile === 'accept-edits')
+    throw new Error(
+      'Legacy Cursor print mode cannot preserve Accept edits. Choose a supported approval profile.',
+    );
   return {
     executable: 'cursor-agent',
     label,

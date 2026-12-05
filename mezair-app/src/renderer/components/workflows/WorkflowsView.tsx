@@ -74,7 +74,7 @@ import type {
 import { DEFAULT_CODEX_MODEL, getCodexModelReasoningOptions } from '../../../shared/codex-models';
 import { isAcpAgentProvider } from '../../../shared/agent-providers';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
-import { buildProviderModelOptions } from '../../utils/chat-model-options';
+import { buildProviderModelOptions, cursorCatalogName } from '../../utils/chat-model-options';
 import { SettingsLink } from '../shared/SettingsLink';
 import { parseWorkItemReference } from '../../utils/workitem-route';
 
@@ -1407,8 +1407,8 @@ function Inspector({
               {provider === 'cursor' && (
                 <p className="mt-1 text-xs text-text-tertiary">
                   {cursorStatus?.models.length
-                    ? `${cursorStatus.models.length} models detected from Grok Build.`
-                    : 'Enter a Grok Build model id, or use auto.'}
+                    ? `${cursorStatus.models.length} models detected from ${cursorCatalogName(cursorStatus.runtime)} CLI.`
+                    : `Enter a ${cursorCatalogName(cursorStatus?.runtime)} model id, or use auto.`}
                 </p>
               )}
               {provider === 'devin' && (

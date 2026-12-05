@@ -27,7 +27,7 @@ import {
   specialistNode,
   TEAM_STRATEGIES,
 } from '../../../shared/workflow-orchestration';
-import { buildProviderModelOptions } from '../../utils/chat-model-options';
+import { buildProviderModelOptions, cursorCatalogName } from '../../utils/chat-model-options';
 import { SettingsLink } from '../shared/SettingsLink';
 
 const fieldClass = 'workflow-input';
@@ -280,9 +280,9 @@ export function OrchestrationPanel({
                         'Auto uses your Claude Code configuration. Other models follow your Claude plan.'
                       ) : profile.provider === 'cursor' ? (
                         cursorStatus?.models.length ? (
-                          `${cursorStatus.models.length} models detected from Grok Build.`
+                          `${cursorStatus.models.length} models detected from ${cursorCatalogName(cursorStatus.runtime)} CLI.`
                         ) : (
-                          "Grok Build's model catalog is unavailable. Auto uses Grok Build's default."
+                          `${cursorCatalogName(cursorStatus?.runtime)} model catalog is unavailable. Auto uses the CLI default.`
                         )
                       ) : profile.provider === 'devin' ? (
                         devinStatus?.models.length ? (

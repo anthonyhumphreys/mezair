@@ -1006,7 +1006,8 @@ authenticated Grok Build coverage, and record unified resume handles with a
 `grok:` prefix so ACP receives only its own session IDs. Mesh requires the
 original runtime when resuming. Preserve native Plan and Ask mode mappings
 and the existing strict print-worker rejection. Cloud Cursor SDK credentials
-remain scoped to the legacy CLI.
+remain scoped to the legacy CLI and are labelled as such. Unified print workers
+preserve explicit Accept edits approvals. Legacy workers reject that profile.
 These controls apply to Mezair-managed delegation. Provider-native subprocesses
 and arbitrary shell-launched CLIs remain subject to the provider's own controls
 and inherited process sandbox; do not claim Mezair rewrites their permission flags.

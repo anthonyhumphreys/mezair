@@ -23,6 +23,7 @@ export function filterModelOptions(options: ChatModelOption[], query: string): C
       option.label,
       option.id,
       MODEL_PROVIDER_LABELS[option.provider],
+      option.provider === 'cursor' ? 'Cursor' : '',
       option.description,
     ]
       .join(' ')

@@ -150,6 +150,16 @@ describe('buildAcpPrintInvocation', () => {
     expect(buildAcpPrintInvocation({ ...input, permissionProfile: 'auto-review' }).args).toContain(
       'auto',
     );
+    const acceptEdits = buildAcpPrintInvocation({ ...input, permissionProfile: 'accept-edits' });
+    expect(acceptEdits.args).toContain('acceptEdits');
+    expect(acceptEdits.args).not.toContain('--always-approve');
+    expect(() =>
+      buildAcpPrintInvocation({
+        ...input,
+        cursorRuntime: undefined,
+        permissionProfile: 'accept-edits',
+      }),
+    ).toThrow('Legacy Cursor print mode cannot preserve Accept edits.');
     expect(() => buildAcpPrintInvocation({ ...input, policy: READ_ONLY })).toThrow(
       'cannot guarantee a read-only sandbox',
     );

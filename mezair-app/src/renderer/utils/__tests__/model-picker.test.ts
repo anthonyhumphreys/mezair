@@ -36,6 +36,8 @@ const preset: ModelPickerPreset = {
 describe('model picker choices', () => {
   it('searches across provider, model ID, label, and description with multiple terms', () => {
     expect(filterModelOptions(options, 'CURSOR shared')).toEqual([cursor]);
+    const grok = { ...cursor, label: 'Fable 5' };
+    expect(filterModelOptions([grok, codex], 'Cursor')).toEqual([grok]);
     expect(filterModelOptions(options, 'sol coding')).toEqual(options);
     expect(filterModelOptions(options, 'missing')).toEqual([]);
     expect(modelSelectionKey('codex', 'same')).not.toBe(modelSelectionKey('cursor', 'same'));

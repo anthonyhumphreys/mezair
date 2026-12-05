@@ -726,7 +726,7 @@ export function RemoteExecutionsPanel({ repo }: { repo: RepoInfo | undefined }) 
                       )
                     }
                   >
-                    Grok Build subscription
+                    Legacy Cursor subscription
                   </option>
                   <option
                     value="cloud-managed"
@@ -754,7 +754,7 @@ export function RemoteExecutionsPanel({ repo }: { repo: RepoInfo | undefined }) 
                       : 'The selected worker is configured on this control plane.'}{' '}
               {agentRuntime === 'cloud-managed'
                 ? 'The control plane supplies the configured model credential.'
-                : `Desktop does not send or store ${agentRuntime === 'codex-subscription' ? 'Codex' : 'Grok Build'} credentials.`}
+                : `Desktop does not send or store ${agentRuntime === 'codex-subscription' ? 'Codex' : 'Cursor'} credentials.`}
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button

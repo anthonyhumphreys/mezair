@@ -48,7 +48,7 @@ Settings separates your **primary** agent from the providers that are **active**
 - Grok Build models come from your locally signed-in CLI. You can type in custom Codex, OpenAI or Azure model and deployment names.
 - Templates created before provider-aware workflows continue to use Codex unless you change the step.
 
-Codex, OpenAI and Azure steps run through Codex with the model you picked. Grok Build steps use `grok` 2.x or the legacy `cursor-agent`; Devin and Claude Code steps use their installed CLIs in print mode. Claude Code workflow steps run locally and use the model stored in the step. If a saved step names a provider you've since turned off, the workflow stops and tells you.
+Codex, OpenAI and Azure steps run through Codex with the model you picked. Grok Build steps support the unified 2.x CLI as `grok` or `cursor-agent`, and also support the legacy `cursor-agent`; Devin and Claude Code steps use their installed CLIs in print mode. Claude Code workflow steps run locally and use the model stored in the step. If a saved step names a provider you've since turned off, the workflow stops and tells you.
 
 An agent can also call another provider's CLI from a prompt when that's the simplest handoff. Workflow steps are better when you want the choice of provider to be visible, repeatable and saved with the template.
 

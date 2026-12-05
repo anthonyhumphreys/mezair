@@ -67,42 +67,49 @@ describe('buildChatModelOptions', () => {
     expect(options[0].supportedReasoningEfforts).toContain('ultra');
   });
 
-  it('uses the local Cursor catalog without pretending reasoning is independent', () => {
-    const cursorStatus: CursorCliStatus = {
-      installed: true,
-      models: [
+  it.each([
+    ['legacy', 'Cursor'],
+    ['unified', 'Grok Build'],
+  ] as const)(
+    'uses the %s catalog without pretending reasoning is independent',
+    (runtime, label) => {
+      const cursorStatus: CursorCliStatus = {
+        installed: true,
+        runtime,
+        models: [
+          {
+            id: 'claude-fable-5-thinking-high',
+            label: 'Fable 5 1M Thinking High',
+          },
+        ],
+      };
+
+      expect(
+        buildChatModelOptions(
+          ['cursor'],
+          'cursor',
+          'claude-fable-5-thinking-high',
+          null,
+          cursorStatus,
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          provider: 'cursor',
+          id: 'auto',
+          label: `Auto (${label} default)`,
+        }),
         {
+          provider: 'cursor',
           id: 'claude-fable-5-thinking-high',
           label: 'Fable 5 1M Thinking High',
+          description: `Detected from the local ${label} CLI model catalog.`,
+          supportedReasoningEfforts: [],
+          defaultReasoningEffort: 'medium',
+          serviceTiers: [],
         },
-      ],
-    };
-
-    expect(
-      buildChatModelOptions(
-        ['cursor'],
-        'cursor',
-        'claude-fable-5-thinking-high',
-        null,
-        cursorStatus,
-      ),
-    ).toEqual([
-      expect.objectContaining({
-        provider: 'cursor',
-        id: 'auto',
-        label: 'Auto (Grok Build default)',
-      }),
-      {
-        provider: 'cursor',
-        id: 'claude-fable-5-thinking-high',
-        label: 'Fable 5 1M Thinking High',
-        description: 'Detected from the local Grok Build CLI model catalog.',
-        supportedReasoningEfforts: [],
-        defaultReasoningEffort: 'medium',
-        serviceTiers: [],
-      },
-    ]);
-  });
+      ]);
+    },
+  );
 
   it('keeps Cursor selectable as a secondary provider when its catalog is unavailable', () => {
     const options = buildChatModelOptions(['codex', 'cursor'], 'codex', 'gpt-5.6-sol', null, {

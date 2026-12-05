@@ -12,6 +12,8 @@ import {
   FACTORY_TERMINAL_STAGES,
   factoryDelivery,
   factoryReadyLabel,
+  factoryRunExhaustedWorkerBudget,
+  factoryVerificationReserve,
 } from '../../shared/factories.js';
 import { FactoryStore, FactoryIssueClaimConflict } from './factory-persistence.service.js';
 
@@ -366,13 +368,13 @@ export class FactoryRuntime {
           nextPollAt: new Date(this.now().getTime() + pollInMs).toISOString(),
         });
         if (
-          run.commandsUsed >=
+          run.commandsUsed + factoryVerificationReserve(run.snapshot.definition) >
           Math.min(
             run.snapshot.definition.limits.maxCommands,
             current.definition.limits.maxCommands,
           )
         )
-          throw new Error('Run command budget exhausted.');
+          throw new Error('Worker command budget exhausted. Check commands have reserved slots.');
         if (worker.status === 'running') return;
         if (worker.status !== 'completed')
           throw new Error(
@@ -766,6 +768,10 @@ export class FactoryRuntime {
       if (!['paused', 'blocked'].includes(run.stage))
         throw new Error('Only paused or blocked runs can resume.');
       if (!run.resumeStage) throw new Error('This run has no resumable stage.');
+      if (factoryRunExhaustedWorkerBudget(run))
+        throw new Error(
+          'This run has used its worker command budget. Pick it up in a private chat.',
+        );
       // A failed worker requires explicit inspect/retry, not silently re-executing its intent.
       if (run.workflowRunId && ['implementing', 'repairing'].includes(run.resumeStage)) {
         const state = await this.options.worker.read(run.workflowRunId);

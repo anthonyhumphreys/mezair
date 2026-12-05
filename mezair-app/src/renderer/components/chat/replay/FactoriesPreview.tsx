@@ -573,6 +573,21 @@ let runs: FactoryRun[] = [
     ],
   }),
   makeRun({
+    id: 'run-472',
+    number: 472,
+    title: 'Add order history filters',
+    stage: 'blocked',
+    resumeStage: 'implementing',
+    startedMinutesAgo: 14,
+    updatedMinutesAgo: 3,
+    commandsUsed: 37,
+    error: 'Some steps failed or remain blocked.',
+    receipts: [
+      ['checkout', 'succeeded', 14],
+      ['workflow', 'succeeded', 13],
+    ],
+  }),
+  makeRun({
     id: 'run-471',
     number: 471,
     title: 'Flaky snapshot in the OrderSummary test',
@@ -725,6 +740,19 @@ const workerRuns = (): Record<string, PublicWorkflowRun> => {
   return {
     'wf-run-482': make('wf-run-482', ['completed', 'running', 'waiting']),
     'wf-run-468': make('wf-run-468', ['completed', 'completed', 'running']),
+    'wf-run-472': {
+      ...make('wf-run-472', ['completed', 'waiting', 'waiting']),
+      status: 'failed',
+      nodeRuns: [
+        { nodeId: template.nodes[0].id, status: 'completed' },
+        {
+          nodeId: template.nodes[1].id,
+          status: 'failed',
+          error: 'Factory command budget exhausted.',
+        },
+        { nodeId: template.nodes[2].id, status: 'skipped' },
+      ],
+    },
   };
 };
 

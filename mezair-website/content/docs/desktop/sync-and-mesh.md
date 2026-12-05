@@ -155,6 +155,10 @@ needs: entity ids and types, revisions, sizes, timestamps, session and job
 records, and the device roster. The full envelope, key-wrapping, and
 share-link story: [Encryption](/docs/sync/encryption).
 
+[External agent chats](/docs/desktop/external-agents#what-the-endpoint-receives)
+send conversation text directly to the configured AG-UI endpoint over a
+separate connection.
+
 For the architecture, contract, and threat model behind the panel, start with
 the [Sync & Mesh overview](/docs/sync/overview). Current rollout state:
 [Status and limits](/docs/sync/status-and-limits).

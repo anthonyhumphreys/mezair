@@ -251,6 +251,9 @@ execution. The Node service rejects invalid control-plane bearer headers before
 buffering snapshot bodies. The raw grant token and the Desktop control-plane
 bearer are never written to leases, events, results, or renderer state.
 
+To use the control plane from an external chat interface, [publish a read-only
+agent over AG-UI](/docs/cloud/ag-ui).
+
 ## Use a Codex or Cursor subscription
 
 The execution contract supports two model-auth modes:

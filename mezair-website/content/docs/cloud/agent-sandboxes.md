@@ -264,11 +264,10 @@ The execution contract supports two model-auth modes:
 machines](https://learn.chatgpt.com/docs/auth#login-on-headless-devices). A
 compatible worker can therefore ask the user to approve a one-time device flow,
 keep the refreshed login only inside the sandbox session, and destroy it during
-cleanup. [Cursor CLI supports browser login backed by the user's Cursor
-account](https://docs.cursor.com/en/cli/reference/authentication), but its
-public Background Agents API still uses API keys. Mezair therefore requires each
-worker image to advertise `codex` and/or `cursor` subscription support instead
-of claiming they are interchangeable.
+cleanup. Worker images that advertise `cursor` subscription support use the
+legacy Cursor CLI login. For a cloud-managed credential, connect the Cursor SDK
+in Desktop's Cloud Agents settings. The legacy worker receives the Cursor key
+as `CURSOR_API_KEY`.
 
 The AWS adapter advertises no subscription providers by default. Operators set
 `MEZAIR_AWS_AGENT_SUBSCRIPTION_PROVIDERS=codex,cursor` only for login flows the
@@ -283,7 +282,7 @@ is encrypted by Electron `safeStorage` in main-process SQLite; the renderer sees
 only endpoint/configured state. Working-tree changes and known secret-file
 paths are excluded and Desktop reports when local changes were left behind.
 
-Codex subscription is the default runtime selector. Cursor subscription and
+Codex subscription is the default runtime selector. Grok Build subscription and
 cloud-managed credentials remain explicit alternatives, and a worker must
 support the selected login flow before the provider accepts the request.
 
@@ -373,7 +372,7 @@ Example future inspect shape:
   you run. They require authentication and workspace authorization.
 - AWS Lambda MicroVM execution is read-only and requires a compatible worker
   image in your own AWS account. It does not apply working-tree patches.
-- Codex or Cursor subscription sign-in requires a worker that explicitly
+- Codex or Grok Build subscription sign-in requires a worker that explicitly
   supports that provider's login flow.
 - The beta service stores state locally. It does not provide shared hosted
   persistence, hosted memory or a hosted credential broker.

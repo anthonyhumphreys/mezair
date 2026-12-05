@@ -466,7 +466,7 @@ async function getBrowserWorkspaceExecutionOptions(
       } else if (provider === 'cursor') {
         const auth = cloudProviderStatus.get(provider);
         models = [
-          toModelOption('auto', 'Automatic (Cursor default)'),
+          toModelOption('auto', 'Automatic (Grok Build default)'),
           ...(cursorCli?.models ?? []).map((model) => toModelOption(model.id, model.label)),
         ];
         if (configuredModel && !models.some((model) => model.id === configuredModel)) {
@@ -476,12 +476,13 @@ async function getBrowserWorkspaceExecutionOptions(
           unavailableReason =
             'Enable this provider in Desktop Settings to use it from the browser.';
         } else if (!cursorCli?.installed) {
-          unavailableReason = 'Cursor Agent CLI is not installed on this Desktop.';
+          unavailableReason =
+            'Install Grok Build CLI 2.x or the legacy Cursor CLI on this Desktop.';
         } else if (!auth?.connected && (cursorCli?.models.length ?? 0) === 0) {
           unavailableReason =
             auth?.detail ??
             cursorCli?.error ??
-            'Connect Cursor on this Desktop to list available models.';
+            'Sign in to Grok Build on this Desktop to list available models.';
         } else {
           available = true;
         }

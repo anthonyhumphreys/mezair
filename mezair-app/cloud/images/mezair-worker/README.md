@@ -2,8 +2,8 @@
 
 The generic OCI and Cloudflare Sandbox images run the headless Mezair daemon as
 an ephemeral Mesh worker and install the runtimes needed by all six managed
-cloud providers: Codex, Cursor, Devin, OpenAI, Azure, and LLMGateway. Codex,
-OpenAI, Azure, and LLMGateway use the pinned Codex CLI; Cursor and Devin use
+cloud providers: Codex, Grok Build, Devin, OpenAI, Azure, and LLMGateway. Codex,
+OpenAI, Azure, and LLMGateway use the pinned Codex CLI. Grok Build and Devin use
 their own ACP-capable CLIs. The image build installs no provider credentials
 or interactive login state.
 
@@ -148,3 +148,7 @@ credentials are not automatically transferred.
   Vercel can pull; the adapter runs the entrypoint with bootstrap JSON in env.
 - **Mezair-managed (`mezair-managed`)** — uses the Cloudflare image through the
   hosted provisioner behind the backend's `MANAGED_PROVISIONER` binding.
+
+The Grok Build provider in these images uses the pinned legacy Cursor CLI.
+It authenticates with the Cursor SDK credential. Unified Grok Build CLI
+sign-in uses a separate credential flow.

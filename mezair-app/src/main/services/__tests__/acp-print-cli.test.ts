@@ -127,6 +127,44 @@ describe('buildAcpPrintInvocation', () => {
     expect(invocation.args).not.toContain('--force');
     expect(invocation.args).not.toContain('dangerous');
   });
+  it('uses Grok Build headless arguments and preserves the worker access contract', () => {
+    const input = {
+      provider: 'cursor' as const,
+      cursorRuntime: { kind: 'unified' as const, executable: 'grok' as const },
+      model: 'auto',
+      mode: 'on-request' as const,
+      policy: WRITING,
+      prompt: 'inspect',
+    };
+    expect(buildAcpPrintInvocation(input)).toMatchObject({
+      executable: 'grok',
+      args: [
+        '--no-auto-update',
+        '--output-format',
+        'plain',
+        '--permission-mode',
+        'default',
+        '--single=inspect',
+      ],
+    });
+    expect(buildAcpPrintInvocation({ ...input, permissionProfile: 'auto-review' }).args).toContain(
+      'auto',
+    );
+    const acceptEdits = buildAcpPrintInvocation({ ...input, permissionProfile: 'accept-edits' });
+    expect(acceptEdits.args).toContain('acceptEdits');
+    expect(acceptEdits.args).not.toContain('--always-approve');
+    expect(() =>
+      buildAcpPrintInvocation({
+        ...input,
+        cursorRuntime: undefined,
+        permissionProfile: 'accept-edits',
+      }),
+    ).toThrow('Legacy Cursor print mode cannot preserve Accept edits.');
+    expect(() => buildAcpPrintInvocation({ ...input, policy: READ_ONLY })).toThrow(
+      'cannot guarantee a read-only sandbox',
+    );
+  });
+
   it('builds a cursor print invocation with model and mode flags', () => {
     const { executable, args } = buildAcpPrintInvocation({
       provider: 'cursor',

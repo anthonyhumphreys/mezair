@@ -2545,8 +2545,8 @@ const ACP_REASONING: Record<
 > = {
   cursor: {
     fromModelId: true,
-    fallback: 'Set by the Cursor model',
-    hint: 'Cursor model IDs include their reasoning level where supported.',
+    fallback: 'Set by the Grok Build model',
+    hint: 'Grok Build model IDs include their reasoning level where supported.',
   },
   devin: {
     fromModelId: true,
@@ -2589,7 +2589,7 @@ export function getCompactModelLabel(
       ? 'Claude default'
       : provider === 'devin'
         ? 'Devin auto'
-        : 'Cursor auto';
+        : 'Grok Build auto';
 
   const compact = label
     .replace(/\s+\([^)]*\)$/, '')

@@ -484,7 +484,7 @@ export function ConnectorSetupOverlay({
                     onClick={() => selectLlmProvider('claude')}
                   />
                   <ProviderButton
-                    label="Cursor"
+                    label="Grok Build"
                     active={llmProvider === 'cursor'}
                     disabled={inputsDisabled}
                     onClick={() => selectLlmProvider('cursor')}
@@ -529,8 +529,8 @@ export function ConnectorSetupOverlay({
                 )}
                 {llmProvider === 'cursor' && (
                   <p className="text-xs text-text-tertiary">
-                    Uses your Cursor account. If you have not signed in on this machine, open a
-                    terminal and run <code>cursor-agent login</code>.
+                    Sign in with <code>grok login</code> for Grok Build CLI 2.x, or run{' '}
+                    <code>cursor-agent login</code> for the legacy Cursor CLI.
                   </p>
                 )}
                 {llmProvider === 'devin' && (

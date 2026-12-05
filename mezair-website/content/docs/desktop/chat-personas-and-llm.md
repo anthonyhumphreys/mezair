@@ -22,7 +22,7 @@ Chat sessions in a workspace draw on your repositories, work items and current b
 | Claude Code | Install the `claude` CLI, run `claude auth login`, then enable Claude Code in Settings | Uses your local sign-in and selected Claude model. [Setup and limits](/docs/desktop/claude-code). |
 | Apple Foundation Models | macOS 26 or later with Apple Intelligence turned on. On macOS 27, the built-in `fm` tool (after `sudo fm license`) or a Swift toolchain with `FoundationModels` | Optional, on-device, for short helper prompts. Handles image attachments on macOS 27. No API key. Falls back to your main provider when it can't help. |
 
-Cursor, Devin and LLMGateway are set up under **Agent providers**; see [Chat, surfaces and agent runs](/docs/desktop/chat-canvas-and-agent-runs).
+Grok Build, Devin and LLMGateway are set up under **Agent providers**; see [Chat, surfaces and agent runs](/docs/desktop/chat-canvas-and-agent-runs).
 
 Credentials saved through Mezair are encrypted by the main process. Claude Code authentication stays with the local CLI. The interface never sees raw API keys or Claude login material.
 
@@ -82,7 +82,7 @@ Press **Cmd+K** and choose **Temporary chat** for a throwaway conversation. You 
 
 The transcript and any unsent draft live in memory until you end the chat or quit. Temporary chats don't appear in your thread list, don't get automatic titles and aren't recorded in run history. They run in an empty folder, read-only, with no workspace, repository, governance or MCP context.
 
-Temporary chat is text-only and works with providers that run through Codex. Claude Code, Cursor, Devin, attachments, pasted images and dropped files aren't available.
+Temporary chat is text-only and works with providers that run through Codex. Claude Code, Grok Build, Devin, attachments, pasted images and dropped files aren't available.
 
 ## Thread titles and summaries
 

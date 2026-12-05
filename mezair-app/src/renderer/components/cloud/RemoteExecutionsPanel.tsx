@@ -701,9 +701,7 @@ export function RemoteExecutionsPanel({ repo }: { repo: RepoInfo | undefined }) 
                   onChange={(event) =>
                     setAgentRuntime(
                       event.target.value as
-                        | 'codex-subscription'
-                        | 'cursor-subscription'
-                        | 'cloud-managed',
+                        'codex-subscription' | 'cursor-subscription' | 'cloud-managed',
                     )
                   }
                   className="mt-1 w-full rounded-md border border-border bg-bg-primary px-3 py-2 text-xs text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
@@ -728,7 +726,7 @@ export function RemoteExecutionsPanel({ repo }: { repo: RepoInfo | undefined }) 
                       )
                     }
                   >
-                    Cursor subscription
+                    Legacy Cursor subscription
                   </option>
                   <option
                     value="cloud-managed"

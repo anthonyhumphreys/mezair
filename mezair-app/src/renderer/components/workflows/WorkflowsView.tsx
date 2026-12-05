@@ -74,7 +74,7 @@ import type {
 import { DEFAULT_CODEX_MODEL, getCodexModelReasoningOptions } from '../../../shared/codex-models';
 import { isAcpAgentProvider } from '../../../shared/agent-providers';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
-import { buildProviderModelOptions } from '../../utils/chat-model-options';
+import { buildProviderModelOptions, cursorCatalogName } from '../../utils/chat-model-options';
 import { SettingsLink } from '../shared/SettingsLink';
 import { parseWorkItemReference } from '../../utils/workitem-route';
 
@@ -95,7 +95,7 @@ const EMPTY_TEMPLATE: WorkflowTemplate = {
 
 const PROVIDER_LABELS: Record<AgentProvider, string> = {
   codex: 'Codex',
-  cursor: 'Cursor',
+  cursor: 'Grok Build',
   claude: 'Claude Code',
   devin: 'Devin',
   openai: 'OpenAI',
@@ -1407,8 +1407,8 @@ function Inspector({
               {provider === 'cursor' && (
                 <p className="mt-1 text-xs text-text-tertiary">
                   {cursorStatus?.models.length
-                    ? `${cursorStatus.models.length} models detected from Cursor CLI.`
-                    : 'Enter a Cursor model id, or use auto.'}
+                    ? `${cursorStatus.models.length} models detected from ${cursorCatalogName(cursorStatus.runtime)} CLI.`
+                    : `Enter a ${cursorCatalogName(cursorStatus?.runtime)} model id, or use auto.`}
                 </p>
               )}
               {provider === 'devin' && (
@@ -1421,7 +1421,7 @@ function Inspector({
             </Field>
             {isAcpAgentProvider(provider) ? (
               <p className="text-xs text-text-tertiary">
-                {provider === 'devin' ? 'Devin' : 'Cursor'} model ids carry their own reasoning
+                {provider === 'devin' ? 'Devin' : 'Grok Build'} model ids carry their own reasoning
                 level, such as <code>-high</code> or <code>-xhigh</code>.
               </p>
             ) : (

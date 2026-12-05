@@ -89,6 +89,11 @@ vi.mock('node:child_process', async (importOriginal) => ({
   }),
 }));
 
+vi.mock('../cursor-runtime.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../cursor-runtime.js')>();
+  return { ...actual, resolveCursorRuntime: vi.fn(async () => actual.LEGACY_CURSOR_RUNTIME) };
+});
+
 vi.mock('../claude-agent-process.js', () => ({
   ClaudeAgentProcess: class {
     constructor() {
@@ -314,6 +319,91 @@ describe('ACP session parity (cursor/devin)', () => {
       ['acp'],
       expect.objectContaining({ cwd: '/repo' }),
     );
+  });
+
+  it('resumes a Grok Build chat after the advertised cached login succeeds', async () => {
+    const { resolveCursorRuntime } = await import('../cursor-runtime.js');
+    vi.mocked(resolveCursorRuntime).mockResolvedValueOnce({ kind: 'unified', executable: 'grok' });
+    const proc = createFakeAcpProcess();
+    mocks.spawnResults.push(proc);
+    const starting = startSession(['/repo'], ['r1'], 'coder', {
+      providerThreadId: 'grok:groksession',
+    });
+    await vi.waitFor(() => expect(writtenRequests(proc, 'initialize')).toHaveLength(1));
+    const initialize = writtenRequests(proc, 'initialize')[0];
+    emit(proc, {
+      id: initialize.id,
+      result: {
+        protocolVersion: 1,
+        authMethods: [{ id: 'cached_token' }],
+        agentCapabilities: { loadSession: true },
+      },
+    });
+    expect(writtenRequests(proc, 'session/load')).toHaveLength(0);
+    const auth = writtenRequests(proc, 'authenticate')[0];
+    expect(auth.params).toEqual({ methodId: 'cached_token', _meta: { headless: true } });
+    emit(proc, { id: auth.id, result: {} });
+    await vi.waitFor(() => expect(writtenRequests(proc, 'session/load')).toHaveLength(1));
+    const resume = writtenRequests(proc, 'session/load')[0];
+    expect(resume.params).toMatchObject({ sessionId: 'groksession' });
+    emit(proc, {
+      method: 'session/update',
+      params: {
+        sessionId: 'groksession',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'History' },
+        },
+      },
+    });
+    emit(proc, {
+      id: resume.id,
+      result: { modes: { availableModes: [{ id: 'agent' }, { id: 'plan' }] } },
+    });
+    expect(events.some(({ event }) => event.type === 'text' && event.text === 'History')).toBe(
+      false,
+    );
+    await expect(starting).resolves.toMatchObject({
+      providerThreadId: 'grok:groksession',
+      continuity: 'resumed',
+    });
+    expect(resolveCursorRuntime).toHaveBeenCalledWith('unified');
+    expect(spawn).toHaveBeenCalledWith(
+      'grok',
+      ['--no-auto-update', 'agent', 'stdio'],
+      expect.objectContaining({ cwd: '/repo' }),
+    );
+    const session = await starting;
+    const plan = sendMessage(session.id, 'Plan a change', [], { collaborationMode: 'plan' });
+    await acknowledgeLastRequest(proc, 'session/set_mode');
+    expect(writtenRequests(proc, 'session/set_mode')[0]?.params).toMatchObject({ modeId: 'plan' });
+    await acknowledgeLastRequest(proc, 'session/set_config_option');
+    await plan;
+  });
+
+  it.each([
+    ['legacy-session', 'legacy', 'legacy Cursor CLI (cursor-agent)'],
+    ['grok:session', 'unified', 'Grok Build CLI 2.x'],
+  ])('names the required runtime for headless resume of %s', async (sessionId, kind, name) => {
+    const { resolveCursorRuntime } = await import('../cursor-runtime.js');
+    vi.mocked(resolveCursorRuntime).mockResolvedValueOnce(undefined);
+    await expect(
+      startSession(
+        ['/repo'],
+        [],
+        'coder',
+        { providerThreadId: sessionId },
+        {
+          provider: 'cursor',
+          model: 'auto',
+          codexMode: 'on-request',
+          headless: true,
+          bypassEnabledProviderGate: true,
+        },
+      ),
+    ).rejects.toThrow(name);
+    expect(resolveCursorRuntime).toHaveBeenCalledExactlyOnceWith(kind);
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it('rejects stale repository scope for ordinary and queued sends without checkpointing the replacement', async () => {

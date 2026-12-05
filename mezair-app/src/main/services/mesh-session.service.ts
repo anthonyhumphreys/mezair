@@ -41,17 +41,14 @@ import {
   type RemoteSessionRuntimeOptions,
 } from './codex-session.service.js';
 import { resolveCodexRuntime } from './codex-runtime.service.js';
+import { decodeCursorSessionId, resolveCursorRuntime } from './cursor-runtime.js';
 
 export type RemoteSessionProvider = AgentProvider;
 
 export interface RemoteSessionSpec {
   provider: RemoteSessionProvider;
   authMode?:
-    | 'target-local'
-    | 'codex-account'
-    | 'codex-host-auth'
-    | 'openai-api-key'
-    | 'cloud-provider';
+    'target-local' | 'codex-account' | 'codex-host-auth' | 'openai-api-key' | 'cloud-provider';
   /** Encrypted source-host auth cache for the `codex-host-auth` grant. Never logged. */
   codexAuthJson?: string;
   /** Stable private Codex home owned by the worker, outside the checkout. */
@@ -128,12 +125,12 @@ function waitForExit(proc: ChildProcess, timeoutMs: number): Promise<boolean> {
 type SpawnImpl = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
 
 let spawnImpl: SpawnImpl = spawn;
-let cliProbeImpl: (provider?: AgentProvider) => Promise<string | null> = probeCodexCli;
+let cliProbeImpl = probeCodexCli;
 
 /** Test seam: substitute the process launcher and CLI probe. */
 export function configureMeshSessionForTests(overrides: {
   spawn?: SpawnImpl;
-  probeCli?: (provider?: AgentProvider) => Promise<string | null>;
+  probeCli?: typeof probeCodexCli;
 }): void {
   spawnImpl = overrides.spawn ?? spawn;
   cliProbeImpl = overrides.probeCli ?? probeCodexCli;
@@ -147,22 +144,33 @@ export function resetMeshSessionForTests(): void {
 const execFileAsync = promisify(execFile);
 
 /** Probe the selected provider runtime; the version is recorded in the journal. */
-async function probeCodexCli(provider: AgentProvider = 'codex'): Promise<string | null> {
+async function probeCodexCli(
+  provider: AgentProvider = 'codex',
+  spec?: RemoteSessionSpec,
+): Promise<string | null> {
   try {
-    const command =
-      provider === 'cursor'
-        ? 'cursor-agent'
-        : provider === 'devin'
+    let version: string;
+    if (provider === 'cursor') {
+      const required = spec?.extraEnv?.CURSOR_API_KEY
+        ? 'legacy'
+        : spec?.resumeThreadId
+          ? decodeCursorSessionId(spec.resumeThreadId).kind
+          : undefined;
+      version = (await resolveCursorRuntime(required))?.version ?? '';
+    } else {
+      const command =
+        provider === 'devin'
           ? 'devin'
           : provider === 'llmgateway'
             ? await resolveCodexRuntime()
             : 'codex';
-    const { stdout } = await execFileAsync(command, ['--version'], {
-      timeout: 10_000,
-      env: providerSpawnEnv(),
-    });
-    const match = /(\d+\.\d+\.\d+)/.exec(String(stdout));
-    return match?.[1] ?? (String(stdout).trim() || null);
+      const { stdout } = await execFileAsync(command, ['--version'], {
+        timeout: 10_000,
+        env: providerSpawnEnv(),
+      });
+      version = String(stdout).trim();
+    }
+    return /\d+\.\d+\.\d+/.exec(version)?.[0] ?? (version || null);
   } catch {
     return null;
   }
@@ -595,7 +603,7 @@ export async function runRemoteSessionTurn(
   spec: RemoteSessionSpec,
   hooks: RemoteSessionHooks,
 ): Promise<RemoteSessionResult> {
-  const cliVersion = await cliProbeImpl(spec.provider);
+  const cliVersion = await cliProbeImpl(spec.provider, spec);
   if (spec.authMode === 'codex-account' && spec.provider !== 'codex') {
     throw new Error('codex-account-auth-requires-codex-provider');
   }

@@ -75,6 +75,7 @@ import { cancelAgentQuestionsForSession } from './agent-question.service.js';
 import { providerSpawnEnv } from './agent-spawn-env.js';
 import { workflowAccessMode, assertWorkerAccessSupported } from '../../shared/agent-access.js';
 import { acpProviderLabel, buildAcpPrintInvocation } from './acp-print-cli.js';
+import { cursorRuntimeEnv, resolveCursorRuntime } from './cursor-runtime.js';
 import { computeBootstrapDigest, getWorkspaceBootstrap } from './bootstrap-policy.service.js';
 import { workspaceDefinitionRevision } from './sync-entity-domain.js';
 import {
@@ -1142,6 +1143,7 @@ async function runAcpCliThread(input: {
   displayPrompt?: string;
   signal?: AbortSignal;
 }): Promise<CodexThreadResult> {
+  const cursorRuntime = input.provider === 'cursor' ? await resolveCursorRuntime() : undefined;
   input.signal?.throwIfAborted();
   const settings = getSettings();
   const cwd = resolveSessionCwd(
@@ -1184,6 +1186,7 @@ async function runAcpCliThread(input: {
   );
   const { executable, args } = buildAcpPrintInvocation({
     provider: input.provider,
+    cursorRuntime,
     model: input.model,
     mode: accessMode,
     permissionProfile: input.permissionProfile,
@@ -1202,7 +1205,7 @@ async function runAcpCliThread(input: {
   });
   const proc = spawn(executable, args, {
     cwd,
-    env: providerSpawnEnv(),
+    env: cursorRuntime ? cursorRuntimeEnv(cursorRuntime.kind) : providerSpawnEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   retainManagedWorkerProcess(proc, [...input.repoRows.map((repo) => repo.path), cwd]);

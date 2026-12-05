@@ -18,6 +18,7 @@
 import { resolveClaudeModel } from '../../shared/claude-models.js';
 import type { AcpAgentProvider } from '../../shared/agent-providers.js';
 import type { CodexMode } from '../../shared/types.js';
+import type { CursorRuntime } from './cursor-runtime.js';
 
 /** The persona-clamped policy shape produced by resolvePersonaCodexPolicy. */
 export interface AcpAccessPolicy {
@@ -63,13 +64,45 @@ export function resolveCursorPrintModeArgs(mode: CodexMode, policy: AcpAccessPol
   }
 }
 
+/** Grok's Ask mode preserves the persona's file and shell restriction. */
+function grokPrintModeArgs(
+  mode: CodexMode,
+  policy: AcpAccessPolicy,
+  profile: import('../../shared/agent-access.js').PermissionProfile | undefined,
+): string[] {
+  if (policy.sandbox === 'read-only' || mode === 'read-only') return ['--mode', 'ask'];
+  if (mode === 'full-access') return ['--always-approve'];
+  if (profile === 'accept-edits') return ['--permission-mode', 'acceptEdits'];
+  return [
+    '--permission-mode',
+    profile === 'auto-review' || mode === 'workspace-auto' ? 'auto' : 'default',
+  ];
+}
+
+export function buildGrokPrintArgs(
+  prompt: string,
+  model?: string,
+  modeArgs: string[] = [],
+): string[] {
+  const selectedModel = model?.trim();
+  return [
+    '--no-auto-update',
+    '--output-format',
+    'plain',
+    ...(selectedModel && selectedModel !== 'auto' ? ['--model', selectedModel] : []),
+    ...modeArgs,
+    `--single=${prompt}`,
+  ];
+}
+
 export function acpProviderLabel(provider: AcpAgentProvider): string {
-  return provider === 'claude' ? 'Claude Code' : provider === 'devin' ? 'Devin' : 'Cursor';
+  return provider === 'claude' ? 'Claude Code' : provider === 'devin' ? 'Devin' : 'Grok Build';
 }
 
 /** Build the print-mode argv for a one-shot ACP run. */
 export function buildAcpPrintInvocation(input: {
   provider: AcpAgentProvider;
+  cursorRuntime?: CursorRuntime;
   model?: string;
   mode: CodexMode;
   permissionProfile?: import('../../shared/agent-access.js').PermissionProfile;
@@ -147,6 +180,21 @@ export function buildAcpPrintInvocation(input: {
       ],
     };
   }
+  if (input.cursorRuntime?.kind === 'unified') {
+    return {
+      executable: input.cursorRuntime.executable,
+      label,
+      args: buildGrokPrintArgs(
+        input.prompt,
+        input.model,
+        grokPrintModeArgs(input.mode, input.policy, profile),
+      ),
+    };
+  }
+  if (profile === 'accept-edits')
+    throw new Error(
+      'Legacy Cursor print mode cannot preserve Accept edits. Choose a supported approval profile.',
+    );
   return {
     executable: 'cursor-agent',
     label,

@@ -27,7 +27,10 @@ New chats use your primary provider. Mezair can drive:
 - **Codex**, **OpenAI** and **Azure AI Foundry**, through Codex's app server
 - **LLMGateway**, through Codex with LLMGateway's models
 - **Claude Code**, through your installed Claude CLI and local sign-in; see [Claude Code setup](/docs/desktop/claude-code)
-- **Cursor** and **Devin**, through their own command-line agents
+- **Grok Build**, through [Grok Build CLI 2.x](https://docs.grok.com/build/overview)
+  or the legacy Cursor CLI. Run `grok login` or `cursor-agent login` for the
+  CLI you have installed. When both are present, new chats use the legacy CLI.
+- **Devin**, through the Devin CLI
 
 The model list follows the provider you pick. Reasoning effort is a setting on the run, not something hidden in the prompt. Whether a provider works depends on it being installed and signed in on your machine, not only on your Mezair settings.
 
@@ -52,7 +55,7 @@ Azure and LLMGateway use the Codex execution runtime:
 | Auto in workspace | Work inside the workspace sandbox without approval prompts; blocked actions stay blocked. |
 | Full access | Run without the filesystem/network sandbox and skip approval prompts. Provider rules still apply. |
 
-Claude Code, Devin and Cursor use their native agent and approval modes.
+Claude Code, Devin and Grok Build use their native agent and approval modes.
 **Ask**, **Plan**, **Accept edits** and **Smart** do not promise a filesystem
 sandbox. Strict read-only choices are unavailable where they cannot be enforced.
 See [Claude Code](/docs/desktop/claude-code) for its approval controls.

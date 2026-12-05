@@ -21,6 +21,10 @@ export interface ChatModelOption {
   serviceTiers: Array<{ id: string; name: string; description?: string }>;
 }
 
+export function cursorCatalogName(runtime: CursorCliStatus['runtime']): string {
+  return runtime === 'legacy' ? 'Cursor' : 'Grok Build';
+}
+
 export function buildProviderModelOptions(
   provider: AgentProvider,
   selectedModel: string | null,
@@ -78,6 +82,8 @@ export function buildProviderModelOptions(
       : provider === 'devin'
         ? devinStatus?.models
         : undefined;
+  const cursorName = cursorCatalogName(cursorStatus?.runtime);
+  const acpName = provider === 'devin' ? 'Devin' : cursorName;
   const options =
     provider === 'cursor' || provider === 'devin'
       ? acpModels?.length
@@ -88,11 +94,11 @@ export function buildProviderModelOptions(
               label:
                 provider === 'devin'
                   ? `Auto (${devinStatus?.defaultModel ?? 'Devin'} default)`
-                  : 'Auto (Cursor default)',
+                  : `Auto (${cursorName} default)`,
               description:
                 provider === 'devin'
                   ? 'Let Devin pick the model for each session.'
-                  : "Use Cursor's default model selection.",
+                  : `Use the default model from ${cursorName}.`,
               supportedReasoningEfforts: [],
               defaultReasoningEffort: 'medium' as ReasoningEffort,
               serviceTiers: [],
@@ -101,7 +107,7 @@ export function buildProviderModelOptions(
               provider,
               id: model.id,
               label: model.label,
-              description: `Detected from the local ${provider === 'devin' ? 'Devin' : 'Cursor'} CLI model catalog.`,
+              description: `Detected from the local ${acpName} CLI model catalog.`,
               supportedReasoningEfforts: [],
               defaultReasoningEffort: 'medium' as ReasoningEffort,
               serviceTiers: [],
@@ -111,11 +117,11 @@ export function buildProviderModelOptions(
             {
               provider,
               id: 'auto',
-              label: `Auto (${provider === 'devin' ? 'Devin' : 'Cursor'} default)`,
+              label: `Auto (${acpName} default)`,
               description:
                 provider === 'devin'
                   ? 'Devin model catalog unavailable. Use the Devin default model, or sign in to list specific models.'
-                  : "Cursor model catalog unavailable. Use Cursor's default model, or sign in to list specific models.",
+                  : `${cursorName} model catalog unavailable. Use its default model, or sign in to list specific models.`,
               supportedReasoningEfforts: [],
               defaultReasoningEffort: 'medium' as ReasoningEffort,
               serviceTiers: [],
@@ -144,7 +150,7 @@ export function buildProviderModelOptions(
       // Plain-text descriptions (rendered inside option labels, no links) —
       // name the owning panel: Settings → Providers & models.
       description: isAcpAgentProvider(provider)
-        ? `Custom ${provider === 'devin' ? 'Devin' : 'Cursor'} model selected under Settings → Providers & models.`
+        ? `Custom ${acpName} model selected under Settings → Providers & models.`
         : provider === 'llmgateway'
           ? 'Selected model is unavailable in the LLMGateway catalog. Refresh models under Settings → Providers & models.'
           : 'Custom model or deployment selected under Settings → Providers & models.',

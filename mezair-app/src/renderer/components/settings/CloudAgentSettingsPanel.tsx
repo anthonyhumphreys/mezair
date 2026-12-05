@@ -17,9 +17,9 @@ const PROVIDERS: Array<{ id: AgentProvider; label: string; description: string }
   },
   {
     id: 'cursor',
-    label: 'Cursor',
+    label: 'Legacy Cursor SDK',
     description:
-      'Connect Cursor once to use it from Mezair Cloud Agents or your own cloud machines.',
+      'Sign in to create a Cursor SDK credential for hosted agents that use the legacy Cursor CLI.',
   },
   {
     id: 'devin',
@@ -209,7 +209,7 @@ export function CloudAgentSettingsPanel(): ReactNode {
                     }
                   >
                     <Plug size={12} />
-                    {id === 'cursor' ? 'Connect Cursor' : 'Connect Devin'}
+                    {id === 'cursor' ? 'Connect Cursor SDK' : 'Connect Devin'}
                   </button>
                 ))}
             </div>

@@ -45,10 +45,10 @@ Settings separates your **primary** agent from the providers that are **active**
 - Active providers appear in each workflow step's provider selector.
 - Each step stores its own provider and model, so planning, implementation, and independent reviews do not have to use the same runtime.
 - [Claude Code](/docs/desktop/claude-code) models come from your installed CLI. Choose a listed model or use `auto` to keep the CLI default.
-- Cursor's models come from your local `cursor-agent` install. You can type in custom Codex, OpenAI or Azure model and deployment names.
+- Grok Build models come from your locally signed-in CLI. You can type in custom Codex, OpenAI or Azure model and deployment names.
 - Templates created before provider-aware workflows continue to use Codex unless you change the step.
 
-Codex, OpenAI and Azure steps run through Codex with the model you picked. Cursor steps run through `cursor-agent`; Devin and Claude Code steps use their installed CLIs in print mode. Claude Code workflow steps run locally and use the model stored in the step. If a saved step names a provider you've since turned off, the workflow stops and tells you.
+Codex, OpenAI and Azure steps run through Codex with the model you picked. Grok Build steps support the unified 2.x CLI as `grok` or `cursor-agent`. If both runtimes are installed, Mezair prefers the legacy `cursor-agent`. Sign in to the CLI Mezair will use. Devin and Claude Code steps use their installed CLIs in print mode. Claude Code workflow steps run locally and use the model stored in the step. If a saved step names a provider you've since turned off, the workflow stops and tells you.
 
 An agent can also call another provider's CLI from a prompt when that's the simplest handoff. Workflow steps are better when you want the choice of provider to be visible, repeatable and saved with the template.
 

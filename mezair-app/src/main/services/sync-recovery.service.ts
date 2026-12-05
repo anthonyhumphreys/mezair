@@ -1,3 +1,4 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 // Recovery-code cryptography lives in the privileged main process. The
 // renderer never receives an account key bundle or a retained recovery secret.
 
@@ -15,6 +16,8 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import {
+  HYBRID_RECOVERY_SIGNATURE_BYTES,
+  isHybridRecoveryPublicKey,
   isRecoveryEnvelope,
   isRecoveryKeyBundle,
   normalizeRecoveryCode,
@@ -105,14 +108,6 @@ function decodeBase64(value: string, bytes?: number): Buffer | null {
   return decoded;
 }
 
-function decodePublicKey(value: string): Buffer | null {
-  if (/^[A-Za-z0-9_-]+$/.test(value)) {
-    const decoded = Buffer.from(value, 'base64url');
-    return decoded.byteLength === 32 && decoded.toString('base64url') === value ? decoded : null;
-  }
-  return decodeBase64(value, 32);
-}
-
 function assertSecret(secret: Buffer): void {
   if (secret.byteLength !== RECOVERY_SECRET_BYTES) {
     throw new Error('Recovery secret must be 32 bytes');
@@ -154,10 +149,35 @@ export function deriveRecoverySigningSeed(secret: Buffer, recoveryId: string): B
   );
 }
 
-/** Returns the raw Ed25519 public key derived from a recovery secret and ID. */
+function recoveryPostQuantumSigner(secret: Buffer, recoveryId: string) {
+  const seed = Buffer.from(
+    hkdfSync(
+      'sha256',
+      secret,
+      Buffer.from(recoveryId, 'utf8'),
+      'mezair/device-security/recovery-signing-seed/ml-dsa-65/v2',
+      32,
+    ),
+  );
+  try {
+    return ml_dsa65.keygen(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/** Derives the combined recovery verifier from the recovery secret. */
 export function recoveryPublicKey(secret: Buffer, recoveryId: string): string {
-  assertSecret(secret);
-  return publicKeyFromSeed(deriveRecoverySigningSeed(secret, recoveryId)).toString('base64url');
+  const seed = deriveRecoverySigningSeed(secret, recoveryId);
+  let classical: Buffer;
+  try {
+    classical = publicKeyFromSeed(seed);
+  } finally {
+    seed.fill(0);
+  }
+  const { publicKey, secretKey } = recoveryPostQuantumSigner(secret, recoveryId);
+  secretKey.fill(0);
+  return Buffer.concat([classical, publicKey]).toString('base64url');
 }
 
 function privateKeyFromSeed(seed: Buffer): KeyObject {
@@ -189,18 +209,28 @@ function sealBundle(
 ): RecoveryEnvelope {
   const key = deriveRecoveryEncryptionKey(secret, recoveryId);
   const nonce = randomBytes(RECOVERY_NONCE_BYTES);
+  const publicKey = recoveryPublicKey(secret, recoveryId);
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
-  cipher.setAAD(Buffer.from(recoveryEnvelopeAssociatedData({ ...scope, recoveryId }), 'utf8'));
+  cipher.setAAD(
+    Buffer.from(
+      recoveryEnvelopeAssociatedData({
+        ...scope,
+        recoveryId,
+        hybridPublicKey: publicKey,
+      }),
+      'utf8',
+    ),
+  );
   const ct = Buffer.concat([
     cipher.update(Buffer.from(JSON.stringify(bundle), 'utf8')),
     cipher.final(),
     cipher.getAuthTag(),
   ]);
   return {
-    v: 1,
+    v: 2,
     algorithm: 'aes-256-gcm',
     recoveryId,
-    publicKey: recoveryPublicKey(secret, recoveryId),
+    publicKey,
     nonce: nonce.toString('base64'),
     ct: ct.toString('base64'),
   };
@@ -228,7 +258,11 @@ function openBundle(
     const decipher = createDecipheriv('aes-256-gcm', key, nonce);
     decipher.setAAD(
       Buffer.from(
-        recoveryEnvelopeAssociatedData({ ...scope, recoveryId: envelope.recoveryId }),
+        recoveryEnvelopeAssociatedData({
+          ...scope,
+          recoveryId: envelope.recoveryId,
+          hybridPublicKey: envelope.publicKey,
+        }),
         'utf8',
       ),
     );
@@ -280,7 +314,9 @@ export function commitRecoverySetup(scope: SyncScope, code: string, recoveryId: 
 }
 
 /** Re-seals the current full key history under the retained secret and ID. */
-export function refreshRecoveryEnvelope(scope: SyncScope): RecoveryEnvelope {
+export function refreshRecoveryEnvelope(
+  scope: SyncScope,
+): RecoveryEnvelope {
   const recoveryId = currentRecoveryId(scope);
   if (recoveryId === null) throw new RecoverySecretMissingError();
   const secret = recoverySecretForRefresh(scope, recoveryId);
@@ -340,12 +376,24 @@ export function unlockRecoveryEnvelope(
 }
 
 /** Signs the canonical recovery request using an explicitly supplied secret. */
-export function signRecoveryRequest(binding: RecoveryRequestBinding, secret: Buffer): string {
-  assertSecret(secret);
+export function signRecoveryRequest(
+  binding: RecoveryRequestBinding,
+  secret: Buffer,
+): string {
   const seed = deriveRecoverySigningSeed(secret, binding.recoveryId);
-  return sign(null, recoveryRequestBindingBytes(binding), privateKeyFromSeed(seed)).toString(
-    'base64url',
-  );
+  const message = recoveryRequestBindingBytes(binding);
+  let classical: Buffer;
+  try {
+    classical = sign(null, message, privateKeyFromSeed(seed));
+  } finally {
+    seed.fill(0);
+  }
+  const { secretKey } = recoveryPostQuantumSigner(secret, binding.recoveryId);
+  try {
+    return Buffer.concat([classical, ml_dsa65.sign(message, secretKey)]).toString('base64url');
+  } finally {
+    secretKey.fill(0);
+  }
 }
 
 /** SHA-256 over the shared canonical JSON form of a mutable RPC body. */
@@ -369,13 +417,21 @@ export function verifyRecoveryRequestSignature(
   signature: string,
   publicKey: string,
 ): boolean {
-  const pub = decodePublicKey(publicKey);
-  const sig = /^[A-Za-z0-9_-]+$/.test(signature)
-    ? Buffer.from(signature, 'base64url')
-    : decodeBase64(signature, 64);
-  if (pub === null || sig === null || sig.byteLength !== 64) return false;
+  if (
+    !isHybridRecoveryPublicKey(publicKey) ||
+    signature.length !== Math.ceil((HYBRID_RECOVERY_SIGNATURE_BYTES * 4) / 3)
+  ) {
+    return false;
+  }
+  const pub = Buffer.from(publicKey, 'base64url');
+  const sig = Buffer.from(signature, 'base64url');
+  if (sig.toString('base64url') !== signature) return false;
+  const message = recoveryRequestBindingBytes(binding);
   try {
-    return verify(null, recoveryRequestBindingBytes(binding), publicKeyObject(pub), sig);
+    return (
+      verify(null, message, publicKeyObject(pub.subarray(0, 32)), sig.subarray(0, 64)) &&
+      ml_dsa65.verify(sig.subarray(64), message, pub.subarray(32))
+    );
   } catch {
     return false;
   }

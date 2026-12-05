@@ -10,19 +10,17 @@ order: 100
 
 # Backend conformance
 
-Mezair Desktop can connect to any backend that implements the required
-protocols. Run the conformance suite to check Sync compatibility with the
+Mezair Desktop can connect to a backend that implements the current
+Sync & Mesh protocol. Run the conformance suite to check Sync compatibility with the
 official Cloudflare Worker or your own implementation. The suite does not
 yet check Mesh jobs, session handoff or direct host sessions.
 
 ## The frozen contract
 
-The conformance suite exercises the `sync/2` profile inside the
-`mezair-backend/1` RPC envelope: discovery, enrollment, sessions, push/pull,
-devices, account lifecycle, data portability, and compact snapshots. The envelope remains
-version 1; Sync and Mesh capabilities are negotiated as version 2 profiles.
-This suite checks Sync. It does not yet validate Mesh job, handoff, or direct
-host-session operations.
+The conformance suite exercises the Sync portion of `mezair-backend/2`,
+including discovery, enrollment, sessions, push and pull, device management,
+account lifecycle, data portability, and compact snapshots. Mesh jobs, handoff,
+and direct host sessions require separate tests.
 
 The protocol does not require Cloudflare Workers, Durable Objects or R2.
 The suite includes a small in-memory Node HTTP backend as a reference for
@@ -81,15 +79,12 @@ compatible desktop at its URL, sign in with its declared identity, and use
 the Sync surfaces covered by the suite. A pass alone does not establish Mesh
 job or host-route compatibility.
 
-A pass is evidence about the wire contract, not about your deployment's
-quality. The suite proves the backend speaks the exercised `sync/2` surfaces;
-it does not prove your durability story, your backup story, or your
-operational security. Those are still on you.
+A pass verifies the operations listed above. Test storage durability, backups
+and deployment security separately.
 
 ## Building a compatible backend
 
-1. Stand up an HTTP service implementing the `sync/2` profile in the
-   `mezair-backend/1` envelope.
+1. Stand up an HTTP service implementing `mezair-backend/2`.
 2. Run the suite against it: `pnpm conformance -- --url <you> --admin-token
    <token>`.
 3. Fix what fails; the suite names the check.

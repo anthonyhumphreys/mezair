@@ -107,11 +107,15 @@ jobs:
       - name: Build headless daemon
         run: pnpm build:daemon
 
+      - name: Install website dependencies for browser cryptography tests
+        working-directory: mezair-website
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
       - name: Test
         run: pnpm test
 
       - name: Test staging status checks
-        run: node --test scripts/staging-status.node-test.mjs
+        run: node --experimental-strip-types --test scripts/staging-status.node-test.mjs
 
       - name: Test immutable R2 publisher
         working-directory: .

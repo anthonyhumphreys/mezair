@@ -1,7 +1,6 @@
 # Mezair backend integration contract
 
-Updated 4 October 2026. Current RPC envelope `mezair-backend/1`; required capability profiles
-`sync/2` and `mesh/2`.
+Discovery and RPC use `mezair-backend/2` as the compatibility identifier for Sync & Mesh.
 
 This is the supporting backend contract reference. The current product and rollout boundary is in
 the [decision record](decisions.md), with implementation and acceptance detail in the
@@ -38,8 +37,7 @@ Proposed example, to be frozen into JSON Schema before the client ships:
   "descriptorVersion": 1,
   "deploymentId": "b98d55a2-8615-46e4-b2bd-182826ee83f1",
   "displayName": "Anth's Mezair",
-  "protocols": ["mezair-backend/1"],
-  "profiles": ["sync/2", "mesh/2"],
+  "protocols": ["mezair-backend/2"],
   "apiPath": "v1",
   "socketPath": "v1/connect",
   "authModes": ["oidc-pkce", "enrollment-code"],
@@ -82,14 +80,14 @@ Provide `Copy integration prompt` and `Download contract bundle`. Both are pinne
 
 Support one active backend association per local profile at launch. Switching pauses the old connection and preserves its outbox, conflicts, credentials, and provenance separately. Never point an existing cursor at a new backend. Export/import is an explicit migration, not a URL edit. Other devices must connect to the same backend/account for Mesh; independent backends do not federate automatically.
 
-If the backend advertises only `sync/2`, show Sync functionality and mark Mesh unavailable. The full official backend implements both profiles and all launch capabilities. If a custom backend drops a required capability during execution, stop new related dispatch and preserve unresolved attempts instead of pretending they finished.
+The backend protocol covers both Sync and Mesh. The discovery descriptor can advertise optional features for a deployment. If a custom backend drops a required capability during execution, stop new related dispatch and preserve unresolved attempts instead of pretending they finished.
 
 ## 4. Fixed authentication methods
 
 The built client implements these fixed enrollment methods:
 
 - `oidc-pkce`: system-browser authorization code flow with PKCE S256, issuer/state/nonce/audience validation, and a provisioned public desktop client. The backend validates the resulting proof at enrollment. No client secret is embedded in the app. Freeze supported redirect forms and port rules in the contract bundle; a custom provider configures its identity provider to those forms instead of requesting client code changes.
-- `workos-device`: WorkOS browser approval for the hosted daemon. The short browser sign-in code is an identity-provider challenge, not a Mezair enrollment code. Hosted human devices use WorkOS; new hosted accounts default to automatic connection.
+- `workos-device`: WorkOS browser approval for Desktop and the hosted daemon. Desktop opens the complete verification URL and the daemon displays the short sign-in code. The code is an identity-provider challenge, not a Mezair enrollment code. Desktop prefers this method when a reviewed backend advertises it with the WorkOS AuthKit issuer.
 - `enrollment-code`: a backend-admin-issued, short-lived, single-use code entered into the app on a self-hosted, non-WorkOS service. It authorizes enrollment into a specific account and exchanges for renewable device-scoped credentials. The public endpoint cannot mint unrestricted codes. Codes are rate-limited, expire, and are never retained in sync data. Hosted durable device issuance and redemption are disabled. Internal ephemeral environment bootstrap remains class-bound and does not grant account keys.
 
 After enrollment, the backend issues a uniform short-lived access token plus rotating refresh credential bound to account, enrollment, and credential generation. OIDC credentials and enrollment codes are proofs used at the enrollment boundary, not generic cloud admin credentials. API authorization derives identity from the resulting device session; caller-supplied owner/device IDs never override it.
@@ -118,7 +116,7 @@ Use one request/response envelope for RPC:
 
 ```json
 {
-  "protocol": "mezair-backend/1",
+  "protocol": "mezair-backend/2",
   "requestId": "e672c524-bc21-4b24-8646-0e9ee7bdd79e",
   "operation": "sync.pull",
   "params": {"cursor": null, "maxBytes": 262144}
@@ -131,11 +129,11 @@ The HTTP status and error code must agree. Use 401 for expired/invalid session, 
 
 Request IDs correlate calls. Each mutating operation additionally defines its durable idempotency scope and payload digest; transport retry does not mint a new business operation. Unknown outcomes are queryable. An implementation must not infer exactly-once external effects from HTTP idempotency.
 
-Unknown optional response fields are ignored, unknown operations fail explicitly, and unsupported required capabilities fail before execution. Entity schemas have their own versions. This greenfield launch requires the current profiles; unsupported profiles receive an upgrade response. Keep network fallback for current clients, without adding historical-client migration readers.
+Unknown optional response fields are ignored, unknown operations fail explicitly, and unsupported required capabilities fail before execution. Entity schemas have their own versions. The greenfield release requires the current protocol. Clients reject incompatible descriptors before sign-in and the backend rejects earlier RPC protocol identifiers.
 
-## 6. Capability profiles and operation inventory
+## 6. Operation inventory
 
-`sync/2` requires discovery, either supported authentication method, secure enrollment, account/backend namespace isolation, sync, export/import, and version handling. `mesh/2` requires `sync/2` plus all execution, observation, handoff, and artifact operations below. Providers can advertise optional implementation details for diagnostics, but desktop behaviour uses protocol capabilities, not provider names.
+Compatible implementations support discovery, authentication, secure enrollment, account/backend namespace isolation, Sync, export/import, and the Mesh operations below. Desktop checks discovery features before using optional operations.
 
 | Family | Operations to freeze | Required semantics |
 | --- | --- | --- |
@@ -166,7 +164,7 @@ The socket only accelerates delivery. Durable job reads and event cursors recove
 
 ### Host-local machine sessions
 
-The account socket remains the durable control notification channel. The separate `mezair.machine.v1`
+The account socket remains the durable control notification channel. The separate `mezair.machine.v2`
 protocol serves supported live reads, commands and event streams directly from an enrolled host.
 Private and managed routes are scoped to a stable machine identity and listener generation.
 Managed reachability is independently gated and requires operator configuration and capacity review.
@@ -207,9 +205,9 @@ The prompt helps an agent implement an integration; the bundle and conformance s
 
 The standalone suite runs against disposable test accounts in an explicit test deployment. It creates and removes fixtures; it must never run destructive tests against a user's production data by default. The in-app connection test is limited to safe negotiation/auth/readiness checks unless the user explicitly starts a disposable test.
 
-Required suites cover tenant/device spoofing, revocation and refresh, cross-backend credential isolation, concurrent edits, edit-in-flight acknowledgement, duplicate requests, expired receipts, retention reset, unsupported profiles, process restart, stale attempts, cancellation races, quiescent handoff, artifact authorization, and bounded stream reconnect.
+Required suites cover tenant/device spoofing, revocation and refresh, cross-backend credential isolation, concurrent edits, edit-in-flight acknowledgement, duplicate requests, expired receipts, retention reset, unsupported protocols, process restart, stale attempts, cancellation races, quiescent handoff, artifact authorization, and bounded stream reconnect.
 
-Provider implementations supply deterministic fault-injection hooks in test mode only or equivalent controlled infrastructure restart tests. Verify durable effects across restarts using an external observer. A backend claiming `mesh/2` must prove the complete Mesh state machine, not just `job.create`.
+Provider implementations supply deterministic fault-injection hooks in test mode only or equivalent controlled infrastructure restart tests. Verify durable effects across restarts using an external observer. Mesh conformance covers the complete state machine, including cancellation, handoff, and recovery.
 
 Test the actual signed/release-candidate desktop artifact against:
 
@@ -217,7 +215,7 @@ Test the actual signed/release-candidate desktop artifact against:
 2. A fresh user-owned Cloudflare deployment from the IaC package.
 3. A non-Cloudflare fixture/reference backend using another persistence implementation and the same frozen network contract.
 
-The third is a conformance reference for portability, not a second production service that Mezair must operate. It may be a small local SQLite/HTTP/WebSocket server for isolated testing. The test fails if any endpoint-specific desktop patch or rebuilding is required. All three use the same profile-specific capability negotiation and local execution policy.
+The third is a conformance reference for portability, not a second production service that Mezair must operate. It may be a small local SQLite/HTTP/WebSocket server for isolated testing. The test fails if any endpoint-specific desktop patch or rebuilding is required. All three use the same backend protocol and local execution policy.
 
 Custom backend operators own their uptime, backup, upgrades, quotas, and identity service. Mezair owns the published client contract and its reference implementation. The app shows protocol compatibility and tested versions without implying endorsement of an arbitrary operator.
 

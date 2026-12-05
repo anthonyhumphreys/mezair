@@ -10,7 +10,7 @@ import {
   safeMeshRouteBase,
   sealMeshMachineFrame,
 } from '../mesh-host-client.service.js';
-import { sealToRecipientPub } from '../sync-keyring.service.js';
+import { sealToXWing } from '../recipient-seal.service.js';
 import {
   meshMachineAdmissionBootstrapProofMessage,
   meshMachineAdmissionProofKeyAssociatedData,
@@ -32,8 +32,8 @@ function host(at = now): MeshMachineHost {
     enrollmentId: 'device-target',
     machineId: 'machine-target',
     endpointGeneration: 'generation-1',
-    protocolVersion: 1,
-    capabilities: ['machine.session/1', 'machine.stream/1', 'dashboard.command.wake/1'],
+    protocolVersion: 2,
+    capabilities: ['machine.session/2', 'machine.stream/1', 'dashboard.command.wake/1'],
     operations: ['read.job', 'read.events', 'read.snapshot', 'command.submit'],
     online: true,
     lastSeenAt: new Date(at).toISOString(),
@@ -106,11 +106,11 @@ describe('mesh host route and frame helpers', () => {
     expect(safeMeshRouteBase({ kind: 'private', url: 'https://host.test/path' })).toBeNull();
 
     const route = meshMachineRouteCandidates(host(), now)[0]!;
-    expect(meshMachineRouteUrl(route, '/api/machine/v1/info')).toBe(
-      'https://private.example.test/api/machine/v1/info',
+    expect(meshMachineRouteUrl(route, '/api/machine/v2/info')).toBe(
+      'https://private.example.test/api/machine/v2/info',
     );
-    expect(meshMachineRouteUrl(route, '/api/machine/v1/sessions/socket', true)).toBe(
-      'wss://private.example.test/api/machine/v1/sessions/socket',
+    expect(meshMachineRouteUrl(route, '/api/machine/v2/sessions/socket', true)).toBe(
+      'wss://private.example.test/api/machine/v2/sessions/socket',
     );
   });
 
@@ -150,11 +150,11 @@ describe('mesh host route and frame helpers', () => {
     ).toThrow();
   });
 
-  it('creates a fresh raw X25519 public key for sealed ticket material', () => {
+  it('creates a fresh X-Wing public key for sealed ticket material', () => {
     const first = newMeshMachineEphemeralIdentity();
     const second = newMeshMachineEphemeralIdentity();
     expect(Buffer.from(first.clientPublicKey, 'base64')).toEqual(first.clientPublicRaw);
-    expect(first.clientPublicRaw).toHaveLength(32);
+    expect(first.clientPublicRaw).toHaveLength(1216);
     expect(first.clientPublicKey).not.toBe(second.clientPublicKey);
   });
 
@@ -185,7 +185,7 @@ describe('mesh host route and frame helpers', () => {
       expect(call.headers.has('authorization')).toBe(false);
       expect(call.init.redirect).toBe('error');
     }
-    expect(setup.socketURLs).toEqual(['wss://private.example.test/api/machine/v1/sessions/socket']);
+    expect(setup.socketURLs).toEqual(['wss://private.example.test/api/machine/v2/sessions/socket']);
     setup.sockets[0]?.emitServerPayload(
       {
         kind: 'event',
@@ -397,16 +397,16 @@ function makeAdmissionHandshake(options: { forgeHostProof?: boolean } = {}): {
     const url = new URL(String(input));
     const headers = new Headers(init.headers);
     calls.push({ url: url.href, init, headers });
-    if (url.pathname === '/api/machine/v1/info') {
+    if (url.pathname === '/api/machine/v2/info') {
       const info: MeshMachineEndpointInfo = {
         hostEnrollmentId: 'device-target',
         machineId: 'machine-target',
         endpointGeneration: 'generation-1',
-        protocolVersion: 1,
-        capabilities: ['machine.session/1', 'machine.stream/1'],
+        protocolVersion: 2,
+        capabilities: ['machine.session/2', 'machine.stream/1'],
         operations: ['read.job', 'read.events', 'read.snapshot', 'command.submit'],
         transport: {
-          socketPath: '/api/machine/v1/sessions/socket',
+          socketPath: '/api/machine/v2/sessions/socket',
           maxFrameBytes: 512 * 1024,
           replayEvents: 512,
           replayBytes: 2 * 1024 * 1024,
@@ -437,8 +437,8 @@ function makeAdmissionHandshake(options: { forgeHostProof?: boolean } = {}): {
           scopes: body.scopes,
         },
       };
-      const wrappedProofKey = sealToRecipientPub(
-        body.clientPublicKey,
+      const wrappedProofKey = sealToXWing(
+        Buffer.from(body.clientPublicKey, 'base64'),
         proofKey,
         meshMachineAdmissionProofKeyAssociatedData(claims),
       );
@@ -446,10 +446,10 @@ function makeAdmissionHandshake(options: { forgeHostProof?: boolean } = {}): {
         v: 1,
         ticket: 'opaque-admission-ticket-with-enough-entropy',
         claims,
-        sealedProofKey: { enc: 'x25519-aes-256-gcm', ...wrappedProofKey },
+        sealedProofKey: wrappedProofKey,
       });
     }
-    if (url.pathname === '/api/machine/v1/sessions/challenge') {
+    if (url.pathname === '/api/machine/v2/sessions/challenge') {
       if (claims === null) throw new Error('Broker ticket should precede challenge.');
       challenge = {
         v: 1,
@@ -465,7 +465,7 @@ function makeAdmissionHandshake(options: { forgeHostProof?: boolean } = {}): {
       };
       return jsonResponse(challenge);
     }
-    if (url.pathname === '/api/machine/v1/sessions/bootstrap') {
+    if (url.pathname === '/api/machine/v2/sessions/bootstrap') {
       if (claims === null || challenge === null)
         throw new Error('Challenge should precede bootstrap.');
       bootstrapRequestSeen = true;
@@ -492,15 +492,15 @@ function makeAdmissionHandshake(options: { forgeHostProof?: boolean } = {}): {
         endpointGeneration: 'generation-1',
         sessionId: 'session-1',
       };
-      const tokenSeal = sealToRecipientPub(
-        claims.clientPublicKey,
+      const tokenSeal = sealToXWing(
+        Buffer.from(claims.clientPublicKey, 'base64'),
         sessionToken,
         meshMachineSessionTokenAssociatedData(sessionClaims),
       );
       const responseWithoutHostProof: Omit<MeshMachineBootstrapResponse, 'hostProof'> = {
         v: 1,
         sessionId: 'session-1',
-        sessionToken: { enc: 'x25519-aes-256-gcm', ...tokenSeal },
+        sessionToken: tokenSeal,
         sessionClaims,
         machineId: 'machine-target',
         endpointGeneration: 'generation-1',

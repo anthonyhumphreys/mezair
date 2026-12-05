@@ -3,13 +3,13 @@
   "environments": {
     "staging": {
       "stage": "staging",
-      "accountId": "715060911f9418f1df0f9de0265d8a64",
+      "accountId": "7c1db012bd0085196a554c440163a752",
       "workerName": "mezair-sync-hosted-staging",
-      "baseUrl": "https://mezair-sync-hosted-staging.still-glitter-7d20.workers.dev",
+      "baseUrl": "https://mezair-sync-hosted-staging.mezair.workers.dev",
       "artifactsBucket": "mezair-sync-hosted-staging-artifacts",
       "databaseName": "mezair-sync-hosted-staging-billing",
-      "databaseId": "ff1ce27d-1d40-4629-ad80-7fa61380ce94",
-      "deploymentId": "mezair-hosted-staging-20261031",
+      "databaseId": "0ff32654-73e7-49ea-b426-5196d50862d6",
+      "deploymentId": "mezair-hosted-staging-20261128",
       "deploymentName": "Mezair hosted staging",
       "managedProvisioner": false,
       "workos": {
@@ -23,13 +23,13 @@
     },
     "production": {
       "stage": "production",
-      "accountId": "715060911f9418f1df0f9de0265d8a64",
+      "accountId": "7c1db012bd0085196a554c440163a752",
       "workerName": "mezair-sync-hosted-production",
-      "baseUrl": "https://mezair-sync-hosted-production.still-glitter-7d20.workers.dev",
+      "baseUrl": "https://mezair-sync-hosted-production.mezair.workers.dev",
       "artifactsBucket": "mezair-sync-hosted-production-artifacts",
       "databaseName": "mezair-sync-hosted-production-billing",
-      "databaseId": "2cda230a-489c-442b-964b-6e83fc4f242c",
-      "deploymentId": "mezair-hosted-production-20261031",
+      "databaseId": "be145884-d4f8-4640-b0bd-086e1e106f20",
+      "deploymentId": "mezair-hosted-production-20261128",
       "deploymentName": "Mezair hosted production",
       "managedProvisioner": false,
       "workos": {

@@ -528,7 +528,8 @@ export async function setNewDeviceTrustPolicy(
     const payloadHash = recoveryPayloadHash(body);
     const challenge = await issueChallenge(ctx, 'setPolicy', payloadHash);
     assertMatchingChallengeState(challenge, recoveryId, numberField(view.revision, 0));
-    if (recoveryFromView(view).verifierPublicKey === null) throw new RecoverySecretMissingError();
+    const recovery = recoveryFromView(view);
+    if (recovery.verifierPublicKey === null) throw new RecoverySecretMissingError();
     const proof = proofFor(ctx, challenge, recoveryId, (binding) =>
       buildRecoveryRequestSignature(ctx.scope, binding),
     );

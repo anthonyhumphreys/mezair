@@ -9,8 +9,14 @@
  * material in the worker.
  */
 
+import { decodeDeviceIdentityPublicKey } from '../../contract/recipient-seal';
 import { isRecord } from './rpc';
-import { recoveryRequestBindingBytes } from '../../contract/device-security';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import {
+  HYBRID_RECOVERY_SIGNATURE_BYTES,
+  isHybridRecoveryPublicKey,
+  recoveryRequestBindingBytes,
+} from '../../contract/device-security';
 
 export const SECURITY_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 export const SECURITY_AUDIT_RETENTION = 200;
@@ -24,7 +30,7 @@ export type SecurityAction =
 
 export interface SecurityChallengeProof {
   challengeId: string;
-  /** X25519 device identity public key (raw 32 bytes, standard base64). */
+  /** Complete enrollment public identity in standard base64. */
   identityPub: string;
   signature: string;
   /** Digest of the exact requested security mutation. */
@@ -129,7 +135,7 @@ export function parseSecurityProof(value: unknown): SecurityChallengeProof | nul
     challengeId.length < 8 ||
     challengeId.length > 128 ||
     typeof signature !== 'string' ||
-    signature.length > 256 ||
+    signature.length !== Math.ceil((HYBRID_RECOVERY_SIGNATURE_BYTES * 4) / 3) ||
     typeof identityPub !== 'string' ||
     typeof payloadHash !== 'string' ||
     !/^[a-f0-9]{64}$/.test(payloadHash)
@@ -137,9 +143,13 @@ export function parseSecurityProof(value: unknown): SecurityChallengeProof | nul
     return null;
   }
   const signatureBytes = decodeBase64Url(signature);
-  if (signatureBytes === null || signatureBytes.byteLength !== 64) return null;
-  const identityBytes = decodeBase64Url(identityPub);
-  if (identityBytes === null || identityBytes.byteLength !== 32) return null;
+  if (
+    signatureBytes?.byteLength !== HYBRID_RECOVERY_SIGNATURE_BYTES ||
+    encodeBase64Url(signatureBytes) !== signature ||
+    decodeDeviceIdentityPublicKey(identityPub) === null
+  ) {
+    return null;
+  }
   return {
     challengeId,
     signature,
@@ -148,7 +158,7 @@ export function parseSecurityProof(value: unknown): SecurityChallengeProof | nul
   };
 }
 
-/** Validate the detached Ed25519 proof. WebCrypto does the actual verify. */
+/** Verify against the account's pinned recovery verifier. Both v2 signatures are mandatory. */
 export async function verifySecurityProof(
   row: SecurityChallengeRow,
   proof: SecurityChallengeProof,
@@ -159,33 +169,32 @@ export async function verifySecurityProof(
   if (proof.identityPub !== row.identity_pub || proof.payloadHash !== row.payload_hash) {
     return false;
   }
+  if (!isHybridRecoveryPublicKey(row.expected_public_key)) return false;
   const publicKey = decodeBase64Url(row.expected_public_key);
   const signature = decodeBase64Url(proof.signature);
-  if (publicKey === null || publicKey.byteLength !== 32) return false;
-  if (signature === null || signature.byteLength !== 64) return false;
+  if (publicKey === null || signature?.byteLength !== HYBRID_RECOVERY_SIGNATURE_BYTES) return false;
   try {
     const key = await crypto.subtle.importKey(
       'raw',
-      publicKey,
+      publicKey.subarray(0, 32),
       { name: 'Ed25519' },
       false,
       ['verify'],
     );
-    return await crypto.subtle.verify(
-      { name: 'Ed25519' },
-      key,
-      signature,
-      recoveryRequestBindingBytes({
-        action: row.action,
-        accountId: row.account_id,
-        backendId: row.backend_id,
-        enrollmentId: row.enrollment_id,
-        identityPub: row.identity_pub,
-        recoveryId: row.recovery_id,
-        revision: row.account_revision,
-        challenge: row.challenge,
-        payloadHash: row.payload_hash,
-      }),
+    const message = recoveryRequestBindingBytes({
+      action: row.action,
+      accountId: row.account_id,
+      backendId: row.backend_id,
+      enrollmentId: row.enrollment_id,
+      identityPub: row.identity_pub,
+      recoveryId: row.recovery_id,
+      revision: row.account_revision,
+      challenge: row.challenge,
+      payloadHash: row.payload_hash,
+    });
+    return (
+      (await crypto.subtle.verify({ name: 'Ed25519' }, key, signature.subarray(0, 64), message)) &&
+      ml_dsa65.verify(signature.subarray(64), message, publicKey.subarray(32))
     );
   } catch {
     return false;

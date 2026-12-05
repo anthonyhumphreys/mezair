@@ -739,7 +739,7 @@ describe('entitlement over stored provider truth', () => {
     const account = await getOrCreateBillingAccount(hostedDb(), identity);
     const customerId = `cus_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
     await insertStripeCustomer(account.id, customerId);
-    const paidThroughSec = Math.floor((POST_PREVIEW + 30 * DAY) / 1000);
+    const paidThroughSec = Math.floor((Math.max(POST_PREVIEW, Date.now()) + 30 * DAY) / 1000);
     const invoice = modernInvoice(`sub_unused`, {
       id: 'in_1',
       billing_reason: 'subscription_create',
@@ -762,10 +762,11 @@ describe('entitlement over stored provider truth', () => {
     };
     await stubStripe('GET', `/v1/subscriptions/${sub['id'] as string}`, sub);
     await postWebhook(stripeEvent(`evt_${crypto.randomUUID()}`, 'invoice.paid', invoice));
+    // Webhooks stamp verification with the running clock. Evaluate after that stamp.
     const entitlement = await getEntitlement(
       hostedDb(),
       account,
-      POST_PREVIEW,
+      Math.max(POST_PREVIEW, Date.now()),
       DEFAULT_HOSTED_LIMITS,
       false,
     );

@@ -255,6 +255,15 @@ const api: MezairAPI = {
     },
   },
 
+  externalAgent: {
+    list: () => ipcRenderer.invoke('external-agent:list'),
+    add: (input) => ipcRenderer.invoke('external-agent:add', input),
+    createThread: (workspaceId, personaId, connectionId) =>
+      ipcRenderer.invoke('external-agent:create-thread', workspaceId, personaId, connectionId),
+    status: (threadId) => ipcRenderer.invoke('external-agent:status', threadId),
+    run: (threadId, input) => ipcRenderer.invoke('external-agent:run', threadId, input),
+    stop: (threadId) => ipcRenderer.invoke('external-agent:stop', threadId),
+  },
   chat: {
     listDelegations: (threadId: string) => ipcRenderer.invoke('chat:list-delegations', threadId),
     readDelegation: (threadId: string, runId: string) =>

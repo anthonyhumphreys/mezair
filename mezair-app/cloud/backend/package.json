@@ -1,6 +1,6 @@
 {
   "name": "mezair-backend-spike",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Mezair Cloud backend Worker with SQLite Durable Objects, sync, hosted identity, and Mesh lifecycle support.",
   "type": "module",
@@ -12,7 +12,7 @@
     "conformance:fixture": "node conformance/suite.mjs --fixture",
     "verify:hosted-config": "node scripts/verify-hosted-config.mjs",
     "hosted:deploy": "node scripts/hosted-deploy.mjs",
-    "test:hosted-deploy": "node --test scripts/hosted-deploy.node-test.mjs scripts/hosted-fair-use.node-test.mjs scripts/staging-config.node-test.mjs"
+    "test:hosted-deploy": "node --test scripts/hosted-deploy.node-test.mjs scripts/hosted-fair-use.node-test.mjs scripts/staging-config.node-test.mjs scripts/hosted-ci-config.node-test.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.1.7",
@@ -29,5 +29,8 @@
       "sharp": "0.35.5",
       "zod@4": "4.6.7"
     }
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.7.1"
   }
 }

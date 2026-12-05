@@ -11,7 +11,7 @@ order: 50
 # Devices and sign-in
 
 Sign in on each device you want to connect. Every device gets its own
-credential and X25519 identity, plus a copy of the account encryption key.
+credential and cryptographic identity, plus a copy of the account encryption key.
 You can revoke one device while keeping the others connected.
 
 ![Enrolled devices: Dana's MacBook Pro marked This device, studio-mac trusted by pairing, build-box trusted by manual approval, and old-imac revoked, each with Rename, Compare and verify, and Revoke.](/screens/mesh-devices.webp "The device roster shows how each device became trusted. Revoked devices stay listed for audit.")
@@ -29,7 +29,7 @@ You can revoke one device while keeping the others connected.
 - Redeeming a code produces a device-scoped credential: an access token plus
   a refresh token bound to that enrollment. The refresh token rotates on use;
   revocation severs the session immediately.
-- Each enrollment mints a fresh **X25519 device identity** and publishes the
+- Each enrollment mints a fresh **device identity** and publishes the
   public half as a device-identity entity, the crypto boundary other devices
   wrap keys to. See [Encryption and keys](/docs/sync/encryption).
 

@@ -1,18 +1,39 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { linkifyBareFileReferences, MarkdownRenderer } from '../MarkdownRenderer';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import { prepareChatMarkdown } from '../chat-markdown';
+import { MarkdownRenderer } from '../MarkdownRenderer';
+import { MessageStreamingContext } from '../surface-fences';
 
-describe('linkifyBareFileReferences', () => {
+vi.mock('../../../contexts/WorkspaceContext', () => ({
+  useWorkspace: () => ({ activeWorkspace: { id: 'test-workspace' } }),
+}));
+
+function renderMarkdown(content: string, streaming = false): string {
+  return renderToStaticMarkup(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        MessageStreamingContext.Provider,
+        { value: streaming },
+        createElement(MarkdownRenderer, { content }),
+      ),
+    ),
+  );
+}
+
+describe('chat Markdown links', () => {
   it('converts bare source paths into markdown links', () => {
-    expect(linkifyBareFileReferences('See src/renderer/App.tsx:31 for the route.')).toBe(
-      'See [src/renderer/App.tsx:31](src/renderer/App.tsx:31) for the route.',
+    expect(renderMarkdown('See src/renderer/App.tsx:31 for the route.')).toContain(
+      'title="src/renderer/App.tsx#L31"',
     );
   });
 
   it('keeps punctuation outside the generated link', () => {
-    expect(linkifyBareFileReferences('Open src/main/index.ts, then retry.')).toBe(
-      'Open [src/main/index.ts](src/main/index.ts), then retry.',
+    expect(renderMarkdown('Open src/main/index.ts, then retry.')).toContain(
+      'index.ts</button>, then retry.',
     );
   });
 
@@ -25,18 +46,78 @@ describe('linkifyBareFileReferences', () => {
       '```',
     ].join('\n');
 
-    expect(linkifyBareFileReferences(content)).toBe(content);
+    expect(prepareChatMarkdown(content)).toBe(content);
   });
 
   it('does not rewrite existing markdown links', () => {
-    const content = 'Use [the app](src/renderer/App.tsx:31) first.';
-    expect(linkifyBareFileReferences(content)).toBe(content);
+    const content = 'Use [src/renderer/App.tsx](<src/renderer/My App.tsx:31>) first.';
+    expect(prepareChatMarkdown(content)).toBe(content);
   });
 
   it('ignores ordinary slash text without a file signal', () => {
-    expect(linkifyBareFileReferences('This is product/design language, not a file.')).toBe(
+    expect(prepareChatMarkdown('This is product/design language, not a file.')).toBe(
       'This is product/design language, not a file.',
     );
+  });
+
+  it('renders a Codex output citation in both streaming and saved replies', () => {
+    const content =
+      'Output ready.\n\n:codex-file-citation{path="/tmp/fri-4-12.pptx" purpose="output"}';
+    for (const streaming of [true, false]) {
+      const markup = renderMarkdown(content, streaming);
+      expect(markup).toContain('title="/tmp/fri-4-12.pptx"');
+      expect(markup).toContain('fri-4-12.pptx</button>');
+      expect(markup).not.toContain('codex-file-citation');
+    }
+  });
+
+  it('keeps partial citations inert until their attributes finish streaming', () => {
+    const content = 'Output ready: :codex-file-citation{path="/tmp/fri-4-12.pptx"';
+    expect(renderMarkdown(content, true)).not.toContain('<button');
+    expect(renderMarkdown(`${content} purpose="output"}`, true)).toContain('<button');
+  });
+
+  it('renders legacy locators and preserves literal punctuation in cited filenames', () => {
+    const content =
+      'See :codex-file-citation[codex-file-citation]{line_range_start=12 line_range_end=16 path="src/a [b] *draft* # %20?.ts" purpose=source}.';
+    const markup = renderMarkdown(content);
+    expect(markup).toContain('title="./src/a [b] *draft* # %20?.ts#L12"');
+    expect(markup).toContain('a [b] *draft* # %20?.ts:12</button>.');
+    expect(markup).not.toContain('codex-file-citation');
+  });
+
+  it('renders standard file URLs and Windows links as editor controls', () => {
+    const markup = renderMarkdown(
+      String.raw`[File](<file:///tmp/Local%20report.txt#L8>) and [App](<C:\repo\app.ts:12>)`,
+    );
+    expect(markup).toContain('title="/tmp/Local report.txt#L8"');
+    expect(markup).toContain('title="C:\\repo\\app.ts#L12"');
+    expect(markup).not.toContain('href="file:');
+  });
+
+  it('keeps code, escaped markers, link labels and reference definitions literal', () => {
+    const citation = ':codex-file-citation{path="/tmp/report.txt"}';
+    const content = [
+      `\`\` ${citation} \`\``,
+      `~~~markdown\n${citation}\n~~~`,
+      `    ${citation}`,
+      `\\${citation}`,
+      `[${citation}](https://example.test)`,
+      `[src/demo.ts]: https://example.test`,
+      `[src/demo.ts][]`,
+    ].join('\n\n');
+    expect(prepareChatMarkdown(content)).toBe(content);
+  });
+
+  it('allows web citations and keeps privileged URI schemes inert', () => {
+    const markup = renderMarkdown(
+      'See :codex-file-citation{path="https://example.test/doc?a=1&b=2" purpose=source}. ' +
+        '[bad](javascript:alert(1)) [remote](file://remote.test/tmp/secret.txt)',
+    );
+    expect(markup).toContain('href="https://example.test/doc?a=1&amp;b=2"');
+    expect(markup).not.toContain('href="javascript:');
+    expect(markup).not.toContain('href="file:');
+    expect(markup).not.toContain('<button');
   });
 
   it('keeps an unfinished streamed fence visible as code', () => {

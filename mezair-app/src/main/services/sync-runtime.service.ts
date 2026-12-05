@@ -98,7 +98,7 @@ import type {
   DevicePresenceResult,
   SessionAttestResult,
 } from '../../../cloud/contract/companion.js';
-import { PROFILES, PROTOCOL } from '../../../cloud/contract/version.js';
+import { PROTOCOL } from '../../../cloud/contract/version.js';
 import { executeWithMeshHostCommandReceipt } from './mesh-host-command-receipts.service.js';
 import {
   SPIKE_DATASET_EPOCH,
@@ -141,6 +141,7 @@ import {
   type SyncAuthService,
 } from './sync-auth.service.js';
 import {
+  WORKOS_AUTHKIT_ISSUER,
   type WorkOSDeviceChallenge,
   type WorkOSDeviceEnrollParams,
 } from './workos-device-auth.service.js';
@@ -444,11 +445,11 @@ let pendingPairingRedemption: PendingPairingRedemption | null = null;
  * callback from an old account/backend can never mutate new-scope state.
  */
 let runtimeGeneration = 0;
-interface OidcSignInAttempt {
+interface BrowserSignInAttempt {
   controller: AbortController;
   committed: boolean;
 }
-let activeOidcSignInAttempt: OidcSignInAttempt | null = null;
+let activeBrowserSignInAttempt: BrowserSignInAttempt | null = null;
 /** Scope stays read-only until its post-revocation key rotation succeeds. */
 let keyRotationBlockedScopeKey: string | null = null;
 /** Timestamp of the last attempted session.describe entitlement refresh. */
@@ -546,7 +547,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   devSpikeEnabled = options.devSpikeEnabled === true;
   fetchOverride = options.fetchFn;
   createSocketOverride = options.createSocket;
-  // Saved descriptors can predate this build's capability profiles. Validate
+  // Saved descriptors can predate this build's backend protocol. Validate
   // before configuring consumers that synchronously request backend paths.
   const savedBackend = getActiveBackend();
   if (savedBackend !== null) {
@@ -2496,44 +2497,57 @@ function revokeAgainst(
 }
 
 /**
- * Production sign-in: system-browser OIDC + PKCE against the issuer the
- * reviewed backend advertises, then proof exchange at `<api>/enroll`. Blocks
- * until the loopback callback arrives, the user cancels, or the wait times
- * out. Secrets stay in the main process; only the public snapshot returns.
+ * Browser sign-in against the reviewed backend. WorkOS device authorization
+ * needs no loopback redirect. Other OIDC providers use authorization code + PKCE.
+ * Secrets stay in the main process; only the public snapshot returns.
  */
-export async function signInWithOidc(): Promise<SyncAuthPublicSnapshot> {
+export async function signInWithBrowser(): Promise<SyncAuthPublicSnapshot> {
   assertSecretStorageReady();
-  if (activeOidcSignInAttempt !== null) {
+  if (activeBrowserSignInAttempt !== null) {
     throw new Error('A sign-in attempt is already in progress.');
   }
   const backend = requireReviewedBackend();
-  if (!backend.descriptor.authModes.includes('oidc-pkce')) {
-    throw new Error('This backend does not advertise oidc-pkce sign-in.');
+  const useWorkOSDevice =
+    backend.descriptor.authModes.includes('workos-device') &&
+    backend.descriptor.auth.issuer.replace(/\/+$/, '') === WORKOS_AUTHKIT_ISSUER;
+  if (!useWorkOSDevice && !backend.descriptor.authModes.includes('oidc-pkce')) {
+    throw new Error('This backend does not advertise supported browser sign-in.');
   }
   const service = requireAuth();
-  const attempt: OidcSignInAttempt = { controller: new AbortController(), committed: false };
-  activeOidcSignInAttempt = attempt;
+  const attempt: BrowserSignInAttempt = { controller: new AbortController(), committed: false };
+  activeBrowserSignInAttempt = attempt;
   const assertAttemptActive = () => {
-    if (attempt.controller.signal.aborted || activeOidcSignInAttempt !== attempt) {
+    if (attempt.controller.signal.aborted || activeBrowserSignInAttempt !== attempt) {
       throw new Error('Sign-in cancelled.');
     }
   };
   try {
-    await service.createPkceLogin({
-      issuer: backend.descriptor.auth.issuer,
-      clientId: backend.descriptor.auth.publicClientId,
-      scopes: backend.descriptor.auth.scopes,
-      launchBrowser: true,
-      signal: attempt.controller.signal,
-    });
-    assertAttemptActive();
-    const callback = await service.waitForPkceCallback();
-    assertAttemptActive();
-    const snapshot = await service.completePkceLogin(
-      { state: callback.state, authorizationCode: callback.authorizationCode },
-      enrollAgainst(backend),
-      backend.id,
-    );
+    let snapshot: SyncAuthPublicSnapshot;
+    if (useWorkOSDevice) {
+      const generation = runtimeGeneration;
+      const canCommit = () =>
+        activeBrowserSignInAttempt === attempt &&
+        runtimeGeneration === generation &&
+        isCurrentWorkOSSignInTarget(backend);
+      snapshot = await enrollWithWorkOSDeviceAgainst(
+        backend,
+        { signal: attempt.controller.signal, launchBrowser: true },
+        canCommit,
+      );
+      if (!canCommit()) throw new Error('Sign-in cancelled.');
+    } else {
+      await service.createPkceLogin({
+        issuer: backend.descriptor.auth.issuer,
+        clientId: backend.descriptor.auth.publicClientId,
+        scopes: backend.descriptor.auth.scopes,
+        launchBrowser: true,
+        signal: attempt.controller.signal,
+      });
+      assertAttemptActive();
+      const callback = await service.waitForPkceCallback();
+      assertAttemptActive();
+      snapshot = await service.completePkceLogin(callback, enrollAgainst(backend), backend.id);
+    }
     assertAttemptActive();
     if (snapshot.state !== 'signed-in') throw new Error('Sign-in cancelled.');
     attempt.committed = true;
@@ -2543,7 +2557,7 @@ export async function signInWithOidc(): Promise<SyncAuthPublicSnapshot> {
     scheduleSessionRefresh();
     ensureCurrentEnrollment();
     pendingPairingRedemption = null;
-    // OIDC enrollment has no pairing channel; this device publishes its
+    // Browser enrollment has no pairing channel; this device publishes its
     // identity and receives the ADK via a keyring wrap from a device that
     // already holds it (or provisions v1 itself on a fresh account).
     initializeSyncCrypto();
@@ -2555,20 +2569,20 @@ export async function signInWithOidc(): Promise<SyncAuthPublicSnapshot> {
     resumeSyncAfterEnrollment();
     return snapshot;
   } catch (error) {
-    const cancelled = attempt.controller.signal.aborted || activeOidcSignInAttempt !== attempt;
-    if (activeOidcSignInAttempt === attempt) service.cancelPendingLogin();
+    const cancelled = attempt.controller.signal.aborted || activeBrowserSignInAttempt !== attempt;
+    if (activeBrowserSignInAttempt === attempt) service.cancelPendingLogin();
     if (cancelled) throw new Error('Sign-in cancelled.');
     throw error;
   } finally {
-    if (activeOidcSignInAttempt === attempt) activeOidcSignInAttempt = null;
+    if (activeBrowserSignInAttempt === attempt) activeBrowserSignInAttempt = null;
   }
 }
 
 /** Cancel pending browser sign-in without signing out any saved session. */
 export function cancelSyncSignIn(): void {
-  const attempt = activeOidcSignInAttempt;
+  const attempt = activeBrowserSignInAttempt;
   if (attempt === null || attempt.committed) return;
-  activeOidcSignInAttempt = null;
+  activeBrowserSignInAttempt = null;
   attempt.controller.abort();
   auth?.cancelPendingLogin();
 }
@@ -2587,6 +2601,34 @@ export interface SignInWithWorkOSDeviceOptions {
   startRuntime?: boolean;
 }
 
+function isCurrentWorkOSSignInTarget(backend: SyncBackendRecord): boolean {
+  const current = pinnedBackend();
+  return (
+    current?.id === backend.id &&
+    !current.identityReviewRequired &&
+    apiUrlFor(current) === apiUrlFor(backend) &&
+    current.descriptor.auth.issuer === backend.descriptor.auth.issuer &&
+    current.descriptor.auth.publicClientId === backend.descriptor.auth.publicClientId
+  );
+}
+
+function enrollWithWorkOSDeviceAgainst(
+  backend: SyncBackendRecord,
+  options: Omit<SignInWithWorkOSDeviceOptions, 'startRuntime'> & { launchBrowser?: boolean },
+  canCommit: () => boolean,
+): Promise<SyncAuthPublicSnapshot> {
+  return requireAuth().enrollWithWorkOSDevice(
+    { ...options, clientId: backend.descriptor.auth.publicClientId, fetchFn: fetchOverride },
+    (params: WorkOSDeviceEnrollParams, signal: AbortSignal) =>
+      postAuthRoute<EnrollResult>({ apiUrl: apiUrlFor(backend) }, 'enroll', params, {
+        fetchFn: fetchOverride,
+        signal,
+      }),
+    backend.id,
+    canCommit,
+  );
+}
+
 /**
  * Headless production sign-in. WorkOS is contacted directly for its public
  * device authorization response; each poll submits the private code through
@@ -2599,44 +2641,18 @@ export async function signInWithWorkOSDevice(
   if (!backend.descriptor.authModes.includes('workos-device')) {
     throw new Error('This backend does not advertise workos-device sign-in.');
   }
-  const service = requireAuth();
+  const { startRuntime, ...deviceOptions } = options;
   const generation = runtimeGeneration;
   runtimeGeneration += 1;
   retireDeferredSyncWork();
-  const snapshot = await service.enrollWithWorkOSDevice(
-    {
-      clientId: backend.descriptor.auth.publicClientId,
-      ...(options.onChallenge === undefined ? {} : { onChallenge: options.onChallenge }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-      ...(fetchOverride === undefined ? {} : { fetchFn: fetchOverride }),
-    },
-    async (params: WorkOSDeviceEnrollParams, signal: AbortSignal) => {
-      return postAuthRoute<EnrollResult>({ apiUrl: apiUrlFor(backend) }, 'enroll', params, {
-        fetchFn: fetchOverride,
-        signal,
-      });
-    },
-    backend.id,
-    () => {
-      const current = pinnedBackend();
-      return (
-        runtimeGeneration === generation + 1 &&
-        current?.id === backend.id &&
-        current.identityReviewRequired === false
-      );
-    },
-  );
-  if (
-    runtimeGeneration !== generation + 1 ||
-    snapshot.state !== 'signed-in' ||
-    pinnedBackend()?.id !== backend.id
-  ) {
+  const canCommit = () => runtimeGeneration === generation + 1 && isCurrentWorkOSSignInTarget(backend);
+  const snapshot = await enrollWithWorkOSDeviceAgainst(backend, deviceOptions, canCommit);
+  if (!canCommit() || snapshot.state !== 'signed-in') {
     return snapshot;
   }
   sessionExpired = false;
   pendingPairingRedemption = null;
-  if (options.startRuntime !== false) {
+  if (startRuntime !== false) {
     scheduleSessionRefresh();
     ensureCurrentEnrollment();
     initializeSyncCrypto();
@@ -2758,7 +2774,7 @@ export async function beginDeviceAuthorizationSignIn(
 
 /**
  * E2E bootstrap after any successful enrollment: publishes this device's
- * X25519 identity and, when the enrollment carried a pairing payload,
+ * device identity and, when the enrollment carried a pairing payload,
  * registers the pairing secret so the issuer's keyring blob can be
  * unwrapped on the next pull. Best-effort — a failure here defers sealing
  * rather than breaking the session.
@@ -3390,7 +3406,7 @@ function deviceIdentityBindingCacheKey(
   return `${runtimeScopeKey(scope)}\u0000${enrollmentId}\u0000${identityPub}`;
 }
 
-/** Binds the current session to its own stored X25519 key, never caller data. */
+/** Binds the current session to its own stored device identity, never caller data. */
 async function bindCurrentDeviceIdentity(fence: {
   scope: SyncScope;
   enrollmentId: string;
@@ -3886,7 +3902,7 @@ function isProviderAuthenticatedDurableDevice(
 /**
  * Applies the explicit account opt-in only after a provider-authenticated,
  * durable enrollment's backend-bound identity matches the independently
- * synced X25519 identity. This grants local keyring membership, not backend
+ * synced device identity. This grants local keyring membership, not backend
  * access to the ADK.
  */
 function applyAutomaticAuthenticatedTrust(
@@ -4055,7 +4071,7 @@ async function flushRotationReports(scope: SyncScope): Promise<void> {
 /**
  * Short authentication string for verifying a sibling device: both
  * devices derive the same 9-digit code from the account id and their
- * X25519 identity public keys, so matching codes on both screens prove
+ * full device public identities, so matching codes on both screens prove
  * neither enrollment's identity was substituted. Throws when the peer's
  * identity has not been seen yet (arrives via sync).
  */
@@ -5027,7 +5043,6 @@ export async function exportSyncDiagnostics(): Promise<SyncDiagnostics> {
   return {
     generatedAt: new Date().toISOString(),
     protocol: PROTOCOL,
-    profile: PROFILES[0],
     schemaVersion: SCHEMA_VERSION,
     installationId: getOrCreateInstallationId(),
     status: getRuntimeStatus(),

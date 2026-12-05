@@ -11,3 +11,19 @@ export function createChatNavigationRequests() {
     },
   };
 }
+
+/** Background reconciliation can refresh the selected thread without taking over another history load. */
+export function canReloadChatHistory(input: {
+  threadId: string;
+  activeThreadId: string | undefined;
+  version: number;
+  currentVersion: number;
+  requestedHistory: { threadId: string; loadVersion: number } | null;
+}): boolean {
+  return (
+    input.activeThreadId === input.threadId &&
+    input.version === input.currentVersion &&
+    (input.requestedHistory?.loadVersion !== input.currentVersion ||
+      input.requestedHistory.threadId === input.threadId)
+  );
+}

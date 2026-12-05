@@ -5,9 +5,11 @@ export function buildEditorUrl(target: EmbeddedEditorTarget): string {
   const params = new URLSearchParams();
   const absoluteLocation = parseEditorFileLocation(target.absolutePath, {
     requireFileSignal: false,
+    literalPath: target.literalPath,
   });
   const relativeLocation = parseEditorFileLocation(target.relativePath, {
     requireFileSignal: false,
+    literalPath: target.literalPath,
   });
   const line = finiteNumber(target.line) ?? absoluteLocation?.line ?? relativeLocation?.line;
   const column =
@@ -20,6 +22,7 @@ export function buildEditorUrl(target: EmbeddedEditorTarget): string {
   if (target.repoName) params.set('repoName', target.repoName);
   if (relativePath) params.set('path', relativePath);
   if (absolutePath) params.set('absolutePath', absolutePath);
+  if (target.literalPath) params.set('literalPath', '1');
   if (typeof line === 'number' && Number.isFinite(line)) {
     params.set('line', String(line));
   }
@@ -41,11 +44,14 @@ export function parseEditorSearchParams(
   const repoName = searchParams.get('repoName') ?? undefined;
   const relativePath = searchParams.get('path') ?? undefined;
   const absolutePath = searchParams.get('absolutePath') ?? undefined;
+  const literalPath = searchParams.get('literalPath') === '1';
   const relativeLocation = parseEditorFileLocation(relativePath, {
     requireFileSignal: false,
+    literalPath,
   });
   const absoluteLocation = parseEditorFileLocation(absolutePath, {
     requireFileSignal: false,
+    literalPath,
   });
   const lineValue = searchParams.get('line');
   const columnValue = searchParams.get('column');
@@ -67,6 +73,7 @@ export function parseEditorSearchParams(
     repoName,
     relativePath: relativeLocation?.path ?? relativePath,
     absolutePath: absoluteLocation?.path ?? absolutePath,
+    ...(literalPath ? { literalPath } : {}),
     line: Number.isFinite(resolvedLine) ? resolvedLine : undefined,
     column: Number.isFinite(resolvedColumn) ? resolvedColumn : undefined,
     source: source ? (source as EmbeddedEditorTarget['source']) : undefined,

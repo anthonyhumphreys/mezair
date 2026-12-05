@@ -10,7 +10,6 @@ import { SCHEMA_SQL } from '../../db/schema';
 import {
   DEFAULT_LIMITS,
   DESCRIPTOR_VERSION,
-  PROFILES,
   PROTOCOL,
 } from '../../../../cloud/contract/version';
 import type { ExecutionAttempt, MeshJob } from '../../../../cloud/contract/jobs';
@@ -172,7 +171,6 @@ function resetRemoteReviewBackendFixture(
     deploymentId: 'backend-1',
     displayName: 'Test backend',
     protocols: [PROTOCOL],
-    profiles: [...PROFILES],
     apiPath: 'v1',
     socketPath: 'socket',
     authModes: ['enrollment-code'],

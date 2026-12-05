@@ -1,3 +1,8 @@
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
+import {
+  meshMachineAdmissionProofKeyAssociatedData,
+} from '../../contract/machine';
+import { XWING_RECIPIENT_SEAL } from '../../contract/recipient-seal';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -84,9 +89,8 @@ function standardBase64(bytes: ArrayBuffer): string {
   return btoa(binary);
 }
 
-async function clientPublicKey(): Promise<string> {
-  const pair = (await crypto.subtle.generateKey('X25519', true, ['deriveBits'])) as CryptoKeyPair;
-  return standardBase64((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer);
+function clientPublicKey(): string {
+  return standardBase64(xwing.keygen().publicKey.buffer);
 }
 
 function hostAdvertisement(hostEnrollmentId: string, id: string, endpointGeneration: string) {
@@ -97,8 +101,8 @@ function hostAdvertisement(hostEnrollmentId: string, id: string, endpointGenerat
       hostEnrollmentId,
       machineId: id,
       endpointGeneration,
-      protocolVersion: 1,
-      capabilities: ['machine.session/1'],
+      protocolVersion: 2,
+      capabilities: ['machine.session/2'],
       operations: ['read.snapshot', 'command.submit'],
     },
   };
@@ -210,8 +214,8 @@ describe('managed machine endpoint broker', () => {
     const claimsInput = {
       kind: 'enrollment',
       endpointGeneration,
-      clientPublicKey: await clientPublicKey(),
-      requestedCapabilities: ['machine.session/1'],
+      clientPublicKey: clientPublicKey(),
+      requestedCapabilities: ['machine.session/2'],
       operations: ['read.snapshot'],
       scopes: ['workspace:read'],
       bootstrapChallenge: randomId('challenge'),
@@ -235,7 +239,7 @@ describe('managed machine endpoint broker', () => {
       endpointGeneration,
       principal: { kind: 'enrollment', sourceEnrollmentId: source.enrollmentId },
     });
-    expect(issued.sealedProofKey.enc).toBe('x25519-aes-256-gcm');
+    expect(issued.sealedProofKey.enc).toBe(XWING_RECIPIENT_SEAL);
     expect(JSON.stringify(issued)).not.toContain(source.accessToken);
 
     const wrongHost = await publicPost(
@@ -261,6 +265,77 @@ describe('managed machine endpoint broker', () => {
     expect(consumed.claims).toEqual(issued.claims);
   });
 
+  it('issues an X-Wing admission seal bound to the enrolled client key', async () => {
+    const accountId = randomId('acct');
+    const source = await enroll(accountId, 'Hybrid client');
+    const host = await pairEnrollment(source, 'Hybrid host');
+    const id = machineId();
+    const endpointGeneration = generation();
+    const hostAuth = `Bearer ${host.accessToken}`;
+    const sourceAuth = `Bearer ${source.accessToken}`;
+    const advertisement = hostAdvertisement(host.enrollmentId, id, endpointGeneration);
+    expectSuccess(await postRpc('device.advertise', advertisement, hostAuth));
+
+    const client = xwing.keygen();
+    const issue = {
+      kind: 'enrollment',
+      endpointGeneration,
+      clientPublicKey: standardBase64(client.publicKey.buffer),
+      requestedCapabilities: ['machine.session/2'],
+      operations: ['read.snapshot'],
+      scopes: [],
+      bootstrapChallenge: randomId('challenge'),
+      requestId: randomId('ticket-request'),
+    };
+    const url = `/v1/mesh/hosts/${id}/admission-tickets`;
+    const mismatch = await publicPost(url, sourceAuth, {
+      ...issue,
+      clientPublicKey: standardBase64(new Uint8Array(32).buffer),
+    });
+    expect(mismatch.status).toBe(400);
+    const response = await publicPost(url, sourceAuth, issue);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const { ticket, claims, sealedProofKey } =
+      (await response.json()) as import('../../contract/machine').MeshMachineAdmissionIssueResponse;
+    expect(sealedProofKey?.enc).toBe(XWING_RECIPIENT_SEAL);
+    function decode(value: string) {
+      return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
+    }
+    const encapsulation = decode(sealedProofKey!.ephPub);
+    expect(encapsulation).toHaveLength(1120);
+    const shared = xwing.decapsulate(encapsulation, client.secretKey);
+    const salt = new Uint8Array([...encapsulation, ...client.publicKey]);
+    const key = await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt,
+        info: new TextEncoder().encode('mezair/recipient-seal/xwing/v2'),
+      },
+      await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']),
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt'],
+    );
+    const plaintext = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: decode(sealedProofKey!.nonce),
+        additionalData: new TextEncoder().encode(
+          meshMachineAdmissionProofKeyAssociatedData(claims),
+        ),
+      },
+      key,
+      decode(sealedProofKey!.ct),
+    );
+    const accepted = await publicPost('/v1/mesh/admission-tickets/consume', hostAuth, { ticket });
+    expect(accepted.status).toBe(200);
+    const { proofKey } = (await accepted.json()) as { proofKey: string };
+    expect(
+      standardBase64(plaintext).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+    ).toBe(proofKey);
+  });
+
   it('burns an admission ticket after source-device revocation, before returning its proof key', async () => {
     const accountId = randomId('acct');
     const source = await enroll(accountId, 'Mesh client');
@@ -273,8 +348,8 @@ describe('managed machine endpoint broker', () => {
     const issue = await publicPost(`/v1/mesh/hosts/${hostMachineId}/admission-tickets`, `Bearer ${source.accessToken}`, {
       kind: 'enrollment',
       endpointGeneration,
-      clientPublicKey: await clientPublicKey(),
-      requestedCapabilities: ['machine.session/1'],
+      clientPublicKey: clientPublicKey(),
+      requestedCapabilities: ['machine.session/2'],
       operations: ['read.snapshot'],
       scopes: ['workspace:read'],
       bootstrapChallenge: randomId('challenge'),

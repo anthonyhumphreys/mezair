@@ -31,7 +31,6 @@ export interface HelloFrame {
   id: string;
   enrollmentId: string;
   workerIncarnation?: string;
-  profiles: string[];
 }
 
 export interface SubscribeFrame {

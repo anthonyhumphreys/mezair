@@ -1,13 +1,6 @@
 import type { FactoryAccess, FactoryDefinitionInput } from '../../../shared/factories';
-import { parseFactoryDeliveryRemote } from '../../../shared/factories';
+import { DEFAULT_FACTORY_LIMITS, parseFactoryDeliveryRemote } from '../../../shared/factories';
 import type { RepoInfo } from '../../../shared/types';
-
-export const DEFAULT_LIMITS: FactoryDefinitionInput['limits'] = {
-  repairRounds: 2,
-  maxRunMinutes: 90,
-  maxCommands: 40,
-  maxConcurrentRuns: 2,
-};
 
 export function deliveryIdentity(repo: RepoInfo) {
   return (
@@ -40,10 +33,10 @@ export function newDefinition(
     readyLabel: '',
     includeExisting: false,
     workflowTemplateId,
-    criteria: ['The configured pre-PR check command exits successfully.'],
-    checks: ['pnpm test'],
-    postMergeChecks: ['pnpm test'],
-    limits: { ...DEFAULT_LIMITS },
+    criteria: [],
+    checks: [],
+    postMergeChecks: [],
+    limits: { ...DEFAULT_FACTORY_LIMITS },
     publication: { enabled: true, draft: true },
     merge: { mode: 'human-approved', method: 'squash', requiredChecks: [], requireApproval: true },
     access: { kind: 'private' },

@@ -1,6 +1,8 @@
 import type { DojoTokenUsage } from '../../shared/dojo-types.js';
 import type { AgentProcess } from './agent-process.js';
 import { randomUUID } from 'node:crypto';
+import { parseEditorFileLocation } from '../../shared/editor-file-link.js';
+import { markdownLink, markdownLinkLabel, parseWebLink } from '../../shared/markdown-link.js';
 import type {
   ChatGoalSnapshot,
   ChatAssistantPhase,
@@ -254,6 +256,30 @@ export function handleCodexServerLine(
     return;
   }
 
+  const scope = isRecord(msg.params) ? msg.params : undefined;
+  const threadId = scope?.threadId ?? scope?.sessionId ?? scope?.conversationId;
+  // The server can multiplex child threads and ACP sessions onto the same stream.
+  // Child status and server requests still reach the parent so it can handle approvals.
+  if (
+    requestId === undefined &&
+    method !== 'serverRequest/resolved' &&
+    method !== 'thread/status/changed'
+  ) {
+    if (typeof threadId === 'string' && threadId !== state.threadId && method !== 'thread/started')
+      return;
+    // Thread totals establish a baseline even when no turn is running.
+    if (typeof scope?.threadId === 'string' && method !== 'thread/tokenUsage/updated') {
+      const turn = isRecord(scope.turn) ? scope.turn : undefined;
+      const turnId = scope.turnId ?? turn?.id;
+      if (
+        typeof turnId === 'string' &&
+        turnId !== state.turnId &&
+        (method !== 'turn/started' || state.turnId !== null)
+      )
+        return;
+    }
+  }
+
   switch (method) {
     case 'session/update': {
       const params = msg.params as Record<string, unknown>;
@@ -305,7 +331,10 @@ export function handleCodexServerLine(
           });
         }
       } else if (kind === 'agent_message_chunk') {
-        const text = extractAcpText(update?.content);
+        const content = update?.content;
+        const text = isRecord(content) && content.type === 'resource_link'
+          ? renderAcpResourceLink(content)
+          : extractAcpText(content);
         if (text) emitEvent(state, callbacks, { type: 'text', text });
       } else if (kind === 'agent_thought_chunk') {
         const text = extractAcpText(update?.content);
@@ -425,10 +454,10 @@ export function handleCodexServerLine(
     case 'thread/started': {
       const params = msg.params as Record<string, unknown>;
       const thread = params?.thread as Record<string, unknown> | undefined;
-      const threadId = (thread?.id ?? params?.threadId) as string | null;
-      if (threadId) {
-        state.threadId = threadId;
-      }
+      const threadId = thread?.id ?? params?.threadId;
+      if (typeof threadId !== 'string' || !threadId || state.threadId) break;
+      if (isRecord(thread?.source) && 'subAgent' in thread.source) break;
+      state.threadId = threadId;
       state.initialized = true;
       callbacks.onLog?.(`thread/started: ${state.threadId ?? 'unknown-thread'}`);
       callbacks.onThreadReady?.();
@@ -802,6 +831,17 @@ function extractAcpText(content: unknown): string {
       return '';
     })
     .join('');
+}
+
+function renderAcpResourceLink(content: Record<string, unknown>): string {
+  const { uri, name, title } = content;
+  if (typeof uri !== 'string' || typeof name !== 'string' || !name.trim()) return '';
+
+  const label = typeof title === 'string' && title.trim() ? title : name;
+  const web = parseWebLink(uri);
+  const local = /^file:\/\//i.test(uri) && parseEditorFileLocation(uri, { requireFileSignal: false });
+  const destination = web?.href ?? (local ? uri : null);
+  return ` ${destination ? markdownLink(label, destination) : markdownLinkLabel(label)} `;
 }
 
 function acpAgentLabel(state: CodexProtocolState): string {

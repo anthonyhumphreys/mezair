@@ -190,7 +190,12 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
           return (
             <div
               key={workspace.id}
-              className="group/ws relative"
+              className={cx(
+                'group/ws flex items-center rounded-md transition-colors',
+                active
+                  ? 'bg-accent/12 text-text-primary'
+                  : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+              )}
               onContextMenu={(event) => {
                 event.preventDefault();
                 openRowMenu(event.currentTarget);
@@ -201,13 +206,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
                 onClick={() => {
                   if (!active) void switchWorkspace(workspace.id);
                 }}
-                className={cx(
-                  'flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
-                  active
-                    ? 'bg-accent/12 text-text-primary'
-                    : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-                )}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 aria-current={active ? 'true' : undefined}
                 title={
                   activity ? workspaceBadgeLabel(activity.status, activity.count) : workspace.name
@@ -257,7 +256,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
 
               {/* J7/4.6: actions on every row — visible on hover/focus-within,
                   reachable by keyboard, and opened by right-click. */}
-              <span className="absolute right-1.5 top-1/2 -translate-y-1/2">
+              <div className="mr-1.5 flex shrink-0">
                 <Menu
                   label={`${workspace.name} actions`}
                   trigger={(props) => (
@@ -314,7 +313,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
                     Delete workspace…
                   </MenuItem>
                 </Menu>
-              </span>
+              </div>
             </div>
           );
         })}

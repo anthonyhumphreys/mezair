@@ -578,7 +578,7 @@ describe('fresh database schema', () => {
         ).map((column) => column.name),
       );
 
-      expect(SCHEMA_VERSION).toBe(123);
+      expect(SCHEMA_VERSION).toBe(125);
       for (const column of [
         'local_llm_mode',
         'local_llm_provider',
@@ -620,7 +620,7 @@ describe('fresh database schema', () => {
       expect(tableColumns('sync_backends').has('base_url')).toBe(true);
       expect(tableColumns('sync_backends').has('deployment_id')).toBe(true);
       expect(tableColumns('sync_backends').has('display_name')).toBe(true);
-      expect(tableColumns('sync_backends').has('profiles_json')).toBe(true);
+      expect(tableColumns('sync_backends').has('profiles_json')).toBe(false);
       expect(tableColumns('sync_backends').has('auth_modes_json')).toBe(true);
       expect(tableColumns('sync_backends').has('pinned_descriptor_json')).toBe(true);
       expect(tableColumns('sync_backends').has('state')).toBe(true);
@@ -956,6 +956,7 @@ describe('fresh database schema', () => {
         VALUES (1, 'cursor', 'notion');
         ALTER TABLE settings DROP COLUMN llm_gateway_api_key;
         ALTER TABLE settings DROP COLUMN llm_gateway_billing_mode;
+        ALTER TABLE sync_backends ADD COLUMN profiles_json TEXT NOT NULL DEFAULT '[]';
         INSERT INTO schema_meta (key, value) VALUES ('schema_version', '66');
       `);
 

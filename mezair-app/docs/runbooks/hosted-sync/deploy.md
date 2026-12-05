@@ -1,7 +1,7 @@
 # Hosted Sync deployment
 
-The fresh Mezair staging and production resources were provisioned on
-31 October 2026. Current identities, verified bootstrap behavior and remaining
+The staging and production resources moved to the dedicated Mezair Cloudflare
+account on 28 November 2026. Current identities, verified behavior and remaining
 operator steps are recorded in
 [the environment cutover record](../../../../docs/hosted-environment-cutover.md).
 The tracked hosted target manifests point to the new isolated environments.
@@ -55,12 +55,11 @@ on `MEZAIR_MESH_MANAGED_ENDPOINTS` in the staging Worker. Later automatic pushes
 preserve the saved choice. The manual `managed_endpoint_pilot: true` input
 also enables a single deployment without changing the saved configuration.
 
-The selected Cloudflare account is `715060911f9418f1df0f9de0265d8a64`.
-The previously documented zone `aa52d2318e7bb29a10e3d54c27153ca4` actually belongs
-to `anvilstack.dev`, not `mezair.dev`. No Mezair zone is currently accessible to
-this deployment login. Leave managed allocation disabled until the correct zone,
-DNS permissions and controlled `MACHINE_ENDPOINT_DOMAIN` are configured. Each
-allocation creates one host subdomain; existing website records are retained.
+The selected Cloudflare account is `7c1db012bd0085196a554c440163a752`.
+The hosted backends use `mezair.workers.dev`. Leave managed allocation disabled
+until a controlled Cloudflare zone, DNS permissions and `MACHINE_ENDPOINT_DOMAIN`
+are configured. Each allocation creates one host subdomain and retains existing
+website records.
 Account and zone IDs are identifiers, not authentication credentials, but the
 deployment wrapper deliberately accepts them through the protected secret
 source alongside the API token.
@@ -82,7 +81,7 @@ options are documented in [secret-inputs.md](secret-inputs.md).
 ## Verify staging
 
 The workflow checks the deployed descriptor after applying the Worker. It
-must advertise `mezair-backend/1`, `sync/2`, and `mesh/2`, along with the
+must advertise `mezair-backend/2`, along with the
 current staging `workos-device` identity. A successful workflow proves
 deployment and descriptor shape only. Complete the live gates in
 [staging-acceptance.md](staging-acceptance.md), including two physical hosts
@@ -97,6 +96,10 @@ does not grant access.
 See [entitlement incidents](entitlement-incidents.md) for denied-write recovery.
 
 ## Production
+
+Deploy the matching Worker before publishing Desktop. The release workflows
+check the production discovery endpoint for `mezair-backend/2` before packaging.
+After updating, rediscover saved backends to refresh the pinned descriptor.
 
 Use `.github/workflows/sync-backend-production.yml` from `main` with the protected
 `mezair-production` environment and a reviewed provider-evidence reference. The

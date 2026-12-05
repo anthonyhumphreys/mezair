@@ -1,6 +1,6 @@
 # Mezair backend conformance (BYOB-02)
 
-A standalone runner that proves a backend speaks the frozen `mezair-backend/1`
+A standalone runner that proves a backend speaks the frozen `mezair-backend/2`
 wire contract — provider-neutral by construction. The same suite passes
 against the Cloudflare Durable Object backend and the in-memory Node fixture,
 and the unmodified desktop client's real network stack is exercised against
@@ -15,7 +15,7 @@ the fixture by `src/main/services/__tests__/byob-conformance.test.ts`.
   over the wire), device lifecycle ops, `data.export.*`/`data.import.*`,
   `data.operationStatus`, and `account.delete`/`account.deletionStatus`.
 - `fixture-server.mjs` — the non-Cloudflare reference backend: plain
-  `node:http`, in-memory state, `sync/2` only. It exists to prove the
+  `node:http`, in-memory state, with the Sync operations covered by the suite. It exists to prove the
   contract is implementable without Durable Objects, R2, or Workers — it is
   a conformance fixture, not a production backend.
 
@@ -37,5 +37,5 @@ or `pnpm conformance:fixture` / `pnpm conformance` from `cloud/backend`.
 
 Exit code is non-zero on any failed check. Point `--url` at a third-party
 implementation to verify compatibility claims; a backend that passes all
-checks implements the `sync/2` profile correctly enough for the unmodified
-desktop to enroll, sync, and manage devices.
+checks supports enrollment, Sync, and device management through those operations.
+Mesh requires separate verification.

@@ -1,13 +1,14 @@
 /** Host-local Mesh execution and direct-session wire contract. */
 
 import { BROWSER_WORKSPACE_OPERATIONS, type BrowserWorkspaceOperation } from './browser-workspace';
+import type { RecipientSealedValue } from './recipient-seal';
 
-export const MESH_MACHINE_PROTOCOL_VERSION = 1 as const;
+export const MESH_MACHINE_PROTOCOL_VERSION = 2 as const;
 export const MESH_MACHINE_ENDPOINT_FLAG = 'MEZAIR_MESH_MACHINE_ENDPOINTS';
-export const MESH_MACHINE_SOCKET_SUBPROTOCOL = 'mezair.machine.v1' as const;
+export const MESH_MACHINE_SOCKET_SUBPROTOCOL = 'mezair.machine.v2' as const;
 
 export const MESH_MACHINE_CAPABILITIES = [
-  'machine.session/1',
+  'machine.session/2',
   'machine.stream/1',
   'machine.stream-handoff/1',
   'dashboard.command.wake/1',
@@ -48,10 +49,10 @@ export type MeshMachineOperation =
   | BrowserWorkspaceOperation;
 
 export const MESH_MACHINE_ROUTE_PATHS = {
-  info: '/api/machine/v1/info',
-  challenge: '/api/machine/v1/sessions/challenge',
-  bootstrap: '/api/machine/v1/sessions/bootstrap',
-  socket: '/api/machine/v1/sessions/socket',
+  info: '/api/machine/v2/info',
+  challenge: '/api/machine/v2/sessions/challenge',
+  bootstrap: '/api/machine/v2/sessions/bootstrap',
+  socket: '/api/machine/v2/sessions/socket',
 } as const;
 
 export const MESH_MACHINE_SESSION_REFRESH_INTERVAL_MS = 30_000;
@@ -287,12 +288,7 @@ export interface MeshMachineBootstrapChallenge {
   claims: MeshMachineBootstrapClaims | MeshMachineAdmissionClaims;
 }
 
-export interface MeshMachineSealedValue {
-  enc: 'x25519-aes-256-gcm';
-  ephPub: string;
-  nonce: string;
-  ct: string;
-}
+export type MeshMachineSealedValue = RecipientSealedValue;
 
 export interface MeshMachineEncryptedEnvelope {
   enc: 'aes-256-gcm';
@@ -303,7 +299,7 @@ export interface MeshMachineEncryptedEnvelope {
 export interface MeshMachineBootstrapResponse {
   v: 1;
   sessionId: string;
-  /** Session token is sealed to the one-use client X25519 key and held in client memory. */
+  /** Session token is sealed to the one-use client X-Wing key and held in client memory. */
   sessionToken: MeshMachineSealedValue;
   /** Exact fields used to construct session-token AAD. */
   sessionClaims: {
@@ -401,7 +397,7 @@ export function meshMachineAdmissionClaimsCanonicalJson(
       });
 }
 
-/** AAD for the broker's proof key sealed to the requesting client's X25519 key. */
+/** AAD for the broker's proof key sealed to the requesting client's X-Wing key. */
 export function meshMachineAdmissionProofKeyAssociatedData(
   claims: MeshMachineAdmissionClaims,
 ): string {

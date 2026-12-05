@@ -1,18 +1,20 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { captureDeferredSyncWork } from './sync-deferred-work.js';
 import { CheckpointLeaseBusyError } from './chat-checkpoint-locks.js';
-// E2E keyring: account data key (ADK) custody, X25519 device identity,
+// E2E keyring: account data key (ADK) custody, versioned device identities,
 // key distribution (pairing secrets + per-device wraps), rotation on
 // revoke, and the seal/unseal primitives the sync engine calls at its
 // wire boundary.
 //
 // Trust model: the backend stores sealed envelopes and wrap blobs it
 // cannot open. The ADK never leaves a device unwrapped — it moves either
-// sealed to a recipient's X25519 identity (keyring-wrap entity) or under
+// sealed to a recipient's device identity (keyring-wrap entity) or under
 // a one-time pairing secret carried out of band (keyring-pairing entity).
 // Local key material is persisted safeStorage-wrapped in SQLite.
 //
-// Primitives are Node crypto only — AES-256-GCM, X25519, HKDF-SHA256,
-// SHA-256. No hand-rolled constructions.
+// Node crypto supplies static X25519 and symmetric cryptography. Noble
+// supplies X-Wing and ML-DSA-65.
 
 import {
   createCipheriv,
@@ -102,9 +104,22 @@ import {
   isSecretStorageAvailable,
 } from './auth.service.js';
 import { SECRET_ENVELOPE_PREFIX } from './secret-vault.service.js';
+import {
+  CLASSICAL_DEVICE_PUBLIC_KEY_BYTES,
+  HYBRID_DEVICE_PUBLIC_KEY_BYTES,
+  HYBRID_DEVICE_SIGNING_KEY_OFFSET,
+  ML_DSA_65_SIGNATURE_BYTES,
+  decodeDeviceIdentityPublicKey,
+  XWING_RECIPIENT,
+  XWING_RECIPIENT_SEAL,
+  type RecipientSealedValue,
+} from '../../../cloud/contract/recipient-seal.js';
+import { openRecipientEnvelope, sealToXWing } from './recipient-seal.service.js';
 
 const X25519_SPKI_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
 const X25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b656e04220420', 'hex');
+const HYBRID_DEVICE_PRIVATE_KEY_BYTES = 96;
+const HYBRID_DEVICE_SIGNING_SEED_OFFSET = 64;
 const KEYRING_WRAP_MAC_INFO = Buffer.from('mezair/keyring-wrap-auth/v1', 'utf8');
 const MAX_PENDING_KEYRING_WRAP_BYTES = 512 * 1024;
 const MAX_PENDING_KEYRING_WRAPS = 64;
@@ -674,9 +689,9 @@ export function canProvisionAccountKey(scope: SyncScope, ownEnrollmentId: string
   return sealedQuarantine.n === 0;
 }
 
-// ---- Device identity (X25519) -------------------------------------------------
+// ---- Device identity -------------------------------------------------
 
-function x25519PublicFromRaw(raw: Buffer): KeyObject {
+function x25519PublicFromRaw(raw: Uint8Array): KeyObject {
   return createPublicKey({
     key: Buffer.concat([X25519_SPKI_PREFIX, raw]),
     format: 'der',
@@ -709,8 +724,8 @@ interface DeviceKeyRow {
 }
 
 /**
- * This device's X25519 identity for the given enrollment, creating it on
- * first use. The private half stays safeStorage-wrapped at rest.
+ * This device's versioned identity for the given enrollment, created on
+ * first use. Private keys stay wrapped by the local secret store.
  */
 export function ensureDeviceIdentity(scope: SyncScope, enrollmentId: string): { pub: string } {
   const db = getDb();
@@ -720,21 +735,49 @@ export function ensureDeviceIdentity(scope: SyncScope, enrollmentId: string): { 
        WHERE backend_id = ? AND account_id = ? AND enrollment_id = ?`,
     )
     .get(scope.backendId, scope.accountId, enrollmentId) as { identity_pub: string } | undefined;
-  if (existing !== undefined) return { pub: existing.identity_pub };
+  if (existing !== undefined) {
+    if (decodeDeviceIdentityPublicKey(existing.identity_pub) === null) {
+      throw new Error('This device identity is unsupported. Enroll the device again.');
+    }
+    return { pub: existing.identity_pub };
+  }
 
   const pair = generateKeyPairSync('x25519');
-  const pub = rawPublic(pair.publicKey).toString('base64');
-  const priv = rawPrivate(pair.privateKey);
-  db.prepare(
-    `INSERT INTO sync_device_keys
-       (backend_id, account_id, enrollment_id, identity_pub, identity_priv_wrapped, seen_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(scope.backendId, scope.accountId, enrollmentId, pub, wrapSecretBytes(priv), nowIso());
+  const classicalPrivate = rawPrivate(pair.privateKey);
+  const classicalPublic = rawPublic(pair.publicKey);
+  const kem = xwing.keygen();
+  const signingSeed = randomBytes(32);
+  const signer = ml_dsa65.keygen(signingSeed);
+  const pub = Buffer.concat([classicalPublic, kem.publicKey, signer.publicKey]).toString('base64');
+  const priv = Buffer.concat([classicalPrivate, kem.secretKey, signingSeed]);
+  try {
+    db.prepare(
+      `INSERT INTO sync_device_keys
+         (backend_id, account_id, enrollment_id, identity_pub, identity_priv_wrapped, seen_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(scope.backendId, scope.accountId, enrollmentId, pub, wrapSecretBytes(priv), nowIso());
+  } finally {
+    classicalPrivate.fill(0);
+    priv.fill(0);
+    kem.secretKey.fill(0);
+    signingSeed.fill(0);
+    signer.secretKey.fill(0);
+  }
   return { pub };
 }
 
+function signHybridDeviceTranscript(privateKey: Buffer, message: Uint8Array): Uint8Array {
+  if (privateKey.length !== HYBRID_DEVICE_PRIVATE_KEY_BYTES) throw new AccountKeyUnavailableError();
+  const { secretKey } = ml_dsa65.keygen(privateKey.subarray(HYBRID_DEVICE_SIGNING_SEED_OFFSET));
+  try {
+    return ml_dsa65.sign(message, secretKey);
+  } finally {
+    secretKey.fill(0);
+  }
+}
+
 /**
- * Proves possession of this enrollment's immutable X25519 identity to the
+ * Proves possession of this enrollment's pinned device identity to the
  * authenticated backend. The server challenge is bound to one account,
  * enrollment, and public key; only the proof leaves this process.
  */
@@ -757,7 +800,7 @@ export function createDeviceIdentityBindingProof(
   ) {
     throw new Error('Device identity challenge is bound to a different account or enrollment.');
   }
-  const identityPubRaw = strictBase64Bytes(challenge.identityPub, 32);
+  const identityPubRaw = decodeDeviceIdentityPublicKey(challenge.identityPub);
   const serverPubRaw = strictBase64UrlBytes(challenge.serverPublicKey, 32);
   const challengeBytes = strictBase64UrlBytes(challenge.challenge, 32);
   const ownPub = ownPubRaw(scope, enrollmentId);
@@ -770,17 +813,9 @@ export function createDeviceIdentityBindingProof(
     ownPrivate === null ||
     !ownPub.equals(identityPubRaw)
   ) {
-    throw new Error('Device identity challenge does not match this local X25519 identity.');
+    throw new Error('Device identity challenge does not match this local device identity.');
   }
 
-  const sharedSecret = diffieHellman({
-    privateKey: x25519PrivateFromRaw(ownPrivate),
-    publicKey: x25519PublicFromRaw(serverPubRaw),
-  });
-  const proofKey = Buffer.from(
-    hkdfSync('sha256', sharedSecret, challengeBytes, DEVICE_IDENTITY_BINDING_INFO, 32),
-  );
-  sharedSecret.fill(0);
   const message = canonicalJson({
     action: 'bind-device-identity',
     accountId: scope.accountId,
@@ -791,9 +826,26 @@ export function createDeviceIdentityBindingProof(
     serverPublicKey: challenge.serverPublicKey,
     v: 1,
   });
-  const proof = createHmac('sha256', proofKey).update(message, 'utf8').digest('base64url');
-  proofKey.fill(0);
-  return proof;
+  try {
+    const sharedSecret = diffieHellman({
+      privateKey: x25519PrivateFromRaw(ownPrivate.subarray(0, CLASSICAL_DEVICE_PUBLIC_KEY_BYTES)),
+      publicKey: x25519PublicFromRaw(serverPubRaw),
+    });
+    const proofKey = Buffer.from(
+      hkdfSync('sha256', sharedSecret, challengeBytes, DEVICE_IDENTITY_BINDING_INFO, 32),
+    );
+    sharedSecret.fill(0);
+    let mac: Buffer;
+    try {
+      mac = createHmac('sha256', proofKey).update(message, 'utf8').digest();
+    } finally {
+      proofKey.fill(0);
+    }
+    const signature = signHybridDeviceTranscript(ownPrivate, Buffer.from(message, 'utf8'));
+    return Buffer.concat([mac, signature]).toString('base64url');
+  } finally {
+    ownPrivate.fill(0);
+  }
 }
 
 function ownDevicePrivateKey(scope: SyncScope, enrollmentId: string): Buffer | null {
@@ -837,7 +889,7 @@ export function publishDeviceIdentity(scope: SyncScope, enrollmentId: string): v
   // This device's own enrollment is inherently trusted — the membership
   // gate governs deliveries TO other devices.
   setDeviceTrust(scope, enrollmentId, 'trusted');
-  const payload: DeviceIdentityPayload = { v: 1, enrollmentId, pub };
+  const payload: DeviceIdentityPayload = { v: 2, enrollmentId, pub };
   recordLocalChange(scope, {
     entityType: CRYPTO_ENTITY_DEVICE_IDENTITY,
     entityId: enrollmentId,
@@ -903,7 +955,7 @@ export function trustAuthenticatedDeviceIdentity(
 ): boolean {
   if (
     enrollmentId.length === 0 ||
-    strictBase64Bytes(boundIdentityPub, 32) === null ||
+    decodeDeviceIdentityPublicKey(boundIdentityPub) === null ||
     deviceTrustState(scope, enrollmentId) === 'revoked'
   ) {
     return false;
@@ -1173,13 +1225,13 @@ export function unsealScopedJson(scope: SyncScope, aadContext: string, envelope:
 
 function staticWrapMacKey(
   privateRaw: Buffer,
-  peerPubRaw: Buffer,
-  senderPubRaw: Buffer,
-  recipientPubRaw: Buffer,
+  peerPubRaw: Uint8Array,
+  senderPubRaw: Uint8Array,
+  recipientPubRaw: Uint8Array,
 ): Buffer {
   const shared = diffieHellman({
-    privateKey: x25519PrivateFromRaw(privateRaw),
-    publicKey: x25519PublicFromRaw(peerPubRaw),
+    privateKey: x25519PrivateFromRaw(privateRaw.subarray(0, CLASSICAL_DEVICE_PUBLIC_KEY_BYTES)),
+    publicKey: x25519PublicFromRaw(peerPubRaw.subarray(0, CLASSICAL_DEVICE_PUBLIC_KEY_BYTES)),
   });
   return Buffer.from(
     hkdfSync(
@@ -1192,13 +1244,12 @@ function staticWrapMacKey(
   );
 }
 
-function keyringWrapMac(
+function keyringWrapTranscript(
   scope: SyncScope,
   recipientEnrollmentId: string,
   wrap: KeyringWrapPayload,
-  key: Buffer,
 ): string {
-  const message = keyringWrapAuthenticationData({
+  return keyringWrapAuthenticationData({
     backendId: scope.backendId,
     accountId: scope.accountId,
     recipientEnrollmentId,
@@ -1209,7 +1260,17 @@ function keyringWrapMac(
     senderEnrollmentId: wrap.senderEnrollmentId,
     senderPub: wrap.senderPub,
   });
-  return createHmac('sha256', key).update(message, 'utf8').digest('base64url');
+}
+
+function keyringWrapSignatureMessage(transcript: string, recipient: Uint8Array): Buffer {
+  return Buffer.from(
+    canonicalJson([
+      'mezair/keyring-wrap-signature/v2',
+      transcript,
+      Buffer.from(recipient).toString('base64'),
+    ]),
+    'utf8',
+  );
 }
 
 function pairingReceiptMac(
@@ -1297,25 +1358,43 @@ function deletePendingKeyringWrap(
     .run(scope.backendId, scope.accountId, recipientEnrollmentId, keyringWrapPayloadHash(wrap));
 }
 
-function authenticatedWrapMac(
+function authenticatedKeyringWrap(
   scope: SyncScope,
   recipientEnrollmentId: string,
   wrap: KeyringWrapPayload,
 ): boolean {
-  const senderPubRaw = strictBase64Bytes(wrap.senderPub, 32);
+  const senderPubRaw = decodeDeviceIdentityPublicKey(wrap.senderPub);
   const recipientPubRaw = ownPubRaw(scope, recipientEnrollmentId);
-  const recipientPrivateRaw = ownDevicePrivateKey(scope, recipientEnrollmentId);
-  if (senderPubRaw === null || recipientPubRaw === null || recipientPrivateRaw === null) {
+  if (senderPubRaw === null || recipientPubRaw?.length !== HYBRID_DEVICE_PUBLIC_KEY_BYTES) {
     return false;
   }
-  let expected: string;
+  const recipientPrivateRaw = ownDevicePrivateKey(scope, recipientEnrollmentId);
+  if (recipientPrivateRaw === null) {
+    return false;
+  }
   try {
     const key = staticWrapMacKey(recipientPrivateRaw, senderPubRaw, senderPubRaw, recipientPubRaw);
-    expected = keyringWrapMac(scope, recipientEnrollmentId, wrap, key);
+    const transcript = keyringWrapTranscript(scope, recipientEnrollmentId, wrap);
+    const expected = createHmac('sha256', key).update(transcript, 'utf8').digest('base64url');
+    key.fill(0);
+    if (!macMatches(expected, wrap.senderMac)) return false;
+    const signature =
+      typeof wrap.senderSignature === 'string'
+        ? strictBase64Bytes(wrap.senderSignature, ML_DSA_65_SIGNATURE_BYTES)
+        : null;
+    return (
+      signature !== null &&
+      ml_dsa65.verify(
+        signature,
+        keyringWrapSignatureMessage(transcript, recipientPubRaw),
+        senderPubRaw.subarray(HYBRID_DEVICE_SIGNING_KEY_OFFSET),
+      )
+    );
   } catch {
     return false;
+  } finally {
+    recipientPrivateRaw.fill(0);
   }
-  return macMatches(expected, wrap.senderMac);
 }
 
 /**
@@ -1324,7 +1403,7 @@ function authenticatedWrapMac(
  * Pin that identity before any later wrap can be accepted from it.
  */
 function pinAuthenticatedIssuer(scope: SyncScope, enrollmentId: string, pub: string): boolean {
-  if (enrollmentId.length === 0 || strictBase64Bytes(pub, 32) === null) return false;
+  if (enrollmentId.length === 0 || decodeDeviceIdentityPublicKey(pub) === null) return false;
   const db = getDb();
   const existing = db
     .prepare(
@@ -1350,42 +1429,18 @@ function pinAuthenticatedIssuer(scope: SyncScope, enrollmentId: string, pub: str
   return deviceTrustState(scope, enrollmentId) === 'trusted';
 }
 
-function wrapKeyMaterial(
-  recipientPubRaw: Buffer,
-  adk: Buffer,
-  aad: string,
-): { ephPub: string; nonce: string; ct: string } {
-  const eph = generateKeyPairSync('x25519');
-  const recipientPub = x25519PublicFromRaw(recipientPubRaw);
-  const shared = diffieHellman({ privateKey: eph.privateKey, publicKey: recipientPub });
-  const ephPubRaw = rawPublic(eph.publicKey);
-  const wrapKey = Buffer.from(
-    hkdfSync(
-      'sha256',
-      shared,
-      Buffer.concat([ephPubRaw, recipientPubRaw]),
-      Buffer.from('mezair/keyring-wrap/v1', 'utf8'),
-      32,
-    ),
-  );
-  const { nonce, ct } = gcmSeal(wrapKey, aad, adk);
-  return { ephPub: ephPubRaw.toString('base64'), nonce, ct };
-}
-
-/**
- * Generic recipient-seal used by every wrap family (keyring bundles,
- * credential grants, task keys, dashboard grants): X25519 ephemeral DH +
- * HKDF-SHA256 (salt = ephPub‖recipientPub, info = 'mezair/keyring-wrap/v1')
- * + AES-256-GCM under `aad`. The browser-side unwrap in
- * `mezair-website/lib/mesh-crypto.ts` implements the same construction —
- * the HKDF info string is the interop contract, not the AD.
- */
-export function sealToRecipientPub(
-  recipientPubB64: string,
+function sealToDeviceIdentity(
+  publicKey: string,
   plaintext: Buffer,
   aad: string,
-): { ephPub: string; nonce: string; ct: string } {
-  return wrapKeyMaterial(Buffer.from(recipientPubB64, 'base64'), plaintext, aad);
+): RecipientSealedValue {
+  const identity = decodeDeviceIdentityPublicKey(publicKey);
+  if (identity === null) throw new Error('Invalid device identity');
+  return sealToXWing(
+    Buffer.from(identity.subarray(CLASSICAL_DEVICE_PUBLIC_KEY_BYTES, HYBRID_DEVICE_SIGNING_KEY_OFFSET)),
+    plaintext,
+    aad,
+  );
 }
 
 /**
@@ -1423,28 +1478,26 @@ export function unsealJsonEnvelope(
 function unwrapKeyMaterial(
   scope: SyncScope,
   enrollmentId: string,
-  wrap: { ephPub: string; nonce: string; ct: string },
+  wrap: RecipientSealedValue,
   aad: string,
 ): Buffer | null {
+  if (wrap.enc !== XWING_RECIPIENT_SEAL) return null;
   try {
-    const privRaw = ownDevicePrivateKey(scope, enrollmentId);
     const pubRaw = ownPubRaw(scope, enrollmentId);
-    const ephPubRaw = strictBase64Bytes(wrap.ephPub, 32);
-    if (privRaw === null || pubRaw === null || ephPubRaw === null) return null;
-    const shared = diffieHellman({
-      privateKey: x25519PrivateFromRaw(privRaw),
-      publicKey: x25519PublicFromRaw(ephPubRaw),
-    });
-    const wrapKey = Buffer.from(
-      hkdfSync(
-        'sha256',
-        shared,
-        Buffer.concat([ephPubRaw, pubRaw]),
-        Buffer.from('mezair/keyring-wrap/v1', 'utf8'),
-        32,
-      ),
-    );
-    return gcmOpen(wrapKey, aad, wrap.nonce, wrap.ct);
+    if (pubRaw?.length !== HYBRID_DEVICE_PUBLIC_KEY_BYTES) return null;
+    const privRaw = ownDevicePrivateKey(scope, enrollmentId);
+    if (privRaw === null) return null;
+    try {
+      if (privRaw.length !== HYBRID_DEVICE_PRIVATE_KEY_BYTES) return null;
+      return openRecipientEnvelope(
+        pubRaw.subarray(CLASSICAL_DEVICE_PUBLIC_KEY_BYTES, HYBRID_DEVICE_SIGNING_KEY_OFFSET),
+        privRaw.subarray(CLASSICAL_DEVICE_PUBLIC_KEY_BYTES, HYBRID_DEVICE_SIGNING_SEED_OFFSET),
+        wrap,
+        aad,
+      );
+    } finally {
+      privRaw.fill(0);
+    }
   } catch {
     return null;
   }
@@ -1502,6 +1555,7 @@ export function wrapAccountKeyFor(
   if (!isKeyDeliverable(scope, targetEnrollmentId)) {
     return false; // pending/revoked devices receive no key material
   }
+  if (ownPubRaw(scope, targetEnrollmentId)?.toString('base64') !== recipientPubB64) return false;
   const bundle = accountKeyBundle(scope);
   if (bundle === null) throw new AccountKeyUnavailableError();
   const maxVersion = bundle[bundle.length - 1].keyVersion;
@@ -1512,8 +1566,8 @@ export function wrapAccountKeyFor(
     return false;
   }
   const issuerPub = ensureDeviceIdentity(scope, issuerEnrollmentId).pub;
-  const issuerPubRaw = strictBase64Bytes(issuerPub, 32);
-  const recipientPubRaw = strictBase64Bytes(recipientPubB64, 32);
+  const issuerPubRaw = decodeDeviceIdentityPublicKey(issuerPub);
+  const recipientPubRaw = decodeDeviceIdentityPublicKey(recipientPubB64);
   const issuerPrivateRaw = ownDevicePrivateKey(scope, issuerEnrollmentId);
   if (issuerPubRaw === null || recipientPubRaw === null || issuerPrivateRaw === null) {
     throw new AccountKeyUnavailableError();
@@ -1530,24 +1584,44 @@ export function wrapAccountKeyFor(
     enrollmentId: targetEnrollmentId,
     keyVersion: maxVersion,
   });
-  const sealed = wrapKeyMaterial(
-    Buffer.from(recipientPubB64, 'base64'),
+  const sealed = sealToDeviceIdentity(
+    recipientPubB64,
     Buffer.from(JSON.stringify(inner), 'utf8'),
     aad,
   );
   const payload: KeyringWrapPayload = {
     v: 1,
-    enc: 'x25519-aes-256-gcm',
     keyVersion: maxVersion,
-    ephPub: sealed.ephPub,
-    nonce: sealed.nonce,
-    ct: sealed.ct,
+    ...sealed,
     senderEnrollmentId: issuerEnrollmentId,
     senderPub: issuerPub,
     senderMac: '',
+    senderSignature: '',
   };
-  const macKey = staticWrapMacKey(issuerPrivateRaw, recipientPubRaw, issuerPubRaw, recipientPubRaw);
-  payload.senderMac = keyringWrapMac(scope, targetEnrollmentId, payload, macKey);
+  try {
+    const transcript = keyringWrapTranscript(scope, targetEnrollmentId, payload);
+    const macKey = staticWrapMacKey(
+      issuerPrivateRaw,
+      recipientPubRaw,
+      issuerPubRaw,
+      recipientPubRaw,
+    );
+    try {
+      payload.senderMac = createHmac('sha256', macKey)
+        .update(transcript, 'utf8')
+        .digest('base64url');
+    } finally {
+      macKey.fill(0);
+    }
+    payload.senderSignature = Buffer.from(
+      signHybridDeviceTranscript(
+        issuerPrivateRaw,
+        keyringWrapSignatureMessage(transcript, recipientPubRaw),
+      ),
+    ).toString('base64');
+  } finally {
+    issuerPrivateRaw.fill(0);
+  }
   recordLocalChange(scope, {
     entityType: CRYPTO_ENTITY_KEYRING_WRAP,
     entityId: targetEnrollmentId,
@@ -1563,8 +1637,8 @@ export function wrapAccountKeyFor(
 
 // ---- Per-attempt credential grants (ENV-06) --------------------------------------
 //
-// Grants seal provider credentials to one environment's X25519 device
-// identity, bound to exactly one (job, attempt, fence, expiry). The source
+// Grants seal provider credentials to one environment's X-Wing
+// key, bound to exactly one (job, attempt, fence, expiry). The source
 // device seals; the executing worker unseals with its own private key.
 // The backend stores the envelope but can never open it.
 
@@ -1615,22 +1689,19 @@ export function sealCredentialGrant(input: {
   };
   if (!isValidProviderCredentialGrant(inner))
     throw new Error('Provider credential grant is invalid.');
-  const sealed = wrapKeyMaterial(
-    Buffer.from(input.recipientPubB64, 'base64'),
+  const sealed = sealToDeviceIdentity(
+    input.recipientPubB64,
     Buffer.from(JSON.stringify(inner), 'utf8'),
     aad,
   );
   return {
     v: 1,
-    enc: 'x25519-aes-256-gcm',
     jobId: input.jobId,
     attemptId: input.attemptId,
     fence: input.fence,
     targetEnrollmentId: input.targetEnrollmentId,
     expiresAt: input.expiresAt,
-    ephPub: sealed.ephPub,
-    nonce: sealed.nonce,
-    ct: sealed.ct,
+    ...sealed,
   };
 }
 
@@ -1644,7 +1715,7 @@ export function unsealCredentialGrant(
   enrollmentId: string,
   grant: CredentialGrantPayload,
 ): CredentialGrantInner | null {
-  if (grant.v !== 1 || grant.enc !== 'x25519-aes-256-gcm') return null;
+  if (grant.v !== 1) return null;
   const aad = credentialGrantAssociatedData({
     jobId: grant.jobId,
     attemptId: grant.attemptId,
@@ -2050,12 +2121,13 @@ export function handleCryptoBoundaryEntity(
     case CRYPTO_ENTITY_DEVICE_IDENTITY: {
       if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return true;
       const record = payload as Record<string, unknown>;
+      const publicKey = decodeDeviceIdentityPublicKey(record.pub);
       if (
-        record.v !== 1 ||
+        publicKey === null ||
+        record.v !== 2 ||
         typeof record.pub !== 'string' ||
         typeof record.enrollmentId !== 'string' ||
-        record.enrollmentId !== entityId ||
-        strictBase64Bytes(record.pub, 32) === null
+        record.enrollmentId !== entityId
       ) {
         return true;
       }
@@ -2106,28 +2178,26 @@ export function handleCryptoBoundaryEntity(
       const wrap = payload as KeyringWrapPayload;
       if (
         wrap.v !== 1 ||
-        wrap.enc !== 'x25519-aes-256-gcm' ||
+        wrap.enc !== XWING_RECIPIENT_SEAL ||
         !Number.isInteger(wrap.keyVersion) ||
         wrap.keyVersion < 1 ||
         wrap.keyVersion > RECOVERY_BUNDLE_MAX_KEY_VERSION ||
         typeof wrap.ephPub !== 'string' ||
-        strictBase64Bytes(wrap.ephPub, 32) === null ||
+        strictBase64Bytes(wrap.ephPub, XWING_RECIPIENT.encapsulationBytes) === null ||
         typeof wrap.nonce !== 'string' ||
         strictBase64Bytes(wrap.nonce, 12) === null ||
         typeof wrap.ct !== 'string' ||
         typeof wrap.senderEnrollmentId !== 'string' ||
         wrap.senderEnrollmentId.length === 0 ||
         typeof wrap.senderPub !== 'string' ||
-        strictBase64Bytes(wrap.senderPub, 32) === null ||
+        decodeDeviceIdentityPublicKey(wrap.senderPub) === null ||
         typeof wrap.senderMac !== 'string' ||
         strictBase64UrlBytes(wrap.senderMac, 32) === null
       ) {
         return true;
       }
-      // The static sender MAC authenticates the complete public envelope and
-      // proves possession of the sender's pinned X25519 private key. A
-      // malformed or unsigned legacy wrap is never opened or cached.
-      if (!authenticatedWrapMac(scope, ownEnrollmentId, wrap)) return true;
+      // Authenticate the sender and the complete envelope before opening or caching it.
+      if (!authenticatedKeyringWrap(scope, ownEnrollmentId, wrap)) return true;
       const sender = getDb()
         .prepare(
           `SELECT identity_pub FROM sync_device_keys
@@ -2211,7 +2281,7 @@ export function handleCryptoBoundaryEntity(
       if (secret === null) return true;
       const blob = payload as PairingKeyringPayload;
       if (blob.v !== 1 || blob.enc !== 'pairing-aes-256-gcm') return true;
-      let inner: PairingKeyringInner;
+      let inner: PairingKeyringInner | null;
       try {
         const plain = gcmOpen(
           secret,
@@ -2219,17 +2289,21 @@ export function handleCryptoBoundaryEntity(
           blob.nonce,
           blob.ct,
         );
-        inner = JSON.parse(plain.toString('utf8')) as PairingKeyringInner;
+        inner = JSON.parse(plain.toString('utf8')) as PairingKeyringInner | null;
       } catch {
         // Tampered blob or wrong secret: leave the entity, do not retry.
         return true;
       }
       if (
+        inner === null ||
         inner.v !== 1 ||
+        !Array.isArray(inner.keys) ||
+        inner.keys.length === 0 ||
+        inner.keys.length > RECOVERY_BUNDLE_MAX_KEYS ||
         typeof inner.issuerEnrollmentId !== 'string' ||
         inner.issuerEnrollmentId.length === 0 ||
         typeof inner.issuerPub !== 'string' ||
-        strictBase64Bytes(inner.issuerPub, 32) === null ||
+        decodeDeviceIdentityPublicKey(inner.issuerPub) === null ||
         typeof inner.proofNonce !== 'string' ||
         inner.proofNonce.length === 0
       ) {
@@ -2240,15 +2314,8 @@ export function handleCryptoBoundaryEntity(
       if (!pinAuthenticatedIssuer(scope, inner.issuerEnrollmentId, inner.issuerPub)) {
         return true;
       }
-      // v2 bundle or v1 single key.
-      const entries: Array<{ keyVersion: number; adk: string }> =
-        Array.isArray(inner.keys) && inner.keys.length > 0
-          ? inner.keys
-          : typeof inner.adk === 'string' && typeof inner.keyVersion === 'number'
-            ? [{ keyVersion: inner.keyVersion, adk: inner.adk }]
-            : [];
       let installed = false;
-      for (const entry of entries) {
+      for (const entry of inner.keys) {
         if (
           entry === null ||
           typeof entry !== 'object' ||
@@ -2268,31 +2335,29 @@ export function handleCryptoBoundaryEntity(
       retryQuarantinedEntities(scope);
       // Prove redemption to the issuer: the proof nonce only exists inside
       // the sealed blob, so echoing it is receipt-of-secret evidence.
-      if (typeof inner.proofNonce === 'string' && inner.proofNonce.length > 0) {
-        const ownPub = ownPubRaw(scope, ownEnrollmentId);
-        if (ownPub !== null) {
-          const paired: KeyringPairedPayload = {
-            v: 1,
-            enrollmentId: ownEnrollmentId,
-            pub: ownPub.toString('base64'),
-            proofNonce: inner.proofNonce,
-            mac: pairingReceiptMac(
-              scope,
-              entityId,
-              ownEnrollmentId,
-              ownPub.toString('base64'),
-              inner.proofNonce,
-              secret,
-            ),
-          };
-          recordLocalChange(scope, {
-            entityType: CRYPTO_ENTITY_KEYRING_PAIRED,
-            entityId: ownEnrollmentId,
-            operation: 'create',
-            payload: paired,
-            schemaVersion: 1,
-          });
-        }
+      const ownPub = ownPubRaw(scope, ownEnrollmentId);
+      if (ownPub !== null) {
+        const paired: KeyringPairedPayload = {
+          v: 1,
+          enrollmentId: ownEnrollmentId,
+          pub: ownPub.toString('base64'),
+          proofNonce: inner.proofNonce,
+          mac: pairingReceiptMac(
+            scope,
+            entityId,
+            ownEnrollmentId,
+            ownPub.toString('base64'),
+            inner.proofNonce,
+            secret,
+          ),
+        };
+        recordLocalChange(scope, {
+          entityType: CRYPTO_ENTITY_KEYRING_PAIRED,
+          entityId: ownEnrollmentId,
+          operation: 'create',
+          payload: paired,
+          schemaVersion: 1,
+        });
       }
       recordLocalChange(scope, {
         entityType: CRYPTO_ENTITY_KEYRING_PAIRING,
@@ -2315,7 +2380,7 @@ export function handleCryptoBoundaryEntity(
         typeof record.proofNonce !== 'string' ||
         typeof record.mac !== 'string' ||
         record.enrollmentId !== entityId ||
-        strictBase64Bytes(record.pub, 32) === null ||
+        decodeDeviceIdentityPublicKey(record.pub) === null ||
         strictBase64UrlBytes(record.mac, 32) === null ||
         record.proofNonce.length === 0
       ) {
@@ -2734,7 +2799,7 @@ export function taskKeyFor(scope: SyncScope, jobId: string): Buffer | null {
 
 /**
  * Seals a task-key wrap for `taskkey.deliver`: the TCK sealed to the
- * recipient's X25519 identity, bound to (account, job, target).
+ * recipient's X-Wing key, bound to (account, job, target).
  */
 export function sealTaskKeyWrap(input: {
   scope: SyncScope;
@@ -2750,19 +2815,16 @@ export function sealTaskKeyWrap(input: {
     jobId: input.jobId,
     targetEnrollmentId: input.targetEnrollmentId,
   });
-  const sealed = wrapKeyMaterial(
-    Buffer.from(input.recipientPubB64, 'base64'),
+  const sealed = sealToDeviceIdentity(
+    input.recipientPubB64,
     Buffer.from(JSON.stringify(inner), 'utf8'),
     aad,
   );
   return {
     v: 1,
-    enc: 'x25519-aes-256-gcm',
     jobId: input.jobId,
     targetEnrollmentId: input.targetEnrollmentId,
-    ephPub: sealed.ephPub,
-    nonce: sealed.nonce,
-    ct: sealed.ct,
+    ...sealed,
   };
 }
 
@@ -2772,7 +2834,7 @@ export function unsealTaskKeyWrap(
   enrollmentId: string,
   wrap: TaskKeyWrapPayload,
 ): Buffer | null {
-  if (wrap.v !== 1 || wrap.enc !== 'x25519-aes-256-gcm') return null;
+  if (wrap.v !== 1) return null;
   const aad = taskKeyWrapAssociatedData({
     backendId: scope.backendId,
     accountId: scope.accountId,
@@ -2901,10 +2963,7 @@ export function unsealTaskResult(
 export function deriveSas(accountId: string, pubA: string, pubB: string): string {
   const [first, second] = [pubA, pubB].sort();
   const digest = createHash('sha256')
-    .update('mezair/sas/v1')
-    .update(accountId)
-    .update(first)
-    .update(second)
+    .update(canonicalJson(['mezair/sas/v2', accountId, first, second]))
     .digest();
   const value = digest.readUInt32BE(0) % 1_000_000_000;
   return value.toString().padStart(9, '0');

@@ -204,12 +204,14 @@ async function postJson(base, route, body, authorization) {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
+const PROTOCOL = "mezair-backend/2";
+
 async function rpc(base, operation, params, authorization) {
   const { status, body } = await postJson(
     base,
     "/v1/rpc",
     {
-      protocol: "mezair-backend/1",
+      protocol: PROTOCOL,
       requestId: randomUUID(),
       operation,
       params,
@@ -431,22 +433,17 @@ try {
         const d = await res.json();
         if (
           d.descriptorVersion !== 1 ||
-          !d.protocols.includes("mezair-backend/1")
+          !Array.isArray(d.protocols) ||
+          !d.protocols.includes(PROTOCOL)
         ) {
           throw new Error(
             `descriptor mismatch: ${JSON.stringify(d).slice(0, 200)}`,
           );
         }
-        if (
-          !d.profiles.includes("sync/2") ||
-          !d.profiles.includes("mesh/2") ||
-          !d.authModes.includes("enrollment-code")
-        ) {
-          throw new Error(
-            "descriptor must advertise sync/2 + mesh/2 + enrollment-code",
-          );
+        if (!d.authModes.includes("enrollment-code")) {
+          throw new Error("descriptor must advertise enrollment-code");
         }
-        return { deploymentId: d.deploymentId, profiles: d.profiles };
+        return { deploymentId: d.deploymentId, protocols: d.protocols };
       });
 
       await step(

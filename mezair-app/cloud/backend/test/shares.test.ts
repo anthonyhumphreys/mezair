@@ -1,3 +1,4 @@
+import { PROTOCOL } from '../../contract/version';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -730,7 +731,7 @@ describe('organization share audiences', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        protocol: 'mezair-backend/1',
+        protocol: PROTOCOL,
         requestId: crypto.randomUUID(),
         operation: 'share.audiences',
         params: {},

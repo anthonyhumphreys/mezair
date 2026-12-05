@@ -60,6 +60,17 @@ export function runMigrations(database: Database.Database, defaultTheme: AppThem
       // Incremental migrations
       for (let v = currentVersion + 1; v <= SCHEMA_VERSION; v++) {
         const migration = MIGRATIONS[v];
+        // A previous startup may have removed the column before stamping the schema version.
+        if (
+          v === 124 &&
+          !database
+            .prepare(
+              "SELECT 1 FROM pragma_table_info('sync_backends') WHERE name = 'profiles_json'",
+            )
+            .get()
+        ) {
+          continue;
+        }
         if (migration) {
           console.log(`[Database] Running migration to v${v}`);
           // Run each ALTER statement separately (SQLite doesn't support multiple ALTERs in one exec)

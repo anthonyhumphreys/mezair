@@ -1,7 +1,7 @@
 import { isValidElement, cloneElement, memo, useState, useContext, useRef } from 'react';
 import type { ComponentProps } from 'react';
 import { AlertTriangle, LoaderCircle } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from './CodeBlock';
 import { FileReference } from './FileReference';
@@ -10,11 +10,15 @@ import type { Components } from 'react-markdown';
 import { createStreamingMarkdown } from './streaming-markdown';
 import { TranscriptViewScope } from './TranscriptViewState';
 import { MessageStreamingContext } from './surface-fences';
+import { prepareChatMarkdown } from './chat-markdown';
 
 const remarkPlugins = [remarkGfm];
 
-const BARE_FILE_REFERENCE_RE =
-  /(^|[\s([{"'`])((?:(?:\.{1,2}|~)?\/|[A-Za-z]:[\\/]|[A-Za-z0-9_.-]+\/)[^\s<>()\]{}'"`]+?)([),.;:!?]?)(?=$|\s|[\])}"'])/g;
+function editorLocation(href: string | undefined) {
+  return parseEditorFileLocation(href, {
+    requireFileSignal: !href || !/^(?:file:\/\/|vscode:\/\/file\/|\.\.?\/)/i.test(href),
+  });
+}
 
 const components: Components = {
   // Code — both inline and fenced, CodeBlock handles disambiguation
@@ -53,7 +57,7 @@ const components: Components = {
 
   // Links — render local file paths as styled chips, external URLs as normal links
   a: ({ children, href }) => {
-    const fileLocation = parseEditorFileLocation(href);
+    const fileLocation = editorLocation(href);
     if (fileLocation) {
       const fileName = fileLocation.path.split(/[\\/]/).pop() ?? fileLocation.path;
       return (
@@ -66,11 +70,13 @@ const components: Components = {
         />
       );
     }
+    if (!href) return <>{children}</>;
     return (
       <a
         href={href}
         target="_blank"
         rel="noopener noreferrer"
+        title={href}
         className="text-info underline hover:text-info/80"
       >
         {children}
@@ -161,8 +167,16 @@ const MarkdownBlock = memo(function MarkdownBlock({
 }) {
   return (
     <MessageStreamingContext.Provider value={streaming}>
-      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
-        {linkifyBareFileReferences(content)}
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        components={components}
+        urlTransform={(url, key, node) =>
+          node.tagName === 'a' && key === 'href' && editorLocation(url)
+            ? url
+            : defaultUrlTransform(url)
+        }
+      >
+        {prepareChatMarkdown(content)}
       </ReactMarkdown>
     </MessageStreamingContext.Provider>
   );
@@ -219,69 +233,4 @@ function MarkdownImage({ src, alt, ...props }: ComponentProps<'img'>) {
       />
     </span>
   );
-}
-
-export function linkifyBareFileReferences(content: string): string {
-  const segments = splitMarkdownCodeSegments(content);
-  return segments
-    .map((segment) =>
-      segment.code ? segment.value : linkifyBareFileReferencesInText(segment.value),
-    )
-    .join('');
-}
-
-function linkifyBareFileReferencesInText(content: string): string {
-  return content.replace(BARE_FILE_REFERENCE_RE, (match, prefix, rawPath, trailing, offset) => {
-    if (isInsideMarkdownLink(content, offset + prefix.length)) return match;
-
-    const fileLocation = parseEditorFileLocation(rawPath, { requireFileSignal: true });
-    if (!fileLocation) return match;
-
-    const escapedPath = rawPath.replace(/([\\\]])/g, '\\$1');
-    return `${prefix}[${rawPath}](${escapedPath})${trailing}`;
-  });
-}
-
-function splitMarkdownCodeSegments(content: string): Array<{ value: string; code: boolean }> {
-  const segments: Array<{ value: string; code: boolean }> = [];
-  let index = 0;
-
-  while (index < content.length) {
-    const fenceIndex = content.indexOf('```', index);
-    const inlineIndex = content.indexOf('`', index);
-    const nextIndex =
-      fenceIndex === -1
-        ? inlineIndex
-        : inlineIndex === -1
-          ? fenceIndex
-          : Math.min(fenceIndex, inlineIndex);
-
-    if (nextIndex === -1) {
-      segments.push({ value: content.slice(index), code: false });
-      break;
-    }
-
-    if (nextIndex > index) {
-      segments.push({ value: content.slice(index, nextIndex), code: false });
-    }
-
-    const marker = content.startsWith('```', nextIndex) ? '```' : '`';
-    const endIndex = content.indexOf(marker, nextIndex + marker.length);
-    if (endIndex === -1) {
-      segments.push({ value: content.slice(nextIndex), code: true });
-      break;
-    }
-
-    segments.push({
-      value: content.slice(nextIndex, endIndex + marker.length),
-      code: true,
-    });
-    index = endIndex + marker.length;
-  }
-
-  return segments;
-}
-
-function isInsideMarkdownLink(content: string, rawPathStart: number): boolean {
-  return content.slice(Math.max(0, rawPathStart - 2), rawPathStart) === '](';
 }

@@ -1407,7 +1407,7 @@ function mapPushItemResult(
       // Conflict content arrives in wire form: unseal it so the conflict
       // record and any merge UI see the domain payload. A missing key version
       // or tampered envelope remains reviewable as a raw envelope; unsealed
-      // non-crypto domain content is a malformed sync/2 response.
+      // non-crypto domain content is a malformed Sync response.
       const entity = entityByChangeId.get(item.changeId);
       let remotePayload: unknown = item.remoteContent;
       if (entity === undefined) {

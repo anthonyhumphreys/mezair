@@ -1,6 +1,6 @@
 {
   "name": "mezair-website",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -17,6 +17,7 @@
     "test:analytics": "node --experimental-strip-types --test scripts/analytics.test.mjs"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.7.1",
     "@radix-ui/react-slot": "^1.4.0",
     "@workos-inc/authkit-nextjs": "4.3.1",
     "class-variance-authority": "^0.7.1",
@@ -25,7 +26,7 @@
     "js-yaml": "^4.3.1",
     "lucide-react": "^0.468.0",
     "marked": "^15.0.12",
-    "next": "^16.4.3",
+    "next": "~16.4.6",
     "posthog-js": "^1.444.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
@@ -41,7 +42,7 @@
     "@types/sanitize-html": "^2.16.2",
     "autoprefixer": "^10.6.1",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^16.4.3",
+    "eslint-config-next": "~16.4.6",
     "postcss": "^8.5.26",
     "tailwindcss": "^3.4.19",
     "typescript": "^5.9.3"

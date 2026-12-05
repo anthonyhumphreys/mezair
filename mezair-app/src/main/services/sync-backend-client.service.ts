@@ -143,7 +143,6 @@ export function toPublicDescriptor(descriptor: BackendDescriptor): BackendDescri
     deploymentId: descriptor.deploymentId,
     displayName: descriptor.displayName,
     protocols: [...descriptor.protocols],
-    profiles: [...descriptor.profiles],
     apiPath: descriptor.apiPath,
     socketPath: descriptor.socketPath,
     authModes: [...descriptor.authModes],

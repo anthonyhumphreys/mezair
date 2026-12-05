@@ -1,5 +1,6 @@
-import { createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { HYBRID_DEVICE_PUBLIC_KEY_BYTES } from '../../../../cloud/contract/recipient-seal';
 import type { RecoveryRequestBinding } from '../../../../cloud/contract/device-security';
 // Load the Worker module at runtime: its compiler project uses Cloudflare's
 // WebCrypto types, while this integration test runs the actual desktop crypto.
@@ -8,7 +9,7 @@ const { parseSecurityProof, verifySecurityProof } = await import(workerVerifierP
 
 vi.mock('../sync-keyring.service.js', () => ({}));
 import {
-  deriveRecoverySigningSeed,
+  recoveryPublicKey,
   recoveryPayloadHash,
   signRecoveryRequest,
 } from '../sync-recovery.service';
@@ -17,24 +18,13 @@ describe('desktop recovery proof / Worker interoperability', () => {
   it('verifies the client-derived signature with the Worker verifier and binds every field', async () => {
     const secret = randomBytes(32);
     const recoveryId = randomUUID();
-    const privateKey = createPrivateKey({
-      key: Buffer.concat([
-        Buffer.from('302e020100300506032b657004220420', 'hex'),
-        deriveRecoverySigningSeed(secret, recoveryId),
-      ]),
-      format: 'der',
-      type: 'pkcs8',
-    });
-    const publicKey = createPublicKey(privateKey)
-      .export({ format: 'der', type: 'spki' })
-      .subarray(-32)
-      .toString('base64url');
+    const publicKey = recoveryPublicKey(secret, recoveryId);
     const binding: RecoveryRequestBinding = {
       action: 'setPolicy',
       accountId: 'account-interoperability',
       backendId: 'backend-interoperability',
       enrollmentId: 'enrollment-interoperability',
-      identityPub: randomBytes(32).toString('base64'),
+      identityPub: randomBytes(HYBRID_DEVICE_PUBLIC_KEY_BYTES).toString('base64'),
       recoveryId,
       revision: 7,
       challenge: randomBytes(32).toString('base64url'),

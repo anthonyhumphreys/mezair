@@ -6,7 +6,6 @@ import { spikeBearer } from './helpers';
 import { PROTOCOL } from '../../contract/version';
 import {
   HOSTED_OPERATION_CLASS,
-  OPERATION_PROFILE,
   OPERATION_ROLE,
   OPERATIONS,
 } from '../../contract/operations';
@@ -72,7 +71,6 @@ describe('organisation skill recommendations', () => {
       'skills.recommendations.set',
     ] as const) {
       expect(OPERATIONS).toContain(operation);
-      expect(OPERATION_PROFILE[operation]).toBe('sync/2');
       expect(OPERATION_ROLE[operation]).toBe('user');
       expect(HOSTED_OPERATION_CLASS[operation]).toBe('control');
     }

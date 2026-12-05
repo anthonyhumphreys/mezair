@@ -10,9 +10,19 @@ order: 20
 
 # Encryption and keys
 
-Sync & Mesh encrypts synced content on your device. This page explains the
-algorithms, device keys and key rotation used by the implementation, along
-with the metadata the backend can still read.
+Synced content and live Mesh sessions are end-to-end encrypted. The devices
+participating in a session or authorized to read a synced workspace hold
+the keys. The backend can still see the routing and replication metadata
+listed below.
+
+## Post-quantum readiness
+
+Sync & Mesh uses X-Wing, which combines X25519 and ML-KEM-768, to deliver
+encryption keys to devices and browsers and establish live Mesh sessions.
+AES-256-GCM protects the content and session traffic.
+
+Device identities include an ML-DSA-65 signing key. Recovery authorisation
+requires both an Ed25519 and an ML-DSA-65 signature.
 
 ## The sealing model
 
@@ -38,9 +48,10 @@ and shared-artifact bytes.
 
 ## Device identities
 
-Each enrollment generates a fresh **X25519** keypair. The private key never
-leaves the device; the public half is published as a device-identity entity,
-a crypto-boundary record other devices use to wrap key material to it.
+Each enrollment generates independent **X25519**, **X-Wing** and
+**ML-DSA-65** keypairs. The private keys stay
+on the device. The device publishes the full public identity so peers can
+bind their trust decision and encrypted key deliveries to it.
 
 Enrollment also issues device-scoped access and refresh tokens. Refresh tokens
 rotate on use; revoking an enrollment severs its session immediately. These
@@ -53,7 +64,9 @@ The authorized first device creates ADK v1 locally during security setup or its 
 New devices receive it through one of these paths:
 
 1. **Automatic connection (default for new hosted accounts).** An eligible durable OIDC/WorkOS device
-   proves possession of its immutable enrollment-bound X25519 key. An online
+   proves possession of its enrollment-bound X25519 key over a transcript
+   that includes the full public identity and signs that transcript with its
+   ML-DSA-65 key. An online
    trusted device checks the account policy and that exact binding, then
    encrypts the account-key bundle to the recipient. If all trusted devices
    are offline, the new device waits or uses recovery. This mode relies on

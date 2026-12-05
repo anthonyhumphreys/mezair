@@ -17,7 +17,7 @@ export type BrowserWorkspaceAgentProvider =
   | 'llmgateway';
 
 export const BROWSER_WORKSPACE_PROFILE = 'browser-workspace/1' as const;
-/** Optional discovery feature name, negotiated independently of sync/2 and mesh/2. */
+/** Optional browser workspace discovery feature. */
 export const BROWSER_WORKSPACE_FEATURE = BROWSER_WORKSPACE_PROFILE;
 
 /** Desktop relay methods negotiated through the browser-workspace/1 feature. */

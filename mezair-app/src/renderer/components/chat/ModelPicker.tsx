@@ -8,21 +8,35 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Lock, Search, Settings2, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, Lock, Settings2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import {
   DEFAULT_MODEL_PICKER_PREFERENCES,
   type ModelPickerPreferences,
+  type ModelPickerPreset,
 } from '../../../shared/model-picker';
 import type { AgentProvider, ReasoningEffort } from '../../../shared/types';
 import type { ChatModelOption } from '../../utils/chat-model-options';
-import {
-  createModelPickerPresets,
-  findActiveModelPreset,
-  MODEL_PROVIDER_LABELS,
-} from '../../utils/model-picker';
+import { createModelPickerPresets, MODEL_PROVIDER_LABELS } from '../../utils/model-picker';
 import { ModelSearchList } from './ModelSearchList';
+import { ModelPresetList } from './ModelPresetList';
 import { ModelPresetSlider } from './ModelPresetSlider';
+import { SegmentedControl } from '../ui/SegmentedControl';
+
+type PickerView = 'simple' | 'advanced';
+const VIEW_STORAGE_KEY = 'mezair:model-picker-view';
+const PICKER_VIEWS = [
+  { value: 'simple' as const, label: 'Simple' },
+  { value: 'advanced' as const, label: 'Advanced' },
+];
+
+function readPickerView(): PickerView {
+  try {
+    return window.localStorage.getItem(VIEW_STORAGE_KEY) === 'advanced' ? 'advanced' : 'simple';
+  } catch {
+    return 'simple';
+  }
+}
 
 export function ModelPicker({
   model,
@@ -72,16 +86,18 @@ export function ModelPicker({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [browse, setBrowse] = useState(false);
+  const [view, setView] = useState(readPickerView);
   const [position, setPosition] = useState<CSSProperties>({});
   // Run settings sit in their own column beside the models when the window has room for it.
   const [sideBySide, setSideBySide] = useState(false);
   const selected = options.find((option) => option.provider === provider && option.id === model);
   const presets = preferences.presets.length
     ? preferences.presets
-    : createModelPickerPresets(options, provider, model);
-  const active = findActiveModelPreset(presets, provider, model, reasoningEffort, options);
-  const slider = preferences.style === 'slider' && !browse;
+    : createModelPickerPresets(options, provider, model, preferences.style);
+  // Embedded model fields stay focused on selection; the composer offers both views.
+  const switchable = settingsLink || Boolean(settings);
+  const advanced = !switchable || view === 'advanced';
+  const showSettings = Boolean(settings) && (advanced || Boolean(modelLockedReason));
   const menuOpen = open && !disabled;
 
   useLayoutEffect(() => {
@@ -96,14 +112,28 @@ export function ModelPicker({
     if (restoreFocus) triggerRef.current?.focus();
   };
 
+  const selectPreset = (preset: ModelPickerPreset) => {
+    const option = options.find(
+      (item) => item.provider === preset.provider && item.id === preset.model,
+    );
+    onChange(
+      preset.model,
+      preset.provider,
+      preset.reasoningEffort ?? option?.defaultReasoningEffort,
+    );
+  };
+
   useLayoutEffect(() => {
     if (!menuOpen) return;
     const reposition = () => {
       const rect = triggerRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const wide = Boolean(settings) && !modelLockedReason && !slider && window.innerWidth >= 720;
+      const wide = showSettings && !modelLockedReason && window.innerWidth >= 720;
       setSideBySide(wide);
-      const width = Math.min(wide ? 560 : 400, window.innerWidth - 24);
+      const width = Math.min(
+        wide ? 560 : advanced || modelLockedReason ? 400 : 280,
+        window.innerWidth - 24,
+      );
       const above = rect.top - 20;
       const below = window.innerHeight - rect.bottom - 20;
       const top =
@@ -125,7 +155,7 @@ export function ModelPicker({
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', reposition, true);
     };
-  }, [menuOpen, fullWidth, placement, settings, modelLockedReason, slider]);
+  }, [menuOpen, fullWidth, placement, showSettings, modelLockedReason, advanced]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -143,11 +173,12 @@ export function ModelPicker({
       panelRef.current
         ?.querySelector<HTMLElement>('button:not([disabled]), select:not([disabled]), a[href]')
         ?.focus();
-    } else if (slider) {
-      panelRef.current?.querySelector<HTMLInputElement>('input[type="range"]')?.focus();
+    } else if (!panelRef.current?.contains(document.activeElement)) {
+      // Empty or unavailable simple choices still need a keyboard path to Advanced.
+      panelRef.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus();
     }
     return () => document.removeEventListener('pointerdown', outside);
-  }, [menuOpen, slider, modelLockedReason]);
+  }, [menuOpen, modelLockedReason]);
 
   return (
     <>
@@ -168,7 +199,6 @@ export function ModelPicker({
         }
         onClick={() => {
           if (disabled) return;
-          setBrowse(false);
           setOpen(!open);
         }}
         className={`flex min-w-0 items-center gap-2 text-left text-xs text-text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60 ${
@@ -177,9 +207,6 @@ export function ModelPicker({
             : `rounded-lg border border-border-subtle bg-bg-secondary px-2.5 hover:border-border hover:bg-bg-hover ${fullWidth ? 'min-h-10 w-full' : 'h-8 max-w-64'}`
         }`}
       >
-        {preferences.style === 'slider' ? (
-          <SlidersHorizontal size={13} className="shrink-0 text-text-secondary" />
-        ) : null}
         {!hideProvider && (
           <>
             <span className="shrink-0 font-normal text-text-tertiary">
@@ -188,7 +215,6 @@ export function ModelPicker({
           </>
         )}
         <span className="min-w-0 flex-1 truncate">
-          {preferences.style === 'slider' && active >= 0 ? `${presets[active].label} · ` : ''}
           {selected?.label ?? (model || 'Choose model')}
           {triggerDetail && (
             <span className="font-normal text-text-tertiary"> · {triggerDetail}</span>
@@ -222,6 +248,24 @@ export function ModelPicker({
             }}
             className="fixed z-[100] flex flex-col overflow-hidden rounded-xl border border-border bg-bg-elevated text-text-primary shadow-lg"
           >
+            {switchable && !modelLockedReason && (
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle px-3 py-2">
+                <span className="text-sm font-medium">Model</span>
+                <SegmentedControl
+                  label="Model picker view"
+                  value={view}
+                  options={PICKER_VIEWS}
+                  onChange={(next) => {
+                    setView(next);
+                    try {
+                      window.localStorage.setItem(VIEW_STORAGE_KEY, next);
+                    } catch {
+                      // View selection still works when local storage is unavailable.
+                    }
+                  }}
+                />
+              </div>
+            )}
             {modelLockedReason ? (
               <p className="flex shrink-0 items-center gap-2 border-b border-border-subtle px-4 py-3 text-xs text-text-secondary">
                 <Lock size={13} className="shrink-0 text-text-tertiary" aria-hidden="true" />
@@ -232,18 +276,8 @@ export function ModelPicker({
                   <span className="block text-text-tertiary">{modelLockedReason}</span>
                 </span>
               </p>
-            ) : slider ? (
-              <>
-                <div className="flex items-center justify-between border-b border-border-subtle px-4 py-3">
-                  <span className="text-sm font-medium">Model presets</span>
-                  <button
-                    type="button"
-                    onClick={() => setBrowse(true)}
-                    className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                  >
-                    <Search size={13} /> All models
-                  </button>
-                </div>
+            ) : !advanced ? (
+              preferences.style === 'slider' ? (
                 <div className="min-h-0 overflow-y-auto">
                   <ModelPresetSlider
                     presets={presets}
@@ -251,19 +285,22 @@ export function ModelPicker({
                     provider={provider}
                     model={model}
                     reasoningEffort={reasoningEffort}
-                    onSelect={(preset) => {
-                      const option = options.find(
-                        (item) => item.provider === preset.provider && item.id === preset.model,
-                      );
-                      onChange(
-                        preset.model,
-                        preset.provider,
-                        preset.reasoningEffort ?? option?.defaultReasoningEffort,
-                      );
-                    }}
+                    onSelect={selectPreset}
                   />
                 </div>
-              </>
+              ) : (
+                <ModelPresetList
+                  presets={presets}
+                  options={options}
+                  provider={provider}
+                  model={model}
+                  reasoningEffort={reasoningEffort}
+                  onSelect={(preset) => {
+                    selectPreset(preset);
+                    close();
+                  }}
+                />
+              )
             ) : (
               <div
                 className={`flex min-h-0 ${sideBySide ? 'h-[21rem] flex-row' : 'max-h-[26rem] flex-col'}`}
@@ -277,7 +314,7 @@ export function ModelPicker({
                     close();
                   }}
                 />
-                {settings && sideBySide && (
+                {showSettings && sideBySide && (
                   <div
                     role="group"
                     aria-label="Run settings"
@@ -288,12 +325,12 @@ export function ModelPicker({
                 )}
               </div>
             )}
-            {settings && (modelLockedReason || !sideBySide) && (
+            {showSettings && (modelLockedReason || !sideBySide) && (
               <div className="max-h-72 shrink-0 overflow-y-auto border-t border-border-subtle p-3">
                 {settings}
               </div>
             )}
-            {settingsLink && (
+            {settingsLink && (advanced || modelLockedReason) && (
               <Link
                 to="/settings/providers#model-picker"
                 onClick={() => close(false)}

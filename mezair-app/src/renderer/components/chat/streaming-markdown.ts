@@ -3,6 +3,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 
 const parser = unified().use(remarkParse).use(remarkGfm).freeze();
+export const parseChatMarkdown = (content: string) => parser.parse(content);
 const GLOBAL_DEFINITION = /^[ \t]*\[[^\]\n]+\]:/m;
 export interface MarkdownStreamBlock {
   key: number;
@@ -34,7 +35,7 @@ export function createStreamingMarkdown() {
       return result;
     }
     const tail = content.slice(end);
-    const nodes = parser.parse(tail).children;
+    const nodes = parseChatMarkdown(tail).children;
     const appended: MarkdownStreamBlock[] = [];
     for (let index = 0; index + 2 < nodes.length; index += 1) {
       const start = index === 0 ? 0 : nodes[index].position!.start.offset!;

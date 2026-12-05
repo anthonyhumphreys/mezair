@@ -60,6 +60,16 @@ describe('model picker choices', () => {
     expect(findActiveModelPreset([defaultPreset], 'codex', codex.id, 'medium', options)).toBe(0);
   });
 
+  it('uses distinct actual models and their default reasoning for the simple list defaults', () => {
+    const presets = createModelPickerPresets(options, 'codex', codex.id, 'dropdown');
+    expect(presets.map((item) => [item.provider, item.model, item.label])).toEqual([
+      ['codex', codex.id, 'Sol'],
+      ['cursor', cursor.id, 'Cursor Sol'],
+    ]);
+    expect(presets[0].reasoningEffort).toBe('medium');
+    expect(presets[1].reasoningEffort).toBeUndefined();
+  });
+
   it('explains disabled providers, missing models, and changed reasoning capabilities', () => {
     expect(getPresetUnavailableReason(preset, options)).toBeUndefined();
     expect(getPresetUnavailableReason(preset, [cursor])).toContain('Enable this provider');

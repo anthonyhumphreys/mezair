@@ -7,10 +7,13 @@ export interface EditorFileLocation {
 
 interface ParseEditorFileLocationOptions {
   requireFileSignal?: boolean;
+  literalPath?: boolean;
 }
 
 const FILE_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_ABSOLUTE_PATH_RE = /^[a-z]:[\\/]/i;
+// Markdown URL normalization percent-encodes Windows backslashes before we see them.
+const WINDOWS_ABSOLUTE_LINK_RE = /^[a-z]:(?:[\\/]|%5c|%2f)/i;
 const LINE_SUFFIX_RE = /^(.*?)(?::(\d+)(?:-\d+)?)(?::(\d+))?$/;
 const HASH_LINE_RE = /^L(\d+)(?:[-:]L?\d+)?$/i;
 const SOURCE_EXT_RE = /\.[a-z0-9][a-z0-9_-]*$/i;
@@ -35,6 +38,9 @@ export function parseEditorFileLocation(
   options: ParseEditorFileLocationOptions = {},
 ): EditorFileLocation | null {
   const requireFileSignal = options.requireFileSignal ?? true;
+  if (options.literalPath) {
+    return rawValue ? { path: rawValue, isAbsolute: isAbsoluteEditorPath(rawValue) } : null;
+  }
   const raw = rawValue?.trim();
   if (!raw) return null;
 
@@ -42,25 +48,33 @@ export function parseEditorFileLocation(
   if (!localValue) return null;
 
   const { pathPart, lineFromQuery, columnFromQuery, hash } = splitFileLocationParts(localValue);
-  const {
-    path,
-    line: lineFromSuffix,
-    column: columnFromSuffix,
-  } = extractLineSuffix(decodeFilePath(pathPart));
+  const { path, line: lineFromSuffix, column: columnFromSuffix } = extractLineSuffix(pathPart);
+  const decodedPath = decodeFilePath(path);
   const lineFromHash = parseHashLine(hash);
   const line = lineFromQuery ?? lineFromHash ?? lineFromSuffix;
   const column = columnFromQuery ?? columnFromSuffix;
 
-  if (!path || (requireFileSignal && !hasFileSignal(path))) {
+  if (
+    !decodedPath ||
+    /^[\\/]{2}/.test(decodedPath) ||
+    hasFilePathControls(decodedPath) ||
+    (requireFileSignal && !hasFileSignal(decodedPath))
+  ) {
     return null;
   }
 
   return {
-    path,
+    path: decodedPath,
     line,
     column,
-    isAbsolute: isAbsoluteEditorPath(path),
+    isAbsolute: isAbsoluteEditorPath(decodedPath),
   };
+}
+
+export function hasFilePathControls(path: string): boolean {
+  // Reject control characters even when a Markdown destination percent-encodes them.
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u001f\u007f]/.test(path);
 }
 
 export function isAbsoluteEditorPath(path: string): boolean {
@@ -70,10 +84,12 @@ export function isAbsoluteEditorPath(path: string): boolean {
 function normaliseLocalUri(raw: string): string | null {
   const value = stripAngleBrackets(raw);
 
-  if (value.startsWith('file://')) {
+  if (/^file:\/\//i.test(value)) {
     try {
       const url = new URL(value);
-      return `${url.pathname}${url.search}${url.hash}`;
+      if (url.hostname || url.pathname.startsWith('//')) return null;
+      const pathname = url.pathname.replace(/^\/([a-z]:\/)/i, '$1');
+      return `${pathname}${url.search}${url.hash}`;
     } catch {
       return null;
     }
@@ -83,7 +99,10 @@ function normaliseLocalUri(raw: string): string | null {
     return value.slice('vscode://file'.length);
   }
 
-  if (FILE_SCHEME_RE.test(value) && !WINDOWS_ABSOLUTE_PATH_RE.test(value)) {
+  if (
+    value.startsWith('//') ||
+    (FILE_SCHEME_RE.test(value) && !WINDOWS_ABSOLUTE_LINK_RE.test(value))
+  ) {
     return null;
   }
 
@@ -121,7 +140,7 @@ function extractLineSuffix(path: string): {
   if (!match) return { path };
 
   const candidatePath = match[1];
-  if (!hasFileSignal(candidatePath)) return { path };
+  if (!hasFileSignal(decodeFilePath(candidatePath))) return { path };
 
   return {
     path: candidatePath,

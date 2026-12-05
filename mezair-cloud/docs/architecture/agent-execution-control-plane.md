@@ -260,3 +260,34 @@ excluded and pins the execution to `HEAD`.
   orphan cleanup evidence are proven;
 - dynamic remote subagent tools;
 - later provider adapters through the same conformance contract.
+
+## AG-UI pilot
+
+The Node execution service can publish one read-only agent through the AG-UI
+1.0 HTTP/SSE binding. In `mezair-cloud executions serve --ag-ui-config
+publication.json --json`, the publication file contains an `alias`, the
+`tokenEnv` name of a separate bearer credential, and a `request` using the
+execution request shape above. The service supplies the `clientToken`.
+The request pins the workspace, source and commit, manifest, execution policy,
+and budgets. Set the mode to `read-only`, enable
+`requireApprovalForExternalActions`, and give the agent a read-only manifest.
+Keep the publication's bearer in its environment variable. The existing
+execution service operator bearer also serves as the private signing key for
+the adapter's approval IDs.
+
+The CLI reports the endpoint as `service.agUiUrl` in JSON output. Point an
+AG-UI client at that URL with the publication's bearer. Each ordinary turn
+starts a new execution with the submitted user and assistant text as context.
+A pending approval or input request closes the SSE run with an interrupt.
+Submit the response under a new run ID on the same thread to continue the
+original execution. Approval responses use an object with an `approved` boolean.
+A live stream disconnect requests execution cleanup. Interrupts expire with
+their execution lease. The AG-UI bearer grants access only to this alias.
+
+Desktop also accepts external AG-UI endpoints from **External agent** in Chat.
+Each new thread uses the chosen connection. Desktop sends that conversation
+to its configured endpoint, including interrupt responses. HTTPS protects
+the connection in transit and the peer can read the exchanged content. Cloud
+execution requests include the supplied conversation text in the execution store.
+Desktop permits plain HTTP on loopback for local testing. The Sync and Mesh
+relay continues to carry its existing encrypted payloads.

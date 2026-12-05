@@ -7,6 +7,32 @@ import { MAIN_V67_SCHEMA_SQL } from './schema-merge-fixtures';
 vi.mock('electron', () => ({ app: {} }));
 
 describe('legacy database startup', () => {
+  it('removes the retired profile column and preserves the pinned backend on retry', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec(SCHEMA_SQL);
+      db.exec(`
+        ALTER TABLE sync_backends ADD COLUMN profiles_json TEXT NOT NULL DEFAULT '[]';
+        INSERT INTO sync_backends (
+          id, base_url, auth_modes_json, pinned_descriptor_json, state, created_at, updated_at
+        ) VALUES ('backend', 'https://backend.example/', '[]', '{}', 'paused', 'then', 'now');
+        INSERT INTO schema_meta VALUES ('schema_version', '123');
+      `);
+      runMigrations(db, 'dark');
+      db.exec("UPDATE schema_meta SET value = '123' WHERE key = 'schema_version'");
+      runMigrations(db, 'dark');
+
+      expect(db.prepare('SELECT * FROM sync_backends').get()).toMatchObject({
+        id: 'backend',
+        pinned_descriptor_json: '{}',
+        state: 'paused',
+      });
+      expect(db.prepare('SELECT * FROM sync_backends').get()).not.toHaveProperty('profiles_json');
+    } finally {
+      db.close();
+    }
+  });
+
   it('upgrades v120 checkpoints without losing cleanup metadata on cascaded deletion', () => {
     const db = new Database(':memory:');
     try {

@@ -10,6 +10,7 @@ import {
   type MeshMachineHostsResponse,
   type MeshMachineRoute,
 } from '../../../contract/machine';
+import { isXWingPublicKey } from '../../../contract/recipient-seal';
 
 type EnrollmentAdmissionIssue = Extract<MeshMachineAdmissionIssueRequest, { kind: 'enrollment' }>;
 import type { VerifiedAuth } from '../auth';
@@ -464,12 +465,17 @@ function parseAdmissionIssue(value: Record<string, unknown>): EnrollmentAdmissio
     typeof value['requestId'] !== 'string' ||
     !GENERATION.test(value['endpointGeneration']) ||
     !MACHINE_ID.test(value['requestId']) ||
-    !/^[A-Za-z0-9+/]{43}=$/.test(value['clientPublicKey']) ||
+    !isXWingPublicKey(value['clientPublicKey']) ||
     !/^[A-Za-z0-9_-]{32,128}$/.test(value['bootstrapChallenge'])
   ) return null;
   const request = value as unknown as EnrollmentAdmissionIssue;
   if (
-    !validStringSet(request.requestedCapabilities, new Set<string>(MESH_MACHINE_CAPABILITIES), 16) ||
+    !validStringSet(
+      request.requestedCapabilities,
+      new Set<string>(MESH_MACHINE_CAPABILITIES),
+      16,
+    ) ||
+    !request.requestedCapabilities.includes('machine.session/2') ||
     !validStringSet(request.operations, new Set<string>(MESH_MACHINE_OPERATIONS), 64) ||
     !validStringSet(request.scopes, null, 64)
   ) return null;
@@ -488,7 +494,7 @@ function parseDashboardAdmission(input: {
   if (
     !MACHINE_ID.test(input.machineId) ||
     !GENERATION.test(input.endpointGeneration) ||
-    !/^[A-Za-z0-9+/]{43}=$/.test(input.clientPublicKey) ||
+    !isXWingPublicKey(input.clientPublicKey) ||
     !/^[A-Za-z0-9_-]{32,128}$/.test(input.bootstrapChallenge) ||
     !MACHINE_ID.test(input.grantId) ||
     !MACHINE_ID.test(input.requestId)

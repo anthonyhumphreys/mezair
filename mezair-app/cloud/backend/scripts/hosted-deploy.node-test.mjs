@@ -55,13 +55,14 @@ const paths = {
 test('the checked-in target example pins the new Mezair staging resources', () => {
   const selected = validateManifest(manifest, 'staging');
   assert.equal(selected.workerName, 'mezair-sync-hosted-staging');
-  assert.equal(selected.databaseId, 'ff1ce27d-1d40-4629-ad80-7fa61380ce94');
+  assert.equal(selected.accountId, '7c1db012bd0085196a554c440163a752');
+  assert.equal(selected.databaseId, '0ff32654-73e7-49ea-b426-5196d50862d6');
   assert.equal(selected.managedProvisioner, false);
   assert.equal(selected.provisionerName, undefined);
   assert.equal(selected.workos.hostedClientId, 'client_01M6986W9HRXVYW0XEV61R7AHW');
 });
 
-test('production is blocked when its independent Cloudflare account is missing', () => {
+test('production is blocked when its Cloudflare account is missing', () => {
   const incomplete = structuredClone(manifest);
   incomplete.environments.production.accountId = '';
   assert.throws(() => validateManifest(incomplete, 'production'), /production\.accountId/);
@@ -71,7 +72,8 @@ test('production is blocked when its independent Cloudflare account is missing',
 test('the checked-in production target uses separate Mezair resources and WorkOS clients', () => {
   const production = validateManifest(manifest, 'production');
   assert.equal(production.workerName, 'mezair-sync-hosted-production');
-  assert.equal(production.databaseId, '2cda230a-489c-442b-964b-6e83fc4f242c');
+  assert.equal(production.accountId, staging.accountId);
+  assert.equal(production.databaseId, 'be145884-d4f8-4640-b0bd-086e1e106f20');
   assert.notEqual(production.workos.desktopClientId, staging.workos.desktopClientId);
   assert.notEqual(production.workos.hostedClientId, staging.workos.hostedClientId);
 });
@@ -900,6 +902,64 @@ test('fingerprint isolation rejects reused scalar and renamed HMAC credentials w
   }
 });
 
+test('production tunnel secrets require a complete staging tunnel fingerprint reference', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'hosted-tunnel-fingerprints-test-'));
+  const referencePath = join(directory, 'fingerprints.json');
+  const stageSecrets = {
+    HOSTED_SERVICE_KEYS: JSON.stringify({ website: 's'.repeat(48) }),
+    WORKOS_API_KEY: 'sk_staging_unique',
+    WORKOS_WEBHOOK_SECRET: 'staging_webhook_unique',
+  };
+  const productionSecrets = {
+    HOSTED_SERVICE_KEYS: JSON.stringify({ website: 'x'.repeat(48) }),
+    WORKOS_API_KEY: 'sk_production_unique',
+    WORKOS_WEBHOOK_SECRET: 'production_webhook_unique',
+  };
+  const targetManifest = { ...manifest, stagingSecretFingerprintsFile: referencePath };
+  try {
+    const coreReference = createBackendSecretFingerprints(stageSecrets);
+    writeJson(referencePath, coreReference);
+    assert.doesNotThrow(() => assertProductionSecretsAreFresh(targetManifest, productionSecrets));
+    const withTunnel = {
+      ...productionSecrets,
+      CLOUDFLARE_TUNNEL_API_TOKEN: 'staging-tunnel-token',
+    };
+    assert.throws(
+      () => assertProductionSecretsAreFresh(targetManifest, withTunnel),
+      /require a staging CLOUDFLARE_TUNNEL_API_TOKEN fingerprint/,
+    );
+    for (const invalid of [[], ['not-a-hash']]) {
+      writeJson(referencePath, {
+        ...coreReference,
+        fingerprints: { ...coreReference.fingerprints, CLOUDFLARE_TUNNEL_API_TOKEN: invalid },
+      });
+      assert.throws(
+        () => assertProductionSecretsAreFresh(targetManifest, withTunnel),
+        /incomplete or malformed/,
+      );
+    }
+    writeJson(
+      referencePath,
+      createBackendSecretFingerprints({
+        ...stageSecrets,
+        CLOUDFLARE_TUNNEL_API_TOKEN: 'staging-tunnel-token',
+      }),
+    );
+    assert.throws(
+      () => assertProductionSecretsAreFresh(targetManifest, withTunnel),
+      /Production secret CLOUDFLARE_TUNNEL_API_TOKEN reuses staging/,
+    );
+    assert.doesNotThrow(() =>
+      assertProductionSecretsAreFresh(targetManifest, {
+        ...withTunnel,
+        CLOUDFLARE_TUNNEL_API_TOKEN: 'independent-production-tunnel-token',
+      }),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('fingerprint isolation fails closed on incomplete or malformed references', () => {
   const directory = mkdtempSync(join(tmpdir(), 'hosted-fingerprints-test-'));
   const referencePath = join(directory, 'fingerprints.json');
@@ -1168,7 +1228,7 @@ test('staging CI deploys the v2 backend without managed provisioner resources', 
   }
 });
 
-test('staging workflow uses the saved rollout choice and targets current profiles', () => {
+test('hosted workflows verify the shared backend protocol and staging uses the saved rollout choice', () => {
   const workflow = readFileSync(
     new URL('../../../../.github/workflows/sync-backend-staging.yml', import.meta.url),
     'utf8',
@@ -1176,10 +1236,16 @@ test('staging workflow uses the saved rollout choice and targets current profile
   assert.match(workflow, /managed_endpoint_pilot:[\s\S]*?type: boolean[\s\S]*?default: false/);
   assert.match(workflow, /import \{ stagingVars \} from '\.\/scripts\/staging-config\.mjs'/);
   assert.match(workflow, /steps\.staging_config\.outputs\.managed_endpoints == 'true'/);
-  assert.match(workflow, /\(\.profiles \| index\("sync\/2"\)\)/);
-  assert.match(workflow, /\(\.profiles \| index\("mesh\/2"\)\)/);
+  assert.ok(workflow.includes("import { DESCRIPTOR_VERSION, PROTOCOL } from '../contract/version.ts'"));
+  assert.match(workflow, /descriptor\.protocols\.includes\(PROTOCOL\)/);
+  const production = readFileSync(
+    new URL('../../../../.github/workflows/sync-backend-production.yml', import.meta.url),
+    'utf8',
+  );
+  assert.ok(production.includes("import { DESCRIPTOR_VERSION, PROTOCOL } from '../contract/version.ts'"));
+  assert.match(production, /descriptor\.protocols\.includes\(PROTOCOL\)/);
   const descriptor = readFileSync(new URL('../src/descriptor.ts', import.meta.url), 'utf8');
-  assert.match(descriptor, /profiles: \['sync\/2', 'mesh\/2'\]/);
+  assert.ok(descriptor.includes('protocols: [PROTOCOL]'));
   assert.doesNotMatch(workflow, /provisioner|mezair-worker|docker info/i);
   assert.match(workflow, /apply --dry-run --json[\s\S]*?migrate --json/);
 });

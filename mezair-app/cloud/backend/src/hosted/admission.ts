@@ -61,10 +61,17 @@ async function hasApprovedWaitlistEntry(env: Env, identity: HostedIdentity): Pro
 
   const email = normalizedEmail(user.email);
   const query = new URLSearchParams({ state: 'approved', email, limit: '10' });
-  const entries = await workosRequest<WorkOSWaitlistEntries>(
-    env,
-    `/user_management/waitlists/default/entries?${query.toString()}`,
-  );
+  let entries: WorkOSWaitlistEntries;
+  try {
+    entries = await workosRequest<WorkOSWaitlistEntries>(
+      env,
+      `/user_management/waitlists/default/entries?${query.toString()}`,
+    );
+  } catch (error) {
+    // WorkOS creates the default waitlist when the first entry is added.
+    if (error instanceof WorkOSRequestError && error.status === 404) return false;
+    throw error;
+  }
   if (!Array.isArray(entries.data)) return false;
 
   return entries.data.some((entry) => {

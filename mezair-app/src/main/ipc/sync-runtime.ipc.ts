@@ -60,7 +60,7 @@ import {
   setNewDeviceTrustPolicy,
   setMeshWorkerOptIn,
   setupDeviceRecovery,
-  signInWithOidc,
+  signInWithBrowser,
   signOutSync,
   spikeEnroll,
   unlockDeviceRecovery,
@@ -327,7 +327,7 @@ export function registerSyncRuntimeHandlers(): void {
 
   ipcMain.handle('sync-runtime:preview', () => previewAdoption());
 
-  ipcMain.handle('sync-runtime:sign-in', () => signInWithOidc());
+  ipcMain.handle('sync-runtime:sign-in', () => signInWithBrowser());
   ipcMain.handle('sync-runtime:connect-hosted', () => connectHostedSync());
   ipcMain.handle('sync-runtime:cancel-sign-in', () => {
     cancelHostedSyncSignIn();

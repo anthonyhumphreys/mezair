@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_LIMITS } from '../../../../cloud/contract/version';
+import { DEFAULT_LIMITS, PROTOCOL } from '../../../../cloud/contract/version';
 import type { BackendDescriptor } from '../../../../cloud/contract/discovery';
 import { SCHEMA_SQL } from '../../db/schema';
 import {
@@ -359,7 +359,7 @@ describe('openSocket', () => {
     }
     fake.emit(
       'message',
-      JSON.stringify({ type: 'hello', version: 1, id: 'a', enrollmentId: 'e', profiles: [] }),
+      JSON.stringify({ type: 'hello', version: 1, id: 'a', enrollmentId: 'e' }),
     );
     expect(frames).toHaveLength(1);
     fake.emit('message', 'x'.repeat(300));
@@ -451,7 +451,6 @@ describe('sync-backend.service association', () => {
       baseUrl: null,
       deploymentId: null,
       displayName: null,
-      profiles: [],
       authModes: [],
       state: null,
       identityReviewRequired: false,
@@ -496,13 +495,11 @@ describe('sync-backend.service association', () => {
     expect(getBackendStatus().hostedBackendUrl).toBe('https://production.example.test/');
   });
 
-  it('fills the integration prompt with build metadata and a stand-in digest', () => {
+  it('fills the integration prompt with build metadata and the backend protocol', () => {
     pinBackend({ baseUrl: 'https://one.example/', descriptor: validDescriptor });
     const prompt = getIntegrationPrompt();
     expect(prompt).toContain(TEST_APP_VERSION);
-    expect(prompt).toContain('mezair-backend/1');
-    expect(prompt).toContain('sync/2');
-    expect(prompt).toContain('stand-in');
+    expect(prompt).toContain(PROTOCOL);
   });
 
   it('strips unknown descriptor keys before pin and never copies sync_state cursors', () => {

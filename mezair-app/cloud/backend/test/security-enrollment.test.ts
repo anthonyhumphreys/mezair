@@ -1,3 +1,5 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
@@ -8,6 +10,7 @@ import { encodeBase64Url } from '../src/device-security';
 import { sha256Hex } from '../src/hash';
 import type { SessionCoordinator } from '../src/session-coordinator';
 import { expectSuccess, postRpc, withSelfHostedBackend } from './helpers';
+import { recoveryChallengeIdentity, recoverySigningMaterial } from './security-fixtures';
 
 const ISSUER = 'https://issuer.test';
 const CLIENT_ID = 'mezair-test-client';
@@ -55,6 +58,7 @@ type DeviceIdentityChallenge = {
 type DeviceIdentityKeyPair = {
   identityPub: string;
   privateKey: CryptoKey;
+  signingKey: Uint8Array;
 };
 
 async function makeOidcAuthority(): Promise<OidcAuthority> {
@@ -199,11 +203,16 @@ async function deviceIdentityKeyPair(): Promise<DeviceIdentityKeyPair> {
   const pair = (await crypto.subtle.generateKey({ name: 'X25519' }, true, [
     'deriveBits',
   ])) as CryptoKeyPair;
+  const publicBytes = new Uint8Array(
+    (await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer,
+  );
+  const signer = ml_dsa65.keygen();
   return {
     identityPub: standardBase64(
-      new Uint8Array((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer),
+      new Uint8Array([...publicBytes, ...xwing.keygen().publicKey, ...signer.publicKey]),
     ),
     privateKey: pair.privateKey,
+    signingKey: signer.secretKey,
   };
 }
 
@@ -250,7 +259,10 @@ async function deviceIdentityProof(
       v: 1,
     }),
   );
-  return encodeBase64Url(new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, message)));
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, message));
+  return encodeBase64Url(
+    new Uint8Array([...mac, ...ml_dsa65.sign(message, identity.signingKey)]),
+  );
 }
 
 function decodeBase64UrlForTest(value: string): Uint8Array {
@@ -326,27 +338,9 @@ function standardBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function ed25519Material(): Promise<{
-  publicKey: string;
-  sign: (message: Uint8Array) => Promise<string>;
-}> {
-  const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
-    'sign',
-    'verify',
-  ])) as CryptoKeyPair;
-  const publicRaw = (await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer;
-  return {
-    publicKey: encodeBase64Url(new Uint8Array(publicRaw)),
-    sign: async (message) =>
-      encodeBase64Url(
-        new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, message)),
-      ),
-  };
-}
-
 function recoveryEnvelope(publicKey: string) {
   return {
-    v: 1,
+    v: 2,
     algorithm: 'aes-256-gcm',
     recoveryId: crypto.randomUUID(),
     publicKey,
@@ -362,7 +356,7 @@ async function payloadHash(payload: unknown): Promise<string> {
 async function signedProof(
   session: DeviceSession,
   action: 'recover',
-  material: Awaited<ReturnType<typeof ed25519Material>>,
+  material: Awaited<ReturnType<typeof recoverySigningMaterial>>,
   binding: { payloadHash: string; backendId: string; identityPub: string },
 ) {
   const challenge = expectSuccess<{
@@ -430,7 +424,7 @@ describe('OIDC enrollment trust policy', () => {
       ]),
     );
 
-    const material = await ed25519Material();
+    const material = await recoverySigningMaterial();
     const configured = expectSuccess<SecurityView>(
       await postRpc(
         'security.configure',
@@ -464,14 +458,14 @@ describe('OIDC enrollment trust policy', () => {
     );
   });
 
-  it('binds trusted durable OIDC identities once with an enrollment-bound X25519 proof', async () => {
-    const authority = await makeOidcAuthority();
-    env.OIDC_ISSUER = ISSUER;
-    env.OIDC_CLIENT_ID = CLIENT_ID;
-    const subject = `identity-binding-${crypto.randomUUID()}`;
-    const first = await enrollOidc(authority, authority.issue(subject), 'identity-first');
-    const pending = await enrollOidc(authority, authority.issue(subject), 'identity-pending');
-    const identity = await deviceIdentityKeyPair();
+  it('binds a trusted durable OIDC identity only once', async () => {
+      const authority = await makeOidcAuthority();
+      env.OIDC_ISSUER = ISSUER;
+      env.OIDC_CLIENT_ID = CLIENT_ID;
+      const subject = `identity-binding-${crypto.randomUUID()}`;
+      const first = await enrollOidc(authority, authority.issue(subject), 'identity-first');
+      const pending = await enrollOidc(authority, authority.issue(subject), 'identity-pending');
+      const identity = await deviceIdentityKeyPair();
 
     expect(
       (
@@ -501,27 +495,29 @@ describe('OIDC enrollment trust policy', () => {
       ).status,
     ).toBe(400);
 
-    const challenge = await identityChallenge(first, identity.identityPub);
-    expect(challenge).toMatchObject({
-      accountId: first.accountId,
-      enrollmentId: first.enrollmentId,
-      identityPub: identity.identityPub,
-      serverPublicKey: expect.any(String),
-      challenge: expect.any(String),
-    });
-    const proof = await deviceIdentityProof(challenge, identity);
-    const bound = expectSuccess<{
-      accountId: string;
-      enrollmentId: string;
-      identityPub: string;
-      identityBoundAt: string;
-    }>(await bindIdentity(first, challenge, identity, proof));
-    expect(bound).toMatchObject({
-      accountId: first.accountId,
-      enrollmentId: first.enrollmentId,
-      identityPub: identity.identityPub,
-    });
-    expect(Number.isNaN(Date.parse(bound.identityBoundAt))).toBe(false);
+      const challenge = await identityChallenge(first, identity.identityPub);
+      expect(challenge).toMatchObject({
+        accountId: first.accountId,
+        enrollmentId: first.enrollmentId,
+        identityPub: identity.identityPub,
+        serverPublicKey: expect.any(String),
+        challenge: expect.any(String),
+      });
+      const proof = await deviceIdentityProof(challenge, identity);
+      const classical = encodeBase64Url(decodeBase64UrlForTest(proof).subarray(0, 32));
+      expect((await bindIdentity(first, challenge, identity, classical)).status).toBe(400);
+      const bound = expectSuccess<{
+        accountId: string;
+        enrollmentId: string;
+        identityPub: string;
+        identityBoundAt: string;
+      }>(await bindIdentity(first, challenge, identity, proof));
+      expect(bound).toMatchObject({
+        accountId: first.accountId,
+        enrollmentId: first.enrollmentId,
+        identityPub: identity.identityPub,
+      });
+      expect(Number.isNaN(Date.parse(bound.identityBoundAt))).toBe(false);
 
     const view = await securityView(first);
     expect(view).toMatchObject({
@@ -606,7 +602,7 @@ describe('OIDC enrollment trust policy', () => {
     const manualProof = await deviceIdentityProof(manualChallenge, manualIdentity);
     expectSuccess(await bindIdentity(manual, manualChallenge, manualIdentity, manualProof));
 
-    const recovery = await ed25519Material();
+    const recovery = await recoverySigningMaterial();
     expectSuccess<SecurityView>(
       await postRpc(
         'security.configure',
@@ -628,7 +624,10 @@ describe('OIDC enrollment trust policy', () => {
 
     const automaticIdentity = await deviceIdentityKeyPair();
     const automaticChallenge = await identityChallenge(automatic, automaticIdentity.identityPub);
-    const invalidProof = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const acceptedProof = await deviceIdentityProof(automaticChallenge, automaticIdentity);
+    const proofBytes = decodeBase64UrlForTest(acceptedProof);
+    proofBytes[32] ^= 1;
+    const invalidProof = encodeBase64Url(proofBytes);
     expect(
       (await bindIdentity(automatic, automaticChallenge, automaticIdentity, invalidProof)).status,
     ).toBe(401);
@@ -639,14 +638,13 @@ describe('OIDC enrollment trust policy', () => {
           {
             challengeId: automaticChallenge.challengeId,
             identityPub: automaticIdentity.identityPub,
-            proof: await deviceIdentityProof(automaticChallenge, automaticIdentity),
+            proof: acceptedProof,
           },
           bearer(first),
         )
       ).status,
     ).toBe(409);
 
-    const acceptedProof = await deviceIdentityProof(automaticChallenge, automaticIdentity);
     expectSuccess(
       await bindIdentity(automatic, automaticChallenge, automaticIdentity, acceptedProof),
     );
@@ -715,7 +713,7 @@ describe('OIDC enrollment trust policy', () => {
     env.OIDC_CLIENT_ID = CLIENT_ID;
     const subject = `revocation-${crypto.randomUUID()}`;
     const root = await enrollOidc(authority, authority.issue(subject), 'oidc-root');
-    const material = await ed25519Material();
+    const material = await recoverySigningMaterial();
     const backendId = `backend-${crypto.randomUUID()}`;
     const envelope = recoveryEnvelope(material.publicKey);
     expectSuccess<SecurityView>(
@@ -745,7 +743,7 @@ describe('OIDC enrollment trust policy', () => {
       const proof = await signedProof(automatic, 'recover', material, {
         payloadHash: recoveryPayloadHash,
         backendId,
-        identityPub: encodeBase64Url(crypto.getRandomValues(new Uint8Array(32))),
+        identityPub: recoveryChallengeIdentity(),
       });
       expectSuccess<{ recovered: boolean }>(
         await postRpc(

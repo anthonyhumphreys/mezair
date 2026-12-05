@@ -208,6 +208,13 @@ contract later.
     capability/configuration descriptors without starting a sandbox. A provider
     can be registered but not configured, and clients must show its reason and
     still perform the request-level support check before launch.
+15. AG-UI is an opt-in projection on the Node execution service. Publication
+    binds its own bearer to an explicit read-only execution template. Run input
+    cannot set the workspace, source, execution policy, or model credentials.
+    Interrupts authorise the pending action only on the original published
+    thread and lease. Preserve the durable event cursor and cleanup receipts
+    underneath the SSE exchange. The encrypted Sync and Mesh relay is separate.
+
 
 #### Verification
 
@@ -583,12 +590,19 @@ wall-clock duration, concurrency and repair rounds. Reserve acceptance and
 post-merge command capacity, meter command-start events, deduplicate observations
 and terminate promptly when exhausted. This is not a hard pre-execution command
 allowlist or a spend/dollar ceiling. Pin model/persona choices in the graph. The
-pure state machine/store can run without Electron; the shipped runtime binding
+editor and conversational draft share a 160-command, one-run concurrency
+default. A manual draft starts with empty check commands because checks run
+offline from the repository root. Preserve the verification reserve when
+reporting worker exhaustion and reject retries that exceed the run's pinned
+worker allowance. Run details show failed local workflow steps to readers with
+source access.
+
+The pure state machine/store can run without Electron; the shipped runtime binding
 is the existing trusted Electron automation daemon on a supported, awake host.
 Activation must prepare that service successfully and keep it installed while
 factory work needs it; no standalone headless server deployment is claimed.
 
-Organisation definitions and runs use recipient-encrypted snapshots. Authorise
+Organisation definitions and runs use snapshots with per-recipient X-Wing key wraps. Authorise
 and CAS registry metadata separately from encrypted payload claims; only the
 designated executor may claim jobs, publish runs or consume commands. Verified
 owners/admins revise and activate policies through the authoritative registry.
@@ -748,6 +762,12 @@ and advertisement integration, mobile account/session/network adapters and the
 existing connection status surfaces. Verification and outstanding physical cases
 are recorded in `mezair-app/docs/plans/sync-mesh/lan-first-connectivity.md`.
 
+Mesh protocol v2 requires X-Wing for every direct-session bootstrap. Hosts
+advertise `machine.session/2`, and clients require the v2 endpoint and hybrid
+recipient seal. The admission, origin, session authorization and handoff
+rules above continue to apply. See
+`mezair-app/docs/plans/sync-mesh/post-quantum-cryptography.md`.
+
 ### C11: Mezair identity and coordinated namespace cutover
 
 Status: implemented in source; external provisioning and migration pending
@@ -799,6 +819,8 @@ subscription entitlement. Before creating a new hosted account, verify the
 configured WorkOS client and the exact approved, verified email (or the existing
 explicit operator admission). The website may create that admitted account on
 its first account/billing request without requiring prior device enrollment.
+A missing default WorkOS waitlist (HTTP 404) means no waitlist approval.
+Other provider failures surface as unavailable.
 An account row, sign-in, invitation or checkout redirect never grants hosted
 Sync/Mesh writes. Stripe-confirmed subscription/invoice state is authoritative,
 including the existing bounded renewal/outage-grace rules. No blanket free beta
@@ -822,9 +844,12 @@ WorkOS/Stripe acceptance and deployment remain separate from automated tests.
 ### C13: Isolated Mezair hosted environments
 
 Staging and production use independent Mezair Worker, Durable Object, D1, R2 and
-WorkOS identities pinned in the hosted target manifests. The operator authorized
-permanent teardown of the preceding Anvil staging resources; no retained staging
-account, subscription or encrypted state is imported into the new environments.
+WorkOS identities pinned in the hosted target manifests. Deploy both environments
+to the dedicated Mezair Cloudflare account. The account cutover starts with empty
+backend storage and fresh deployment identities. Keep each environment's WorkOS
+identity and switch its webhook and callers to the matching new origin before
+removing the old Worker and storage. Do not import accounts, subscriptions or
+encrypted state from the previous Cloudflare account.
 Credential values stay outside tracked source and use distinct environment and
 service/operator audiences. Keep production credential freshness checks intact.
 Production CI compares SHA-256 credential fingerprints from the protected
@@ -839,9 +864,29 @@ observability settings in generated configurations. Hosted runtime logs redact
 query strings. Production deployment is a manual workflow restricted to `main`
 and the `mezair-production` environment, with a provider-evidence reference.
 Bootstrap deployment keeps checkout, hosted coding agents and managed tunnels
-disabled. Admission approval never substitutes for subscription entitlement.
+disabled. CI requires explicit protected rollout variables for each environment
+and checks required credentials before installing dependencies. Later production
+deployments preserve a reviewed saved managed-tunnel opt-in and domain rather
+than resetting ingress; enabling it requires the dedicated tunnel secrets and
+the existing staging/production credential-isolation checks. A production tunnel
+token requires a valid staging tunnel-token fingerprint in both CI preflight and
+the deployment wrapper; a core-only bootstrap reference cannot establish token
+isolation for managed ingress. Checkout remains
+disabled and hosted coding agents stay forced off in these workflows. Admission
+approval never substitutes for subscription entitlement.
+Managed Tunnel DNS reconciliation must restore proxied CNAMEs even when the
+tunnel target already matches; successful allocation cannot leave DNS-only ingress.
 WorkOS staging has public signup and its waitlist disabled for internal testing;
 production retains waitlist approval.
+Desktop uses device authorization when the reviewed backend advertises it for
+the WorkOS AuthKit issuer. Keep the complete browser verification URL in main,
+bind enrollment to the reviewed backend, and preserve opt-in for Sync and Mesh.
+Custom OIDC browser sign-in retains the loopback PKCE contract. Older Desktop
+builds need the loopback port wildcard on their matching WorkOS application.
+Use one shared backend compatibility identifier in the discovery descriptor and
+RPC envelopes. Hosted release checks read it from the matching source and verify
+the production Worker before packaging Desktop. Optional features can vary by
+deployment. The RPC and WebSocket paths stay at `/v1/rpc` and `/v1/connect`.
 
 Owner modules: hosted target manifests and deployment workflows, the Cloudflare
 Mesh recipe and hosted Worker configuration. Verify target isolation, generated
@@ -870,6 +915,8 @@ existing agent-client session controls; Claude is not an ACP subprocess.
 - Preserve persona instructions, queued follow-ups, approvals, user questions,
   streaming text, tool results, successful file-change evidence and cumulative
   usage accounting. Cancellation is interrupted, provider errors are failed.
+  Render web citations from completed SDK text blocks once, including when the
+  text already streamed. Only text deltas suppress the completed text fallback.
   Keep Claude sessions attributed to Claude in Dojo and allow its model rates.
   Stop the isolated CLI process group and verify teardown.
 - Attach Mezair MCP through SDK stdin configuration with the existing
@@ -1016,6 +1063,11 @@ Capture and destructive Git review share the checkout lease with rewind.
 Reserve each provider session before asynchronous send preparation so concurrent
 idle follow-ups queue in order; release preparation on failure and retain the
 authoritative delivery timestamp across retries and later events.
+Render queued follow-ups below the executing turn's output until they are
+delivered. Replay accepted prompts at their delivery boundary even when only
+the final receipt is present. Scope provider notifications to the owning
+thread, ACP session, and active Codex turn before changing the transcript or
+advancing the queue.
 Bind confirmation to the complete current tree, including submodules, and check
 it again after saving undo. A changed preview requires a fresh confirmation for
 rewind, undo and edit/resend. Persist the exact validated execution checkout;

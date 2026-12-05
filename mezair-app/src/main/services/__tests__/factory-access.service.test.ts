@@ -1,16 +1,13 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { describe, expect, it } from 'vitest';
 import { openFactorySnapshotWithPrivateKey, sealFactorySnapshot } from '../factory-access.service';
 
 function recipient(userId: string) {
-  const pair = generateKeyPairSync('x25519');
+  const pair = xwing.keygen();
   return {
     userId,
-    privateKey: pair.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer,
-    publicKey: pair.publicKey
-      .export({ format: 'der', type: 'spki' })
-      .subarray(-32)
-      .toString('base64'),
+    privateKey: pair.secretKey,
+    publicKey: Buffer.from(pair.publicKey).toString('base64'),
   };
 }
 

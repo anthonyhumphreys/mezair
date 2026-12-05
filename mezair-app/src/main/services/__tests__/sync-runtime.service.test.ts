@@ -1,3 +1,5 @@
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -80,7 +82,7 @@ import {
   setupDeviceRecovery,
   setSyncRuntimeRpcForTests,
   signInWithWorkOSDevice,
-  signInWithOidc,
+  signInWithBrowser,
   signOutSync,
   stopSyncRuntimeForOneShot,
   spikeEnroll,
@@ -116,7 +118,7 @@ import {
   upsertEnrollment,
   upsertSyncEntitlement,
 } from '../sync-persistence.service';
-import { activateBackend, pinBackend } from '../sync-backend.service';
+import { activateBackend, pinBackend, resolveBackendIdentityReview } from '../sync-backend.service';
 import { resetSyncEngineForTests } from '../sync-engine.service';
 import type { BackendWebSocketLike } from '../sync-backend-client.service';
 import { saveWorkflowTemplate } from '../workflow.service';
@@ -146,7 +148,6 @@ function descriptorFixture(
     deploymentId,
     displayName: 'Test backend',
     protocols: [PROTOCOL],
-    profiles: ['sync/2'],
     apiPath: 'v1',
     socketPath: 'v1/connect',
     authModes: ['enrollment-code'],
@@ -522,6 +523,15 @@ describe('sign-out fencing and session/backend binding', () => {
  * In-process backend implementing the contract auth routes. The runtime's
  * real `postAuthRoute`/`rpc` transport exercises it through injected fetch.
  */
+function newPublicIdentity(): string {
+  const classical = generateKeyPairSync('x25519').publicKey.export({ format: 'der', type: 'spki' });
+  return Buffer.concat([
+    classical.subarray(-32),
+    xwing.keygen().publicKey,
+    ml_dsa65.keygen().publicKey,
+  ]).toString('base64');
+}
+
 interface FakeSession {
   accountId: string;
   enrollmentId: string;
@@ -908,7 +918,7 @@ function fakeBackend(
           challenge.identityPub !== identityPub ||
           Date.parse(challenge.expiresAt) <= Date.now() ||
           typeof params?.proof !== 'string' ||
-          !/^[A-Za-z0-9_-]{43}$/.test(params.proof)
+          !/^[A-Za-z0-9_-]{4455}$/.test(params.proof)
         ) {
           return Response.json(
             { requestId, error: { code: 'conflict', retryable: false } },
@@ -1169,7 +1179,7 @@ function fakeBackend(
         revision: 1,
         schemaVersion: 1,
         sequence: ++remoteSequence,
-        payload: { v: 1, enrollmentId: candidate.enrollmentId, pub: identityPub },
+        payload: { v: 2, enrollmentId: candidate.enrollmentId, pub: identityPub },
       },
     });
   };
@@ -1207,6 +1217,8 @@ function workosDescriptorFixture(): SyncBackendDescriptor {
   };
 }
 
+const WORKOS_BROWSER_SIGN_IN_URL = 'https://authkit.example/device?user_code=RRGQ-BJVS';
+
 function workosFetch(backend: ReturnType<typeof fakeBackend>): typeof fetch {
   return async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -1215,6 +1227,7 @@ function workosFetch(backend: ReturnType<typeof fakeBackend>): typeof fetch {
         device_code: 'private-device-code',
         user_code: 'RRGQ-BJVS',
         verification_uri: 'https://authkit.example/device',
+        verification_uri_complete: WORKOS_BROWSER_SIGN_IN_URL,
         expires_in: 300,
         interval: 1,
       });
@@ -1241,17 +1254,16 @@ async function enrollTestSession(
 }
 
 describe('session backend isolation', () => {
-  it('pauses saved legacy profiles before startup consumers run and preserves the session', async () => {
+  it('pauses a saved legacy protocol before startup consumers run and preserves the session', async () => {
     const backend = fakeBackend();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     try {
       await enrollTestSession(dir, backend);
       resetSyncRuntimeForTests();
       activateBackend('backend-1');
-      const legacy = { ...descriptorFixture(), profiles: ['sync/1', 'mesh/1'] };
-      db.prepare('UPDATE sync_backends SET pinned_descriptor_json = ?, profiles_json = ?').run(
+      const legacy = { ...descriptorFixture(), protocols: ['mezair-backend/1'] };
+      db.prepare('UPDATE sync_backends SET pinned_descriptor_json = ?').run(
         JSON.stringify(legacy),
-        JSON.stringify(legacy.profiles),
       );
       const sessionPath = join(dir, 'sync-mesh-session.json');
       const savedSession = readFileSync(sessionPath, 'utf-8');
@@ -1261,11 +1273,11 @@ describe('session backend isolation', () => {
       expect(getRuntimeStatus()).toMatchObject({
         auth: { state: 'signed-in', accountId: 'account-1' },
         syncEnabled: false,
-        lastError: expect.stringMatching(/incompatible.*unknown profile: sync\/1.*reconnect/),
+        lastError: expect.stringMatching(/incompatible.*protocols must include mezair-backend\/2.*reconnect/),
       });
       expect(activeSyncScope()).toBeNull();
       expect(db.prepare('SELECT state FROM sync_backends').get()).toEqual({ state: 'paused' });
-      expect(() => activateBackend('backend-1')).toThrow(/unknown profile/);
+      expect(() => activateBackend('backend-1')).toThrow(/protocols must include/);
       expect(readFileSync(sessionPath, 'utf-8')).toBe(savedSession);
       expect(backend.calls).toEqual([]);
 
@@ -1654,11 +1666,6 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     const sourceDir = mkdtempSync(join(tmpdir(), 'sync-runtime-source-'));
     const recipientDir = mkdtempSync(join(tmpdir(), 'sync-runtime-recipient-'));
     const fetchFn = workosFetch(backend);
-    const newPublicIdentity = () =>
-      generateKeyPairSync('x25519')
-        .publicKey.export({ format: 'der', type: 'spki' })
-        .subarray(-32)
-        .toString('base64');
     const candidate = (
       enrollmentId: string,
       enrollmentClass: 'device' | 'ephemeral' = 'device',
@@ -1845,13 +1852,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       proofMethod: 'workos-device' as const,
       enrollmentClass: 'device' as const,
     };
-    backend.seedRemoteIdentity(
-      peer,
-      generateKeyPairSync('x25519')
-        .publicKey.export({ format: 'der', type: 'spki' })
-        .subarray(-32)
-        .toString('base64'),
-    );
+    backend.seedRemoteIdentity(peer, newPublicIdentity());
     initSyncRuntime(dir, { fetchFn });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
     await signInWithWorkOSDevice({ startRuntime: false, timeoutMs: 10_000 });
@@ -2019,6 +2020,75 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     ).toEqual({ role: 'redeemer' });
   });
 
+  it('opens the WorkOS verification link and enrolls without a loopback callback', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const openExternal = vi.fn(async () => undefined);
+    const listenLoopback = vi.fn(async () => {
+      throw new Error('WorkOS sign-in attempted to bind a loopback listener');
+    });
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      fetchFn: workosFetch(backend),
+      openExternal,
+      listenLoopback,
+    });
+    pinBackend({
+      baseUrl: 'https://backend.example.test/',
+      descriptor: { ...workosDescriptorFixture(), authModes: ['oidc-pkce', 'workos-device'] },
+    });
+
+    await expect(signInWithBrowser()).resolves.toMatchObject({
+      state: 'signed-in',
+      accountId: 'workos-account-1',
+    });
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(WORKOS_BROWSER_SIGN_IN_URL);
+    expect(listenLoopback).not.toHaveBeenCalled();
+    expect(getRuntimeStatus().syncEnabled).toBe(false);
+  });
+
+  it('can cancel WorkOS browser sign-in and retry without writing the cancelled session', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const openExternal = vi.fn(async (): Promise<void> => undefined);
+    openExternal.mockImplementationOnce(async () => cancelSyncSignIn());
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      fetchFn: workosFetch(backend),
+      openExternal,
+    });
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
+
+    await expect(signInWithBrowser()).rejects.toThrow('Sign-in cancelled.');
+    expect(getRuntimeStatus().auth.state).toBe('signed-out');
+    expect(backend.calls.some((call) => call.path === '/v1/enroll')).toBe(false);
+    await expect(signInWithBrowser()).resolves.toMatchObject({ state: 'signed-in' });
+  });
+
+  it('discards a WorkOS enrollment that returns after re-reviewing a different backend endpoint', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const fetchWorkOS = workosFetch(backend);
+    const enrollStarted = Promise.withResolvers<void>();
+    const finishEnroll = Promise.withResolvers<void>();
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      fetchFn: async (input, init) => {
+        const response = await fetchWorkOS(input, init);
+        if (new URL(String(input)).pathname === '/v1/enroll') {
+          enrollStarted.resolve();
+          await finishEnroll.promise;
+        }
+        return response;
+      },
+    });
+    const descriptor = workosDescriptorFixture();
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor });
+    const signing = signInWithBrowser();
+    await enrollStarted.promise;
+    const moved = pinBackend({ baseUrl: 'https://moved.example.test/', descriptor });
+    expect(moved.identityReviewRequired).toBe(true);
+    resolveBackendIdentityReview(moved.id);
+    finishEnroll.resolve();
+
+    await expect(signing).rejects.toThrow('Sign-in cancelled.');
+    expect(getRuntimeStatus().auth.state).toBe('signed-out');
+  });
+
   it('completes browser OIDC sign-in through the loopback callback', async () => {
     const backend = fakeBackend();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
@@ -2040,7 +2110,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
 
-    const signing = signInWithOidc();
+    const signing = signInWithBrowser();
     await vi.waitFor(() => {
       expect(capturedUrl).toContain('/authorize?');
       expect(callback.deliver).toBeTruthy();
@@ -2101,14 +2171,14 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
 
-    const firstSignIn = signInWithOidc();
+    const firstSignIn = signInWithBrowser();
     await vi.waitFor(() => expect(callbackDeliveries).toHaveLength(1));
     const firstState = new URL(openExternalCalls[0]!).searchParams.get('state') ?? '';
     callbackDeliveries[0]!({ state: firstState, authorizationCode: 'first-code' });
     await firstEnrollStarted;
 
     cancelSyncSignIn();
-    const retrySignIn = signInWithOidc();
+    const retrySignIn = signInWithBrowser();
     await vi.waitFor(() => expect(callbackDeliveries).toHaveLength(2));
 
     const lateResponse = await backend.fetchFn(firstEnrollRequest!.input, firstEnrollRequest!.init);
@@ -2420,7 +2490,7 @@ describe('live channel', () => {
 
     factory.sockets[0]?.emit(
       'message',
-      JSON.stringify({ type: 'hello', version: 1, id: 'h1', enrollmentId: 'e', profiles: [] }),
+      JSON.stringify({ type: 'hello', version: 1, id: 'h1', enrollmentId: 'e' }),
     );
     expect(getRuntimeStatus().connectionState).toBe('live');
   });

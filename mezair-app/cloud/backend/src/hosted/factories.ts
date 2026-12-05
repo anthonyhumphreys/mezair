@@ -1,3 +1,5 @@
+import { isXWingPublicKey, XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../../contract/recipient-seal.js';
+import { base64ByteLength } from '../../../contract/sealed.js';
 import { factorySourceKey } from '../../../contract/factory-access.js';
 import type { VerifiedAuth } from '../auth';
 import { isRecord, rpcErrorResponse } from '../rpc';
@@ -282,11 +284,14 @@ function validSnapshot(value: unknown): value is SealedFactorySnapshot {
       ([user, wrap]) =>
         id(user) &&
         isRecord(wrap) &&
-        b64(wrap.ephemeral, 100) &&
-        b64(wrap.publicKey, 100) &&
-        b64(wrap.nonce, 32) &&
-        b64(wrap.tag, 32) &&
-        b64(wrap.ciphertext, 100),
+        wrap.enc === XWING_RECIPIENT_SEAL &&
+        isXWingPublicKey(wrap.publicKey) &&
+        typeof wrap.ephPub === 'string' &&
+        base64ByteLength(wrap.ephPub) === XWING_RECIPIENT.encapsulationBytes &&
+        typeof wrap.nonce === 'string' &&
+        base64ByteLength(wrap.nonce) === 12 &&
+        typeof wrap.ct === 'string' &&
+        base64ByteLength(wrap.ct) === 48,
     )
   );
 }
@@ -336,7 +341,7 @@ export async function handleFactoryOperation(
     const m = await member(db, auth.accountId, input.organizationId);
     if (!m) return deny();
     if (operation === 'factory.key.register') {
-      if (typeof input.publicKey !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(input.publicKey))
+      if (!isXWingPublicKey(input.publicKey))
         return malformed();
       const login = await githubLogin(input.githubToken);
       const previous = await db

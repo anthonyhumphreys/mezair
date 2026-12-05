@@ -1,26 +1,22 @@
-# Mezair Sync & Mesh v2 contract (`cloud/contract`)
+# Mezair Sync & Mesh contract (`cloud/contract`)
 
-Provider-neutral Sync/2 and Mesh/2 network contract. Sync/2 requires encrypted
-snapshot recovery and compact pull history; Mesh/2 adds encrypted terminal
-history retention and batched cancellation recovery.
+The shared network contract covers discovery, authentication, encrypted Sync,
+data portability, and Mesh execution and observation.
 Pure TypeScript + JSON only: no Electron, Node-only, or Cloudflare runtime
 dependency. Validators are hand-rolled (no zod/ajv); the only crypto touchpoint
 (`hashChange`) takes an injected `sha256Hex` function.
 
-- Protocol: `mezair-backend/1` (`version.ts`)
-- Profiles: `sync/2`, `mesh/2`; socket subprotocol `mezair.mesh.v1`
+- Protocol: `mezair-backend/2` (`version.ts`)
+- Socket subprotocol `mezair.mesh.v1`
 - Descriptor version: `1`
 
 ## Freeze policy
 
-- **Envelope freeze.** The JSON envelope remains `mezair-backend/1`. The
-  negotiated profile determines the required Sync and Mesh payload shapes,
-  including snapshot publication/recovery and terminal compaction markers.
-- **Additive minor only.** New optional response fields (ignored by old
-  clients), new profiles, and new entity schema versions are allowed without
-  a new wire major. Renaming, retyping, or reinterpreting an existing field,
-  or adding a required capability to an existing operation, requires a new
-  wire major and an app update.
+- Discovery and RPC use `mezair-backend/2` as one compatibility identifier.
+  The RPC and live socket routes are `/v1/rpc` and `/v1/connect`.
+- Additive features can be advertised in discovery. A breaking change to
+  required behavior or payloads requires a new protocol identifier and a
+  coordinated client and backend release.
 - **Unknown policy.** Unknown optional response fields are ignored; unknown
   operations fail explicitly (`unsupported-operation`); unsupported required
   capabilities fail before execution.

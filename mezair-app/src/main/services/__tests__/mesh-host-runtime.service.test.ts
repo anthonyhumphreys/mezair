@@ -38,8 +38,8 @@ const host: MeshMachineHost = {
   enrollmentId: 'target-enrollment',
   machineId: 'target-machine',
   endpointGeneration: 'generation-1',
-  protocolVersion: 1,
-  capabilities: ['machine.session/1', 'machine.stream/1'],
+  protocolVersion: 2,
+  capabilities: ['machine.session/2', 'machine.stream/1'],
   operations: ['read.job'],
   online: true,
   lastSeenAt: '2026-10-04T00:00:00.000Z',
@@ -141,7 +141,7 @@ describe('MeshHostRuntimePool demand connections', () => {
       });
 
       client = createDesktopMeshMachineSocket(`ws://127.0.0.1:${(address as AddressInfo).port}`, [
-        'mezair.machine.v1',
+        'mezair.machine.v2',
       ]);
       const messages: unknown[] = [];
       const errors: Error[] = [];
@@ -216,7 +216,7 @@ function fakeStream(
 function migrationHost(): MeshMachineHost {
   return {
     ...host,
-    capabilities: ['machine.session/1', 'machine.stream/1', 'machine.stream-handoff/1'],
+    capabilities: ['machine.session/2', 'machine.stream/1', 'machine.stream-handoff/1'],
     routes: [
       {
         ...host.routes[0]!,

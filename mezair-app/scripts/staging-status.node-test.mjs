@@ -139,8 +139,7 @@ test('the public descriptor must match protocol, WorkOS target and disabled lega
   };
   const currentDescriptor = {
     descriptorVersion: 1,
-    protocols: ['mezair-backend/1'],
-    profiles: ['sync/2', 'mesh/2'],
+    protocols: ['mezair-backend/2'],
     authModes: ['workos-device'],
     auth: { issuer: target.issuer, publicClientId: target.desktopClientId },
   };
@@ -151,14 +150,14 @@ test('the public descriptor must match protocol, WorkOS target and disabled lega
 
   const mismatchedDescriptor = {
     ...currentDescriptor,
-    profiles: ['sync/2'],
+    protocols: ['mezair-backend/1'],
     authModes: ['workos-device', 'enrollment-code'],
     auth: { issuer: 'https://issuer.stale', publicClientId: 'client_stale' },
   };
   assert.deepEqual(validatePublicDescriptor(mismatchedDescriptor, target), {
     state: 'failed',
     missing: [
-      'profile mesh/2',
+      'protocol mezair-backend/2',
       'legacy enrollment auth disabled',
       'WorkOS issuer target',
       'WorkOS desktop client target',

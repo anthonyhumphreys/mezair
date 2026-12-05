@@ -52,7 +52,9 @@ const mainDefine = {
 export default defineConfig({
   main: {
     define: mainDefine,
-    plugins: [externalizeDepsPlugin()],
+    plugins: [
+      externalizeDepsPlugin({ exclude: ['@ag-ui/client', '@ag-ui/core', 'fast-json-patch'] }),
+    ],
     build: {
       outDir: 'out/main',
       lib: {

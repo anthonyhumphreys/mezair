@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import Database from 'better-sqlite3';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -32,7 +32,7 @@ type WebsiteGrantInner = {
 };
 type WebsiteGrantEnvelope = {
   v: 1;
-  enc: 'x25519-aes-256-gcm';
+  enc: 'xwing-hkdf-sha256-aes-256-gcm-v2';
   requestId: string;
   browserPub: string;
   expiresAt: string;
@@ -41,7 +41,6 @@ type WebsiteGrantEnvelope = {
   ct: string;
 };
 type WebsiteCrypto = {
-  generateBrowserKeypair: () => { priv: Uint8Array; pub: Uint8Array };
   encodeBrowserPub: (pub: Uint8Array) => string;
   decodeDsk: (inner: WebsiteGrantInner) => Uint8Array;
   decodeBase64: (value: string) => Uint8Array;
@@ -84,6 +83,11 @@ type WebsiteCrypto = {
   ) => Promise<Record<string, unknown> | null>;
 };
 
+function browserKeypair() {
+  const pair = xwing.keygen();
+  return { priv: Buffer.from(pair.secretKey), pub: Buffer.from(pair.publicKey) };
+}
+
 async function websiteCrypto(): Promise<WebsiteCrypto> {
   return (await import(/* @vite-ignore */ WEBSITE_CRYPTO_MODULE)) as unknown as WebsiteCrypto;
 }
@@ -116,7 +120,8 @@ vi.mock('../sync-entity-domain.js', () => ({
   readEntityPayloadJson,
 }));
 
-import { sealJsonEnvelope, sealToRecipientPub, unsealJsonEnvelope } from '../sync-keyring.service';
+import { sealRecipientEnvelope } from '../recipient-seal.service';
+import { sealJsonEnvelope, unsealJsonEnvelope } from '../sync-keyring.service';
 
 const DSK = Buffer.alloc(32, 0x42);
 const base = {
@@ -255,7 +260,7 @@ describe('browser workspace crypto acceptance', () => {
 
   it('unwraps a Node-sealed dashboard grant and rejects grant/snapshot tampering', async () => {
     const website = await websiteCrypto();
-    const browser = website.generateBrowserKeypair();
+    const browser = browserKeypair();
     const browserPub = website.encodeBrowserPub(browser.pub);
     const grantParts = {
       backendId: base.backendId,
@@ -272,14 +277,13 @@ describe('browser workspace crypto acceptance', () => {
       workspace: { workspaceId: base.workspaceId, repoIds: [base.repositoryId] },
       enrollmentId: 'desktop-enrollment-crypto',
     };
-    const wrapped = sealToRecipientPub(
+    const wrapped = sealRecipientEnvelope(
       browserPub,
       Buffer.from(JSON.stringify(grantInner), 'utf8'),
       dashboardGrantAssociatedData(grantParts),
     );
     const grant = {
       v: 1 as const,
-      enc: 'x25519-aes-256-gcm' as const,
       ...grantParts,
       ...wrapped,
     };
@@ -295,7 +299,7 @@ describe('browser workspace crypto acceptance', () => {
 
     for (const [field, value] of [
       ['requestId', 'grant-request-other'],
-      ['browserPub', website.encodeBrowserPub(randomBytes(32))],
+      ['browserPub', website.encodeBrowserPub(browserKeypair().pub)],
       ['expiresAt', '2099-01-02T00:00:00.000Z'],
     ] as const) {
       await expect(
@@ -323,10 +327,15 @@ describe('browser workspace crypto acceptance', () => {
       }),
     ).resolves.toBeNull();
     await expect(
-      website.unwrapDashboardGrant(website.generateBrowserKeypair().priv, browser.pub, grant, {
-        backendId: grantParts.backendId,
-        accountId: grantParts.accountId,
-      }),
+      website.unwrapDashboardGrant(
+        (browserKeypair()).priv,
+        browser.pub,
+        grant,
+        {
+          backendId: grantParts.backendId,
+          accountId: grantParts.accountId,
+        },
+      ),
     ).resolves.toBeNull();
 
     const tamperedCt = website.decodeBase64(grant.ct);

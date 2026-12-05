@@ -30,10 +30,10 @@ deployment is not a pass.
 
 Before signing in, fetch the selected staging backend's
 `/.well-known/mezair-backend` descriptor. It must identify the current
-`mezair-backend/1` protocol and advertise both `sync/2` and `mesh/2`. The
+`mezair-backend/2` protocol. The
 staging identity flow must advertise `workos-device` and the staging public
 client. Stop and mark this gate `BLOCKED` if the descriptor is stale or any
-required field is missing. Do not test through an older protocol profile.
+required field is missing. Use a matching client and Worker for the remaining checks.
 
 Sign in to the staging website and both devices with the same disposable user.
 The account and device pages must load without configuration or service errors.

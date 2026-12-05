@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { resolveBackendPaths, validateDescriptor } from '../discovery';
+import { PROTOCOL } from '../version';
 import invalidDescriptor from '../fixtures/invalid-descriptor.json';
 import validDescriptor from '../fixtures/valid-descriptor.json';
 
@@ -10,7 +11,8 @@ describe('validateDescriptor', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.descriptor.apiPath).toBe('v1');
-      expect(result.descriptor.profiles).toEqual(['sync/2', 'mesh/2']);
+      expect(result.descriptor.protocols).toEqual([PROTOCOL]);
+      expect(result.descriptor).not.toHaveProperty('profiles');
     }
   });
 
@@ -18,7 +20,7 @@ describe('validateDescriptor', () => {
     const result = validateDescriptor(invalidDescriptor);
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.errors.some((e) => e.includes('mezair-backend/1'))).toBe(true);
+      expect(result.errors.some((e) => e.includes(PROTOCOL))).toBe(true);
       expect(result.errors.some((e) => e.includes('apiPath') && e.includes('leading slash'))).toBe(
         true,
       );
@@ -56,13 +58,17 @@ describe('validateDescriptor', () => {
     }
   });
 
-  it('rejects unknown profiles, auth modes, and bad limits', () => {
-    const profiles = validateDescriptor({ ...validDescriptor, profiles: ['sync/2', 'quantum/9'] });
-    expect(profiles.ok).toBe(false);
+  it('rejects a legacy backend even if it advertises the last profile pair', () => {
+    expect(
+      validateDescriptor({
+        ...validDescriptor,
+        protocols: ['mezair-backend/1'],
+        profiles: ['sync/3', 'mesh/3'],
+      }),
+    ).toEqual({ ok: false, errors: ['protocols must include ' + PROTOCOL] });
+  });
 
-    const legacyProfile = validateDescriptor({ ...validDescriptor, profiles: ['sync/1'] });
-    expect(legacyProfile.ok).toBe(false);
-
+  it('rejects unknown auth modes and bad limits', () => {
     const authModes = validateDescriptor({ ...validDescriptor, authModes: ['api-key'] });
     expect(authModes.ok).toBe(false);
 

@@ -2044,7 +2044,7 @@ function MessageActionsToolbar({
   isUser,
 }: MessageActionsProps) {
   return (
-    <div className="message-actions flex items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-secondary px-1 py-0.5 shadow-sm">
+    <div className="flex items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-secondary px-1 py-0.5 shadow-sm">
       <ActionButton
         onClick={onCopy}
         title={copied ? 'Copied' : 'Copy'}

@@ -76,7 +76,7 @@ const host = {
   enrollmentId: 'host',
   machineId: 'machine',
   endpointGeneration: 'generation',
-  capabilities: ['machine.session/1', 'machine.stream/1', 'machine.stream-handoff/1'],
+  capabilities: ['machine.session/2', 'machine.stream/1', 'machine.stream-handoff/1'],
   operations: ['read.snapshot', 'command.cancel'],
 };
 const route = {

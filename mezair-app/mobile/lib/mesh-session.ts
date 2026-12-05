@@ -1,4 +1,4 @@
-import { x25519 } from '@noble/curves/ed25519.js';
+import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -45,7 +45,10 @@ import {
 import { mobileMeshAccountScope, onMobileMeshAccountInvalidated } from './mesh-account-lifecycle';
 
 const encoder = new TextEncoder();
-const WRAP_INFO = encoder.encode('mezair/keyring-wrap/v1');
+import {
+  XWING_RECIPIENT,
+  XWING_RECIPIENT_SEAL,
+} from '../../cloud/contract/recipient-seal';
 const ACCOUNT_REQUEST_TIMEOUT_MS = 10_000;
 
 export interface MeshMachineEvent {
@@ -281,19 +284,20 @@ async function openSealedValue(
   envelope: { enc: string; ephPub: string; nonce: string; ct: string },
   associatedData: string,
 ): Promise<Uint8Array> {
-  if (envelope.enc !== 'x25519-aes-256-gcm') {
+  if (envelope.enc !== XWING_RECIPIENT_SEAL) {
     throw new MeshMachineRequestError('unsupported-mesh-seal');
   }
-  const ephemeralPublicKey = decodeBase64(envelope.ephPub, 32);
+  const { encapsulationBytes, info } = XWING_RECIPIENT;
+  const encapsulation = decodeBase64(envelope.ephPub, encapsulationBytes);
   const nonce = decodeBase64(envelope.nonce, 12);
   const ciphertextWithTag = decodeBase64(envelope.ct);
   if (ciphertextWithTag.length < 16) throw new MeshMachineRequestError('invalid-mesh-seal');
-  const shared = x25519.getSharedSecret(privateKey, ephemeralPublicKey);
+  const shared = xwing.decapsulate(encapsulation, privateKey);
   const wrappingKey = hkdf(
     sha256,
     shared,
-    concatBytes(ephemeralPublicKey, clientPublicKey),
-    WRAP_INFO,
+    concatBytes(encapsulation, clientPublicKey),
+    encoder.encode(info),
     32,
   );
   shared.fill(0);
@@ -418,7 +422,7 @@ function validateBootstrapResponse(
     value.machineId !== host.machineId ||
     value.endpointGeneration !== host.endpointGeneration ||
     !isRecord(value.sessionToken) ||
-    value.sessionToken.enc !== 'x25519-aes-256-gcm' ||
+    value.sessionToken.enc !== XWING_RECIPIENT_SEAL ||
     !isRecord(value.sessionClaims) ||
     value.sessionClaims.accountId !== accountId ||
     value.sessionClaims.machineId !== host.machineId ||
@@ -468,17 +472,18 @@ async function bootstrapRoute(
     info.endpointGeneration !== host.endpointGeneration ||
     info.hostEnrollmentId !== host.enrollmentId ||
     !Array.isArray(info.capabilities) ||
-    !info.capabilities.includes('machine.session/1') ||
+    !info.capabilities.includes('machine.session/2') ||
     !info.capabilities.includes('machine.stream/1') ||
     !isRecord(info.transport) ||
     info.transport.socketPath !== MESH_MACHINE_ROUTE_PATHS.socket
   ) {
     throw new MeshMachineRequestError('machine-protocol-mismatch');
   }
-  const clientSecretKey = await Crypto.getRandomBytesAsync(32);
-  const clientPublicKeyBytes = x25519.getPublicKey(clientSecretKey);
-  const clientPublicKey = encodeBase64(clientPublicKeyBytes);
   const bootstrapChallenge = encodeBase64Url(await Crypto.getRandomBytesAsync(32));
+  const seed = await Crypto.getRandomBytesAsync(32);
+  const { publicKey: clientPublicKeyBytes, secretKey: clientSecretKey } = xwing.keygen(seed);
+  seed.fill(0);
+  const clientPublicKey = encodeBase64(clientPublicKeyBytes);
   const operations: MeshMachineOperation[] = (
     [
       'read.snapshot',
@@ -509,11 +514,15 @@ async function bootstrapRoute(
     ] as MeshMachineOperation[]
   ).filter((operation) => host.operations.includes(operation));
   const capabilities = (
-    ['machine.session/1', 'machine.stream/1', 'machine.stream-handoff/1'] as const
+    [
+      'machine.session/2',
+      'machine.stream/1',
+      'machine.stream-handoff/1',
+        ] as const
   ).filter((capability) => host.capabilities.includes(capability));
   if (
     operations.length === 0 ||
-    !capabilities.includes('machine.session/1') ||
+    !capabilities.includes('machine.session/2') ||
     !capabilities.includes('machine.stream/1')
   ) {
     clientSecretKey.fill(0);
@@ -614,7 +623,7 @@ async function bootstrapRoute(
       account.session.accountId,
       account.session.enrollmentId,
     );
-    const responseWithoutHostProof = {
+    const responseWithoutHostProof: Omit<MeshMachineBootstrapResponse, 'hostProof'> = {
       v: bootstrap.v,
       sessionId: bootstrap.sessionId,
       sessionToken: {

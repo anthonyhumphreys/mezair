@@ -11,6 +11,8 @@ import {
   MESH_MACHINE_CAPABILITIES,
   MESH_MACHINE_MAX_FRAME_BYTES,
   MESH_MACHINE_OPERATIONS,
+  MESH_MACHINE_PROTOCOL_VERSION,
+  MESH_MACHINE_ROUTE_PATHS,
   MESH_MACHINE_SESSION_AUTHORIZATION_MAX_AGE_MS,
   MESH_MACHINE_SESSION_REFRESH_INTERVAL_MS,
   MESH_MACHINE_SESSION_TTL_MS,
@@ -42,9 +44,11 @@ import {
   type MeshMachineTransportLimits,
 } from '../../../cloud/contract/machine';
 import type { SyncScope } from '../../shared/sync-mesh.js';
-import { sealToRecipientPub } from './sync-keyring.service.js';
+import { sealToXWing } from './recipient-seal.service.js';
 
-const X25519_PUBLIC_BYTES = 32;
+import {
+  isXWingPublicKey,
+} from '../../../cloud/contract/recipient-seal.js';
 const MAX_CHALLENGES = 256;
 const MAX_SESSIONS = 64;
 const MAX_REQUEST_RECEIPTS = 256;
@@ -281,11 +285,11 @@ export class MeshHostSessionService {
       hostEnrollmentId,
       machineId,
       endpointGeneration,
-      protocolVersion: 1,
+      protocolVersion: MESH_MACHINE_PROTOCOL_VERSION,
       capabilities: [...MESH_MACHINE_CAPABILITIES],
       operations: [...MESH_MACHINE_OPERATIONS],
       transport: {
-        socketPath: '/api/machine/v1/sessions/socket',
+        socketPath: MESH_MACHINE_ROUTE_PATHS.socket,
         maxFrameBytes: MESH_MACHINE_MAX_FRAME_BYTES,
         replayEvents: MAX_STREAM_EVENTS,
         replayBytes: MAX_STREAM_BYTES,
@@ -301,8 +305,9 @@ export class MeshHostSessionService {
   ): Promise<MeshMachineBootstrapChallenge> {
     this.prune();
     if (this.challenges.size >= MAX_CHALLENGES) throw new Error('challenge-capacity');
-    const clientPublicKey = strictBase64(request.clientPublicKey, X25519_PUBLIC_BYTES);
-    if (clientPublicKey === null) throw new Error('invalid-client-key');
+    if (!isXWingPublicKey(request.clientPublicKey)) {
+      throw new Error('invalid-client-key');
+    }
     const identity = this.bindings.identity();
     const scope = this.bindings.activeScope();
     if (scope === null) throw new Error('host-account-unavailable');
@@ -314,13 +319,11 @@ export class MeshHostSessionService {
       }
       const consumed = await this.bindings.consumeAdmissionTicket(request.ticket);
       const claims = consumed.claims;
-      const ticketPublicKey = strictBase64(claims.clientPublicKey, X25519_PUBLIC_BYTES);
       const currentScope = this.bindings.activeScope();
       const currentIdentity = this.bindings.identity();
       if (currentScope !== null) this.ensureScope(currentScope);
       if (
-        ticketPublicKey === null ||
-        ticketPublicKey.toString('base64') !== clientPublicKey.toString('base64') ||
+        claims.clientPublicKey !== request.clientPublicKey ||
         currentScope === null ||
         currentScope.backendId !== scope.backendId ||
         currentScope.accountId !== scope.accountId ||
@@ -399,7 +402,7 @@ export class MeshHostSessionService {
           machineId: identity.machineId,
           endpointGeneration: identity.endpointGeneration,
           clientPublicKey: claims.clientPublicKey,
-          capabilities: ['machine.session/1', 'machine.stream/1', 'dashboard.command.wake/1'],
+          capabilities: ['machine.session/2', 'machine.stream/1', 'dashboard.command.wake/1'],
           principal: {
             kind: 'dashboard',
             accountId: dashboard.accountId,
@@ -669,15 +672,12 @@ export class MeshHostSessionService {
         endpoint.machineId !== this.bindings.identity().machineId ||
         endpoint.endpointGeneration !== this.bindings.identity().endpointGeneration
       ) throw new MeshHostAdmissionError('authorization-unavailable');
-      const sealed = sealToRecipientPub(
-        challenge.clientPublicKey,
-        token,
-        meshMachineSessionTokenAssociatedData(sessionClaims),
-      );
+      const aad = meshMachineSessionTokenAssociatedData(sessionClaims);
+      const sealed = sealToXWing(Buffer.from(challenge.clientPublicKey, 'base64'), token, aad);
       const responseWithoutHostProof: Omit<MeshMachineBootstrapResponse, 'hostProof'> = {
         v: 1,
         sessionId,
-        sessionToken: { enc: 'x25519-aes-256-gcm', ...sealed },
+        sessionToken: sealed,
         sessionClaims,
         machineId: endpoint.machineId,
         endpointGeneration: endpoint.endpointGeneration,

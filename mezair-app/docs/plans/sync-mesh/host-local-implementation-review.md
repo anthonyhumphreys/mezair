@@ -73,7 +73,7 @@ administrator; that ownership condition is not enforced by the runtime.
 Managed ingress targets a separate listener bound to `127.0.0.1`; it does not expose the ordinary
 companion listener. The source account bearer goes only to HTTPS broker endpoints. The broker issues
 opaque admission tickets that expire after 60 seconds and can be consumed once. It seals an
-admission proof key to the client's ephemeral X25519 public key. The host consumes the ticket and
+admission proof key to the client's ephemeral X-Wing public key. The host consumes the ticket and
 checks the client's HMAC over the ticket claims and challenge. The host returns an HMAC over the
 complete bootstrap response under that proof key; the client verifies it before accepting the host
 session token, which is sealed to the ephemeral client key. Session frames use directional
@@ -84,7 +84,7 @@ AES-256-GCM keys. The broker does not relay live session frames.
 The check counts below are historical validation evidence from the reviewed revisions. They do not
 establish signed-in staging or physical WAN acceptance.
 
-- Current clients require `mezair-backend/1`, `sync/2` and `mesh/2`. Direct hosts advertise their
+- Current clients require `mezair-backend/2`. Direct hosts advertise their
   machine-session and stream capabilities separately.
 - The current coordinator remains responsible for durable acceptance, ownership, approval,
   cancellation, handoff and recovery operations it supports. Live host-only reads still require a

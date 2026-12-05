@@ -55,7 +55,7 @@ endpoint generation, requested operations, client key and bootstrap challenge.
 The host checks its local device policy before admitting the session. Revoked
 or denied devices fail closed.
 
-The broker seals the admission proof key to the client's ephemeral X25519 public
+The broker seals the admission proof key to the client's X-Wing public
 key. The client sends an HMAC over the ticket claims and host challenge. After
 consuming the one-use ticket, the host checks that HMAC and returns an HMAC over
 the complete bootstrap response under the same proof key. The client verifies
@@ -92,10 +92,9 @@ No endpoint flag is required in launchd or systemd. This availability does not
 enable Mesh job execution. Explicit `false` process settings remain operator
 controls for temporarily disabling host sessions or the managed connector.
 
-The current backend descriptor uses the `mezair-backend/1` envelope and the
-required `sync/2` and `mesh/2` profiles. The host protocol has its own
-`machine.session/1` and `machine.stream/1` capabilities. Confirm the selected
-backend advertises the current profiles before signing in. See [deployment](deploy.md)
+The backend advertises `mezair-backend/2` in discovery and uses it in RPC envelopes. The host protocol has its own
+`machine.session/2` and `machine.stream/1` capabilities. Confirm the selected
+backend advertises the current protocol before signing in. See [deployment](deploy.md)
 and [staging acceptance](staging-acceptance.md) for environment selection and
 the backend checks.
 
@@ -115,6 +114,22 @@ and provider credentials. The backend needs:
   hostname domain.
 - `CLOUDFLARE_TUNNEL_ACCOUNT_ID`, `CLOUDFLARE_TUNNEL_ZONE_ID` and
   `CLOUDFLARE_TUNNEL_API_TOKEN` as Worker secrets.
+
+The runtime token needs account-scoped **Cloudflare One Connector: cloudflared
+Write** (or **Cloudflare Tunnel Write**) and **DNS Write** for the selected
+Cloudflare zone. Keep staging and production tokens separate. The zone must
+control the generated hostnames; the old `anvilstack.dev` zone ID is not a
+`mezair.dev` zone ID. On 13 November 2026, `mezair.dev` still delegated DNS to
+Vercel. Choose an accessible Cloudflare-managed domain or arrange a reviewed DNS
+cutover before enabling allocation.
+
+The provider creates proxied CNAMEs and repairs matching DNS-only records on
+reconciliation. Check certificate coverage for the generated hostname as well:
+`MACHINE_ENDPOINT_DOMAIN=mezair.dev` produces first-level
+`host-<hash>.mezair.dev` names, while `mesh.mezair.dev` produces deeper names
+that need additional certificate coverage under a full Cloudflare DNS setup.
+See [Tunnel API setup](https://developers.cloudflare.com/tunnel/get-started/)
+and [Universal SSL coverage](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/).
 
 The backend allocates a generation-fenced Cloudflare Tunnel and publishes its
 HTTPS hostname only when allocation is ready. The host starts a separate

@@ -1,3 +1,4 @@
+import { parseRecoveryEnvelope } from '../../../../cloud/contract/device-security';
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
@@ -61,8 +62,8 @@ describe('recovery-code crypto', () => {
     provisionAccountKey(SCOPE);
     const setup = createRecoverySetup(SCOPE);
     expect(setup.code).toMatch(/^mezair-recovery-[A-Za-z0-9_-]{43}$/);
-    expect(setup.envelope).toMatchObject({ v: 1, algorithm: 'aes-256-gcm' });
-    expect(setup.envelope.publicKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(setup.envelope).toMatchObject({ v: 2, algorithm: 'aes-256-gcm' });
+    expect(Buffer.from(setup.envelope.publicKey, 'base64url')).toHaveLength(1984);
     expect(JSON.stringify(setup.envelope)).not.toContain(
       exportAccountKeyBundle(SCOPE)!.keys[0].adk,
     );
@@ -156,6 +157,47 @@ describe('recovery-code crypto', () => {
     }
   });
 
+  it('requires both recovery signatures for the hybrid verifier and keeps the code format', () => {
+    provisionAccountKey(SCOPE);
+    const setup = createRecoverySetup(SCOPE);
+    expect(setup.envelope.v).toBe(2);
+    expect(setup.code).toMatch(/^mezair-recovery-[A-Za-z0-9_-]{43}$/);
+    const binding = {
+      action: 'recover',
+      accountId: SCOPE.accountId,
+      backendId: SCOPE.backendId,
+      enrollmentId: 'enrollment-1',
+      identityPub: 'identity-public-key',
+      recoveryId: setup.recoveryId,
+      revision: 4,
+      challenge: 'server-challenge',
+      payloadHash: 'payload-hash-v1',
+    };
+    const signature = buildRecoveryRequestSignature(SCOPE, binding);
+    expect(verifyRecoveryRequestSignature(binding, signature, setup.publicKey)).toBe(true);
+    const raw = Buffer.from(signature, 'base64url');
+    expect(
+      verifyRecoveryRequestSignature(
+        binding,
+        raw.subarray(0, 64).toString('base64url'),
+        setup.publicKey,
+      ),
+    ).toBe(false);
+    raw[64] ^= 1;
+    expect(
+      verifyRecoveryRequestSignature(binding, raw.toString('base64url'), setup.publicKey),
+    ).toBe(false);
+
+    const refreshed = refreshRecoveryEnvelope(SCOPE);
+    expect(refreshed.publicKey).toBe(setup.publicKey);
+    expect(unlockRecoveryEnvelope(SCOPE, setup.code, refreshed).recoveryId).toBe(setup.recoveryId);
+    expect(parseRecoveryEnvelope({
+      ...refreshed,
+      v: 1,
+      publicKey: Buffer.from(setup.publicKey, 'base64url').subarray(0, 32).toString('base64url'),
+    })).toBeNull();
+  });
+
   it('refreshes with the retained secret and same recovery ID after rotation', () => {
     provisionAccountKey(SCOPE);
     const setup = createRecoverySetup(SCOPE);
@@ -215,8 +257,7 @@ describe('recovery-code crypto', () => {
     const prepared = prepareRecoveryUnlock(SCOPE, setup.code, setup.envelope);
     expect(currentAccountKey(SCOPE)).toBeNull();
     expect(currentRecoveryId(SCOPE)).toBeNull();
-    expect(
-      prepared.signRecoveryRequest({
+    const signature = prepared.signRecoveryRequest({
         action: 'recovery.enroll',
         accountId: SCOPE.accountId,
         backendId: SCOPE.backendId,
@@ -226,8 +267,8 @@ describe('recovery-code crypto', () => {
         revision: 1,
         challenge: 'challenge',
         payloadHash: 'payload-hash',
-      }),
-    ).toMatch(/^[A-Za-z0-9_-]{86}$/);
+    });
+    expect(Buffer.from(signature, 'base64url')).toHaveLength(3373);
 
     commitRecoveryUnlock(prepared);
     expect(currentAccountKey(SCOPE)).not.toBeNull();

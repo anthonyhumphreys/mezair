@@ -524,6 +524,7 @@ export async function runWorkOSDeviceFlow(
       });
     }
     const parsed = parseChallenge(payload, now());
+    throwIfAborted(linked.signal);
     await options.onChallenge?.(parsed.challenge);
     throwIfAborted(linked.signal);
 

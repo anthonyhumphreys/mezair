@@ -113,6 +113,10 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.tag }}
         run: node "${GITHUB_WORKSPACE}/.github/scripts/resolve-app-release-target.mjs"
 
+      - name: Verify production backend protocol
+        if: steps.release_scope.outputs.should_release == 'true'
+        run: node --experimental-strip-types scripts/verify-hosted-protocol.mjs
+
       - name: Prepare local product CLIs
         if: steps.release_scope.outputs.should_release == 'true'
         working-directory: .

@@ -118,7 +118,7 @@ describe('remote-credentials.service', () => {
     mockReadCodexHostAuthJson.mockReturnValue(CODEX_AUTH_JSON);
     mockSeal.mockImplementation((input: { env: Record<string, string> }) => ({
       v: 1,
-      enc: 'x25519-aes-256-gcm',
+      enc: 'xwing-hkdf-sha256-aes-256-gcm-v2',
       jobId: 'job-a',
       attemptId: 'attempt-a',
       fence: 7,

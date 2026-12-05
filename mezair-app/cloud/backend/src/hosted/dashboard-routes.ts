@@ -4,7 +4,7 @@
 // (holding the WorkOS session) resolves the caller's billing account, maps
 // it to the sync account, and forwards to that account's coordinator object.
 // The browser never holds a device session and never sees an account key;
-// it exchanges an ephemeral X25519 request for a sealed DSK grant + sealed
+// it exchanges an X-Wing request for a sealed DSK grant + sealed
 // snapshots that only it can open.
 
 import { isRecord, rpcErrorResponse } from '../rpc';

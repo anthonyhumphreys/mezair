@@ -8,8 +8,8 @@ const machine: MeshMachineAdvertisedEndpoint = {
   hostEnrollmentId: 'host-enrollment',
   machineId: 'host-machine',
   endpointGeneration: 'host-generation',
-  protocolVersion: 1,
-  capabilities: ['machine.session/1', 'machine.stream/1'],
+  protocolVersion: 2,
+  capabilities: ['machine.session/2', 'machine.stream/1'],
   operations: ['read.snapshot'],
 };
 

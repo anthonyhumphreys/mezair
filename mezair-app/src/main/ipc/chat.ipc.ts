@@ -19,7 +19,16 @@ import {
   selectThreadCheckout,
   copyThreadCheckouts,
 } from '../services/thread-checkout.service.js';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
+import {
+  addExternalAgentConnection,
+  createExternalAgentThread,
+  externalAgentThreadStatus,
+  listExternalAgentConnections,
+  runExternalAgentTurn,
+  stopExternalAgentRun,
+  stopExternalAgentRuns,
+} from '../services/ag-ui-chat.service.js';
 import { loadChatHistoryPage } from '../services/chat-history-page.service.js';
 import type { ChatHistoryPageRequest } from '../../shared/history-pages.js';
 import type {
@@ -346,6 +355,22 @@ async function tryLocalLlmChatReply(
 }
 
 export function registerChatHandlers(): void {
+  ipcMain.handle('external-agent:list', () => listExternalAgentConnections());
+  ipcMain.handle('external-agent:add', (_event, input) => addExternalAgentConnection(input));
+  ipcMain.handle('external-agent:create-thread', (_event, workspaceId, personaId, connectionId) =>
+    createExternalAgentThread(workspaceId, personaId, connectionId),
+  );
+  ipcMain.handle('external-agent:status', (_event, threadId) =>
+    externalAgentThreadStatus(threadId),
+  );
+  ipcMain.handle('external-agent:stop', (_event, threadId) => stopExternalAgentRun(threadId));
+  ipcMain.handle('external-agent:run', (_event, threadId, input) =>
+    runExternalAgentTurn(threadId, input, (event) => {
+      for (const window of BrowserWindow.getAllWindows())
+        window.webContents.send('chat:event', event);
+    }),
+  );
+
   ipcMain.handle('chat:list-delegations', (_event, threadId: string) =>
     listChatDelegations(threadId),
   );
@@ -896,6 +921,7 @@ export function registerChatHandlers(): void {
   );
 
   ipcMain.handle('chat:delete-thread', async (_event, threadId: string): Promise<void> => {
+    stopExternalAgentRun(threadId);
     await assertChatDelegationsFinished(threadId);
     await deleteThreadCheckpoints(threadId).catch((error) =>
       console.warn('[Checkpoints] cleanup failed', error),
@@ -1016,6 +1042,14 @@ export function registerChatHandlers(): void {
   );
 
   ipcMain.handle('chat:clear-history', (_event, threadId: string): void => {
+    if (getChatThread(threadId)?.externalAgentConnectionId) {
+      const { busy, interrupts } = externalAgentThreadStatus(threadId);
+      if (busy || interrupts.length) {
+        throw new Error(
+          'Finish the external agent run or dismiss its requests before clearing the conversation.',
+        );
+      }
+    }
     clearChatHistory(threadId);
   });
 
@@ -1036,6 +1070,7 @@ export function registerChatHandlers(): void {
 
 /** Clean up on app quit */
 export function cleanupChatSessions(): void {
+  stopExternalAgentRuns();
   stopAllSessions();
 }
 

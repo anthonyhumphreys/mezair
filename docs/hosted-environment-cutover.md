@@ -1,7 +1,39 @@
 # Mezair hosted environment cutover
 
-Provisioned on 31 October 2026. This is an internal operations record, not public
-website content. The resource and WorkOS client identities are pinned in
+## Dedicated Cloudflare account — 28 November 2026
+
+Both hosted backends run in Mezair Cloudflare account
+`7c1db012bd0085196a554c440163a752` on `mezair.workers.dev`. This was a greenfield
+cutover. The new Workers own fresh Durable Object namespaces, D1 databases and
+private R2 buckets. No accounts, subscriptions, or Sync data were copied.
+The existing environment-specific WorkOS clients and webhook signing keys were
+retained. Checkout, hosted coding agents and managed tunnels stay disabled.
+
+| Environment | API origin | Descriptor ID | D1 database ID | Worker version receiving 100% of traffic |
+| --- | --- | --- | --- | --- |
+| Staging | `https://mezair-sync-hosted-staging.mezair.workers.dev` | `mezair-hosted-staging-20261128` | `0ff32654-73e7-49ea-b426-5196d50862d6` | `55f7e37d-0007-459d-9e38-5a74908589b5` |
+| Production | `https://mezair-sync-hosted-production.mezair.workers.dev` | `mezair-hosted-production-20261128` | `be145884-d4f8-4640-b0bd-086e1e106f20` | `0a54eeae-2aef-426a-8a78-c1060b8df5eb` |
+
+Both new D1 databases have all nine migrations. Each live backend advertises
+its expected WorkOS client and Sync/Mesh profiles. Correctly signed requests
+reach service and webhook payload validation, and unsigned requests and requests
+with the other environment's service credentials are rejected. The WorkOS
+webhooks, Vercel project settings and GitHub desktop build variables point to the
+new origins. Vercel production deployment `dpl_FuQvRa93RurDGy9fqhpeiUDA3MvT`
+rebuilt the existing website revision with the new origin and serves
+`mezair.dev`. Desktop builds that contain a previous origin need to be rebuilt
+against the new release variables.
+
+After the website and webhook cutover, Cloudflare inventory confirmed that the
+two old hosted Workers, their six Durable Object namespaces, and both D1
+databases and R2 buckets were removed from account
+`715060911f9418f1df0f9de0265d8a64`. The GitHub backend deployment workflows still
+need separate `CLOUDFLARE_DEPLOY_API_TOKEN` secrets scoped to the new account.
+
+## Previous cutover — 31 October 2026
+
+This is the historical record for the preceding Cloudflare account. The resource
+and WorkOS client identities for the current account are pinned in
 `mezair-app/cloud/backend/hosted-targets.example.json` and
 `hosted-targets.ci.json`.
 
@@ -50,6 +82,13 @@ Production redirects to `https://mezair.dev/auth/callback`. Staging permits
 `http://localhost:3000/auth/callback` and
 `https://staging.mezair.dev/auth/callback`; the latter hostname still needs a
 website deployment and DNS before use.
+
+Desktop and the headless daemon use WorkOS device authorization. Keep this
+enabled on each **Mezair Desktop** application and verify that it issues a
+complete browser verification URL. Older Desktop builds use PKCE with a random
+port on `127.0.0.1`. To support those builds, add
+`http://127.0.0.1:*/callback` as a non-default redirect on the matching Desktop
+application in WorkOS. Preserve the separate Web application redirects.
 
 Each webhook targets `/v1/hosted/workos-webhook` on its own Worker and listens
 for organization membership updates/deletions, invitation acceptance/revocation
@@ -166,6 +205,37 @@ deployment history confirmed the version and traffic allocation for each Worker.
 
 These checks do not claim live work item or source control writes, a completed
 customer sign-in, subscription checkout, or physical multi-device acceptance.
+
+## CI and managed WAN repair — 13 November 2026
+
+Live inspection confirmed the 1 November backend versions above still receive
+100% traffic and both public descriptors respond with the expected environment
+identity and `sync/2` / `mesh/2` profiles. Checkout, Cloud Agents and managed
+endpoints remain disabled; installed Worker secret names contain no tunnel
+credentials.
+
+Both GitHub deployment environments were missing their Cloudflare deployment
+API token. Staging was also missing `MEZAIR_STAGING_WORKER_VARS_JSON`, causing
+its latest CI run to fail before deployment. Explicit disabled bootstrap
+settings were installed and read back in that staging variable and in
+`MEZAIR_PRODUCTION_WORKER_VARS_JSON`. No Worker rollout flags were changed.
+
+The workflow repair checks required protected inputs before dependency
+installation. Production now preserves a saved managed rollout and installs
+its required tunnel secrets instead of unconditionally resetting the managed
+flag. Checkout and Cloud Agents stay off. Tunnel DNS reconciliation also
+repairs a matching CNAME if proxying is disabled or unknown.
+
+Production tunnel credentials require a current staging tunnel-token fingerprint
+in the comparison reference. A core-only bootstrap reference cannot establish
+that isolation and is rejected before provider mutations.
+
+Public DNS still delegates `mezair.dev` to `ns1.vercel-dns.com` and
+`ns2.vercel-dns.com`; the proposed `sync.mezair.dev` API hostname returns a
+Vercel deployment-not-found response. Clients use the working `workers.dev`
+origins. A managed-host domain decision and scoped runtime tokens remain
+necessary before a staging WAN rehearsal. These repairs do not establish a
+successful deployment workflow or signed-in physical-device acceptance.
 
 ## Remaining operator steps
 

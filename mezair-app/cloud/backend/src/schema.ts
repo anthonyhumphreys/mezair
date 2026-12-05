@@ -402,7 +402,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
 CREATE INDEX IF NOT EXISTS idx_handoffs_session ON handoffs (session_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_handoffs_active_session
   ON handoffs (session_id) WHERE state NOT IN ('completed', 'cancelled', 'failed');
--- Data portability (sync/2): durable export/import operations. Export rows
+-- Data portability: durable export/import operations. Export rows
 -- carry the snapshot watermark + paging cursor; import rows stage the
 -- validated plan JSON until commit (idempotent via the result column).
 CREATE TABLE IF NOT EXISTS data_operations (
@@ -472,7 +472,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_credential_grants_dedupe
 CREATE INDEX IF NOT EXISTS idx_credential_grants_attempt
   ON credential_grants (attempt_id, fence, expires_at);
 -- E2EE task content keys (contract sealed.ts): one wrap per (job, target)
--- — the job's TCK sealed to that enrollment's X25519 identity. The backend
+-- — the job's TCK sealed to that enrollment's X-Wing key. The backend
 -- stores and relays opaque envelopes; it can never open them. Wraps are
 -- upserted idempotently; delivered_at marks first pull.
 CREATE TABLE IF NOT EXISTS task_key_wraps (

@@ -19,6 +19,7 @@ import {
   factoryDelivery,
   factoryDeliveryLabel,
   factoryReadyLabel,
+  factoryVerificationReserve,
   type FactoryDefinition,
   type FactoryDefinitionInput,
   type FactoryOrganizationMember,
@@ -169,15 +170,15 @@ function CriteriaRows({
     }));
   return (
     <div className="space-y-2">
-      <div className="hidden grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_28px] gap-2 text-xs text-text-tertiary sm:grid">
+      <div className="hidden grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_28px] gap-2 text-xs text-text-tertiary @lg:grid">
         <span>Criterion</span>
-        <span>Proved by</span>
+        <span>Check command</span>
       </div>
       <ol className="space-y-2">
         {rows.map((row, index) => (
           <li
             key={index}
-            className="grid grid-cols-[minmax(0,1fr)_28px] gap-2 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_28px]"
+            className="grid grid-cols-[minmax(0,1fr)_28px] gap-2 @lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_28px]"
           >
             <input
               aria-label={`Criterion ${index + 1}`}
@@ -194,8 +195,8 @@ function CriteriaRows({
             />
             <input
               aria-label={`Check command for criterion ${index + 1}`}
-              className={inputClass('order-3 col-span-1 font-mono text-xs sm:order-none')}
-              placeholder="pnpm test"
+              className={inputClass('order-3 col-span-1 font-mono text-xs @lg:order-none')}
+              placeholder="Command from the repository root"
               spellCheck={false}
               value={row.check}
               onChange={(event) =>
@@ -534,10 +535,14 @@ export function FactoryEditor({
       return [];
     }
   });
-  const reserved = normalized.checks.length + normalized.postMergeChecks.length + 1;
+  const reserved = factoryVerificationReserve(normalized);
+  const canReuseChecks =
+    normalized.checks.length > 0 &&
+    normalized.checks.every(Boolean) &&
+    normalized.postMergeChecks.length === 0;
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-6 pt-6 pb-28">
+    <div className="mx-auto w-full max-w-3xl px-6 pt-6 pb-28 @container">
       <header className="mb-8 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-text-primary">
@@ -816,8 +821,8 @@ export function FactoryEditor({
         >
           <CriteriaRows draft={draft} onDefinition={onDefinition} />
           <p className="max-w-prose text-xs leading-5 text-text-tertiary">
-            Subjective criteria still need human review. Keep commands exact; they run with standing
-            approval.
+            Checks start at the repository root in an isolated checkout with network access
+            disabled. Specify the package directory and any offline setup the check needs.
           </p>
         </EditorStation>
 
@@ -974,7 +979,7 @@ export function FactoryEditor({
               }
             />
             <span>
-              Require a human review approval
+              Require approval on the pull request
               <span className="block text-xs text-text-tertiary">
                 A factory-authored review never satisfies a required approval.
                 {factoryDelivery(draft).provider === 'ado' &&
@@ -987,27 +992,41 @@ export function FactoryEditor({
         <EditorStation
           id="station-confirm"
           title="Confirm"
-          description="Commands that run on the merge commit. A run is done only after they pass."
+          description="These commands run from a fresh checkout of the merge commit. A run is done only after they pass."
           issues={issuesFor('postMerge')}
         >
           <CommandRows
             label="Post-merge check"
             values={draft.postMergeChecks}
-            placeholder="pnpm test"
+            placeholder="Command from the repository root"
             addLabel="Add post-merge check"
             onChange={(postMergeChecks) =>
               onDefinition((current) => ({ ...current, postMergeChecks }))
             }
           />
+          {canReuseChecks && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                onDefinition((current) => ({
+                  ...current,
+                  postMergeChecks: current.checks.map((check) => check.trim()).filter(Boolean),
+                }))
+              }
+            >
+              Reuse pre-PR checks
+            </Button>
+          )}
         </EditorStation>
 
         <EditorStation
           id="station-limits"
           title="Limits"
-          description="Observed per issue. Workers stop as soon as a budget runs out."
+          description="Planning, implementation, review and repairs share one budget per issue."
           issues={issuesFor('limits')}
         >
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 @lg:grid-cols-4">
             {(Object.keys(LIMIT_RANGES) as Array<keyof typeof LIMIT_RANGES>).map((key) => {
               const range = LIMIT_RANGES[key];
               const value = draft.limits[key];
@@ -1016,7 +1035,9 @@ export function FactoryEditor({
                   key={key}
                   label={range.label}
                   hint={
-                    key === 'maxCommands' ? `At least ${reserved}` : `${range.min} to ${range.max}`
+                    key === 'maxCommands'
+                      ? `${reserved} reserved for checks`
+                      : `${range.min} to ${range.max}`
                   }
                 >
                   <input
@@ -1042,7 +1063,8 @@ export function FactoryEditor({
             })}
           </div>
           <p className="text-xs text-text-tertiary">
-            Command counts are observed, not a pre-execution allowlist. There is no spend ceiling.
+            Higher limits apply to new runs after activation. Existing runs keep their original
+            ceiling.
           </p>
         </EditorStation>
 

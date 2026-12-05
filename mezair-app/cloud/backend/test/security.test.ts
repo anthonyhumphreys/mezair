@@ -5,8 +5,9 @@ import type { DeviceSession, EnrollmentCodeIssueResult } from '../../contract/au
 import { canonicalizeJson } from '../../contract/sync';
 import { recoveryRequestBindingBytes } from '../../contract/device-security';
 import { isRpcError, type RpcResponse } from '../../contract/envelope';
-import { encodeBase64Url } from '../src/device-security';
+import { decodeBase64Url, encodeBase64Url } from '../src/device-security';
 import { expectSuccess, postRpc, withSelfHostedBackend } from './helpers';
+import { recoveryChallengeIdentity, recoverySigningMaterial } from './security-fixtures';
 
 const ADMIN_TOKEN = 'security-test-admin';
 
@@ -48,26 +49,9 @@ function standardBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function ed25519Material(): Promise<{
-  publicKey: string;
-  sign: (message: Uint8Array) => Promise<string>;
-}> {
-  const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
-    'sign',
-    'verify',
-  ])) as CryptoKeyPair;
-  const publicRaw = (await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer;
-  const publicKey = encodeBase64Url(new Uint8Array(publicRaw));
-  return {
-    publicKey,
-    sign: async (message) =>
-      encodeBase64Url(new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, message))),
-  };
-}
-
 function recoveryEnvelope(publicKey: string) {
   return {
-    v: 1,
+    v: 2,
     algorithm: 'aes-256-gcm',
     recoveryId: crypto.randomUUID(),
     publicKey,
@@ -87,7 +71,7 @@ async function payloadHash(payload: unknown): Promise<string> {
 async function signedProof(
   session: DeviceSession,
   action: string,
-  material: Awaited<ReturnType<typeof ed25519Material>>,
+  material: Awaited<ReturnType<typeof recoverySigningMaterial>>,
   binding: { payloadHash: string; backendId: string; identityPub: string },
 ): Promise<{ challengeId: string; identityPub: string; payloadHash: string; signature: string }> {
   const challengeResponse = await postRpc(
@@ -137,7 +121,7 @@ describe('account security policy and recovery', () => {
     expect(initial.policy).toBe('require-approval');
     expect(initial.recoveryConfigured).toBe(false);
 
-    const recovery = await ed25519Material();
+    const recovery = await recoverySigningMaterial();
     const envelope = recoveryEnvelope(recovery.publicKey);
     const backendId = `backend-${crypto.randomUUID()}`;
     const configured = expectSuccess<Record<string, unknown>>(
@@ -162,10 +146,82 @@ describe('account security policy and recovery', () => {
     );
   });
 
-  it('uses a one-use, revision-bound Ed25519 proof for policy changes', async () => {
+  it('requires both parts of a hybrid recovery proof and rejects verifier rollback', async () => {
+    const accountId = `acct-security-${crypto.randomUUID()}`;
+    const first = await enroll((await issueCode(accountId)).code, 'hybrid-recovery-first');
+    const material = await recoverySigningMaterial();
+    const backendId = `backend-${crypto.randomUUID()}`;
+    expectSuccess(
+      await postRpc(
+        'security.configure',
+        {
+          backendId,
+          envelope: recoveryEnvelope(material.publicKey),
+        },
+        bearer(first),
+      ),
+    );
+    const second = await enroll((await issueCode(accountId)).code, 'hybrid-recovery-second');
+    const requestBody = {
+      backendId,
+      revision: 2,
+      recovery: {
+        envelope: {
+          ...recoveryEnvelope(material.publicKey),
+          v: 1,
+          publicKey: encodeBase64Url(decodeBase64Url(material.publicKey)!.subarray(0, 32)),
+        },
+      },
+    };
+    const hash = await payloadHash(requestBody);
+    const identityPub = recoveryChallengeIdentity();
+    const downgrade = await signedProof(first, 'updateRecovery', material, {
+      payloadHash: hash,
+      backendId,
+      identityPub,
+    });
+    expect(
+      isRpcError(
+        (await postRpc(
+          'security.updateRecovery',
+          {
+            ...requestBody,
+            payloadHash: hash,
+            proof: downgrade,
+          },
+          bearer(first),
+        )).body,
+      ),
+    ).toBe(true);
+
+    const recoverHash = await payloadHash({});
+    const proof = await signedProof(second, 'recover', material, {
+      payloadHash: recoverHash,
+      backendId,
+      identityPub,
+    });
+    const classicalOnly = encodeBase64Url(decodeBase64Url(proof.signature)!.subarray(0, 64));
+    expect(
+      isRpcError(
+        (await postRpc(
+          'security.recover',
+          {
+            payloadHash: recoverHash,
+            proof: { ...proof, signature: classicalOnly },
+          },
+          bearer(second),
+        )).body,
+      ),
+    ).toBe(true);
+    expectSuccess(
+      await postRpc('security.recover', { payloadHash: recoverHash, proof }, bearer(second)),
+    );
+  });
+
+  it('uses a one-use, revision-bound recovery proof for policy changes', async () => {
     const accountId = `acct-security-${crypto.randomUUID()}`;
     const first = await enroll((await issueCode(accountId)).code, 'security-policy');
-    const material = await ed25519Material();
+    const material = await recoverySigningMaterial();
     const envelope = recoveryEnvelope(material.publicKey);
     const backendId = `backend-${crypto.randomUUID()}`;
     expectSuccess<Record<string, unknown>>(
@@ -184,7 +240,7 @@ describe('account security policy and recovery', () => {
     const proof = await signedProof(first, 'setPolicy', material, {
       payloadHash: mutationHash,
       backendId,
-      identityPub: encodeBase64Url(crypto.getRandomValues(new Uint8Array(32))),
+      identityPub: recoveryChallengeIdentity(),
     });
     const changed = expectSuccess<Record<string, unknown>>(
       await postRpc(
@@ -279,7 +335,7 @@ describe('account security policy and recovery', () => {
   it('verifies the shared recovery binding and returns only the opaque envelope', async () => {
     const accountId = `acct-security-${crypto.randomUUID()}`;
     const first = await enroll((await issueCode(accountId)).code, 'security-binding');
-    const material = await ed25519Material();
+    const material = await recoverySigningMaterial();
     const backendId = `backend-${crypto.randomUUID()}`;
     const envelope = recoveryEnvelope(material.publicKey);
     const configured = expectSuccess<Record<string, unknown>>(
@@ -287,7 +343,7 @@ describe('account security policy and recovery', () => {
     );
     expect(configured.recoveryEnvelope).toEqual(envelope);
     const second = await enroll((await issueCode(accountId)).code, 'security-binding-pending');
-    const identityPub = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const identityPub = recoveryChallengeIdentity();
     const challenge = expectSuccess<{
       challengeId: string;
       challenge: string;
@@ -331,14 +387,14 @@ describe('account security policy and recovery', () => {
   it('invalidates recovery for any trusted-device revocation and permits fresh setup', async () => {
     const accountId = `acct-security-${crypto.randomUUID()}`;
     const first = await enroll((await issueCode(accountId)).code, 'security-invalidation-first');
-    const material = await ed25519Material();
+    const material = await recoverySigningMaterial();
     const backendId = `backend-${crypto.randomUUID()}`;
     const envelope = recoveryEnvelope(material.publicKey);
     expectSuccess<Record<string, unknown>>(
       await postRpc('security.configure', { backendId, envelope }, bearer(first)),
     );
     const second = await enroll((await issueCode(accountId)).code, 'security-invalidation-second');
-    const identityPub = encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const identityPub = recoveryChallengeIdentity();
     const recoveryHash = await payloadHash({});
     const proof = await signedProof(second, 'recover', material, {
       payloadHash: recoveryHash,
@@ -366,13 +422,13 @@ describe('account security policy and recovery', () => {
       {
         action: 'recover',
         backendId,
-        identityPub: encodeBase64Url(crypto.getRandomValues(new Uint8Array(32))),
+        identityPub: recoveryChallengeIdentity(),
         payloadHash: await payloadHash({}),
       },
       bearer(pending),
     );
     expect(staleRecovery.status).toBe(409);
-    const fresh = await ed25519Material();
+    const fresh = await recoverySigningMaterial();
     const freshEnvelope = recoveryEnvelope(fresh.publicKey);
     const replacementRevision = Number(afterRevoke.revision);
     const replacementBody = { backendId, envelope: freshEnvelope, revision: replacementRevision };
@@ -380,7 +436,7 @@ describe('account security policy and recovery', () => {
     const replacementProof = await signedProof(first, 'updateRecovery', material, {
       payloadHash: replacementHash,
       backendId,
-      identityPub: encodeBase64Url(crypto.getRandomValues(new Uint8Array(32))),
+      identityPub: recoveryChallengeIdentity(),
     });
     const replaced = expectSuccess<Record<string, unknown>>(
       await postRpc(

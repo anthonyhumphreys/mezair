@@ -55,7 +55,7 @@ function makeEnrollmentClaims(
     principal: {
       kind: 'enrollment',
       sourceEnrollmentId: 'enr-client',
-      requestedCapabilities: ['machine.session/1', 'machine.stream/1'],
+      requestedCapabilities: ['machine.session/2', 'machine.stream/1'],
       operations: ['read.snapshot', 'read.job', 'read.events'],
       scopes: [],
     },

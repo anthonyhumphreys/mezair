@@ -1291,7 +1291,7 @@ async function sendProviderRequestAndWait(
 
 function sendFollowUpAwareProviderRequest(
   session: ManagedSession,
-  method: string,
+  method: 'turn/start' | 'session/prompt' | 'turn/steer',
   params: Record<string, unknown>,
   tracking?: {
     receipt: FollowUpReceipt;
@@ -1300,14 +1300,16 @@ function sendFollowUpAwareProviderRequest(
   accessTransition?: () => void,
 ): void {
   assertProviderContentScope(session, method);
-  if (!tracking && method !== 'turn/start' && method !== 'session/prompt') {
-    sendProviderRequest(session, method, params);
-    return;
-  }
   const requestId = randomUUID();
   const key = buildPendingRequestKey(session.id, requestId);
-  if (tracking) pendingProviderFollowUps.set(key, { ...tracking, method });
-  else pendingUserTurnRequests.set(key, { method });
+  if (tracking) {
+    pendingProviderFollowUps.set(key, { ...tracking, method });
+  } else if (method === 'turn/steer') {
+    sendProviderRequest(session, method, params);
+    return;
+  } else {
+    pendingUserTurnRequests.set(key, { method });
+  }
   if (accessTransition) pendingAccessTransitions.set(key, accessTransition);
   if (session.provider === 'agy' && method === 'session/prompt')
     session.agyPromptRequestId = requestId;

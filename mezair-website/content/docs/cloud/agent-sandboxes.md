@@ -265,8 +265,9 @@ machines](https://learn.chatgpt.com/docs/auth#login-on-headless-devices). A
 compatible worker can therefore ask the user to approve a one-time device flow,
 keep the refreshed login only inside the sandbox session, and destroy it during
 cleanup. Worker images that advertise `cursor` subscription support use the
-legacy Cursor CLI login. Cloud-managed Cursor credentials use a separate
-[API key](https://docs.grok.com/build/agents-window/security/api-keys).
+legacy Cursor CLI login. For a cloud-managed credential, connect the Cursor SDK
+in Desktop's Cloud Agents settings. The legacy worker receives the Cursor key
+as `CURSOR_API_KEY`.
 
 The AWS adapter advertises no subscription providers by default. Operators set
 `MEZAIR_AWS_AGENT_SUBSCRIPTION_PROVIDERS=codex,cursor` only for login flows the

@@ -571,9 +571,9 @@ async function startManagedSession(
       throw new Error('This cloud credential requires the legacy Cursor CLI (cursor-agent).');
     }
     if (runtime?.headless && cursorBinding && cursorBinding.kind !== cursorRuntime?.kind) {
-      throw new Error(
-        'This Mesh resume requires the same Grok Build CLI runtime as the original session.',
-      );
+      const runtimeName =
+        cursorBinding.kind === 'legacy' ? 'legacy Cursor CLI (cursor-agent)' : 'Grok Build CLI 2.x';
+      throw new Error(`Install the ${runtimeName} on the Mesh executor to resume this session.`);
     }
     if (requiredCursor === 'unified' && cursorRuntime?.kind !== 'unified') {
       throw new Error('Install Grok Build CLI 2.x and run grok login to resume this chat.');

@@ -381,7 +381,10 @@ describe('ACP session parity (cursor/devin)', () => {
     await plan;
   });
 
-  it('requires the original runtime for a headless Cursor resume', async () => {
+  it.each([
+    ['legacy-session', 'legacy', 'legacy Cursor CLI (cursor-agent)'],
+    ['grok:session', 'unified', 'Grok Build CLI 2.x'],
+  ])('names the required runtime for headless resume of %s', async (sessionId, kind, name) => {
     const { resolveCursorRuntime } = await import('../cursor-runtime.js');
     vi.mocked(resolveCursorRuntime).mockResolvedValueOnce(undefined);
     await expect(
@@ -389,7 +392,7 @@ describe('ACP session parity (cursor/devin)', () => {
         ['/repo'],
         [],
         'coder',
-        { providerThreadId: 'legacy-session' },
+        { providerThreadId: sessionId },
         {
           provider: 'cursor',
           model: 'auto',
@@ -398,8 +401,8 @@ describe('ACP session parity (cursor/devin)', () => {
           bypassEnabledProviderGate: true,
         },
       ),
-    ).rejects.toThrow('requires the same Grok Build CLI runtime');
-    expect(resolveCursorRuntime).toHaveBeenCalledExactlyOnceWith('legacy');
+    ).rejects.toThrow(name);
+    expect(resolveCursorRuntime).toHaveBeenCalledExactlyOnceWith(kind);
     expect(spawn).not.toHaveBeenCalled();
   });
 

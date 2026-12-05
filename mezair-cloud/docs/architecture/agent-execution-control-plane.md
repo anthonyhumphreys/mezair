@@ -287,6 +287,7 @@ their execution lease. The AG-UI bearer grants access only to this alias.
 Desktop also accepts external AG-UI endpoints from **External agent** in Chat.
 Each new thread uses the chosen connection. Desktop sends that conversation
 to its configured endpoint, including interrupt responses. HTTPS protects
-the connection in transit and the peer can read the exchanged content.
+the connection in transit and the peer can read the exchanged content. Cloud
+execution requests include the supplied conversation text in the execution store.
 Desktop permits plain HTTP on loopback for local testing. The Sync and Mesh
 relay continues to carry its existing encrypted payloads.

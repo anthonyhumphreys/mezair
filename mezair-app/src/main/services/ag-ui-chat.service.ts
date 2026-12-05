@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { contentToText, type Interrupt, type Message, type ResumeEntry } from '@ag-ui/core';
+import type { Interrupt, Message, ResumeEntry } from '@ag-ui/core';
 import type {
   ExternalAgentAnswer,
   ExternalAgentConnection,
@@ -16,6 +16,7 @@ import {
   loadChatHistory,
   saveChatEntry,
 } from './chat-persistence.service.js';
+import { saveChatEvent } from './chat-evidence.service.js';
 import { getPersonas } from './persona.service.js';
 import { getWorkspace } from './workspace.service.js';
 
@@ -135,6 +136,7 @@ export async function runExternalAgentTurn(
     );
   }
 
+  const runId = randomUUID();
   const partial = new Map<string, string>();
   const controller = new AbortController();
   const timeout = setTimeout(
@@ -156,6 +158,22 @@ export async function runExternalAgentTurn(
     }
   };
 
+  const recordOutcome = (
+    outcome: NonNullable<CodexEvent['turnOutcome']>,
+    errorMessage?: string,
+  ) => {
+    const event: CodexEvent = {
+      type: 'turn_outcome',
+      protocolTurnId: runId,
+      turnOutcome: outcome,
+      errorMessage,
+    };
+    if (getChatThread(threadId)?.externalAgentConnectionId === connection.id) {
+      saveChatEvent(threadId, null, null, event, new Date().toISOString());
+      sendEvent(event);
+    }
+  };
+
   try {
     if (userMessage) {
       getDb().transaction(() => {
@@ -172,7 +190,7 @@ export async function runExternalAgentTurn(
       endpoint: normalizeExternalAgentEndpoint(connection.endpoint),
       token,
       threadId,
-      runId: randomUUID(),
+      runId,
       messages,
       state: previous.state,
       resume,
@@ -186,15 +204,9 @@ export async function runExternalAgentTurn(
     });
     assertCurrent();
     commitTurn(thread, previous.messages, result);
-    sendEvent({
-      type: 'turn_outcome',
-      turnOutcome:
-        result.outcome === 'cancelled'
-          ? 'interrupted'
-          : result.outcome === 'success'
-            ? 'completed'
-            : 'inProgress',
-    });
+    if (result.outcome === 'cancelled')
+      recordOutcome('interrupted', 'The external agent stopped the run.');
+    else if (result.outcome === 'success') recordOutcome('completed');
     if (result.outcome === 'cancelled') {
       sendEvent({
         type: 'status',
@@ -219,17 +231,11 @@ export async function runExternalAgentTurn(
         });
       }
     }
-    sendEvent({
-      type: 'turn_outcome',
-      turnOutcome: controller.signal.aborted ? 'interrupted' : 'failed',
-    });
-    sendEvent({
-      type: 'status',
-      status: 'error',
-      errorMessage: controller.signal.aborted
-        ? 'The stream was closed. The external agent did not confirm its outcome.'
-        : 'The external agent could not complete the run. Check the endpoint, credential, and agent logs.',
-    });
+    const errorMessage = controller.signal.aborted
+      ? 'The stream was closed. The external agent did not confirm its outcome.'
+      : 'The external agent could not complete the run. Check the endpoint, credential, and agent logs.';
+    recordOutcome(controller.signal.aborted ? 'interrupted' : 'failed', errorMessage);
+    sendEvent({ type: 'status', status: 'error', errorMessage });
   } finally {
     clearTimeout(timeout);
     activeRuns.delete(threadId);
@@ -338,7 +344,7 @@ function commitTurn(thread: ChatThread, previous: Message[], result: AgentState)
     }
     for (const message of result.messages) {
       if (message.role !== 'assistant') continue;
-      const content = contentToText(message.content);
+      const content = message.content;
       if (!content) continue;
       const id = localMessageId(thread.id, message.id);
       const stored = existing.get(id);

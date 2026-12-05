@@ -103,7 +103,7 @@ describe('external agent chat', () => {
     });
     expect(received[1]?.runId).not.toBe(received[0]?.runId);
     expect(externalAgentThreadStatus(thread.id).interrupts).toEqual([]);
-    expect(loadChatHistory(thread.id)).toHaveLength(2);
+    expect(loadChatHistory(thread.id).filter(({ role }) => role !== 'system')).toHaveLength(2);
   });
 
   it('includes a previously sent question in the next turn after a failed stream', async () => {
@@ -136,6 +136,14 @@ describe('external agent chat', () => {
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'status', status: 'error' }));
     await runExternalAgentTurn(thread.id, { message: 'Try again.' }, emit);
     expect(received).toEqual([['What happened?'], ['What happened?', 'Try again.']]);
-    expect(loadChatHistory(thread.id).map(({ content }) => content)).toEqual(received[1]);
+    const saved = loadChatHistory(thread.id);
+    expect(saved.filter(({ role }) => role === 'user').map(({ content }) => content)).toEqual(
+      received[1],
+    );
+    expect(
+      saved
+        .filter(({ event }) => event?.type === 'turn_outcome')
+        .map(({ event }) => event?.turnOutcome),
+    ).toEqual(['failed', 'completed']);
   });
 });

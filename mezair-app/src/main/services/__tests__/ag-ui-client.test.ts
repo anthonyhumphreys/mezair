@@ -102,6 +102,67 @@ describe('AG-UI HTTP client', () => {
     ).rejects.toThrow();
   });
 
+  it('applies valid state updates and keeps invalid state out of diagnostics', async () => {
+    const patched = await streamExternalAgent(
+      options(),
+      vi
+        .fn()
+        .mockResolvedValue(
+          stream([
+            started,
+            { type: EventType.STATE_SNAPSHOT, snapshot: { step: 1 } },
+            { type: EventType.STATE_DELTA, delta: [{ op: 'replace', path: '/step', value: 2 }] },
+            success,
+          ]),
+        ),
+    );
+    expect(patched.state).toEqual({ step: 2 });
+
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        streamExternalAgent(
+          options(),
+          vi
+            .fn()
+            .mockResolvedValue(
+              stream([
+                started,
+                { type: EventType.STATE_SNAPSHOT, snapshot: { private: 'private remote state' } },
+                {
+                  type: EventType.STATE_DELTA,
+                  delta: [{ op: 'replace', path: '/missing', value: 2 }],
+                },
+                success,
+              ]),
+            ),
+        ),
+      ).rejects.toThrow('invalid state change');
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('rejects a second run that follows the requested outcome', async () => {
+    await expect(
+      streamExternalAgent(
+        options(),
+        vi
+          .fn()
+          .mockResolvedValue(
+            stream([
+              started,
+              success,
+              { ...started, runId: 'other-run', threadId: 'other-thread' },
+              { type: EventType.STATE_SNAPSHOT, snapshot: { foreign: 'state' } },
+              { ...success, runId: 'other-run', threadId: 'other-thread' },
+            ]),
+          ),
+      ),
+    ).rejects.toThrow('unexpected run');
+  });
+
   it('only permits cleartext HTTP for a local endpoint', () => {
     expect(normalizeExternalAgentEndpoint('http://127.0.0.1:1337/run')).toBe(
       'http://127.0.0.1:1337/run',

@@ -379,18 +379,27 @@ export function createAgentUiHttpHandler(
             },
           });
           preservePause = true;
-          const expiration = setTimeout(
-            () => {
-              expiryTimers.delete(execution.id);
-              if (running.has(threadKey)) return;
-              void api.terminate(execution.id).catch(() => {
+          const expire = () => {
+            if (running.has(threadKey)) {
+              expiryTimers.set(execution.id, setTimeout(expire, 250).unref());
+              return;
+            }
+            expiryTimers.delete(execution.id);
+            running.add(threadKey);
+            void api
+              .terminate(execution.id)
+              .catch(() => {
                 // The durable execution remains available to the control plane reaper.
-              });
-            },
-            Math.max(0, Date.parse(execution.expiresAt) - Date.now()),
+              })
+              .finally(() => running.delete(threadKey));
+          };
+          expiryTimers.set(
+            execution.id,
+            setTimeout(
+              expire,
+              Math.max(0, Date.parse(execution.expiresAt) - Date.now()),
+            ).unref(),
           );
-          expiration.unref();
-          expiryTimers.set(execution.id, expiration);
           break;
         }
         if (Date.parse(execution.expiresAt) <= Date.now())

@@ -1,4 +1,3 @@
-import { HttpAgent } from '@ag-ui/client';
 import type { Interrupt, Message, ResumeEntry } from '@ag-ui/core';
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -38,6 +37,10 @@ export async function streamExternalAgent(
   outcome: 'success' | 'cancelled' | 'interrupt';
   interrupts: Interrupt[];
 }> {
+  const [{ HttpAgent }, { default: jsonPatch }] = await Promise.all([
+    import('@ag-ui/client'),
+    import('fast-json-patch'),
+  ]);
   const agent = new HttpAgent({
     url: options.endpoint,
     threadId: options.threadId,
@@ -72,7 +75,12 @@ export async function streamExternalAgent(
     },
   });
 
+  // An incoming snapshot may be null. The SDK uses the wire convention for optional
+  // null input fields and still keeps the snapshot as the local patch baseline.
+  if (options.state === null) agent.setState(null);
+
   let requestedRunActive = false;
+  let fault: string | undefined;
   let outcome: 'success' | 'cancelled' | 'interrupt' | undefined;
   let interrupts: Interrupt[] = [];
   await agent.runAgent(
@@ -85,9 +93,28 @@ export async function streamExternalAgent(
       resume: options.resume,
     },
     {
+      onEvent: () => (fault ? { stopPropagation: true } : undefined),
       onRunStartedEvent: ({ event }) => {
-        requestedRunActive = event.runId === options.runId && event.threadId === options.threadId;
+        if (event.threadId !== options.threadId || outcome) {
+          fault = 'The external agent returned an unexpected run.';
+          return { stopPropagation: true };
+        }
+        requestedRunActive = event.runId === options.runId;
         if (requestedRunActive) options.onStart();
+      },
+      onStateDeltaEvent: ({ event, state }) => {
+        try {
+          // The SDK's fallback logs the state and patch on failure.
+          const patched = jsonPatch.applyPatch(state, event.delta, true, false);
+          return { state: patched.newDocument, stopPropagation: true };
+        } catch {
+          fault = 'The external agent returned an invalid state change.';
+          return { stopPropagation: true };
+        }
+      },
+      onRunFailed: ({ state }) => {
+        fault ??= 'The external agent stream ended without a confirmed outcome.';
+        return { state, stopPropagation: true };
       },
       onTextMessageContentEvent: ({ event, messages }) => {
         if (
@@ -106,6 +133,7 @@ export async function streamExternalAgent(
     },
   );
 
+  if (fault) throw new Error(fault);
   if (!outcome)
     throw new Error('The external agent stream ended before confirming the run outcome.');
   const users = new Map(

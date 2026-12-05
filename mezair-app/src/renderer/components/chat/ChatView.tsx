@@ -1943,6 +1943,9 @@ export function ChatView({ userRole }: ChatViewProps) {
                 setupSummary="External AG-UI agent"
                 messagePlaceholder="Message the external agent…"
                 focusRequest={composerFocusRequest}
+                prefill={composerPrefill}
+                onPrefillApplied={acknowledgePrefill}
+                onPrefillTextApplied={markPrefillTextApplied}
               />
             </>
           ) : (

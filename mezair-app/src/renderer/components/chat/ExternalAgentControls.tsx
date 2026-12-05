@@ -166,14 +166,18 @@ export function ExternalAgentInterrupts({
   busy: boolean;
   onAnswer: (answers: ExternalAgentAnswer[]) => Promise<void>;
 }) {
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState(() => new Map<string, string>());
+  const updateValue = (id: string, value: string) => {
+    setValues((previous) => new Map(previous).set(id, value));
+  };
   const [error, setError] = useState<string>();
 
   function submit() {
     setError(undefined);
     try {
       const answers = interrupts.map(({ id, kind }) => {
-        const value = values[id];
+        const value = values.get(id);
+        if (value === undefined) throw new Error('A response is required.');
         if (value === 'cancelled') return { id, cancelled: true };
         return { id, answer: kind === 'approval' ? value === 'approve' : JSON.parse(value) };
       });
@@ -208,8 +212,8 @@ export function ExternalAgentInterrupts({
             <select
               aria-label="Decision"
               className={fieldClass}
-              value={values[id] || ''}
-              onChange={(event) => setValues({ ...values, [id]: event.target.value })}
+              value={values.get(id) || ''}
+              onChange={(event) => updateValue(id, event.target.value)}
             >
               <option value="">Choose a decision</option>
               {(!expiresAt || Date.parse(expiresAt) > Date.now()) && (
@@ -226,15 +230,15 @@ export function ExternalAgentInterrupts({
                 placeholder="JSON response"
                 aria-label="JSON response"
                 className={fieldClass}
-                value={values[id] === 'cancelled' ? '' : values[id] || ''}
-                onChange={(event) => setValues({ ...values, [id]: event.target.value })}
+                value={values.get(id) === 'cancelled' ? '' : values.get(id) || ''}
+                onChange={(event) => updateValue(id, event.target.value)}
               />
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => setValues({ ...values, [id]: 'cancelled' })}
+                onClick={() => updateValue(id, 'cancelled')}
               >
-                {values[id] === 'cancelled' ? 'Dismissed' : 'Dismiss'}
+                {values.get(id) === 'cancelled' ? 'Dismissed' : 'Dismiss'}
               </Button>
             </div>
           )}
@@ -248,7 +252,7 @@ export function ExternalAgentInterrupts({
       <Button
         type="submit"
         size="sm"
-        disabled={busy || !interrupts.every(({ id }) => values[id]?.trim())}
+        disabled={busy || !interrupts.every(({ id }) => values.get(id)?.trim())}
       >
         Send responses
       </Button>

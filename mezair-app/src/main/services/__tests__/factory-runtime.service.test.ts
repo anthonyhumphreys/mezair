@@ -212,6 +212,26 @@ describe('durable factory lifecycle', () => {
     expect(run().error).toContain('wall-clock budget');
     expect(run().deadlineAt).toBe(deadline);
   });
+  it('keeps check capacity reserved and declines to retry an exhausted worker', async () => {
+    vi.mocked(worker.read).mockResolvedValueOnce({
+      status: 'failed',
+      commandsUsed: 39,
+      error: 'Some steps failed or remain blocked.',
+    });
+    await runtime.tick();
+    const blocked = run();
+    expect(blocked).toMatchObject({
+      stage: 'blocked',
+      resumeStage: 'implementing',
+      commandsUsed: 39,
+      error: expect.stringContaining('Worker command budget exhausted'),
+    });
+    await expect(runtime.control({ runId: blocked.id, action: 'retry' }, 'owner')).rejects.toThrow(
+      'Pick it up in a private chat.',
+    );
+    expect(run().repairRounds).toBe(0);
+    expect(provider.verifyCheckout).not.toHaveBeenCalled();
+  });
   it.each([false, true])(
     'allows any label and makes backlog intake explicit (%s)',
     async (includeExisting) => {

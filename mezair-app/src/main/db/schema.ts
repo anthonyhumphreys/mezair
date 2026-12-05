@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 124;
+export const SCHEMA_VERSION = 125;
 
 export const CHECKPOINT_CLEANUP_TRIGGER_SQL = `
 DROP TRIGGER IF EXISTS queue_chat_checkpoint_cleanup;
@@ -213,7 +213,16 @@ CREATE TABLE IF NOT EXISTS chat_threads (
   last_viewed_at TEXT,
   settled_at TEXT,
   summary TEXT,
-  title_locked INTEGER NOT NULL DEFAULT 0
+  title_locked INTEGER NOT NULL DEFAULT 0,
+  ag_ui_connection_id TEXT,
+  ag_ui_state_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ag_ui_connections (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  endpoint TEXT NOT NULL,
+  token BLOB
 );
 
 CREATE TABLE IF NOT EXISTS thread_checkouts (
@@ -4291,6 +4300,16 @@ CREATE INDEX IF NOT EXISTS idx_checkpoint_ref_manifest_parent ON chat_checkpoint
 );
 `,
   124: `ALTER TABLE sync_backends DROP COLUMN profiles_json;`,
+  125: `
+CREATE TABLE IF NOT EXISTS ag_ui_connections (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  endpoint TEXT NOT NULL,
+  token BLOB
+);
+ALTER TABLE chat_threads ADD COLUMN ag_ui_connection_id TEXT;
+ALTER TABLE chat_threads ADD COLUMN ag_ui_state_json TEXT;
+`,
 };
 
 // Development builds could stamp v68 or v69 without the sync table migration.

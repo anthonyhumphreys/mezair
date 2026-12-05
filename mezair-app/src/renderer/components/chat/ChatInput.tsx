@@ -205,6 +205,7 @@ interface ChatInputProps {
   } | null;
   draftKey?: string;
   allowAttachments?: boolean;
+  messagePlaceholder?: string;
   mentionRepoIds?: string[];
   quickPrompts?: ChatQuickPrompt[];
   slashCommands?: ChatSlashCommand[];
@@ -260,6 +261,7 @@ function ChatInputImpl({
   onPrefillTextApplied,
   draftKey,
   allowAttachments = true,
+  messagePlaceholder,
   mentionRepoIds = NO_REPO_IDS,
   quickPrompts = NO_QUICK_PROMPTS,
   slashCommands = NO_SLASH_COMMANDS,
@@ -1588,9 +1590,10 @@ function ChatInputImpl({
                     : 'Follow-up sending is unavailable for this session...'
               : disabled
                 ? 'Chat is not ready yet...'
-                : !allowAttachments
-                  ? 'Ask anything in this text-only temporary chat...'
-                  : 'Ask anything…'
+                : (messagePlaceholder ??
+                  (!allowAttachments
+                    ? 'Ask anything in this text-only temporary chat...'
+                    : 'Ask anything…'))
           }
           rows={1}
         />

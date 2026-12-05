@@ -208,6 +208,13 @@ contract later.
     capability/configuration descriptors without starting a sandbox. A provider
     can be registered but not configured, and clients must show its reason and
     still perform the request-level support check before launch.
+15. AG-UI is an opt-in projection on the Node execution service. Publication
+    binds its own bearer to an explicit read-only execution template. Run input
+    cannot set the workspace, source, execution policy, or model credentials.
+    Interrupts authorise the pending action only on the original published
+    thread and lease. Preserve the durable event cursor and cleanup receipts
+    underneath the SSE exchange. The encrypted Sync and Mesh relay is separate.
+
 
 #### Verification
 
@@ -583,7 +590,14 @@ wall-clock duration, concurrency and repair rounds. Reserve acceptance and
 post-merge command capacity, meter command-start events, deduplicate observations
 and terminate promptly when exhausted. This is not a hard pre-execution command
 allowlist or a spend/dollar ceiling. Pin model/persona choices in the graph. The
-pure state machine/store can run without Electron; the shipped runtime binding
+editor and conversational draft share a 160-command, one-run concurrency
+default. A manual draft starts with empty check commands because checks run
+offline from the repository root. Preserve the verification reserve when
+reporting worker exhaustion and reject retries that exceed the run's pinned
+worker allowance. Run details show failed local workflow steps to readers with
+source access.
+
+The pure state machine/store can run without Electron; the shipped runtime binding
 is the existing trusted Electron automation daemon on a supported, awake host.
 Activation must prepare that service successfully and keep it installed while
 factory work needs it; no standalone headless server deployment is claimed.

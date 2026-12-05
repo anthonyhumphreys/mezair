@@ -1098,6 +1098,7 @@ export interface ThreadCheckoutInput {
 }
 
 export interface ChatThread {
+  externalAgentConnectionId?: string;
   /** True for a workspace-less chat that exists only in the current app process. */
   temporary?: boolean;
   pullRequestLinks?: ChatThreadPullRequestLink[];
@@ -1367,6 +1368,8 @@ export interface CodexEvent {
     permissionProfile: import('./agent-access.js').PermissionProfile;
     appliedMode: string;
   };
+  /** A thread-bound event from an external AG-UI session. */
+  externalAgent?: true;
   /** Main owns persistence for this event/item; renderer must not write competing copies. */
   persistedBy?: 'main';
   /** App routing metadata attached to live provider events. */

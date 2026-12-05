@@ -55,6 +55,8 @@ import {
   factoryIssueLabel,
   factoryMatchesRemote,
   factoryDeliveryLabel,
+  factoryRunExhaustedWorkerBudget,
+  factoryVerificationReserve,
 } from '../../../shared/factories';
 
 type RunAction = FactoryRunControlInput['action'];
@@ -75,7 +77,7 @@ const CALLOUT_TONE: Record<FactoryRunState, string> = {
 /** Polls the delegated workflow run while the Build station is live. Local executor only. */
 function useWorkerRun(run: FactoryRun): PublicWorkflowRun | null {
   const [worker, setWorker] = useState<PublicWorkflowRun | null>(null);
-  const id = !run.remote && run.workflowRunId ? run.workflowRunId : null;
+  const id = !run.remote && canReadRunSource(run) ? (run.workflowRunId ?? null) : null;
   const position = runPosition(run);
   const live = position.state === 'live' && position.station === 'build';
   useEffect(() => {
@@ -98,7 +100,7 @@ function useWorkerRun(run: FactoryRun): PublicWorkflowRun | null {
       window.clearInterval(timer);
     };
   }, [id, live]);
-  return worker;
+  return worker?.id === id ? worker : null;
 }
 
 const NODE_STATUS: Record<
@@ -129,6 +131,8 @@ function WorkerGraph({
   onOpenWorkflowRun: (runId: string) => void;
 }) {
   const nodes = run.snapshot.workflow.nodes;
+  const failedSteps =
+    worker?.nodeRuns.filter((step) => step.status === 'failed' && step.error) ?? [];
   return (
     <div className="space-y-3">
       <ol className="flex flex-wrap items-center gap-x-1 gap-y-2" aria-label="Pinned graph steps">
@@ -168,6 +172,18 @@ function WorkerGraph({
           );
         })}
       </ol>
+      {worker && failedSteps.length > 0 && (
+        <ul className="space-y-2 text-xs leading-5 text-text-secondary" aria-label="Failed steps">
+          {failedSteps.map((step) => (
+            <li key={step.nodeId} className="break-words">
+              <span className="font-medium text-text-primary">
+                {worker.nodes.find((node) => node.id === step.nodeId)?.name ?? 'Workflow step'}
+              </span>
+              <p>{step.error}</p>
+            </li>
+          ))}
+        </ul>
+      )}
       {(run.workflowRunId || run.workerThreadId) && !run.remote ? (
         <div className="flex flex-wrap gap-x-4 gap-y-2">
           {run.workflowRunId && (
@@ -589,8 +605,11 @@ export function FactoryRunDetail({
   const head = run.observation?.headSha;
   const busy = busyAction !== null;
   const budgets = runBudgets(run, now);
+  const workerBudgetExhausted = factoryRunExhaustedWorkerBudget(run);
+  const reservedCommands = factoryVerificationReserve(run.snapshot.definition);
   const primary =
-    !canOperate || terminal ? null : run.stage === 'awaiting-merge-approval' && !autoMerge ? (
+    !canOperate || terminal || workerBudgetExhausted ? null : run.stage ===
+        'awaiting-merge-approval' && !autoMerge ? (
       <Button disabled={busy || !head} onClick={() => void onAction('approve-merge')}>
         <GitPullRequest size={14} aria-hidden="true" />
         {busyAction === 'approve-merge' ? 'Approving…' : `Approve merge at ${shortSha(head)}`}
@@ -725,6 +744,11 @@ export function FactoryRunDetail({
             <div className="factory-meter mt-1.5" data-tone={budget.tone} aria-hidden="true">
               <span style={{ transform: `scaleX(${Math.min(1, budget.ratio)})` }} />
             </div>
+            {budget.id === 'commands' && position.station === 'build' && reservedCommands > 0 && (
+              <p className="mt-1 text-xs text-text-tertiary">
+                {reservedCommands} reserved for checks
+              </p>
+            )}
           </div>
         ))}
       </dl>
@@ -733,7 +757,10 @@ export function FactoryRunDetail({
         <Disclosure
           title="Worker"
           meta={`${run.snapshot.workflow.name}, ${run.snapshot.workflow.nodes.length} ${run.snapshot.workflow.nodes.length === 1 ? 'step' : 'steps'}`}
-          defaultOpen={position.station === 'build' && position.state === 'live'}
+          defaultOpen={
+            position.station === 'build' &&
+            (position.state === 'live' || position.state === 'blocked')
+          }
         >
           <WorkerGraph
             run={run}

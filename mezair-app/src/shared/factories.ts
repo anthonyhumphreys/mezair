@@ -264,6 +264,17 @@ export interface FactoryActor {
   id: string;
   accountScope: string;
 }
+
+export const DEFAULT_FACTORY_LIMITS: Readonly<FactoryDefinitionInput['limits']> = {
+  repairRounds: 2,
+  maxRunMinutes: 90,
+  maxCommands: 160,
+  maxConcurrentRuns: 1,
+};
+
+export function factoryVerificationReserve(definition: FactoryDefinitionInput): number {
+  return definition.checks.length + definition.postMergeChecks.length;
+}
 export interface FactoryPreview {
   definition: FactoryDefinitionInput;
   confirmation: string;
@@ -416,6 +427,15 @@ export interface FactoryRun {
   remote?: boolean;
   executionOwner?: boolean;
 }
+/** Whether the run's original command allowance prevents resuming its worker. */
+export function factoryRunExhaustedWorkerBudget(run: FactoryRun): boolean {
+  const definition = run.snapshot.definition;
+  return (
+    (run.resumeStage === 'implementing' || run.resumeStage === 'repairing') &&
+    run.commandsUsed + factoryVerificationReserve(definition) > definition.limits.maxCommands
+  );
+}
+
 export interface FactoryPreviewOptions {
   /**
    * Pin the current saved template instead of retaining the existing revision's graph.

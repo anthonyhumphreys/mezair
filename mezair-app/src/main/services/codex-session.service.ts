@@ -461,6 +461,9 @@ async function startManagedSession(
   const settings = getSettings();
   const agentProvider = runtime?.provider ?? options?.provider ?? settings.llmProvider;
   const appThread = options?.threadId ? getChatThread(options.threadId) : null;
+  if (appThread?.externalAgentConnectionId) {
+    throw new Error('This conversation runs through its external AG-UI connection.');
+  }
   const workspaceScopeId = appThread
     ? (appThread.workspaceId ?? null)
     : repoIds.length > 0

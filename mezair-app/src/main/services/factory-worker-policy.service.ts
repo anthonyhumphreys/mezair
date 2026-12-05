@@ -5,7 +5,11 @@ import { getDb } from '../db/database.js';
 import { getSettings } from './settings.service.js';
 import { FactoryStore } from './factory-persistence.service.js';
 import { validateFactoryWorkItemConnection } from './factory-workitems.service.js';
-import { factoryDelivery, factoryReadyLabel } from '../../shared/factories.js';
+import {
+  factoryDelivery,
+  factoryReadyLabel,
+  factoryVerificationReserve,
+} from '../../shared/factories.js';
 import type { CodexEvent } from '../../shared/types.js';
 import { createHash } from 'node:crypto';
 import { getFactoryActor } from './factory-access.service.js';
@@ -63,8 +67,7 @@ export function assertFactoryWorkerActive(runId: string): void {
   const used = getDb()
     .prepare('SELECT COALESCE(SUM(commands),0) AS n FROM factory_worker_usage WHERE run_id=?')
     .get(run.id) as { n: number };
-  const reserved =
-    run.snapshot.definition.checks.length + run.snapshot.definition.postMergeChecks.length;
+  const reserved = factoryVerificationReserve(run.snapshot.definition);
   const verification = run.receipts
     .filter((r) => r.status === 'succeeded' && (r.kind === 'verify' || r.kind === 'post-merge'))
     .reduce((n, r) => n + ((r.result as { commands?: unknown[] })?.commands?.length ?? 0), 0);

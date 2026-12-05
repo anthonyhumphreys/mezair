@@ -6,6 +6,7 @@ import {
   FACTORY_WORK_ITEM_PROVIDERS,
   factoryDelivery,
   factoryDeliveryLabel,
+  factoryVerificationReserve,
 } from '../../shared/factories.js';
 import type { WorkItemProvider } from '../../shared/types.js';
 import type { WorkflowTemplate } from '../../shared/types.js';
@@ -217,7 +218,7 @@ export function validateFactoryDefinition(value: unknown): FactoryDefinitionInpu
     },
     access: audience,
   };
-  if (result.limits.maxCommands < checks.length + result.postMergeChecks.length + 1)
+  if (result.limits.maxCommands <= factoryVerificationReserve(result))
     throw new Error(
       'Command budget must leave room for implementation, acceptance and post-merge checks.',
     );

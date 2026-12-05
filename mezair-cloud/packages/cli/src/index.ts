@@ -84,6 +84,8 @@ import {
 import {
   AgentExecutionControlPlane,
   createAgentExecutionHttpHandler,
+  createAgentUiHttpHandler,
+  type AgentUiHttpOptions,
   createHttpAgentExecutionControlPlane,
   createHttpAgentExecutionSourceClient,
   FakeAgentExecutionProvider,
@@ -566,8 +568,28 @@ async function commandExecutionsServe(context: CliContext): Promise<void> {
     },
     { snapshots },
   );
+  const publicationFile = context.values.get("ag-ui-config");
+  const publication = publicationFile
+    ? await readAgentUiPublication(context.cwd, publicationFile)
+    : undefined;
+  const publicToken = publication
+    ? process.env[publication.tokenEnv]
+    : undefined;
+  if (publication && !publicToken)
+    throw new Error("The published AG-UI agent bearer is required.");
   const server = await startAgentExecutionNodeHttpServer({
     handler,
+    ...(publication && publicToken
+      ? {
+          agUi: createAgentUiHttpHandler({
+            api: plane,
+            alias: publication.alias,
+            token: publicToken,
+            signingKey: token,
+            template: publication.request,
+          }),
+        }
+      : {}),
     host,
     port,
     authenticateHeaders: (request) => {
@@ -588,6 +610,8 @@ async function commandExecutionsServe(context: CliContext): Promise<void> {
     },
   });
 
+  const agentUiBase = publicUrl ?? server.url;
+  const agentUiSeparator = agentUiBase.endsWith("/") ? "" : "/";
   writeJsonOrHuman(
     context,
     {
@@ -597,6 +621,11 @@ async function commandExecutionsServe(context: CliContext): Promise<void> {
         provider: provider.id,
         stateDir,
         authentication: "bearer-env",
+        ...(publication
+          ? {
+              agUiUrl: `${agentUiBase}${agentUiSeparator}v1/ag-ui/${publication.alias}`,
+            }
+          : {}),
       },
     },
     `Execution control plane listening on ${server.url} (${provider.id}).`,
@@ -607,6 +636,35 @@ async function commandExecutionsServe(context: CliContext): Promise<void> {
   } finally {
     await server.close();
   }
+}
+
+async function readAgentUiPublication(
+  cwd: string,
+  filename: string,
+): Promise<{
+  alias: string;
+  tokenEnv: string;
+  request: AgentUiHttpOptions["template"];
+}> {
+  const value: unknown = JSON.parse(
+    await readFile(path.resolve(cwd, filename), "utf8"),
+  );
+  if (
+    !isObject(value) ||
+    typeof value.alias !== "string" ||
+    typeof value.tokenEnv !== "string" ||
+    !/^[A-Z_][A-Z0-9_]*$/.test(value.tokenEnv) ||
+    !isObject(value.request)
+  ) {
+    throw new Error(
+      "AG-UI configuration requires alias, tokenEnv, and request.",
+    );
+  }
+  return {
+    alias: value.alias,
+    tokenEnv: value.tokenEnv,
+    request: value.request as AgentUiHttpOptions["template"],
+  };
 }
 
 function executionClient(context: CliContext) {
@@ -5974,7 +6032,7 @@ function writeHelp(): void {
       "  mezair-cloud agents sandboxes [--sandbox-backend auto|docker|process] [--json]",
       "  mezair-cloud executions conformance [--json]",
       "  mezair-cloud executions providers [--url http://127.0.0.1:4764] [--token-env MEZAIR_EXECUTION_CONTROL_TOKEN] [--json]",
-      "  mezair-cloud executions serve [--provider fake|aws] [--host 127.0.0.1] [--port 4764] [--state-dir .mezair/cloud/executions] [--public-url https://...] [--token-env MEZAIR_EXECUTION_CONTROL_TOKEN] [--json]",
+      "  mezair-cloud executions serve [--provider fake|aws] [--host 127.0.0.1] [--port 4764] [--state-dir .mezair/cloud/executions] [--ag-ui-config publication.json] [--public-url https://...] [--token-env MEZAIR_EXECUTION_CONTROL_TOKEN] [--json]",
       "  mezair-cloud executions list [--url http://127.0.0.1:4764] [--token-env MEZAIR_EXECUTION_CONTROL_TOKEN] [--json]",
       "  mezair-cloud executions show <id> [--url ...] [--json]",
       "  mezair-cloud executions events <id> [--cursor <cursor>] [--limit <n>] [--url ...] [--json]",

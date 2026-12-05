@@ -16,6 +16,7 @@ import {
   stationLoads,
   summarizeRuns,
 } from '../factory-line';
+import { newDefinition } from '../factory-definition';
 
 const definition: FactoryDefinitionInput = {
   name: 'Ready issues',
@@ -245,6 +246,25 @@ describe('nextStep', () => {
     );
     expect(step).toEqual({ title: 'Blocked at Verify', detail: 'Checks failed.' });
   });
+
+  it('explains when a legacy blocked run used the commands reserved for checks', () => {
+    const blocked = run({
+      stage: 'blocked',
+      resumeStage: 'implementing',
+      commandsUsed: 18,
+      error: 'Some steps failed or remain blocked.',
+    });
+    expect(nextStep(blocked).title).toBe('Worker command budget exhausted');
+    expect(runBudgets(blocked, NOW)[0]).toMatchObject({ value: '18 of 20', tone: 'exhausted' });
+  });
+});
+
+it('starts a new factory with bounded limits and asks for repo-specific check commands', () => {
+  const draft = newDefinition('ws');
+  expect(draft.limits).toMatchObject({ maxCommands: 160, maxConcurrentRuns: 1 });
+  expect(draft.merge.mode).toBe('human-approved');
+  expect(draft.checks).toEqual([]);
+  expect(draft.postMergeChecks).toEqual([]);
 });
 
 describe('runBudgets', () => {

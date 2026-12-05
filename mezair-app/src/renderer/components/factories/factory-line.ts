@@ -3,6 +3,8 @@ import {
   factoryDelivery,
   factoryDeliveryLabel,
   factoryReadyLabel,
+  factoryRunExhaustedWorkerBudget,
+  factoryVerificationReserve,
   type FactoryDefinitionInput,
   type FactoryRun,
   type FactoryRunStage,
@@ -335,6 +337,12 @@ export function nextStep(run: FactoryRun): NextStep {
           : 'The merge was observed and post-merge checks passed.',
       };
     case 'blocked':
+      if (factoryRunExhaustedWorkerBudget(run))
+        return {
+          title: 'Worker command budget exhausted',
+          detail:
+            'This run keeps its original command budget. Pick it up in a private chat to continue.',
+        };
       return {
         title: `Blocked at ${where}`,
         detail: run.error ?? 'The run stopped. Reconcile the cause, then retry.',
@@ -430,7 +438,13 @@ export function runBudgets(run: FactoryRun, now: number): RunBudget[] {
       tone: 'normal',
     },
   ];
-  return budgets.map((budget) => ({ ...budget, tone: tone(budget.ratio) }));
+  return budgets.map((budget) => ({
+    ...budget,
+    tone:
+      budget.id === 'commands' && factoryRunExhaustedWorkerBudget(run)
+        ? 'exhausted'
+        : tone(budget.ratio),
+  }));
 }
 
 export function relativeTime(iso: string | undefined, now: number): string {
@@ -520,7 +534,7 @@ export function definitionIssues(
     issues.push({ field: 'criteria', message: 'Each acceptance criterion must be unique.' });
   if (!definition.postMergeChecks.some((check) => check.trim()))
     issues.push({ field: 'postMerge', message: 'Add at least one post-merge check.' });
-  const reserved = definition.checks.length + definition.postMergeChecks.length + 1;
+  const reserved = factoryVerificationReserve(definition) + 1;
   if (definition.limits.maxCommands < reserved)
     issues.push({
       field: 'limits',

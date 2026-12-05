@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Ref } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { Bot, CircleHelp, FileDiff, Globe, LifeBuoy, Target, X } from 'lucide-react';
 import type { ChatGoalSnapshot, WorkspaceScaffoldStatus } from '../../../shared/types';
 import { SegmentedControl } from '../ui';
@@ -16,6 +16,7 @@ import type { ChatPanelId } from './useChatPanels';
  */
 export function ChatHeader({
   title,
+  externalAgentControl,
   workspaceName,
   scaffoldModeActive,
   scaffoldStatus,
@@ -35,6 +36,7 @@ export function ChatHeader({
   panelsGroupRef,
 }: {
   title: string;
+  externalAgentControl?: ReactNode;
   workspaceName: string;
   scaffoldModeActive: boolean;
   scaffoldStatus?: WorkspaceScaffoldStatus | null;
@@ -208,6 +210,7 @@ export function ChatHeader({
             />
           </div>
         )}
+        {externalAgentControl}
         <ChatShortcutHelp />
       </div>
     </div>

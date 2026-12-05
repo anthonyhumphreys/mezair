@@ -1,5 +1,6 @@
 // Runs only synthetic component state; no user browser profile or repository is opened.
 import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,55 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { connectCdp } from './performance/cdp.mjs';
+
+async function checkMessageActions(cdp, sessionId) {
+  const evaluate = (expression) => cdp.evaluate(sessionId, expression);
+  const advance = `(async () => {
+    [...document.querySelectorAll('button')]
+      .find((button) => button.textContent.trim() === 'Advance queued follow-up').click();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })()`;
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: async () => {} },
+  })`);
+  await evaluate(advance);
+  await evaluate(advance);
+
+  for (const message of ['Original request', 'Original answer.']) {
+    const row = `[...document.querySelectorAll('.message-bubble')]
+      .find((element) => element.textContent.includes(${JSON.stringify(message)}))`;
+    const { x, startY, endY } = await evaluate(`(async () => {
+      const row = ${row};
+      await Promise.all(row.getAnimations().map((animation) => animation.finished));
+      const copy = row.querySelector('button[aria-label="Copy"]').getBoundingClientRect();
+      return {
+        x: Math.floor(copy.left + copy.width / 2),
+        startY: Math.ceil(row.getBoundingClientRect().bottom) - 2,
+        endY: Math.floor(copy.top + copy.height / 2),
+      };
+    })()`);
+    const mouse = (type, y, extra = {}) =>
+      cdp.command('Input.dispatchMouseEvent', { type, x, y, ...extra }, sessionId);
+    for (let y = startY; y <= endY; y++) {
+      await mouse('mouseMoved', y);
+      assert.ok(
+        await evaluate(`(${row}).matches(':hover')`),
+        `Lost hover on "${message}" at y=${y}`,
+      );
+    }
+    await mouse('mousePressed', endY, { button: 'left', clickCount: 1 });
+    await mouse('mouseReleased', endY, { button: 'left', clickCount: 1 });
+    assert.ok(
+      await evaluate(`Boolean((${row}).querySelector('button[aria-label="Copied"]'))`),
+      `Could not click Copy on "${message}"`,
+    );
+  }
+
+  await evaluate(advance);
+  await evaluate(advance);
+  return { messageActions: 'pointer can reach and click Copy on both message types' };
+}
+
 const profile = mkdtempSync(join(tmpdir(), 'mezair-review-ui-'));
 const chrome =
   process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -115,7 +165,14 @@ try {
         sessionId,
         `new Promise((resolve,reject)=>{const deadline=Date.now()+30000;const poll=()=>typeof window.${check}==='function'?resolve(true):Date.now()>deadline?reject(new Error('Review fixture failed to load')):setTimeout(poll,25);poll()})`,
       );
-      results.push({ width, page, ...(await cdp.evaluate(sessionId, `window.${check}()`)) });
+      const messageActions =
+        page === 'chat-view.html' ? await checkMessageActions(cdp, sessionId) : {};
+      results.push({
+        width,
+        page,
+        ...messageActions,
+        ...(await cdp.evaluate(sessionId, `window.${check}()`)),
+      });
       await cdp.command('Target.closeTarget', { targetId });
     }
   }

@@ -181,7 +181,7 @@ export function ChatAssistantMessageActions({
   className = '',
   ...props
 }: ChatAssistantMessageActionsProps) {
-  return <div {...props} className={`message-actions left-0 mt-1 ${className}`.trim()} />;
+  return <div {...props} className={`message-actions left-0 ${className}`.trim()} />;
 }
 
 export type ChatUserMessageFrameProps = HTMLAttributes<HTMLDivElement>;
@@ -229,12 +229,7 @@ export type ChatUserMessageActionsProps = HTMLAttributes<HTMLDivElement>;
 
 /** Positions copy/edit/branch actions below a user message. */
 export function ChatUserMessageActions({ className = '', ...props }: ChatUserMessageActionsProps) {
-  return (
-    <div
-      {...props}
-      className={`message-actions right-0 mt-1 flex justify-end ${className}`.trim()}
-    />
-  );
+  return <div {...props} className={`message-actions right-0 ${className}`.trim()} />;
 }
 
 export type ChatEmptyStateFrameProps = HTMLAttributes<HTMLDivElement>;

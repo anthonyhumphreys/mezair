@@ -1439,10 +1439,31 @@ describe('Antigravity ACP', () => {
         id: 'permission',
         result: { outcome: { outcome: 'selected', optionId: 'once' } },
       });
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: 'pending-on-cancel',
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'agy-local',
+          options: [{ optionId: 'once', kind: 'allow_once' }],
+        },
+      });
+      expect(listPendingApprovalRequests()).toHaveLength(1);
       interruptTurn(session.id);
       expect(writtenRequests(proc, 'session/cancel')).toEqual([
         expect.objectContaining({ params: { sessionId: 'agy-local' } }),
       ]);
+      expect(JSON.parse(proc.written.at(-1)!)).toMatchObject({
+        id: 'pending-on-cancel',
+        result: { outcome: { outcome: 'cancelled' } },
+      });
+      expect(listPendingApprovalRequests()).toHaveLength(0);
+      expect(events.map(({ event }) => event)).toContainEqual(
+        expect.objectContaining({
+          type: 'request_resolved',
+          resolvedRequestId: 'pending-on-cancel',
+        }),
+      );
       emit(proc, { jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'cancelled' } });
       expect(events.map(({ event }) => event)).toContainEqual(
         expect.objectContaining({ type: 'turn_outcome', turnOutcome: 'interrupted' }),

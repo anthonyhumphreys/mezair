@@ -1873,6 +1873,7 @@ export function stopSession(sessionId: string): void {
       /* already dead */
     }
   }
+  clearSessionServerRequests(sessionId);
   sessions.delete(sessionId);
   for (const key of pendingAccessTransitions.keys())
     if (key.startsWith(`${sessionId}:`)) pendingAccessTransitions.delete(key);
@@ -1883,7 +1884,6 @@ export function stopSession(sessionId: string): void {
   clearPendingProviderFollowUps(sessionId);
   clearPendingUserTurnRequests(sessionId);
   clearPendingProviderResponses(sessionId, 'Session stopped before provider acknowledgement.');
-  clearSessionServerRequests(sessionId);
 }
 
 /** Capture before asynchronous provider discovery as well as process startup. */
@@ -2076,12 +2076,15 @@ export function listPendingApprovalRequests(): MobileApprovalRequest[] {
 }
 
 function clearSessionServerRequests(sessionId: string, cancelOn?: AgentProcess): void {
+  const notifyResolution = sessions.get(sessionId)?.provider === 'agy';
   for (const [key, request] of pendingServerRequests) {
     if (request.sessionId !== sessionId) continue;
     pendingServerRequests.delete(key);
     pendingApprovalDetails.delete(key);
     if (cancelOn)
       sendCodexJsonRpcResult(cancelOn, request.requestId, { outcome: { outcome: 'cancelled' } });
+    if (notifyResolution)
+      broadcastEvent(sessionId, { type: 'request_resolved', resolvedRequestId: request.requestId });
   }
 }
 

@@ -420,8 +420,7 @@ export async function draftWorkflowTemplate(request: string): Promise<WorkflowTe
   const enabledProviders = (
     settings.enabledLlmProviders?.length ? settings.enabledLlmProviders : [settings.llmProvider]
   ).filter((provider) => WORKER_AGENT_PROVIDERS.includes(provider));
-  const defaultProvider = settings.llmProvider === 'agy' ? enabledProviders[0] : settings.llmProvider;
-  if (!defaultProvider) throw new Error('Enable a workflow provider in Settings → AI connections.');
+  const defaultProvider = settings.llmProvider;
   const response = await callLlm(
     [
       'Design a reusable developer workflow as strict JSON.',

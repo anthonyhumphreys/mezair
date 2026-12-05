@@ -949,6 +949,7 @@ export async function sendMessage(
   if (session.preparingSend || (session.provider === 'agy' && session.agyPromptRequestId))
     throw new Error('This session already has a send in progress. Queue a follow-up instead.');
   session.preparingSend = true;
+  if (session.provider === 'agy') session.agyCancelling = false;
   try {
     assertSessionRepositoryScope(session);
     if (session.temporaryChat && attachments.length > 0) {
@@ -1074,7 +1075,8 @@ export async function sendMessage(
       const { assertNoCheckpointRestore } = await import('./chat-checkpoint.service.js');
       assertNoCheckpointRestore(session.repoIds, getCodexSessionExecutionPaths(session.id));
     }
-    if (session.provider === 'agy') session.agyCancelling = false;
+    if (session.provider === 'agy' && session.agyCancelling)
+      throw new Error('Antigravity prompt was cancelled before it started.');
     session.status = 'busy';
     setSessionThreadAttention(session, 'working');
     broadcastEvent(sessionId, { type: 'status', status: 'thinking' });

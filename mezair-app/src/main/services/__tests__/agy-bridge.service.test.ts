@@ -32,8 +32,16 @@ describe('detectAgyCli', () => {
   });
 
   it('reports failure without attempting another command', async () => {
-    execVersion.mockRejectedValue(new Error('ENOENT'));
+    execVersion.mockRejectedValue(Object.assign(new Error('Not found'), { code: 'ENOENT' }));
     await expect(detectAgyCli()).resolves.toEqual({ installed: false });
     expect(execVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['EACCES', 'executable permissions'],
+    [undefined, 'did not respond'],
+  ])('reports a launch error rather than a missing binary (%s)', async (code, message) => {
+    execVersion.mockRejectedValue(Object.assign(new Error('Probe failed'), { code }));
+    await expect(detectAgyCli()).rejects.toThrow(message);
   });
 });

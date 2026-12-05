@@ -15,7 +15,11 @@ export async function detectAgyCli(): Promise<{ installed: boolean; version?: st
     });
     const version = /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout + '\n' + stderr)?.[0];
     return version ? { installed: true, version } : { installed: true };
-  } catch {
-    return { installed: false };
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException | undefined;
+    if (failure?.code === 'ENOENT') return { installed: false };
+    if (failure?.code === 'EACCES' || failure?.code === 'EPERM')
+      throw new Error('Antigravity CLI could not be launched. Check the executable permissions.');
+    throw new Error('Antigravity CLI did not respond to the version check.');
   }
 }

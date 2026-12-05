@@ -202,7 +202,7 @@ function normaliseThreadAssistProvider(
 }
 
 function normaliseAgentProvider(value: string | null | undefined): AgentProvider {
-  return isAgentProvider(value) ? value : 'codex';
+  return isAgentProvider(value) && value !== 'agy' ? value : 'codex';
 }
 
 function normaliseLlmGatewayBillingMode(value: string | null | undefined): LlmGatewayBillingMode {
@@ -443,11 +443,9 @@ export function getSettings(): AppSettings {
     llmGatewayApiKey: decryptSecret(row.llm_gateway_api_key, 'settings.llmGatewayApiKey'),
     llmGatewayBillingMode: normaliseLlmGatewayBillingMode(row.llm_gateway_billing_mode),
     openaiModel:
-      llmProvider === 'agy'
-        ? 'auto'
-        : llmProvider === 'llmgateway'
-          ? (row.openai_model?.trim() ?? '')
-          : normaliseCodexModel(row.openai_model),
+      llmProvider === 'llmgateway'
+        ? (row.openai_model?.trim() ?? '')
+        : normaliseCodexModel(row.openai_model),
     reasoningLevel: normaliseReasoningEffort(row.reasoning_level),
     codexMode: normaliseCodexMode(row.codex_mode),
     chatLayout: normaliseChatLayout(row.chat_layout),
@@ -527,6 +525,8 @@ export function updateSettings(partial: Partial<AppSettings>): void {
   const setClauses: string[] = [];
   const values: unknown[] = [];
 
+  if (partial.llmProvider === 'agy')
+    throw new Error('Enable Antigravity as an additional provider for Desktop chat.');
   const primaryProvider = normaliseAgentProvider(partial.llmProvider ?? current.llmProvider);
   if (partial.llmProvider !== undefined) {
     setClauses.push('llm_provider = ?');
@@ -608,12 +608,9 @@ export function updateSettings(partial: Partial<AppSettings>): void {
     setClauses.push('llm_gateway_billing_mode = ?');
     values.push(normaliseLlmGatewayBillingMode(partial.llmGatewayBillingMode));
   }
-  if (
-    partial.openaiModel !== undefined ||
-    (partial.llmProvider !== undefined && primaryProvider === 'agy')
-  ) {
+  if (partial.openaiModel !== undefined) {
     setClauses.push('openai_model = ?');
-    values.push(primaryProvider === 'agy' ? 'auto' : partial.openaiModel);
+    values.push(partial.openaiModel);
   }
   if (partial.reasoningLevel !== undefined) {
     setClauses.push('reasoning_level = ?');

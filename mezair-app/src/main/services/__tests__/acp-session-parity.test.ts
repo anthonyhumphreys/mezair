@@ -1508,6 +1508,31 @@ describe('Antigravity ACP', () => {
     expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
   });
 
+  it('does not dispatch a prompt after cancellation during send preparation', async () => {
+    const proc = createFakeAcpProcess();
+    const started = launch(proc);
+    await initialize(proc);
+    const request = writtenRequests(proc, 'session/new')[0];
+    emit(proc, { jsonrpc: '2.0', id: request.id, result: { sessionId: 'agy-local' } });
+    const session = await started;
+    let finishPreparation!: (handled: boolean) => void;
+    const prepare = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishPreparation = resolve;
+        }),
+    );
+    const sending = expect(
+      sendMessage(session.id, 'hello', [], undefined, undefined, prepare),
+    ).rejects.toThrow('cancelled before it started');
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    interruptTurn(session.id);
+    finishPreparation(false);
+    await sending;
+    expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(0);
+    expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+  });
+
   it('gates resume and HTTP MCP on initialize capabilities and accepts an empty load reply', async () => {
     setAgentMcpEndpoint({ port: 4455, url: 'http://127.0.0.1:4455/mcp' });
     const proc = createFakeAcpProcess();

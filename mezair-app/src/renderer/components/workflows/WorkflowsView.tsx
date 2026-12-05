@@ -214,6 +214,9 @@ export function WorkflowsView() {
       ? agentSettings.enabledLlmProviders
       : [agentSettings?.llmProvider ?? 'codex']
   ).filter((provider) => WORKER_AGENT_PROVIDERS.includes(provider));
+  const defaultWorkflowProvider =
+    workflowProviders.find((provider) => provider === agentSettings?.llmProvider) ??
+    workflowProviders[0];
   const [codexStatus, setCodexStatus] = useState<CodexCliStatus | null>(null);
   const [cursorStatus, setCursorStatus] = useState<CursorCliStatus | null>(null);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeCliStatus | null>(null);
@@ -462,7 +465,7 @@ export function WorkflowsView() {
   const addStep = () => {
     const id = crypto.randomUUID();
     const count = draft.nodes.length;
-    const provider = workflowProviders[0];
+    const provider = defaultWorkflowProvider;
     if (!provider) {
       setError('Enable a workflow provider in Settings → AI connections.');
       return;
@@ -476,7 +479,9 @@ export function WorkflowsView() {
       model: isAcpAgentProvider(provider)
         ? 'auto'
         : ((provider === agentSettings?.llmProvider ? agentSettings.openaiModel : undefined) ??
-          (provider === 'llmgateway' ? (llmGatewayStatus?.models[0]?.id ?? '') : DEFAULT_CODEX_MODEL)),
+          (provider === 'llmgateway'
+            ? (llmGatewayStatus?.models[0]?.id ?? '')
+            : DEFAULT_CODEX_MODEL)),
       reasoningEffort: 'medium',
       executionStrategy: 'focused',
       teamStrategy: 'manual',
@@ -586,7 +591,7 @@ export function WorkflowsView() {
   };
 
   const loadPreset = (kind: WorkflowPreset) => {
-    const provider = workflowProviders[0];
+    const provider = defaultWorkflowProvider;
     if (!provider) {
       setError('Enable a workflow provider in Settings → AI connections.');
       return;

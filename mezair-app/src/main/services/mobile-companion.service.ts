@@ -111,9 +111,7 @@ import {
   refreshDashboardGrantMachineSession,
   verifyDashboardMachineBootstrapProof,
 } from './dashboard-grant.service.js';
-import {
-  isMeshMachineEndpointEnabled,
-} from './mesh-machine-endpoint.service.js';
+import { isMeshMachineEndpointEnabled } from './mesh-machine-endpoint.service.js';
 import {
   startManagedEndpointForHost,
   stopManagedEndpointForHost,
@@ -126,7 +124,10 @@ import {
 } from './mesh-host-session.service.js';
 import { MeshHostSessionServer } from './mesh-host-session-server.service.js';
 import { buildCompanionAdvertisementPayload } from './mobile-companion-advertisement.js';
-import { LatestMeshAdvertisementPublisher, meshAdvertisedInterfaces } from './mesh-network.service.js';
+import {
+  LatestMeshAdvertisementPublisher,
+  meshAdvertisedInterfaces,
+} from './mesh-network.service.js';
 import { setMeshMachineHostStatus } from './mesh-host-status.service.js';
 import {
   beginMeshCompanionAttachmentUpload,
@@ -395,8 +396,7 @@ let meshHostPrivateServer: MeshHostSessionServer | null = null;
 let meshHostManagedServer: MeshHostSessionServer | null = null;
 let meshManagedIngressServer: Server | null = null;
 let meshManagedUpgradeHandler:
-  | ((req: IncomingMessage, socket: import('node:net').Socket, head: Buffer) => void)
-  | null = null;
+  ((req: IncomingMessage, socket: import('node:net').Socket, head: Buffer) => void) | null = null;
 let meshManagedOrigin: string | null = null;
 let meshHostBindFailed = false;
 let meshHostLifecycleTimer: ReturnType<typeof setInterval> | null = null;
@@ -1263,17 +1263,7 @@ async function handleCarPlayRequest(
     }
 
     if (pathParts[3] === 'pause-all') {
-      for (const session of listActiveCodexSessions()) {
-        if (session.provider !== 'agy') interruptTurn(session.id);
-      }
-      pushCompanionNotification(
-        'sessions',
-        'Paused',
-        'All active sessions were paused from Mezair Drive.',
-        'carplay',
-      );
-      emitCompanionEvent('sessions');
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, pauseAllMeshCarPlaySessions());
       return;
     }
   }
@@ -1508,8 +1498,7 @@ function consumeEventStreamTicket(ticket: string): CompanionAuthResult {
          WHERE id = ? AND token_hash = ? AND revoked_at IS NULL`,
       )
       .get(state.auth.device.id, state.auth.device.token_hash) as
-      | MobileCompanionDeviceRow
-      | undefined;
+      MobileCompanionDeviceRow | undefined;
     return device === undefined
       ? { ok: false, status: 401, error: 'Missing or invalid mobile companion token.' }
       : { ok: true, auth: { kind: 'paired', device } };
@@ -1777,7 +1766,7 @@ function touchDevice(deviceId: string): void {
 export function getMobileOverview(requestedWorkspaceId?: string): MobileOverview {
   const settings = getSettings();
   const workspaces = listWorkspaces();
-  const activeSessions = listActiveCodexSessions();
+  const activeSessions = listCompanionSessions();
   const activeWorkspace = resolveMobileActiveWorkspace(
     requestedWorkspaceId,
     settings.activeWorkspaceId,
@@ -1785,7 +1774,7 @@ export function getMobileOverview(requestedWorkspaceId?: string): MobileOverview
     activeSessions.map((session) => session.workspaceId),
   );
   const pendingApprovals = enrichMobileApprovalRequests(
-    listPendingApprovalRequests(),
+    listCompanionApprovals(),
     activeWorkspace,
     activeSessions,
   );
@@ -2032,13 +2021,13 @@ export function pauseMeshCarPlaySession(sessionId: string): { ok: true } {
 }
 
 export function pauseAllMeshCarPlaySessions(): { ok: true } {
-  for (const session of listActiveCodexSessions()) {
-    if (session.provider !== 'agy') interruptTurn(session.id);
-  }
+  const sessions = listCompanionSessions();
+  if (sessions.length === 0) return { ok: true };
+  for (const session of sessions) interruptTurn(session.id);
   pushCompanionNotification(
     'sessions',
     'Paused',
-    'All active sessions were paused from Mezair Drive.',
+    `Paused ${sessions.length} companion ${sessions.length === 1 ? 'session' : 'sessions'} from Mezair Drive.`,
     'carplay',
   );
   emitCompanionEvent('sessions');
@@ -2170,8 +2159,8 @@ export function listCarPlaySessions(): CarPlaySessionSummary[] {
 }
 
 function listMobileChatThreads(): MobileChatThreadSummary[] {
-  const sessions = listActiveCodexSessions();
-  const approvals = listPendingApprovalRequests();
+  const sessions = listCompanionSessions();
+  const approvals = listCompanionApprovals();
   if (!databaseHasTables(['chat_threads', 'chat_messages'])) {
     return sessions.map((session) => mobileThreadSummaryFromSession(session, approvals));
   }
@@ -2305,13 +2294,11 @@ export function readMeshCompanionWorkspaceSignal(
 export async function getMeshCompanionChatSkills(query = '') {
   if (query.length > 256) throw new Error('The skill search query is too long.');
   const skills = await listMobileChatSkills(query);
-  return skills.map(
-    ({ path: _path, directory: _directory, ...skill }): CodexRegisteredSkill => ({
-      ...skill,
-      path: '',
-      directory: '',
-    }),
-  );
+  return skills.map(({ path: _path, directory: _directory, ...skill }): CodexRegisteredSkill => ({
+    ...skill,
+    path: '',
+    directory: '',
+  }));
 }
 
 export async function searchMeshCompanionFileMentions(input: {
@@ -2892,6 +2879,16 @@ function interruptCompanionTurn(sessionId: string): void {
   interruptTurn(sessionId);
 }
 
+function listCompanionSessions() {
+  return listActiveCodexSessions().filter((session) => session.provider !== 'agy');
+}
+
+function listCompanionApprovals() {
+  return listPendingApprovalRequests().filter(
+    (request) => getCodexSession(request.sessionId)?.provider !== 'agy',
+  );
+}
+
 function assertCompanionSessionProvider(sessionId: string): void {
   if (getCodexSession(sessionId)?.provider === 'agy')
     throw new Error('Antigravity supports local Desktop chat only.');
@@ -2956,8 +2953,7 @@ async function sendMobileMessage(
   if (!targetSessionId || !session) {
     throw new Error('This thread does not have an active desktop Codex session.');
   }
-  if (session.provider === 'agy')
-    throw new Error('Antigravity supports local Desktop chat only.');
+  if (session.provider === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
   const thread = getChatThread(threadId);
   const timestamp = new Date().toISOString();
   const attachments = prepareChatAttachments(input.attachments ?? []);
@@ -3686,8 +3682,7 @@ function compactProvenance(
 
 function getRepoName(repoId: string): string | undefined {
   const row = getDb().prepare('SELECT name, path FROM repos WHERE id = ?').get(repoId) as
-    | { name: string | null; path: string | null }
-    | undefined;
+    { name: string | null; path: string | null } | undefined;
   return row?.name ?? row?.path ?? undefined;
 }
 

@@ -282,6 +282,8 @@ function ChatInputImpl({
         !attachments.some((entry) => getAttachmentDedupKey(entry) === getAttachmentDedupKey(item)),
     ),
   );
+  const buildModeRequired = modelProvider === 'agy' && collaborationMode === 'plan';
+  const sendBlocked = recoveryBlocked || buildModeRequired;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const allowAttachmentsRef = useRef(allowAttachments);
@@ -472,7 +474,7 @@ function ChatInputImpl({
   }, [draftKey, markDraftChanged]);
 
   const handleSend = useCallback(async () => {
-    if (recoveryBlocked) return;
+    if (sendBlocked) return;
     const trimmed = value.trim();
     if (
       (!trimmed && attachments.length === 0) ||
@@ -526,7 +528,7 @@ function ChatInputImpl({
     disabled,
     busy,
     preparingAttachments,
-    recoveryBlocked,
+    sendBlocked,
     onSend,
     clearComposer,
     currentDraftVersion,
@@ -534,7 +536,7 @@ function ChatInputImpl({
 
   const handleFollowUp = useCallback(
     async (intent: ChatFollowUpIntent, retry?: FollowUpSubmission) => {
-      if (!retry && recoveryBlocked) return;
+      if (buildModeRequired || (!retry && recoveryBlocked)) return;
       if (
         disabled ||
         !onFollowUp ||
@@ -641,6 +643,7 @@ function ChatInputImpl({
       followUpCapabilities,
       onFollowUp,
       preparingAttachments,
+      buildModeRequired,
       recoveryBlocked,
       value,
       currentDraftVersion,
@@ -650,7 +653,7 @@ function ChatInputImpl({
   );
 
   const handleSideQuestion = useCallback(async () => {
-    if (recoveryBlocked) return;
+    if (sendBlocked) return;
     const message = value.trim();
     if (
       disabled ||
@@ -712,7 +715,7 @@ function ChatInputImpl({
     disabled,
     onSideQuestion,
     preparingAttachments,
-    recoveryBlocked,
+    sendBlocked,
     sideQuestionAvailable,
     value,
     currentDraftVersion,
@@ -1331,7 +1334,7 @@ function ChatInputImpl({
     saveAttachmentDraft(draftKey, attachments);
   }, [draftKey, attachments]);
 
-  const hasContent = (value.trim().length > 0 || attachments.length > 0) && !recoveryBlocked;
+  const hasContent = (value.trim().length > 0 || attachments.length > 0) && !sendBlocked;
   const canGuide = Boolean(followUpCapabilities?.guide && onFollowUp);
   const canQueue = Boolean(followUpCapabilities?.queue && onFollowUp);
   const followUpBlocked = uncertainFollowUps.some((submission) =>
@@ -1764,6 +1767,11 @@ function ChatInputImpl({
           >
             <AlertCircle size={13} className="mt-0.5 shrink-0" />
             {voiceError}
+          </p>
+        )}
+        {buildModeRequired && (
+          <p role="status" className="border-t border-border-subtle px-4 py-2 text-xs text-warning">
+            Select Build before sending a message with Antigravity.
           </p>
         )}
         {standardFeedback && (

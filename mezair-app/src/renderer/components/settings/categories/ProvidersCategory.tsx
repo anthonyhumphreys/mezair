@@ -172,7 +172,7 @@ function AgentProviderManager({
           onChange={(event) => onSetPrimary(event.target.value as AgentProvider)}
           className="w-full rounded-md border border-border bg-bg-primary px-3 py-2 text-text-primary focus:border-accent focus:outline-none"
         >
-          {AGENT_PROVIDER_OPTIONS.map((option) => (
+          {AGENT_PROVIDER_OPTIONS.filter((option) => option.id !== 'agy').map((option) => (
             <option key={option.id} value={option.id}>
               {option.label}
             </option>
@@ -180,17 +180,16 @@ function AgentProviderManager({
         </select>
       </label>
       <p className="text-sm text-text-secondary">
-        {primaryProvider === 'agy'
-          ? 'Antigravity is the default for new local chats. App-level AI tasks require a different primary provider.'
-          : 'Applies to new conversations and app AI tasks. Existing conversations keep their provider and model.'}
+        Applies to new conversations and app AI tasks. Existing conversations keep their provider
+        and model.
       </p>
       <details className="border-b border-border-subtle pb-3">
         <summary className="cursor-pointer text-sm font-medium text-text-primary">
           Additional providers
         </summary>
         <p className="my-3 text-xs text-text-secondary">
-          Enabling a provider makes it available to the model picker and workflows. It does not
-          verify installation, sign-in or connection. The primary provider stays enabled.
+          Enabled providers appear in the model picker. Antigravity is available for local Desktop
+          chat. The primary provider stays enabled.
         </p>
         <div className="space-y-3">
           {AGENT_PROVIDER_OPTIONS.map((option) => (
@@ -233,9 +232,7 @@ export function ProvidersCategory() {
   const [claudeSigningIn, setClaudeSigningIn] = useState(false);
   const [devinStatus, setDevinStatus] = useState<DevinCliStatus | null>(null);
   const [devinSigningIn, setDevinSigningIn] = useState(false);
-  const [agyStatus, setAgyStatus] = useState<{ installed: boolean; version?: string } | null>(
-    null,
-  );
+  const [agyStatus, setAgyStatus] = useState<{ installed: boolean; version?: string } | null>(null);
   const [agyChecking, setAgyChecking] = useState(false);
   const [agyStatusError, setAgyStatusError] = useState(false);
   const [llmGatewayStatus, setLlmGatewayStatus] = useState<LlmGatewayStatus | null>(null);
@@ -324,9 +321,7 @@ export function ProvidersCategory() {
 
   const codexModelOptions = buildCodexModelOptions(codexStatus);
   const selectedModelId =
-    provider === 'agy'
-      ? 'auto'
-      : (settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL));
+    settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL);
   const selectedModel = codexModelOptions.find((model) => model.id === selectedModelId);
   const selectedLlmGatewayModel = llmGatewayStatus?.models.find(
     (model) => model.id === selectedModelId,
@@ -949,7 +944,7 @@ export function ProvidersCategory() {
 
         <CredentialSaveControls keys={PROVIDER_CREDENTIAL_KEYS} />
 
-        {provider !== 'azure' && provider !== 'agy' && (
+        {provider !== 'azure' && (
           <TestButton
             status={llmStatus}
             onClick={testLlm}
@@ -965,11 +960,6 @@ export function ProvidersCategory() {
         saveKeys={['openaiModel', 'reasoningLevel']}
         autosave
       >
-        {provider === 'agy' && (
-          <p className="text-sm text-text-secondary">
-            Auto uses the model and reasoning selected by the Antigravity CLI.
-          </p>
-        )}
         {provider === 'claude' && (
           <div className="space-y-2 rounded-md border border-border bg-bg-primary p-4">
             <label className="block text-sm text-text-secondary" htmlFor="settings-claude-model">
@@ -1496,17 +1486,15 @@ export function ProvidersCategory() {
           )}
           {AGENT_PROVIDER_OPTIONS.filter(
             (option) => option.id !== 'agy' && enabledProviders.includes(option.id),
-          ).map(
-            (option) => (
-              <ProviderButton
-                key={option.id}
-                label={option.label}
-                description={option.description}
-                active={assistProvider === option.id}
-                onClick={() => draft.update('threadAssistProvider', option.id)}
-              />
-            ),
-          )}
+          ).map((option) => (
+            <ProviderButton
+              key={option.id}
+              label={option.label}
+              description={option.description}
+              active={assistProvider === option.id}
+              onClick={() => draft.update('threadAssistProvider', option.id)}
+            />
+          ))}
         </ButtonGrid>
         {assistAgentProvider && (
           <div className="space-y-1">

@@ -13,10 +13,10 @@ const STRIPE_REQUEST_TIMEOUT_MS = 10_000;
 export function stripeConfigured(env: Env): boolean {
   const secret = env.STRIPE_SECRET_KEY;
   if (typeof secret !== 'string') return false;
-  if (env.HOSTED_BILLING_ENVIRONMENT === 'staging') return secret.startsWith('sk_test_');
+  if (env.HOSTED_BILLING_ENVIRONMENT === 'staging') return /^(?:sk|rk)_test_/.test(secret);
   return (
     env.HOSTED_BILLING_ENVIRONMENT === 'production' &&
-    secret.startsWith('sk_live_') &&
+    /^(?:sk|rk)_live_/.test(secret) &&
     (env.STRIPE_API_BASE === undefined || env.STRIPE_API_BASE.length === 0)
   );
 }

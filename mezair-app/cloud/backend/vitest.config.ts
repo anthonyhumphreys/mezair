@@ -9,6 +9,7 @@ import { defineConfig } from 'vitest/config';
 // traffic can reach the real api.stripe.com.
 const stripeStubQueue: { method: string; path: string; status: number; body: unknown }[] = [];
 const stripeStubCalls: { method: string; path: string; params: Record<string, string> }[] = [];
+const stripeStubBearers = new Set(['Bearer sk_test_fake', 'Bearer rk_test_fake', 'Bearer rk_live_fake']);
 const workosStubQueue: { method: string; path: string; status: number; body: unknown }[] = [];
 const workosStubCalls: { method: string; path: string }[] = [];
 
@@ -97,7 +98,7 @@ async function hostedProviderStubOutbound(request: Request): Promise<Response> {
   if (url.pathname === '/__stripe-stub/calls' && request.method === 'GET') {
     return json({ calls: stripeStubCalls });
   }
-  if (request.headers.get('authorization') !== 'Bearer sk_test_fake') {
+  if (!stripeStubBearers.has(request.headers.get('authorization') ?? '')) {
     return json({ error: { message: 'stripe-stub: missing or wrong bearer' } }, 401);
   }
   const key = `${request.method} ${url.pathname}`;

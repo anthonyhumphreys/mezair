@@ -630,13 +630,17 @@ describe('invoice webhooks', () => {
     return { account, subscriptionId, customerId };
   }
 
-  it('refetches a missing subscription from the canonical Stripe endpoint for modern invoices', async () => {
+  it('activates a fully discounted subscription when Stripe confirms the invoice is paid', async () => {
     const identity = makeIdentity(`invoice-refetch-${crypto.randomUUID()}`);
     const account = await getOrCreateBillingAccount(hostedDb(), identity);
     const customerId = `cus_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
     const subscriptionId = `sub_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
     await insertStripeCustomer(account.id, customerId);
-    const invoice = modernInvoice(subscriptionId, { billing_reason: 'subscription_create' });
+    const invoice = modernInvoice(subscriptionId, {
+      billing_reason: 'subscription_create',
+      amount_due: 0,
+      amount_paid: 0,
+    });
     const provider = stripeSubscription(customerId, {
       id: subscriptionId,
       latest_invoice: { id: invoice.id, status: 'paid' },
@@ -879,11 +883,20 @@ describe('internal billing routes', () => {
   });
 
   it.each([
-    { interval: 'month', priceId: MONTHLY_PRICE, amount: 899 },
-    { interval: 'year', priceId: ANNUAL_PRICE, amount: 8990 },
-  ])(
-    'opens $interval checkout for an admitted account without granting access before payment',
-    async ({ interval, priceId, amount }) => {
+    { interval: 'month', priceId: MONTHLY_PRICE, amount: 899, stage: 'staging', key: 'sk_test_fake' },
+    { interval: 'year', priceId: ANNUAL_PRICE, amount: 8990, stage: 'staging', key: 'rk_test_fake' },
+    {
+      interval: 'month',
+      priceId: MONTHLY_PRICE,
+      amount: 899,
+      stage: 'production',
+      key: 'rk_live_fake',
+    },
+  ] as const)(
+    'opens $stage $interval checkout with $key without granting access before payment',
+    async ({ interval, priceId, amount, stage, key }) => {
+      env.HOSTED_BILLING_ENVIRONMENT = stage;
+      env.STRIPE_SECRET_KEY = key;
       const identity = makeIdentity(`paid-checkout-${crypto.randomUUID()}`);
       const account = await admittedAccount(identity);
       const customerId = `cus_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -891,7 +904,7 @@ describe('internal billing routes', () => {
       await stubStripe('GET', `/v1/prices/${priceId}`, {
         id: priceId,
         active: true,
-        livemode: false,
+        livemode: stage === 'production',
         currency: 'gbp',
         unit_amount: amount,
         recurring: { interval, interval_count: 1 },

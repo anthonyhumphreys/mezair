@@ -631,8 +631,20 @@ test('backend secrets keep WorkOS and Stripe environment credentials correctly s
   validateCheckoutSecrets({ vars: { HOSTED_CHECKOUT_ENABLED: 'false' } }, {}, 'production');
   validateStripeSecretMode('sk_test_staging', 'staging');
   validateStripeSecretMode('sk_live_production', 'production');
-  assert.throws(() => validateStripeSecretMode('sk_live_wrong', 'staging'), /test Stripe mode/);
-  assert.throws(() => validateStripeSecretMode('sk_test_wrong', 'production'), /live Stripe mode/);
+  validateStripeSecretMode('rk_test_staging', 'staging');
+  validateStripeSecretMode('rk_live_production', 'production');
+  for (const prefix of ['sk', 'rk']) {
+    assert.throws(
+      () => validateStripeSecretMode(`${prefix}_live_wrong`, 'staging'),
+      /test Stripe mode/,
+    );
+    assert.throws(
+      () => validateStripeSecretMode(`${prefix}_test_wrong`, 'production'),
+      /live Stripe mode/,
+    );
+  }
+  assert.throws(() => validateStripeSecretMode('pk_test_wrong', 'staging'), /test Stripe mode/);
+  assert.throws(() => validateStripeSecretMode('pk_live_wrong', 'production'), /live Stripe mode/);
   assert.throws(
     () =>
       validateBackendSecrets(

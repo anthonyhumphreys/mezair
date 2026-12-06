@@ -29,6 +29,21 @@ const closed = {
   MEZAIR_CLOUD_AGENTS_ENABLED: 'false',
   MEZAIR_MESH_MANAGED_ENDPOINTS: 'false',
 };
+const paidCheckout = {
+  ...closed,
+  HOSTED_CHECKOUT_ENABLED: 'true',
+  STRIPE_PRICE_SYNC_MONTHLY: 'price_sync_monthly',
+  STRIPE_PRICE_SYNC_ANNUAL: 'price_sync_annual',
+  STRIPE_PRICE_TEAM_MONTHLY: 'price_team_monthly',
+  STRIPE_PRICE_TEAM_ANNUAL: 'price_team_annual',
+  HOSTED_CHECKOUT_SUCCESS_URL: 'https://example.com/account/billing',
+  HOSTED_CHECKOUT_CANCEL_URL: 'https://example.com/account/billing',
+  HOSTED_PORTAL_RETURN_URL: 'https://example.com/account/billing',
+};
+const stripe = {
+  STRIPE_SECRET_KEY: 'rk_live_production_billing',
+  STRIPE_WEBHOOK_SECRET: 'whsec_production_billing',
+};
 const core = {
   CLOUDFLARE_API_TOKEN: 'deploy-token',
   HOSTED_SERVICE_KEYS: JSON.stringify({ website: 's'.repeat(48) }),
@@ -85,10 +100,12 @@ test('production cannot silently reset ingress when its rollout configuration is
     );
   }
   assert.throws(() => productionVars([]), /must be an object/);
-  assert.throws(
-    () => productionVars({ ...closed, HOSTED_CHECKOUT_ENABLED: 'true' }),
-    /disabled checkout/,
-  );
+  for (const flag of [undefined, true, '']) {
+    assert.throws(
+      () => productionVars({ ...closed, HOSTED_CHECKOUT_ENABLED: flag }),
+      /checkout flag must be the string true or false/,
+    );
+  }
   for (const domain of [undefined, 'https://mesh.example.com', 'mesh..example.com']) {
     assert.throws(
       () =>
@@ -100,6 +117,24 @@ test('production cannot silently reset ingress when its rollout configuration is
       /valid nonsecret MACHINE_ENDPOINT_DOMAIN/,
     );
   }
+});
+
+test('production checkout needs all price IDs and both mode-matched Stripe secrets before deploy', () => {
+  const values = valuesFor('production', paidCheckout);
+  const check = (inputs) => checkHostedCiInputs('production', inputs, targets.production);
+  assert.throws(() => check(values), /checkout requires both Stripe secrets/);
+  assert.throws(
+    () => check({ ...values, ...stripe, STRIPE_SECRET_KEY: 'rk_test_wrong' }),
+    /live Stripe mode/,
+  );
+  assert.throws(
+    () => check({
+      ...valuesFor('production', { ...paidCheckout, STRIPE_PRICE_TEAM_ANNUAL: '' }),
+      ...stripe,
+    }),
+    /checkout requires STRIPE_PRICE_TEAM_ANNUAL/,
+  );
+  assert.equal(check({ ...values, ...stripe }).HOSTED_CHECKOUT_ENABLED, 'true');
 });
 
 test('both CI environments fail early on absent rollout config or deployment access', () => {
@@ -293,6 +328,20 @@ test('the production workflow materializes enabled ingress and protected credent
   assert.equal(result.vars.MEZAIR_CLOUD_AGENTS_ENABLED, 'false');
   assert.equal(result.secrets.CLOUDFLARE_TUNNEL_API_TOKEN, tunnel.CLOUDFLARE_TUNNEL_API_TOKEN);
   assert.equal(result.secrets.CLOUDFLARE_API_TOKEN, undefined);
+  assert.equal(result.secretMode, 0o600);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+});
+
+test('the production workflow preserves approved checkout and installs both Stripe secrets', () => {
+  const result = prepareProductionWorkflow({ ...valuesFor('production', paidCheckout), ...stripe });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.vars.HOSTED_CHECKOUT_ENABLED, 'true');
+  assert.equal(result.vars.STRIPE_PRICE_SYNC_MONTHLY, paidCheckout.STRIPE_PRICE_SYNC_MONTHLY);
+  assert.equal(result.secrets.STRIPE_SECRET_KEY, stripe.STRIPE_SECRET_KEY);
+  assert.equal(result.secrets.STRIPE_WEBHOOK_SECRET, stripe.STRIPE_WEBHOOK_SECRET);
+  assert.equal(result.vars.STRIPE_SECRET_KEY, undefined);
+  assert.equal(result.vars.STRIPE_WEBHOOK_SECRET, undefined);
   assert.equal(result.secretMode, 0o600);
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, '');

@@ -247,7 +247,7 @@ export async function signInWithWorkOS(options: {
   onChallenge: (challenge: WorkOSDeviceChallenge) => void | Promise<void>;
   signal: AbortSignal;
 }): Promise<AccountConnection> {
-  const environment = process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV ?? 'production';
+  const environment: unknown = process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV ?? 'production';
   if (environment !== 'production' && environment !== 'staging') {
     throw new AccountRpcError('invalid-environment', false, 'This build has an invalid hosted environment.');
   }

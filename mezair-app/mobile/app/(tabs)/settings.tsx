@@ -2,6 +2,7 @@ import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
+  Linking,
   ScrollView,
   Text,
   TextInput,
@@ -15,6 +16,7 @@ import {
   enrollWithCode,
   getAccountConnection,
   getAccountPresence,
+  signInWithWorkOS,
   signOutAccount,
   type AccountConnection,
 } from '@/lib/mezair-account';
@@ -66,7 +68,10 @@ export default function SettingsScreen() {
   const [accountHostDialResults, setAccountHostDialResults] = useState<DialedHost[]>([]);
   const [accountApiUrl, setAccountApiUrl] = useState('');
   const [accountCode, setAccountCode] = useState('');
-  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountBusy, setAccountBusy] = useState<'workos' | 'self-hosted' | null>(null);
+  const [selfHostedSetup, setSelfHostedSetup] = useState(false);
+  const [workosConfirmation, setWorkosConfirmation] = useState<{ userCode?: string } | null>(null);
+  const accountSignIn = useRef<AbortController | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
   const meshHostId = connection?.authMode === 'account' ? connection.enrollmentId : undefined;
   const readMeshStatus = useCallback(
@@ -104,17 +109,47 @@ export default function SettingsScreen() {
     return () => clearTimeout(timer);
   }, [refreshAccount]);
 
-  const connectAccount = async () => {
-    setAccountBusy(true);
+  useEffect(() => () => {
+    accountSignIn.current?.abort();
+    accountSignIn.current = null;
+  }, []);
+
+  const connectAccount = async (method: 'workos' | 'self-hosted') => {
+    if (accountSignIn.current) return;
+    const controller = new AbortController();
+    accountSignIn.current = controller;
+    setAccountBusy(method);
     setAccountError(null);
     try {
-      await enrollWithCode(accountApiUrl, accountCode, deviceName);
+      if (method === 'workos') {
+        await signInWithWorkOS({
+          displayName: deviceName,
+          signal: controller.signal,
+          onChallenge: async (challenge) => {
+            setWorkosConfirmation(
+              challenge.verificationUriComplete ? {} : { userCode: challenge.userCode },
+            );
+            await Linking.openURL(challenge.verificationUriComplete ?? challenge.verificationUri)
+              .catch(() => { throw new Error('Could not open WorkOS sign-in. Try again.'); });
+          },
+        });
+      } else {
+        await enrollWithCode(accountApiUrl, accountCode, deviceName, controller.signal);
+      }
+      if (accountSignIn.current !== controller) return;
       setAccountCode('');
+      setWorkosConfirmation(null);
       await refreshAccount();
     } catch (err) {
-      setAccountError(err instanceof Error ? err.message : 'Failed to connect account');
+      if (accountSignIn.current === controller && !controller.signal.aborted) {
+        setAccountError(err instanceof Error ? err.message : 'Could not sign in to Mezair.');
+      }
     } finally {
-      setAccountBusy(false);
+      if (accountSignIn.current === controller) {
+        accountSignIn.current = null;
+        setAccountBusy(null);
+        setWorkosConfirmation(null);
+      }
     }
   };
 
@@ -322,7 +357,7 @@ export default function SettingsScreen() {
             <ActionButton
               label={accountBusy ? 'Working…' : 'Refresh devices'}
               variant="secondary"
-              disabled={accountBusy}
+              disabled={accountBusy !== null}
               onPress={() => void refreshAccount()}
             />
             <ActionButton
@@ -333,34 +368,58 @@ export default function SettingsScreen() {
           </>
         ) : (
           <>
-            <TextInput
-              value={accountApiUrl}
-              onChangeText={setAccountApiUrl}
-              placeholder="https://your-mezair-backend"
-              placeholderTextColor={companionColors.faint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={inputStyle}
-            />
-            <TextInput
-              value={accountCode}
-              onChangeText={setAccountCode}
-              placeholder="Enrollment code"
-              placeholderTextColor={companionColors.faint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={inputStyle}
-            />
-            <Text style={subtleStyle}>
-              Mint a code from the account website (Connect a device) or desktop Sync &amp; Mesh
-              settings.
-            </Text>
             <ActionButton
-              label={accountBusy ? 'Connecting…' : 'Connect account'}
-              disabled={accountBusy || !accountApiUrl.trim() || !accountCode.trim()}
-              onPress={() => void connectAccount()}
+              label={accountBusy === 'workos' ? 'Signing in…' : 'Sign in with WorkOS'}
+              disabled={accountBusy !== null}
+              onPress={() => void connectAccount('workos')}
             />
+            {workosConfirmation ? (
+              <View style={{ gap: 4 }} accessibilityLiveRegion="polite">
+                {workosConfirmation.userCode ? (
+                  <Text selectable style={titleStyle}>WorkOS confirmation code: {workosConfirmation.userCode}</Text>
+                ) : null}
+                <Text style={subtleStyle}>Finish signing in in your browser, then return to Mezair.</Text>
+              </View>
+            ) : null}
+            {accountBusy === 'workos' ? (
+              <ActionButton label="Cancel sign-in" variant="secondary" onPress={() => accountSignIn.current?.abort()} />
+            ) : (
+              <ActionButton
+                label={selfHostedSetup ? 'Hide self-hosted setup' : 'Use a self-hosted backend'}
+                variant="secondary"
+                disabled={accountBusy !== null}
+                onPress={() => setSelfHostedSetup((open) => !open)}
+              />
+            )}
+            {selfHostedSetup && accountBusy !== 'workos' ? (
+              <>
+                <TextInput
+                  value={accountApiUrl}
+                  onChangeText={setAccountApiUrl}
+                  placeholder="https://your-mezair-backend/v1"
+                  placeholderTextColor={companionColors.faint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  style={inputStyle}
+                />
+                <TextInput
+                  value={accountCode}
+                  onChangeText={setAccountCode}
+                  placeholder="Enrollment code"
+                  placeholderTextColor={companionColors.faint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={inputStyle}
+                />
+                <Text style={subtleStyle}>Use an enrollment code from your backend administrator.</Text>
+                <ActionButton
+                  label={accountBusy === 'self-hosted' ? 'Connecting…' : 'Connect self-hosted account'}
+                  disabled={accountBusy !== null || !accountApiUrl.trim() || !accountCode.trim()}
+                  onPress={() => void connectAccount('self-hosted')}
+                />
+              </>
+            ) : null}
           </>
         )}
         {accountError ? (

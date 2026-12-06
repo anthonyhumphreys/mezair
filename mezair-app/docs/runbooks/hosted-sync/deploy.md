@@ -103,14 +103,14 @@ After updating, rediscover saved backends to refresh the pinned descriptor.
 
 Use `.github/workflows/sync-backend-production.yml` from `main` with the protected
 `mezair-production` environment and a reviewed provider-evidence reference. The
-production target is complete and distinct from staging. The bootstrap workflow
-preserves billing enforcement and keeps checkout, hosted agents and managed
-tunnels disabled. Configure and verify Stripe before changing that policy or
-admitting customers. See the environment cutover record for credential setup and
-the remaining website, DNS and release acceptance steps.
+production target is complete and distinct from staging. The workflow preserves
+billing enforcement and the saved checkout and managed endpoint flags. Hosted
+agents stay off. Follow [paid signup configuration](beta-access.md#configure-paid-signup)
+to enable checkout for the admitted beta cohort. See the environment cutover
+record for website, DNS and release acceptance steps.
 
 The production workflow needs `STAGING_SECRET_FINGERPRINTS_JSON` in the protected
 environment's variables, rather than staging credential values. Regenerate this
 comparison reference whenever staging credentials rotate; see
-[secret inputs](secret-inputs.md). Production's three application credentials
-are already installed. The separate Cloudflare deployment token is still needed.
+[secret inputs](secret-inputs.md). The protected environment also needs its own
+`CLOUDFLARE_DEPLOY_API_TOKEN`.

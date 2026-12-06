@@ -5,6 +5,7 @@ import {
   assertFreshAgainstSecretFingerprints,
   mergeTargetVars,
   validateBackendSecrets,
+  validateCheckoutSecrets,
   validateManifest,
 } from './hosted-deploy.mjs';
 import { isManagedEndpointDomain, stagingVars } from './staging-config.mjs';
@@ -14,6 +15,8 @@ const CI_SECRET_NAMES = [
   'HOSTED_OPERATOR_KEYS',
   'WORKOS_API_KEY',
   'WORKOS_WEBHOOK_SECRET',
+  'STRIPE_SECRET_KEY',
+  'STRIPE_WEBHOOK_SECRET',
   'CLOUDFLARE_TUNNEL_ACCOUNT_ID',
   'CLOUDFLARE_TUNNEL_ZONE_ID',
   'CLOUDFLARE_TUNNEL_API_TOKEN',
@@ -30,8 +33,8 @@ export function productionVars(configured) {
   if (!configured || typeof configured !== 'object' || Array.isArray(configured)) {
     throw new Error('Production Worker variables must be an object.');
   }
-  if (configured.HOSTED_CHECKOUT_ENABLED !== 'false') {
-    throw new Error('Production CI requires explicitly disabled checkout.');
+  if (!['true', 'false'].includes(configured.HOSTED_CHECKOUT_ENABLED)) {
+    throw new Error('Production checkout flag must be the string true or false.');
   }
   if (!['true', 'false'].includes(configured.MEZAIR_MESH_MANAGED_ENDPOINTS)) {
     throw new Error('Production managed endpoint flag must be the string true or false.');
@@ -76,6 +79,7 @@ export function checkHostedCiInputs(environment, values, target, fingerprintOpti
   validateBackendSecrets(secrets, target, environment, {
     managedEndpointsEnabled: vars.MEZAIR_MESH_MANAGED_ENDPOINTS === 'true',
   });
+  validateCheckoutSecrets({ vars }, secrets, environment);
   if (environment === 'production') {
     let reference;
     try {

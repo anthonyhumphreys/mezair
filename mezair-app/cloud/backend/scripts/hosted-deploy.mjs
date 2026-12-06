@@ -407,10 +407,11 @@ export function validateGeneratedConfig(
 }
 
 export function validateStripeSecretMode(key, environment) {
-  const expectedPrefix = environment === 'staging' ? 'sk_test_' : 'sk_live_';
-  if (typeof key !== 'string' || !key.startsWith(expectedPrefix))
+  const expectedMode = environment === 'staging' ? 'test' : 'live';
+  const keyMode = typeof key === 'string' && /^(?:sk|rk)_(test|live)_/.exec(key)?.[1];
+  if (keyMode !== expectedMode)
     throw new HostedDeployError(
-      `${environment} STRIPE_SECRET_KEY must use the ${environment === 'staging' ? 'test' : 'live'} Stripe mode.`,
+      `${environment} STRIPE_SECRET_KEY must use the ${expectedMode} Stripe mode.`,
     );
 }
 

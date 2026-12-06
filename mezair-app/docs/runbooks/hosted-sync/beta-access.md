@@ -48,7 +48,17 @@ Non-secret Worker variables:
   `HOSTED_PORTAL_RETURN_URL`, all fixed HTTPS URLs returning to account billing.
 
 Install matching-environment `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` as
-secrets. Only then set `HOSTED_CHECKOUT_ENABLED=true` in the reviewed target vars.
+secrets. Prefer a restricted Stripe API key (`rk_test_` for staging and
+`rk_live_` for production). Grant write access to Customers, Checkout Sessions,
+Subscriptions and Customer Portal. The Worker also reads Prices and Invoices
+and previews invoices for team seat changes. Verify those calls with the
+restricted key in Stripe's sandbox before applying the same permissions live.
+See [Stripe restricted API keys](https://docs.stripe.com/keys/restricted-api-keys).
+
+For production CI, add both Stripe secrets to GitHub's protected
+`mezair-production` environment. Store the price IDs and return URLs in
+`MEZAIR_PRODUCTION_WORKER_VARS_JSON`. Set `HOSTED_CHECKOUT_ENABLED` to the string
+`"true"` there for the reviewed production rollout.
 Keep `HOSTED_BILLING_ENFORCEMENT=true`. Automatic staging CI deliberately keeps
 checkout off; use a separate reviewed Stripe test-mode deployment to rehearse
 the paid flow. Never reuse staging credentials or prices in production.

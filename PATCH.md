@@ -830,6 +830,8 @@ existing expiry or revocation, without advertising code redemption as signup.
 The end of November 2026 is the planned end of closed signup, not the expiry of
 a free subscription. Stripe promotion codes can be issued manually and redeemed
 inside subscription checkout; do not automatically issue coupons on approval.
+The hosted Stripe client and deploy wrapper accept environment-matched standard
+and restricted API keys. Use a restricted key for hosted billing when possible.
 Mezair-operated coding agents are a separate fixed monthly add-on, currently
 disabled, with their own recurring price and entitlement. The amount and included
 usage must be defined before enabling checkout or execution. This compute is not
@@ -871,9 +873,11 @@ than resetting ingress; enabling it requires the dedicated tunnel secrets and
 the existing staging/production credential-isolation checks. A production tunnel
 token requires a valid staging tunnel-token fingerprint in both CI preflight and
 the deployment wrapper; a core-only bootstrap reference cannot establish token
-isolation for managed ingress. Checkout remains
-disabled and hosted coding agents stay forced off in these workflows. Admission
-approval never substitutes for subscription entitlement.
+isolation for managed ingress. Automatic staging keeps checkout off. Production
+preserves the explicit protected checkout flag and requires both Stripe secrets,
+all four recurring price IDs and fixed HTTPS return URLs before enabling it.
+Hosted coding agents stay forced off in these workflows. Admission approval
+never substitutes for subscription entitlement.
 Managed Tunnel DNS reconciliation must restore proxied CNAMEs even when the
 tunnel target already matches; successful allocation cannot leave DNS-only ingress.
 WorkOS staging has public signup and its waitlist disabled for internal testing;

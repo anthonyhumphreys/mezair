@@ -74,6 +74,8 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
   ]);
 
   const noAccount = !account.ok && account.code === "not-found";
+  const needsSubscription = entitlement.ok &&
+    (entitlement.data.reason === "subscription-required" || entitlement.data.reason === "preview-ended");
 
   return (
     <>
@@ -95,6 +97,14 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
               <p className="text-sm text-muted-foreground">
                 {entitlementSummary(entitlement.data)}
               </p>
+              {needsSubscription ? (
+                <Button asChild size="sm" className="w-fit">
+                  <Link href="/account/billing">
+                    Set up your subscription
+                    <ArrowRight data-icon="inline-end" aria-hidden="true" />
+                  </Link>
+                </Button>
+              ) : null}
               <dl className="grid gap-3 text-sm sm:grid-cols-3">
                 <div>
                   <dt className="text-xs font-medium text-muted-foreground">Device limit</dt>
@@ -142,13 +152,13 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
           ) : (
             <p className="text-sm text-muted-foreground">
               {entitlement.code === "not-found"
-                ? "No hosted account exists yet — sign in to Mezair from a desktop or headless daemon to connect your first device."
+                ? "Hosted Sync & Mesh setup is incomplete. Check your signup and subscription status in Billing."
                 : hostedFailureMessage(entitlement.code, entitlement.status)}
             </p>
           )}
           {noAccount && entitlement.ok ? (
             <p className="text-sm text-muted-foreground">
-              No hosted account exists yet — sign in to Mezair from a desktop or headless daemon to connect your first device.
+              Finish your hosted signup in Billing before connecting a device.
             </p>
           ) : !account.ok ? (
             <p className="text-sm text-muted-foreground">
@@ -179,7 +189,7 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
           ) : (
             <p className="text-sm text-muted-foreground">
               {devices.code === "not-found"
-                ? "No devices are connected yet. Sign in to Mezair on a desktop or headless daemon to add one."
+                ? "No devices are connected yet."
                 : hostedFailureMessage(devices.code, devices.status)}
             </p>
           )}
@@ -194,7 +204,7 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
         </CardContent>
       </Card>
 
-      <DeviceSignInGuidance />
+      {entitlement.ok && entitlement.data.capabilities.syncWrite ? <DeviceSignInGuidance /> : null}
     </>
   );
 }

@@ -9,10 +9,11 @@ const INVITATION_PATH = "/account/organizations/accept";
 
 function redirectTo(
   request: NextRequest,
-  result: "accepted" | "invalid" | "unavailable" | "waitlist" | "member-limit" | "none"
+  result: "accepted" | "invalid" | "unavailable" | "waitlist" | "member-limit" | "signup" | "none"
 ) {
-  const url = new URL(result === "none" ? "/account" : "/account/organizations", request.url);
-  if (result !== "none") url.searchParams.set("invite", result);
+  const path = result === "signup" ? "/account/billing" : result === "none" ? "/account" : "/account/organizations";
+  const url = new URL(path, request.url);
+  if (result !== "signup" && result !== "none") url.searchParams.set("invite", result);
   const response = NextResponse.redirect(url);
   response.cookies.set(INVITATION_COOKIE, "", {
     httpOnly: true,
@@ -48,7 +49,7 @@ export async function GET(request: NextRequest) {
     if (result.reason === "not-mezair-organization-invitation") {
       // WorkOS waitlist approvals are application-wide invitations. They admit
       // the user but do not correspond to a Mezair team seat reservation.
-      return redirectTo(request, "none");
+      return redirectTo(request, "signup");
     }
     return redirectTo(request, "invalid");
   } catch (error) {

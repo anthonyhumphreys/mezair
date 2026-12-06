@@ -7,7 +7,7 @@ export async function GET() {
     return NextResponse.json({ error: "auth not configured" }, { status: 404 });
   }
 
-  const response = NextResponse.redirect(await getSignUpUrl({ returnTo: "/account" }));
+  const response = NextResponse.redirect(await getSignUpUrl({ returnTo: "/account/billing" }));
   response.headers.set("cache-control", "no-store");
   response.headers.set("referrer-policy", "no-referrer");
   return response;

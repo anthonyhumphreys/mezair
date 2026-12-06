@@ -1379,7 +1379,7 @@ export class SessionCoordinator extends DurableObject<Env> {
         case 'success': {
           const resolved = await this.resolveOidcAccountId(issuer, clientId, result.subject);
           if (resolved === null) {
-            return authError('invalid-proof');
+            return authError('forbidden', { reason: 'account-not-admitted' });
           }
           accountId = resolved;
           break;

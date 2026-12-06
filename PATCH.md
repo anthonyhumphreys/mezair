@@ -821,6 +821,9 @@ explicit operator admission). The website may create that admitted account on
 its first account/billing request without requiring prior device enrollment.
 A missing default WorkOS waitlist (HTTP 404) means no waitlist approval.
 Other provider failures surface as unavailable.
+After WorkOS device authorization verifies the identity, an account admission
+refusal returns `forbidden` with reason `account-not-admitted`. Desktop and the
+daemon show a fixed, redacted message about hosted account approval.
 An account row, sign-in, invitation or checkout redirect never grants hosted
 Sync/Mesh writes. Stripe-confirmed subscription/invoice state is authoritative,
 including the existing bounded renewal/outage-grace rules. No blanket free beta

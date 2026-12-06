@@ -32,4 +32,22 @@ describe('Mermaid preview scheduling', () => {
       'strict',
     ]);
   });
+
+  it('keeps labels in SVG text while protecting other configured settings', async () => {
+    mermaid.render.mockResolvedValueOnce({ svg: '<svg />' });
+    const source = 'flowchart TD\n%%{init: {"htmlLabels": true}}%%\nA[Desktop] -->|Jobs| B[Mesh]';
+
+    await renderMermaid('diagram', source, {
+      htmlLabels: true,
+      securityLevel: 'strict',
+      secure: ['theme'],
+    });
+
+    expect(mermaid.initialize).toHaveBeenLastCalledWith({
+      htmlLabels: false,
+      securityLevel: 'strict',
+      secure: ['theme', 'htmlLabels'],
+    });
+    expect(mermaid.render).toHaveBeenLastCalledWith('diagram', source);
+  });
 });

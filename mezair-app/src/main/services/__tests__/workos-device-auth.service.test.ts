@@ -6,6 +6,7 @@ import {
   type WorkOSDeviceEnrollParams,
 } from '../workos-device-auth.service.js';
 import type { DeviceSession } from '../../../../cloud/contract/auth.js';
+import { postAuthRoute } from '../sync-backend-client.service.js';
 
 const DEVICE_CODE = 'private-device-code-that-must-never-be-public';
 const CLIENT_ID = 'client_01M2XPX4PF98H2P7HCNRBZATTE';
@@ -111,6 +112,48 @@ describe('runWorkOSDeviceFlow', () => {
     await expect(result.flow).rejects.toMatchObject({
       code: expectedCode,
     });
+  });
+
+  it.each([
+    {
+      code: 'forbidden',
+      reason: 'account-not-admitted',
+      status: 403,
+      expectedCode: 'account-not-admitted',
+      message: /needs approved access to hosted Mezair/,
+    },
+    { code: 'device-limit', status: 403, expectedCode: 'device-limit', message: /device limit/ },
+    {
+      code: 'invalid-proof',
+      status: 401,
+      expectedCode: 'invalid-proof',
+      message: /verify this sign-in/,
+    },
+  ])('explains terminal enrollment error $expectedCode without retrying', async (testCase) => {
+    const fetchFn = vi.fn(async () =>
+      Response.json(
+        {
+          error: {
+            code: testCase.code,
+            details: { reason: testCase.reason, private: DEVICE_CODE },
+          },
+        },
+        { status: testCase.status },
+      ),
+    );
+    const { flow } = setup((params, signal) =>
+      postAuthRoute<DeviceSession>({ apiUrl: 'https://backend.example/v1' }, 'enroll', params, {
+        fetchFn,
+        signal,
+      }),
+    );
+
+    await expect(flow).rejects.toMatchObject({
+      code: testCase.expectedCode,
+      message: expect.stringMatching(testCase.message),
+    });
+    await expect(flow).rejects.not.toThrow(DEVICE_CODE);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it('cancels during the bounded wait without polling or writing a secret', async () => {

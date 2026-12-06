@@ -259,15 +259,23 @@ describe('nextStep', () => {
   });
 });
 
-it('starts a new factory with bounded limits and asks for repo-specific check commands', () => {
+it('starts a new factory with advisory commands and asks for repo-specific check commands', () => {
   const draft = newDefinition('ws');
-  expect(draft.limits).toMatchObject({ maxCommands: 160, maxConcurrentRuns: 1 });
+  expect(draft.limits).toMatchObject({ maxConcurrentRuns: 1 });
+  expect(draft.limits.maxCommands).toBeUndefined();
   expect(draft.merge.mode).toBe('human-approved');
   expect(draft.checks).toEqual([]);
   expect(draft.postMergeChecks).toEqual([]);
 });
 
 describe('runBudgets', () => {
+  it('reports advisory command counts without an exhaustion threshold', () => {
+    const limits = { ...definition.limits, maxCommands: undefined };
+    const [commands] = runBudgets(run({ commandsUsed: 120, snapshot: snapshot({ limits }) }), NOW);
+    expect(commands).toMatchObject({ value: '120', limit: undefined, tone: 'normal' });
+    expect(definitionIssues({ ...definition, limits })).toEqual([]);
+  });
+
   it('measures consumption against the pinned limits and flags exhaustion', () => {
     const [commands, repairs, time] = runBudgets(
       run({ commandsUsed: 17, repairRounds: 2, createdAt: minutesAgo(30) }),

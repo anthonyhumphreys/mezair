@@ -25,6 +25,9 @@ export type WorkOSDevicePollErrorCode =
 
 export type WorkOSDeviceAuthErrorCode =
   | WorkOSDevicePollErrorCode
+  | 'account-not-admitted'
+  | 'device-limit'
+  | 'invalid-proof'
   | 'cancelled'
   | 'timeout'
   | 'malformed-response'
@@ -418,6 +421,42 @@ function isPollCode(value: string): value is WorkOSDevicePollErrorCode {
   );
 }
 
+function enrollmentError(error: unknown): WorkOSDeviceAuthError {
+  if (error instanceof WorkOSDeviceAuthError) return error;
+  if (isRecord(error)) {
+    const details = error['details'];
+    if (
+      error['code'] === 'forbidden' &&
+      isRecord(details) &&
+      details['reason'] === 'account-not-admitted'
+    ) {
+      return new WorkOSDeviceAuthError({
+        code: 'account-not-admitted',
+        message:
+          'This WorkOS account needs approved access to hosted Mezair Sync & Mesh. Sign in with an approved account or contact the Mezair administrator.',
+      });
+    }
+    if (error['code'] === 'device-limit') {
+      return new WorkOSDeviceAuthError({
+        code: 'device-limit',
+        message:
+          'This account has reached its device limit. Revoke a device before enrolling another.',
+      });
+    }
+    if (error['code'] === 'invalid-proof') {
+      return new WorkOSDeviceAuthError({
+        code: 'invalid-proof',
+        message:
+          'Mezair could not verify this sign-in. Start a new sign-in and check which WorkOS account you use.',
+      });
+    }
+  }
+  return new WorkOSDeviceAuthError({
+    code: 'http-error',
+    message: 'The Mezair enrollment request failed.',
+  });
+}
+
 function validateDeviceSession(value: unknown): DeviceSession {
   if (!isRecord(value)) throw malformedSession();
   const requiredStrings = [
@@ -556,13 +595,7 @@ export async function runWorkOSDeviceFlow(
           throw timeoutError();
         }
         const code = pollCodeFrom(error);
-        if (code === null) {
-          if (error instanceof WorkOSDeviceAuthError) throw error;
-          throw new WorkOSDeviceAuthError({
-            code: 'http-error',
-            message: 'The Mezair enrollment request failed.',
-          });
-        }
+        if (code === null) throw enrollmentError(error);
         if (code === 'access_denied') {
           throw new WorkOSDeviceAuthError({
             code,

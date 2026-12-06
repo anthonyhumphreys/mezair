@@ -63,7 +63,8 @@ export function createFactoryCheckoutOperations(
         'Every criterion needs exactly one approved verification command in the same order.',
       );
     }
-    if (commands.length + run.commandsUsed > factory.definition.limits.maxCommands)
+    const commandCap = factory.definition.limits.maxCommands;
+    if (commandCap !== undefined && commands.length + run.commandsUsed > commandCap)
       throw new Error('Factory command budget exhausted.');
     const results: FactoryEvidence['commands'] = [];
     for (const command of commands) {

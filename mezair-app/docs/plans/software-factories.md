@@ -32,10 +32,10 @@ fail activation rather than inheriting unsupported credentials or tools. The
 pure runtime/store are independent of Electron; a deployed standalone headless
 server is not included. The host must remain awake and connected.
 
-Supported budgets are wall-clock duration, observed shell commands across
-workers/checks, concurrency and repair rounds. Command events are observed and
-workers terminated promptly at exhaustion; no hard pre-execution command
-allowlist or spend/dollar ceiling is claimed. Each acceptance criterion is
+Supported budgets are wall-clock duration, concurrency and repair rounds. Shell
+command counts across workers and checks are advisory by default. An explicitly
+configured cap stops workers at exhaustion and reserves capacity for verification.
+Each acceptance criterion is
 explicitly bound to the verification command at its corresponding index;
 subjective criteria still need appropriate human review. At least one post-merge
 check is required.

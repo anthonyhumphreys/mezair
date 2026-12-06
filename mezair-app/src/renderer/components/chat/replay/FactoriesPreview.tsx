@@ -775,7 +775,7 @@ function summarize(definition: FactoryDefinitionInput, workflow: WorkflowTemplat
     `${factoryIntakeDescription(definition)}; base ${factoryDelivery(definition).baseBranch}`,
     `Pinned graph ${workflow.name}; ${workflow.nodes.length} steps; models ${[...new Set(workflow.nodes.map((n) => n.model))].join(', ')}`,
     'Each ordered criterion is bound to the verification command at the same index; subjective acceptance requires human review.',
-    `${definition.criteria.length} acceptance checks; ${definition.postMergeChecks.length} post-merge checks; ${definition.limits.maxCommands} observed shell commands; ${definition.limits.maxRunMinutes} wall-clock minutes; ${definition.limits.repairRounds} repair rounds.`,
+    `${definition.criteria.length} acceptance checks; ${definition.postMergeChecks.length} post-merge checks; ${definition.limits.maxCommands === undefined ? 'advisory command counts' : `hard cap of ${definition.limits.maxCommands} observed shell commands`}; ${definition.limits.maxRunMinutes} wall-clock minutes; ${definition.limits.repairRounds} repair rounds.`,
     definition.publication.enabled
       ? 'Standing authority to publish verified task branches and pull requests.'
       : 'Publication disabled; runs cannot publish.',
@@ -827,8 +827,8 @@ function validate(definition: FactoryDefinitionInput): void {
     );
   if (!definition.postMergeChecks.length) throw new Error('Invalid post-merge checks.');
   if (
-    definition.limits.maxCommands <
-    definition.checks.length + definition.postMergeChecks.length + 1
+    definition.limits.maxCommands !== undefined &&
+    definition.limits.maxCommands < definition.checks.length + definition.postMergeChecks.length + 1
   )
     throw new Error(
       'Command budget must leave room for implementation, acceptance and post-merge checks.',

@@ -255,7 +255,14 @@ describe('WorkOS Device Authorization proof verification', () => {
       .toMatchObject({ trustState: 'trusted', trustSource: 'automatic-auth' });
   });
 
-  it('rejects a WorkOS user who is not approved on the hosted waitlist', async () => {
+  it.each([
+    { method: 'oidc-pkce', status: 401, error: { code: 'invalid-proof' } },
+    {
+      method: 'workos-device',
+      status: 403,
+      error: { code: 'forbidden', details: { reason: 'account-not-admitted' } },
+    },
+  ] as const)('denies unapproved hosted access through $method', async ({ method, status, error }) => {
     env.OIDC_ISSUER = WORKOS_AUTHKIT_ISSUER;
     env.OIDC_CLIENT_ID = CLIENT_ID;
     env.HOSTED_WORKOS_CLIENT_ID = CLIENT_ID;
@@ -282,7 +289,7 @@ describe('WorkOS Device Authorization proof verification', () => {
       return Response.json({ error: 'unexpected WorkOS request' }, { status: 404 });
     }) as typeof fetch;
     const stub = env.SESSIONS.get(env.SESSIONS.idFromName(`waitlist-${subject}`));
-    const proofValue: OidcPkceProof = {
+    const pkceProof: OidcPkceProof = {
       method: 'oidc-pkce',
       issuer: WORKOS_AUTHKIT_ISSUER,
       authorizationCode: 'pending-code',
@@ -298,7 +305,10 @@ describe('WorkOS Device Authorization proof verification', () => {
           new Request('https://internal.mezair/enroll', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ proof: proofValue, installationId: 'pending-install' }),
+            body: JSON.stringify({
+              proof: method === 'workos-device' ? proof('pending-device-code') : pkceProof,
+              installationId: 'pending-install',
+            }),
           }),
         );
         return { status: response.status, body: (await response.json()) as unknown };
@@ -307,8 +317,8 @@ describe('WorkOS Device Authorization proof verification', () => {
       }
     });
 
-    expect(result.status).toBe(401);
-    expect(result.body).toMatchObject({ error: { code: 'invalid-proof' } });
+    expect(result.status).toBe(status);
+    expect(result.body).toMatchObject({ error: { ...error, retryable: false } });
     const db = env.HOSTED_DB;
     expect(db).toBeDefined();
     const billingAccount = await db!

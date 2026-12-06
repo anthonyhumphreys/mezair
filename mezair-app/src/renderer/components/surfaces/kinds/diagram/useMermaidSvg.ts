@@ -37,7 +37,7 @@ export function useMermaidSvg(source: string): MermaidRender {
       .then(({ svg }) => {
         if (cancelled) return;
         const safe = DOMPurify.sanitize(svg, {
-          // html: Mermaid draws flowchart labels as HTML inside <foreignObject>.
+          // Some Mermaid elements still use HTML inside <foreignObject>.
           USE_PROFILES: { svg: true, svgFilters: true, html: true },
           ADD_TAGS: ['foreignObject'],
         });

@@ -248,7 +248,8 @@ export interface FactoryDefinitionInput {
   limits: {
     repairRounds: number;
     maxRunMinutes: number;
-    maxCommands: number;
+    /** Optional hard cap. Counts are still recorded when this is omitted. */
+    maxCommands?: number;
     maxConcurrentRuns: number;
   };
   publication: { enabled: boolean; draft: boolean };
@@ -260,6 +261,18 @@ export interface FactoryDefinitionInput {
   };
   access: FactoryAccess;
 }
+
+export function factoryCommandCap(
+  pinned: FactoryDefinitionInput,
+  current: FactoryDefinitionInput,
+): number | undefined {
+  const original = pinned.limits.maxCommands;
+  const live = current.limits.maxCommands;
+  if (original === undefined) return live;
+  if (live === undefined) return original;
+  return Math.min(original, live);
+}
+
 export interface FactoryActor {
   id: string;
   accountScope: string;
@@ -268,7 +281,6 @@ export interface FactoryActor {
 export const DEFAULT_FACTORY_LIMITS: Readonly<FactoryDefinitionInput['limits']> = {
   repairRounds: 2,
   maxRunMinutes: 90,
-  maxCommands: 160,
   maxConcurrentRuns: 1,
 };
 
@@ -430,9 +442,11 @@ export interface FactoryRun {
 /** Whether the run's original command allowance prevents resuming its worker. */
 export function factoryRunExhaustedWorkerBudget(run: FactoryRun): boolean {
   const definition = run.snapshot.definition;
+  const commandCap = definition.limits.maxCommands;
   return (
+    commandCap !== undefined &&
     (run.resumeStage === 'implementing' || run.resumeStage === 'repairing') &&
-    run.commandsUsed + factoryVerificationReserve(definition) > definition.limits.maxCommands
+    run.commandsUsed + factoryVerificationReserve(definition) > commandCap
   );
 }
 

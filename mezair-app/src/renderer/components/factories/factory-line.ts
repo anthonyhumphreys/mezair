@@ -378,7 +378,7 @@ export interface RunBudget {
   id: 'commands' | 'repairs' | 'time';
   label: string;
   used: number;
-  limit: number;
+  limit?: number;
   /** Rendered value, e.g. "14 of 40". */
   value: string;
   ratio: number;
@@ -405,14 +405,18 @@ export function runBudgets(run: FactoryRun, now: number): RunBudget[] {
   const end = isTerminal(run) || run.stage === 'blocked' ? Date.parse(run.updatedAt) : now;
   const elapsed = Number.isFinite(started) ? Math.max(0, end - started) : 0;
   const minuteLimit = limits.maxRunMinutes * 60_000;
+  const commandCap = limits.maxCommands;
   const budgets: RunBudget[] = [
     {
       id: 'commands',
       label: 'Commands',
       used: run.commandsUsed,
-      limit: limits.maxCommands,
-      value: `${run.commandsUsed} of ${limits.maxCommands}`,
-      ratio: limits.maxCommands ? run.commandsUsed / limits.maxCommands : 0,
+      limit: commandCap,
+      value:
+        commandCap === undefined
+          ? String(run.commandsUsed)
+          : `${run.commandsUsed} of ${commandCap}`,
+      ratio: commandCap === undefined ? 0 : run.commandsUsed / commandCap,
       tone: 'normal',
     },
     {
@@ -475,7 +479,7 @@ export const LIMIT_RANGES: Record<
 > = {
   repairRounds: { min: 0, max: 8, label: 'Repair rounds', unit: 'rounds' },
   maxRunMinutes: { min: 1, max: 1440, label: 'Time per issue', unit: 'minutes' },
-  maxCommands: { min: 1, max: 1000, label: 'Command budget', unit: 'commands' },
+  maxCommands: { min: 1, max: 1000, label: 'Command cap', unit: 'commands' },
   maxConcurrentRuns: { min: 1, max: 8, label: 'Issues at once', unit: 'issues' },
 };
 
@@ -535,7 +539,7 @@ export function definitionIssues(
   if (!definition.postMergeChecks.some((check) => check.trim()))
     issues.push({ field: 'postMerge', message: 'Add at least one post-merge check.' });
   const reserved = factoryVerificationReserve(definition) + 1;
-  if (definition.limits.maxCommands < reserved)
+  if (definition.limits.maxCommands !== undefined && definition.limits.maxCommands < reserved)
     issues.push({
       field: 'limits',
       message: `The command budget needs at least ${reserved} to leave room for implementation and every check.`,
@@ -544,7 +548,8 @@ export function definitionIssues(
     [keyof FactoryDefinitionInput['limits'], (typeof LIMIT_RANGES)[keyof typeof LIMIT_RANGES]]
   >) {
     const value = definition.limits[key];
-    if (!Number.isInteger(value) || value < range.min || value > range.max)
+    if (key === 'maxCommands' && value === undefined) continue;
+    if (value === undefined || !Number.isInteger(value) || value < range.min || value > range.max)
       issues.push({
         field: 'limits',
         message: `${range.label} must be between ${range.min} and ${range.max}.`,

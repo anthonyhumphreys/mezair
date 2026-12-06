@@ -665,7 +665,7 @@ export function FactoryRunDetail({
               <span className="text-xs text-text-tertiary">
                 Branch <Mono>{run.pullRequest?.branch ?? run.checkout?.branch}</Mono>
               </span>
-              )}
+            )}
           </div>
         )}
       </header>
@@ -753,7 +753,7 @@ export function FactoryRunDetail({
                 <p className="mt-1 text-xs text-text-tertiary">
                   {reservedCommands} reserved for checks
                 </p>
-            )}
+              )}
           </div>
         ))}
       </dl>

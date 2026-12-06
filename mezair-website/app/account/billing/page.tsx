@@ -20,15 +20,21 @@ export default async function BillingPage() {
 
 async function BillingData({ identity }: { identity: HostedIdentity }) {
   const billing = await tryHosted(() => getBilling(identity));
+  const needsSubscription = billing.ok && billing.data.lifecycle === "active" &&
+    (billing.data.entitlement.reason === "subscription-required" ||
+      billing.data.entitlement.reason === "preview-ended");
+  const canCheckout = billing.ok && billing.data.lifecycle === "active" && billing.data.checkoutAvailable;
 
   return (
     <div className="grid gap-6">
       <header className="grid gap-2">
-        <h1 className="text-3xl font-semibold tracking-[-0.02em]">Hosted Sync &amp; Mesh</h1>
+        <h1 className="text-3xl font-semibold tracking-[-0.02em]">
+          {needsSubscription ? "Set up hosted Sync & Mesh" : "Hosted Sync & Mesh"}
+        </h1>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          A subscription pays for Mezair-hosted Sync &amp; Mesh, not the desktop app.
-          Waitlist approval lets you subscribe. Complete Stripe checkout to start using hosted Sync &amp; Mesh.
-          Desktop and self-hosting stay free. View <Link href="/pricing" className="underline underline-offset-4">pricing</Link>.
+          {needsSubscription
+            ? "Set up a subscription here, then connect your devices from Mezair."
+            : <>Manage your hosted access and subscription. View <Link href="/pricing" className="underline underline-offset-4">pricing</Link>.</>}
         </p>
       </header>
 
@@ -44,12 +50,16 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
         </CardHeader>
         <CardContent>
           {billing.ok ? (
-            <p className="text-sm text-muted-foreground">
-              {entitlementSummary(billing.data.entitlement)}
-            </p>
+            <div className="space-y-2 text-sm text-muted-foreground">
+              <p>{entitlementSummary(billing.data.entitlement)}</p>
+              {billing.data.entitlement.capabilities.syncWrite ? (
+                <p>In Mezair, open Settings → Sync &amp; Mesh and sign in with this account to connect a device.</p>
+              ) : null}
+            </div>
           ) : billing.code === "not-found" ? (
             <p className="text-sm text-muted-foreground">
-              Request access through the waitlist. Once approved, finish signup with the approved email address and choose a subscription.
+              <Link href="/waitlist" className="underline underline-offset-4">Join the waitlist</Link> to request access.
+              If you already have an invitation, finish signup with the email address it was sent to.
             </p>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -106,10 +116,12 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
       {billing.ok ? (
         <Card>
           <CardHeader>
-            <CardTitle>Personal subscription</CardTitle>
+            <CardTitle>{needsSubscription && billing.data.subscription === null ? "Choose a plan" : "Personal subscription"}</CardTitle>
             <CardDescription>
               {billing.data.subscription === null
-                ? "No personal subscription record is on file."
+                ? canCheckout
+                  ? "Choose monthly or annual billing. You can enter a beta promotion code in Stripe Checkout."
+                  : "You don’t have a personal subscription."
                 : "Manage your Mezair-hosted Sync & Mesh subscription."}
             </CardDescription>
           </CardHeader>
@@ -141,18 +153,14 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
                   </div>
                 ) : null}
               </dl>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                You don&apos;t have a personal subscription. Choose a plan below, or use a paid seat assigned by your organisation.
-              </p>
-            )}
+            ) : null}
             {billing.data.pendingCheckout !== null ? (
               <p className="text-sm text-muted-foreground">
                 A checkout is unfinished. Access starts only after payment is confirmed.
               </p>
             ) : null}
             <BillingActions
-              checkoutAvailable={billing.data.checkoutAvailable}
+              checkoutAvailable={canCheckout}
               hasSubscription={billing.data.subscription !== null &&
                 (!["canceled", "incomplete_expired"].includes(billing.data.subscription.status) ||
                   billing.data.entitlement.fundedBy === "personal")}
@@ -160,7 +168,9 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
                 billing.data.subscription !== null || billing.data.pendingCheckout !== null
               }
             />
-            {!billing.data.checkoutAvailable ? <p className="text-sm text-muted-foreground">Subscriptions are not available on this deployment yet. <Link href="/waitlist" className="underline underline-offset-4">Request beta access</Link> to join the waitlist.</p> : null}
+            {needsSubscription && !canCheckout ? (
+              <p className="text-sm text-muted-foreground">Your account is ready. Checkout is currently unavailable.</p>
+            ) : null}
             {billing.data.lastReconcileAt !== null || billing.data.lastWebhookAt !== null ? (
               <p className="text-xs text-muted-foreground">
                 Billing history refreshed: {formatDate(billing.data.lastReconcileAt) ?? "never"} ·

@@ -58,7 +58,7 @@ function fail(error: unknown): ActionResult<never> {
       return { ok: false, message: "This hosted account has been deleted." };
     }
     if (reason === "sync-checkout-disabled") {
-      return { ok: false, message: "Paid signup is not open yet. Request access through the waitlist." };
+      return { ok: false, message: "Subscription checkout is currently unavailable." };
     }
     if (reason === "subscription-exists" || reason === "checkout-in-progress") {
       return { ok: false, message: "A subscription or checkout is already on file. Refresh billing or manage the existing subscription." };

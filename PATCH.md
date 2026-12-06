@@ -819,6 +819,9 @@ subscription entitlement. Before creating a new hosted account, verify the
 configured WorkOS client and the exact approved, verified email (or the existing
 explicit operator admission). The website may create that admitted account on
 its first account/billing request without requiring prior device enrollment.
+Waitlist signup and application-wide invitation acceptance lead to Billing for
+plan selection and Stripe Checkout. Team invitations still lead to the
+organisation account, and device setup follows billing for hosted users.
 A missing default WorkOS waitlist (HTTP 404) means no waitlist approval.
 Other provider failures surface as unavailable.
 After WorkOS device authorization verifies the identity, an account admission

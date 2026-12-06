@@ -34,6 +34,19 @@ export function buildProviderModelOptions(
   devinStatus?: DevinCliStatus | null,
   claudeStatus?: ClaudeCliStatus | null,
 ): ChatModelOption[] {
+  if (provider === 'agy') {
+    return [
+      {
+        provider,
+        id: 'auto',
+        label: 'Auto (Antigravity default)',
+        description: 'Use the model selected by the Antigravity CLI.',
+        supportedReasoningEfforts: [],
+        defaultReasoningEffort: 'medium',
+        serviceTiers: [],
+      },
+    ];
+  }
   if (provider === 'claude') {
     const models = claudeStatus?.models.length ? claudeStatus.models : CLAUDE_MODEL_OPTIONS;
     const options: ChatModelOption[] = models.map((model) => ({

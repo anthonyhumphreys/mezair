@@ -906,6 +906,7 @@ const api: MezairAPI = {
     getCursorStatus: () => ipcRenderer.invoke('settings:cursor-status'),
     getClaudeStatus: (force) => ipcRenderer.invoke('settings:claude-status', force),
     startClaudeLogin: () => ipcRenderer.invoke('settings:claude-login'),
+    getAgyStatus: () => ipcRenderer.invoke('settings:agy-status'),
     getDevinStatus: () => ipcRenderer.invoke('settings:devin-status'),
     startDevinLogin: () => ipcRenderer.invoke('settings:devin-login'),
     getLlmGatewayStatus: (forceModels, billingMode) =>

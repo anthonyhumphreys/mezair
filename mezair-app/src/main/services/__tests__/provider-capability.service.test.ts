@@ -54,6 +54,21 @@ describe('provider capability matrix (SESSION-01 audit)', () => {
     }
   });
 
+  it('reports Antigravity resume and MCP without claiming live verification', () => {
+    expect(getProviderCapability('agy').modes).toContainEqual({
+      mode: 'native-resume',
+      scope: 'same-home',
+      verified: false,
+    });
+    expect(bestVerifiedMode('agy')).toBeUndefined();
+    expect(supportsCrossDeviceResume('agy')).toBe(false);
+    expect(getAgentToolsCapability('agy').transport).toBe('fallback');
+    expect(getAgentToolsCapability('agy', { acpHttpAdvertised: true })).toMatchObject({
+      transport: 'mcp-http',
+      verified: false,
+    });
+  });
+
   it('declares an agent tools transport with evidence for every provider', () => {
     for (const p of ALL) {
       const tools = getProviderCapability(p).agentTools;

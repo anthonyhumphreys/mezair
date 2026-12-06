@@ -666,7 +666,7 @@ export type ReasoningEffort =
 
 export type WorkflowExecutionStrategy = 'focused' | 'adaptive' | 'parallel' | 'review-team';
 export type AgentProvider =
-  'azure' | 'openai' | 'codex' | 'cursor' | 'devin' | 'claude' | 'llmgateway';
+  'azure' | 'openai' | 'codex' | 'cursor' | 'devin' | 'claude' | 'llmgateway' | 'agy';
 export type LlmGatewayBillingMode = 'devpass' | 'payg';
 
 export interface LlmGatewayModel extends CodexDetectedModel {

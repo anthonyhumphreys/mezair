@@ -177,7 +177,7 @@ async function deliverGrant(
   let env: Record<string, string>;
   let codexAuthJson: string | undefined;
   let devinCredentialsToml: string | undefined;
-  let provider: Exclude<AgentProvider, 'codex' | 'claude'> | undefined;
+  let provider: Exclude<AgentProvider, 'codex' | 'claude' | 'agy'> | undefined;
   if (input.choice === 'cloud-provider') {
     if (input.provider === 'claude')
       throw new Error('Claude Code login stays on the local device.');

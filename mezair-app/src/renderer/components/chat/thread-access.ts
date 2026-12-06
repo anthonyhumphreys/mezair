@@ -244,6 +244,17 @@ export function chatAccessOptionsForProvider(
       ...sandboxOptions.slice(2),
     ];
   }
+  if (acpProvider === 'agy') {
+    return [
+      {
+        level: 'on-request',
+        appliedMode: 'on-request',
+        label: 'Ask for access',
+        description: 'Review individual tool permission requests from Antigravity.',
+        elevated: false,
+      },
+    ];
+  }
   const modes = accessModes ?? ACP_ACCESS_MODES[acpProvider];
   const options = modes.flatMap((modeId) => {
     const option = acpAccessOption(acpProvider, modeId);
@@ -275,8 +286,13 @@ export function expectedAcpAppliedMode(
   permissionProfile?: PermissionProfile,
 ): string | undefined {
   if (!isAcpAgentProvider(provider)) return undefined;
-  if (collaborationMode === 'plan') return 'plan';
+  if (collaborationMode === 'plan') return provider === 'agy' ? undefined : 'plan';
   const effectiveLevel = canWriteFiles === false ? 'read-only' : level;
+  if (
+    provider === 'agy' &&
+    (effectiveLevel !== 'on-request' || (permissionProfile && permissionProfile !== 'default'))
+  )
+    return undefined;
   return providerAccessMode(provider, effectiveLevel, collaborationMode, permissionProfile);
 }
 

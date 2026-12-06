@@ -140,22 +140,22 @@ describe('chat thread persistence', () => {
     expect(endTemporaryChatThread(thread.id)).toBe(false);
   });
 
-  it('keeps the provider with its resumable thread id', () => {
+  it.each(['cursor', 'agy'] as const)('keeps %s with its resumable thread id', (provider) => {
     const thread = createChatThread({
       workspaceId: 'ws-1',
       personaId: 'coder',
       repoIds: ['repo-1'],
     });
 
-    createChatSession(thread.id, 'repo-1', 'coder', 'session-1', 'cursor-thread-1', 'cursor');
+    createChatSession(thread.id, 'repo-1', 'coder', 'session-1', 'provider-thread-1', provider);
 
     expect(getChatThreadProviderBinding(thread.id)).toEqual({
-      providerThreadId: 'cursor-thread-1',
-      provider: 'cursor',
+      providerThreadId: 'provider-thread-1',
+      provider,
     });
     expect(
       inMemoryDb.prepare('SELECT provider FROM chat_sessions WHERE id = ?').get('session-1'),
-    ).toEqual({ provider: 'cursor' });
+    ).toEqual({ provider });
   });
 
   it('creates, lists, and updates chat threads for a persona within a workspace', () => {

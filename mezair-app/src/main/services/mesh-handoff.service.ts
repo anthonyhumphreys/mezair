@@ -288,6 +288,7 @@ export interface HandoffBlocker {
     | 'submodules'
     | 'lfs'
     | 'shallow'
+    | 'provider-local-only'
     | 'no-checkout';
   remediation: string;
 }
@@ -343,6 +344,19 @@ async function gitHead(path: string): Promise<string | null> {
 export async function evaluateHandoffReadiness(
   sessionId: string,
 ): Promise<{ ok: boolean; blockers: HandoffBlocker[] }> {
+  const provider =
+    getCodexSession(sessionId)?.provider ?? sessionCheckpointContext(sessionId)?.provider;
+  if (provider === 'agy') {
+    return {
+      ok: false,
+      blockers: [
+        {
+          code: 'provider-local-only',
+          remediation: 'Antigravity supports local Desktop chat only.',
+        },
+      ],
+    };
+  }
   const blockers: HandoffBlocker[] = [];
   const repos = sessionRepositories(sessionId);
   if (repos.length === 0) {
@@ -575,7 +589,7 @@ async function initiateHandoffWithId(input: {
   }
   const activeSession = getCodexSession(input.sessionId);
   const provider = activeSession?.provider ?? sourceContext.provider;
-  if (!isAgentProvider(provider)) {
+  if (!isAgentProvider(provider) || provider === 'agy') {
     throw new Error(`handoff provider cannot start remotely: ${provider}`);
   }
   const model = getCodexSessionModel(input.sessionId) ?? sourceContext.model ?? 'default';

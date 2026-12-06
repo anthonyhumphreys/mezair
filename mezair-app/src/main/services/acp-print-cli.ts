@@ -96,6 +96,7 @@ export function buildGrokPrintArgs(
 }
 
 export function acpProviderLabel(provider: AcpAgentProvider): string {
+  if (provider === 'agy') return 'Antigravity';
   return provider === 'claude' ? 'Claude Code' : provider === 'devin' ? 'Devin' : 'Grok Build';
 }
 
@@ -109,6 +110,7 @@ export function buildAcpPrintInvocation(input: {
   policy: AcpAccessPolicy;
   prompt: string;
 }): AcpPrintInvocation {
+  if (input.provider === 'agy') throw new Error('Antigravity supports local interactive chat only.');
   const label = acpProviderLabel(input.provider);
   if (
     input.provider !== 'claude' &&

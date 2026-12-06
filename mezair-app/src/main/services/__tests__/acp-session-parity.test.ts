@@ -186,6 +186,7 @@ vi.mock('../thread-checkout.service.js', () => ({
 
 import { acquireCheckpointPaths, canonicalCheckpointPath } from '../chat-checkpoint-locks.js';
 import { spawn } from 'node:child_process';
+import { setAgentMcpEndpoint } from '../agent-mcp/registry.js';
 import {
   listPendingApprovalRequests,
   startSession,
@@ -203,6 +204,7 @@ import {
   interruptTurn,
   stopSession,
   stopAllSessions,
+  claimSessionForBrowser,
   subscribeToCodexEvents,
   type CodexEventSubscription,
 } from '../codex-session.service.js';
@@ -1313,5 +1315,301 @@ describe('ACP session parity (cursor/devin)', () => {
     expect(writtenRequests(proc, 'session/set_mode').at(-1)?.params).toMatchObject({
       modeId: 'auto',
     });
+  });
+});
+
+describe('Antigravity ACP', () => {
+  beforeEach(() => {
+    mocks.settings.llmProvider = 'agy';
+    mocks.settings.enabledLlmProviders = [
+      ...(mocks.settings.enabledLlmProviders as string[]).filter((provider) => provider !== 'agy'),
+      'agy',
+    ];
+    mocks.settings.codexMode = 'on-request';
+    mocks.membershipAllowed = true;
+    mocks.continuation = '';
+    mocks.personas['reader'] = {
+      capabilities: { canWriteFiles: false, canRunCommands: false, canReadFiles: true },
+    };
+  });
+
+  afterEach(() => {
+    stopAllSessions();
+    setAgentMcpEndpoint(undefined);
+    vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  function launch(proc: FakeAcpProcess, options?: Parameters<typeof startSession>[3]) {
+    mocks.spawnResults.push(proc);
+    return startSession(['/repo'], ['r1'], 'coder', options);
+  }
+
+  async function initialize(proc: FakeAcpProcess, capabilities: Record<string, unknown> = {}) {
+    await waitForSpawn();
+    const request = writtenRequests(proc, 'initialize')[0];
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: request.id,
+      result: { protocolVersion: 1, agentCapabilities: capabilities },
+    });
+  }
+
+  it('runs the CLI default with one-time approval, streaming and cancellation', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'another-provider-key');
+    vi.stubEnv('GEMINI_API_KEY', 'ambient-google-key');
+    setAgentMcpEndpoint({ port: 4455, url: 'http://127.0.0.1:4455/mcp', shimPath: '/shim' });
+    const proc = createFakeAcpProcess();
+    const started = launch(proc);
+    await waitForSpawn();
+    expect(vi.mocked(spawn)).toHaveBeenCalledWith(
+      'agy',
+      ['acp', '--stdio', '--sandbox', '--disable-telemetry'],
+      expect.objectContaining({ cwd: '/repo' }),
+    );
+    const env = vi.mocked(spawn).mock.calls[0][2]?.env;
+    expect(env).not.toHaveProperty('OPENAI_API_KEY');
+    expect(env).not.toHaveProperty('GEMINI_API_KEY');
+    emit(proc, INIT_RESULT(true)); // Unrelated reply cannot enable resume or open a session.
+    expect(writtenRequests(proc, 'session/new')).toHaveLength(0);
+    await initialize(proc);
+    const request = writtenRequests(proc, 'session/new')[0];
+    expect(request.params).toEqual({ cwd: '/repo', mcpServers: [] });
+    emit(proc, { jsonrpc: '2.0', id: request.id, result: { sessionId: 'agy-local' } });
+    const session = await started;
+    expect(session).toMatchObject({
+      provider: 'agy',
+      resumable: false,
+      capabilities: { accessModes: [], midTurnSend: 'queue', readOnlySession: false },
+    });
+    expect(claimSessionForBrowser(session.id)).toBeNull();
+    await expect(
+      sendMessage(session.id, 'plan', [], { collaborationMode: 'plan' }),
+    ).rejects.toThrow('on-request');
+    await expect(sendMessage(session.id, 'switch', [], { model: 'custom' })).rejects.toThrow('CLI');
+
+    const events: CodexEventSubscription[] = [];
+    const unsubscribe = subscribeToCodexEvents((event) => events.push(event));
+    try {
+      const sending = sendMessage(session.id, 'hello');
+      await vi.waitFor(() => expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(1));
+      const mode = writtenRequests(proc, 'session/set_mode')[0];
+      expect(mode.params).toEqual({ sessionId: 'agy-local', modeId: 'default' });
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+      emit(proc, { jsonrpc: '2.0', id: mode.id, result: {} });
+      await sending;
+      const prompt = writtenRequests(proc, 'session/prompt')[0];
+      await expect(sendMessage(session.id, 'overlapping')).rejects.toThrow('Queue a follow-up');
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(1);
+      expect(prompt.params).toEqual({
+        sessionId: 'agy-local',
+        prompt: [{ type: 'text', text: '[System instructions]\nsystem prompt\n\nhello' }],
+      });
+      expect(writtenRequests(proc, 'authenticate')).toHaveLength(0);
+      expect(writtenRequests(proc, 'session/set_config_option')).toHaveLength(0);
+      emit(proc, {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'agy-local',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Hello' },
+          },
+        },
+      });
+      expect(events.map(({ event }) => event)).toContainEqual(
+        expect.objectContaining({ type: 'text', text: 'Hello', agentLabel: 'Antigravity' }),
+      );
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: 'permission',
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'agy-local',
+          options: [
+            { optionId: 'always', kind: 'allow_always' },
+            { optionId: 'once', kind: 'allow_once' },
+          ],
+        },
+      });
+      expect(listPendingApprovalRequests()).toHaveLength(1);
+      resolveApproval(session.id, 'permission', 'acceptForSession');
+      expect(JSON.parse(proc.written.at(-1)!)).toMatchObject({
+        id: 'permission',
+        result: { outcome: { outcome: 'selected', optionId: 'once' } },
+      });
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: 'pending-on-cancel',
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'agy-local',
+          options: [{ optionId: 'once', kind: 'allow_once' }],
+        },
+      });
+      expect(listPendingApprovalRequests()).toHaveLength(1);
+      interruptTurn(session.id);
+      expect(writtenRequests(proc, 'session/cancel')).toEqual([
+        expect.objectContaining({ params: { sessionId: 'agy-local' } }),
+      ]);
+      expect(JSON.parse(proc.written.at(-1)!)).toMatchObject({
+        id: 'pending-on-cancel',
+        result: { outcome: { outcome: 'cancelled' } },
+      });
+      expect(listPendingApprovalRequests()).toHaveLength(0);
+      expect(events.map(({ event }) => event)).toContainEqual(
+        expect.objectContaining({
+          type: 'request_resolved',
+          resolvedRequestId: 'pending-on-cancel',
+        }),
+      );
+      emit(proc, { jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'cancelled' } });
+      expect(events.map(({ event }) => event)).toContainEqual(
+        expect.objectContaining({ type: 'turn_outcome', turnOutcome: 'interrupted' }),
+      );
+      expect(getCodexSession(session.id)?.status).toBe('ready');
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each([
+    { error: { code: -32602, message: 'invalid mode' } },
+    { result: { stopReason: 'end_turn' } },
+    { result: true },
+  ])('stops a prompt if mode setup fails (%j)', async (reply) => {
+    const proc = createFakeAcpProcess();
+    const started = launch(proc, { providerThreadId: 'previous' });
+    await initialize(proc, { loadSession: true });
+    const load = writtenRequests(proc, 'session/load')[0];
+    emit(proc, { jsonrpc: '2.0', id: load.id, result: {} });
+    const session = await started;
+    const sending = expect(sendMessage(session.id, 'hello')).rejects.toThrow('approval mode');
+    await vi.waitFor(() => expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(1));
+    const mode = writtenRequests(proc, 'session/set_mode')[0];
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: 'unsolicited',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'previous',
+        options: [{ optionId: 'accept', kind: 'allow_once' }],
+      },
+    });
+    expect(JSON.parse(proc.written.at(-1)!)).toEqual({
+      jsonrpc: '2.0',
+      id: 'unsolicited',
+      result: { outcome: { outcome: 'cancelled' } },
+    });
+    expect(listPendingApprovalRequests()).toHaveLength(0);
+    emit(proc, { jsonrpc: '2.0', id: mode.id, ...reply });
+    await sending;
+    expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+  });
+
+  it('does not dispatch a prompt after cancellation during send preparation', async () => {
+    const proc = createFakeAcpProcess();
+    const started = launch(proc);
+    await initialize(proc);
+    const request = writtenRequests(proc, 'session/new')[0];
+    emit(proc, { jsonrpc: '2.0', id: request.id, result: { sessionId: 'agy-local' } });
+    const session = await started;
+    let finishPreparation!: (handled: boolean) => void;
+    const prepare = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishPreparation = resolve;
+        }),
+    );
+    const sending = expect(
+      sendMessage(session.id, 'hello', [], undefined, undefined, prepare),
+    ).rejects.toThrow('cancelled before it started');
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    interruptTurn(session.id);
+    finishPreparation(false);
+    await sending;
+    expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(0);
+    expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+  });
+
+  it('gates resume and HTTP MCP on initialize capabilities and accepts an empty load reply', async () => {
+    setAgentMcpEndpoint({ port: 4455, url: 'http://127.0.0.1:4455/mcp' });
+    const proc = createFakeAcpProcess();
+    const started = launch(proc, { providerThreadId: 'previous' });
+    await initialize(proc, { loadSession: true, mcpCapabilities: { http: true } });
+    const load = writtenRequests(proc, 'session/load')[0];
+    expect(load.params).toEqual({
+      cwd: '/repo',
+      sessionId: 'previous',
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'mezair',
+          url: 'http://127.0.0.1:4455/mcp',
+          headers: [{ name: 'Authorization', value: expect.stringMatching(/^Bearer /) }],
+        },
+      ],
+    });
+    emit(proc, { jsonrpc: '2.0', id: load.id, result: null });
+    await expect(started).resolves.toMatchObject({
+      providerThreadId: 'previous',
+      continuity: 'resumed',
+      resumable: true,
+    });
+  });
+
+  it('starts fresh when native resume is absent', async () => {
+    const proc = createFakeAcpProcess();
+    const started = launch(proc, { providerThreadId: 'previous' });
+    await initialize(proc);
+    expect(writtenRequests(proc, 'session/load')).toHaveLength(0);
+    const request = writtenRequests(proc, 'session/new')[0];
+    emit(proc, { jsonrpc: '2.0', id: request.id, result: { sessionId: 'new' } });
+    await expect(started).resolves.toMatchObject({
+      providerThreadId: 'new',
+      continuity: 'transcript-seeded',
+      resumable: false,
+    });
+  });
+
+  it('reports local sign-in when ACP requires auth without sending an authenticate request', async () => {
+    const proc = createFakeAcpProcess();
+    const started = launch(proc);
+    const rejected = expect(started).rejects.toThrow('agy acp --login');
+    await initialize(proc);
+    const request = writtenRequests(proc, 'session/new')[0];
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: request.id,
+      error: { code: -32000, message: 'private data' },
+    });
+    await rejected;
+    expect(writtenRequests(proc, 'authenticate')).toHaveLength(0);
+  });
+
+  it('rejects unsupported access and non-Desktop launch before spawning', async () => {
+    for (const codexMode of ['read-only', 'workspace-auto', 'full-access'] as const)
+      await expect(startSession(['/repo'], ['r1'], 'coder', { codexMode })).rejects.toThrow();
+    await expect(startSession(['/repo'], ['r1'], 'reader')).rejects.toThrow('read-only sandbox');
+    await expect(startSession(['/repo'], ['r1'], 'coder', { origin: 'browser' })).rejects.toThrow(
+      'local Desktop',
+    );
+    await expect(
+      startSession(
+        ['/repo'],
+        ['r1'],
+        'coder',
+        {},
+        {
+          provider: 'agy',
+          model: 'auto',
+          codexMode: 'on-request',
+          headless: true,
+          bypassEnabledProviderGate: true,
+        },
+      ),
+    ).rejects.toThrow('local Desktop');
+    expect(spawn).not.toHaveBeenCalled();
   });
 });

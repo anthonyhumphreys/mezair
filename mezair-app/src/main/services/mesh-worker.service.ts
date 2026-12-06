@@ -3666,6 +3666,7 @@ export async function prepareStartSessionJob(
   input: StartSessionJobInput,
 ): Promise<JobCreateParams> {
   const provider: RemoteSessionProvider = input.provider ?? 'codex';
+  if (provider === 'agy') throw new Error('provider-unsupported-remote: agy');
   const revision =
     input.manifestPin?.workspaceDefinitionRevision ??
     workspaceDefinitionRevision(input.workspaceId);

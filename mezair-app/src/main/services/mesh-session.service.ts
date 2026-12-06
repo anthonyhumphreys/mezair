@@ -177,6 +177,7 @@ async function probeCodexCli(
 }
 
 export async function probeSessionCli(provider: AgentProvider = 'codex'): Promise<string | null> {
+  if (provider === 'agy') return null;
   return cliProbeImpl(provider);
 }
 
@@ -603,6 +604,7 @@ export async function runRemoteSessionTurn(
   spec: RemoteSessionSpec,
   hooks: RemoteSessionHooks,
 ): Promise<RemoteSessionResult> {
+  if (spec.provider === 'agy') throw new Error('provider-unsupported-remote: agy');
   const cliVersion = await cliProbeImpl(spec.provider, spec);
   if (spec.authMode === 'codex-account' && spec.provider !== 'codex') {
     throw new Error('codex-account-auth-requires-codex-provider');

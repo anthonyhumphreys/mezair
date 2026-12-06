@@ -1,5 +1,5 @@
 import type { ChatDelegationInput } from '../../shared/chat-delegation.js';
-import { AGENT_PROVIDERS } from '../../shared/agent-providers.js';
+import { WORKER_AGENT_PROVIDERS } from '../../shared/agent-providers.js';
 import {
   AgentToolError,
   textResult,
@@ -59,7 +59,7 @@ const tools: AgentToolDefinition[] = [
               name: { type: 'string', minLength: 1, maxLength: 160 },
               instruction: { type: 'string', minLength: 1, maxLength: 6000 },
               destinationId: { type: 'string', minLength: 1, maxLength: 200 },
-              provider: { type: 'string', enum: [...AGENT_PROVIDERS] },
+              provider: { type: 'string', enum: [...WORKER_AGENT_PROVIDERS] },
               model: { type: 'string', minLength: 1, maxLength: 200 },
               reasoningEffort: {
                 type: 'string',

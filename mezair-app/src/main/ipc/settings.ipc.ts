@@ -38,6 +38,7 @@ import {
 import { detectCodexCli, setCodexAgentMaxThreads } from '../services/codex-bridge.service.js';
 import { getClaudeCliStatus, startClaudeAuthLogin } from '../services/claude-bridge.service.js';
 import { detectCursorCli } from '../services/cursor-bridge.service.js';
+import { detectAgyCli } from '../services/agy-bridge.service.js';
 import { detectDevinCli, startDevinAuthLogin } from '../services/devin-bridge.service.js';
 import { getCodexRuntimeStatus, installCodexRuntime } from '../services/codex-runtime.service.js';
 import {
@@ -168,6 +169,8 @@ export function registerSettingsHandlers(): void {
       throw err;
     }
   });
+
+  ipcMain.handle('settings:agy-status', () => detectAgyCli());
 
   ipcMain.handle('settings:cursor-status', async () => {
     try {

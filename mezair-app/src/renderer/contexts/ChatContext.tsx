@@ -1273,8 +1273,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             : Promise.resolve(null),
         ]);
       if (requestId !== modelSelectionRequestRef.current) return;
-      const model = selection?.model ?? settings.openaiModel ?? DEFAULT_CODEX_MODEL;
       const provider = settings.llmProvider;
+      const model =
+        provider === 'agy'
+          ? 'auto'
+          : (selection?.model ?? settings.openaiModel ?? DEFAULT_CODEX_MODEL);
       const options = buildChatModelOptions(
         enabledProviders,
         provider,

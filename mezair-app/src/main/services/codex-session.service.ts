@@ -6,6 +6,11 @@ import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
 import { ClaudeAgentProcess } from './claude-agent-process.js';
 import {
+  agentProviderLabel,
+  isAcpAgentProvider,
+  type AcpAgentProvider,
+} from '../../shared/agent-providers.js';
+import {
   cursorAcpArgs,
   cursorAcpAuthentication,
   cursorRuntimeEnv,
@@ -16,6 +21,7 @@ import {
 import { resolveClaudeModel } from '../../shared/claude-models.js';
 
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -63,10 +69,11 @@ import {
   sendCodexJsonRpcWithId,
   sendCodexJsonRpcNotification,
   sendCodexJsonRpcResult,
+  sendCodexMethodNotFound,
 } from './codex-protocol.service.js';
 import { emitCompanionEvent } from './companion-events.service.js';
 import { normaliseCodexModel, normaliseReasoningEffort } from '../../shared/codex-models.js';
-import { claudeSpawnEnv, providerSpawnEnv } from './agent-spawn-env.js';
+import { agySpawnEnv, claudeSpawnEnv, providerSpawnEnv } from './agent-spawn-env.js';
 import { assertSessionTurnAllowed } from './mesh-ownership.service.js';
 import { notifyChatActivity, type ChatActivityKind } from './notification.service.js';
 import { getLlmGatewayCodexConfigArgs, LLM_GATEWAY_KEY_ENV } from '../../shared/llm-gateway.js';
@@ -106,10 +113,10 @@ import {
   adaptProviderEventToAgentUIIntent,
   providerResponseFromAgentUIResolution,
 } from './codex-agent-ui.adapter.js';
-import { isAcpAgentProvider, type AcpAgentProvider } from '../../shared/agent-providers.js';
 import { supportsNativeResume } from './provider-capability.service.js';
 import {
   ACP_ACCESS_MODES,
+  assertAntigravityAccess,
   advertisedAccessModes,
   providerAccessMode,
   portableAgentAccess,
@@ -135,12 +142,6 @@ import {
   readAcpMcpCapabilities,
   type AcpMcpCapabilities,
 } from './agent-mcp/injection.js';
-
-const ACP_PROVIDER_LABELS: Record<AcpAgentProvider, string> = {
-  cursor: 'Grok Build',
-  devin: 'Devin',
-  claude: 'Claude Code',
-};
 
 const DEVIN_AUTH_METHOD = 'devin-browser';
 
@@ -186,6 +187,13 @@ interface ManagedSession {
   acpAccessModes?: string[];
   /** Deferred session start while the initialize result is in flight (resume needs the advertised capability first). */
   acpPendingSessionStart?: { resumeSessionId?: string };
+  agyStartup?: {
+    id: string;
+    method: 'initialize' | 'session/new' | 'session/load';
+    resumeId?: string;
+  };
+  agyCancelling?: boolean;
+  agyPromptRequestId?: string;
   /** True once session/load was sent — a failure falls back to session/new once. */
   acpResumeAttempted?: boolean;
   acpResumeFailed?: boolean;
@@ -322,6 +330,7 @@ export function subscribeToCodexEvents(listener: CodexEventListener): () => void
 }
 
 export function resolveSessionModel(provider: AgentProvider, configuredModel: string): string {
+  if (provider === 'agy') return 'auto';
   if (provider === 'claude') return resolveClaudeModel(configuredModel) ?? 'auto';
   if (isAcpAgentProvider(provider)) return configuredModel.trim() || 'auto';
   if (provider === 'llmgateway') return configuredModel.trim();
@@ -381,20 +390,27 @@ export function resolveAcpSessionMode(
  */
 export function resolveAcpModelValue(provider: AcpAgentProvider, model: string): string | null {
   const trimmed = model.trim();
+  if (provider === 'agy') return null;
   if (!trimmed || trimmed === 'auto') {
     return provider === 'cursor' ? 'default' : provider === 'claude' ? 'auto' : null;
   }
   return trimmed;
 }
 
+function assertAntigravityModel(model?: string): void {
+  if (model?.trim() && model.trim() !== 'auto')
+    throw new Error('Antigravity uses the model selected by its CLI.');
+}
+
 function acpProviderLabel(provider: ManagedSession['provider']): string {
-  return isAcpAgentProvider(provider) ? ACP_PROVIDER_LABELS[provider] : 'Codex';
+  return agentProviderLabel(provider) ?? 'Codex';
 }
 
 function acpProcessLabel(provider: ManagedSession['provider']): string {
   if (provider === 'claude') return 'Claude Code';
   if (provider === 'cursor') return 'Grok Build ACP';
   if (provider === 'devin') return 'devin acp';
+  if (provider === 'agy') return 'Antigravity ACP';
   return 'codex app-server';
 }
 
@@ -460,6 +476,8 @@ async function startManagedSession(
   const id = randomUUID();
   const settings = getSettings();
   const agentProvider = runtime?.provider ?? options?.provider ?? settings.llmProvider;
+  if (agentProvider === 'agy' && (runtime || options?.origin === 'browser'))
+    throw new Error('Antigravity supports local Desktop chat only.');
   const appThread = options?.threadId ? getChatThread(options.threadId) : null;
   if (appThread?.externalAgentConnectionId) {
     throw new Error('This conversation runs through its external AG-UI connection.');
@@ -527,6 +545,10 @@ async function startManagedSession(
   const requestedProfile = options?.permissionProfile ?? 'default';
   if (!isPermissionProfile(requestedProfile))
     throw new Error('Choose a supported permission profile for this provider.');
+  if (agentProvider === 'agy') {
+    assertAntigravityAccess(mode, requestedProfile);
+    assertAntigravityModel(options?.model);
+  }
   const selectedProfile = mode === 'on-request' ? requestedProfile : 'default';
   if (!supportsPermissionProfile(agentProvider, selectedProfile))
     throw new Error('Choose a supported permission profile for this provider.');
@@ -585,15 +607,17 @@ async function startManagedSession(
 
   const command =
     cursorRuntime?.executable ??
-    (provider === 'devin'
-      ? 'devin'
+    (provider === 'agy' || provider === 'devin'
+      ? provider
       : agentProvider === 'llmgateway'
         ? await resolveCodexRuntime()
         : 'codex');
   const args = isAcpAgentProvider(provider)
     ? cursorRuntime
       ? cursorAcpArgs(cursorRuntime.kind)
-      : ['acp']
+      : provider === 'agy'
+        ? ['acp', '--stdio', '--sandbox', '--disable-telemetry']
+        : ['acp']
     : agentProvider === 'azure'
       ? ['app-server', '-c', 'model_provider="azure"']
       : agentProvider === 'openai'
@@ -622,9 +646,12 @@ async function startManagedSession(
   // OpenAI: pass the API key via environment.
   let env: Record<string, string>;
   try {
-    env = cursorRuntime
-      ? cursorRuntimeEnv(cursorRuntime.kind, runtime?.extraEnv)
-      : await buildCodexProcessEnvironment(agentProvider, settings, runtime?.extraEnv);
+    env =
+      provider === 'agy'
+        ? agySpawnEnv()
+        : cursorRuntime
+          ? cursorRuntimeEnv(cursorRuntime.kind, runtime?.extraEnv)
+          : await buildCodexProcessEnvironment(agentProvider, settings, runtime?.extraEnv);
   } catch (err) {
     revokeAgentMcpToken(id);
     throw err;
@@ -681,7 +708,7 @@ async function startManagedSession(
     permissionProfile: selectedProfile,
     effectivePermissionProfile: codexPolicy.sandbox === 'read-only' ? 'default' : selectedProfile,
     accessRevision: 0,
-    issuedAccessKey: mcpToken ? `${mode}:${selectedProfile}` : undefined,
+    issuedAccessKey: mcpToken || provider === 'agy' ? `${mode}:${selectedProfile}` : undefined,
     process: proc,
     ...(process.platform !== 'win32' && proc.pid !== undefined ? { processGroupId: proc.pid } : {}),
     provider,
@@ -690,7 +717,7 @@ async function startManagedSession(
     gatewayModels: gatewayConfig?.models,
     model,
     systemPrompt,
-    agentLabel: isAcpAgentProvider(provider) ? ACP_PROVIDER_LABELS[provider] : undefined,
+    agentLabel: isAcpAgentProvider(provider) ? acpProviderLabel(provider) : undefined,
     acpSystemPromptDelivered: provider === 'claude',
     status: 'starting',
     startedAt: new Date().toISOString(),
@@ -719,8 +746,9 @@ async function startManagedSession(
   runtime?.onSessionCreated?.(id);
 
   // Handle stdout — JSON-RPC events, one per line
+  const decoder = new StringDecoder('utf8');
   proc.stdout?.on('data', (chunk: Buffer) => {
-    session.buffer += chunk.toString();
+    session.buffer += decoder.write(chunk);
     const lines = session.buffer.split('\n');
     session.buffer = lines.pop() ?? '';
 
@@ -735,6 +763,7 @@ async function startManagedSession(
   proc.stderr?.on('data', () => undefined);
 
   proc.on('exit', (code, signal) => {
+    if (provider === 'agy') clearSessionServerRequests(id);
     cancelAgentQuestionsForSession(id);
     revokeAgentMcpToken(id);
     removeTemporaryChatDirectory(session);
@@ -781,7 +810,18 @@ async function startManagedSession(
   });
 
   try {
-    if (isAcpAgentProvider(provider)) {
+    if (provider === 'agy') {
+      session.acpPendingSessionStart = { resumeSessionId: options?.providerThreadId };
+      session.continuity =
+        options?.providerThreadId || options?.forkFromProviderThreadId
+          ? 'transcript-seeded'
+          : 'new';
+      sendAcpStartupRequest(session, 'initialize', {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: 'mezair', version: app.getVersion() },
+      });
+    } else if (isAcpAgentProvider(provider)) {
       sendCodexJsonRpc(proc, 'initialize', {
         protocolVersion: 1,
         clientCapabilities: buildAcpClientCapabilities(),
@@ -906,9 +946,10 @@ export async function sendMessage(
 ): Promise<void> {
   const session = sessions.get(sessionId);
   if (!session) throw new Error(`Session not found: ${sessionId}`);
-  if (session.preparingSend)
-    throw new Error('This session is preparing another send. Queue a follow-up instead.');
+  if (session.preparingSend || (session.provider === 'agy' && session.agyPromptRequestId))
+    throw new Error('This session already has a send in progress. Queue a follow-up instead.');
   session.preparingSend = true;
+  if (session.provider === 'agy') session.agyCancelling = false;
   try {
     assertSessionRepositoryScope(session);
     if (session.temporaryChat && attachments.length > 0) {
@@ -966,6 +1007,10 @@ export async function sendMessage(
         : 'default';
     if (!supportsPermissionProfile(session.agentProvider, profile))
       throw new Error(`${session.agentProvider} does not support this permission profile.`);
+    if (session.provider === 'agy') {
+      assertAntigravityAccess(options?.collaborationMode === 'plan' ? 'read-only' : mode, profile);
+      assertAntigravityModel(options?.model);
+    }
     if (session.continuationNeedsRefresh && session.appThreadId)
       session.continuationContext =
         captureThreadContinuation(session.appThreadId).context || undefined;
@@ -1030,6 +1075,8 @@ export async function sendMessage(
       const { assertNoCheckpointRestore } = await import('./chat-checkpoint.service.js');
       assertNoCheckpointRestore(session.repoIds, getCodexSessionExecutionPaths(session.id));
     }
+    if (session.provider === 'agy' && session.agyCancelling)
+      throw new Error('Antigravity prompt was cancelled before it started.');
     session.status = 'busy';
     setSessionThreadAttention(session, 'working');
     broadcastEvent(sessionId, { type: 'status', status: 'thinking' });
@@ -1048,7 +1095,11 @@ export async function sendMessage(
           options?.collaborationMode,
           effectiveProfile,
         );
-        if (session.acpAccessModes && !session.acpAccessModes.includes(acpModeId))
+        if (
+          session.provider !== 'agy' &&
+          session.acpAccessModes &&
+          !session.acpAccessModes.includes(acpModeId)
+        )
           throw new Error(
             `${acpProviderLabel(session.provider)} does not advertise access mode ${acpModeId}. Choose another mode.`,
           );
@@ -1068,10 +1119,13 @@ export async function sendMessage(
         if (modelFirst) await applyModel();
         await sendProviderRequestAndWait(session, 'session/set_mode', {
           sessionId: session.threadId,
-          modeId: acpModeId,
+          // Restored Antigravity sessions can retain an auto-approval mode.
+          modeId: session.provider === 'agy' ? 'default' : acpModeId,
         });
+        if (session.provider === 'agy' && session.agyCancelling)
+          throw new Error('Antigravity prompt was cancelled before it started.');
         acceptAccess(acpModeId);
-        if (!modelFirst) await applyModel();
+        if (!modelFirst && session.provider !== 'agy') await applyModel();
         assertSessionActive(session);
         sendFollowUpAwareProviderRequest(
           session,
@@ -1239,7 +1293,7 @@ async function sendProviderRequestAndWait(
 
 function sendFollowUpAwareProviderRequest(
   session: ManagedSession,
-  method: string,
+  method: 'turn/start' | 'session/prompt' | 'turn/steer',
   params: Record<string, unknown>,
   tracking?: {
     receipt: FollowUpReceipt;
@@ -1248,31 +1302,26 @@ function sendFollowUpAwareProviderRequest(
   accessTransition?: () => void,
 ): void {
   assertProviderContentScope(session, method);
-  if (!tracking) {
-    if (method !== 'turn/start' && method !== 'session/prompt') {
-      sendProviderRequest(session, method, params);
-      return;
-    }
-    const requestId = randomUUID();
-    const key = buildPendingRequestKey(session.id, requestId);
-    pendingUserTurnRequests.set(key, { method });
-    if (accessTransition) pendingAccessTransitions.set(key, accessTransition);
-    if (!sendCodexJsonRpcWithId(session.process, method, params, requestId)) {
-      pendingUserTurnRequests.delete(key);
-      pendingAccessTransitions.delete(key);
-      throw new Error(`${acpProcessLabel(session.provider)} could not accept ${method}.`);
-    }
+  const requestId = randomUUID();
+  const key = buildPendingRequestKey(session.id, requestId);
+  if (tracking) {
+    pendingProviderFollowUps.set(key, { ...tracking, method });
+  } else if (method === 'turn/steer') {
+    sendProviderRequest(session, method, params);
     return;
+  } else {
+    pendingUserTurnRequests.set(key, { method });
   }
-
-  const protocolRequestId = randomUUID();
-  const key = buildPendingRequestKey(session.id, protocolRequestId);
-  pendingProviderFollowUps.set(key, { ...tracking, method });
   if (accessTransition) pendingAccessTransitions.set(key, accessTransition);
-  if (!sendCodexJsonRpcWithId(session.process, method, params, protocolRequestId)) {
+  if (session.provider === 'agy' && method === 'session/prompt')
+    session.agyPromptRequestId = requestId;
+
+  if (!sendCodexJsonRpcWithId(session.process, method, params, requestId)) {
     pendingProviderFollowUps.delete(key);
+    pendingUserTurnRequests.delete(key);
     pendingAccessTransitions.delete(key);
-    throw new Error(`${acpProcessLabel(session.provider)} could not accept ${method}.`);
+    if (session.agyPromptRequestId === requestId) session.agyPromptRequestId = undefined;
+    throw new Error(`${acpProviderLabel(session.provider)} could not accept ${method}.`);
   }
 }
 
@@ -1618,6 +1667,7 @@ function followUpFingerprint(
 }
 
 function acpMcpServers(session: ManagedSession) {
+  if (session.provider === 'agy' && !session.acpMcpCapabilities?.http) return [];
   const endpoint = getAgentMcpEndpoint();
   return buildAcpMcpServers({
     url: endpoint?.url,
@@ -1636,11 +1686,23 @@ function failProviderStartup(session: ManagedSession, cause: unknown): void {
 }
 function sendAcpStartupRequest(
   session: ManagedSession,
-  method: string,
+  method: 'initialize' | 'session/new' | 'session/load',
   params: Record<string, unknown>,
 ): void {
   try {
-    sendProviderRequest(session, method, params);
+    if (session.provider === 'agy') {
+      assertProviderContentScope(session, method);
+      const id = randomUUID();
+      session.agyStartup = {
+        id,
+        method,
+        resumeId: method === 'session/load' ? String(params.sessionId) : undefined,
+      };
+      if (!sendCodexJsonRpcWithId(session.process, method, params, id))
+        throw new Error(`Antigravity ACP could not accept ${method}.`);
+    } else {
+      sendProviderRequest(session, method, params);
+    }
   } catch (error) {
     failProviderStartup(session, error);
   }
@@ -1649,7 +1711,7 @@ function sendAcpSessionNew(session: ManagedSession): void {
   sendAcpStartupRequest(session, 'session/new', {
     cwd: session.cwd,
     mcpServers: acpMcpServers(session),
-    _meta: { systemPrompt: session.systemPrompt },
+    ...(session.provider === 'agy' ? {} : { _meta: { systemPrompt: session.systemPrompt } }),
   });
 }
 
@@ -1776,6 +1838,11 @@ export function interruptTurn(sessionId: string): void {
     ) {
       throw new Error(`${acpProviderLabel(session.provider)} could not accept the cancel request.`);
     }
+    if (session.provider === 'agy') {
+      session.agyCancelling = true;
+      clearSessionServerRequests(session.id, session.process);
+      emitCompanionEvent('approvals');
+    }
     cancelAgentQuestionsForSession(sessionId);
     return;
   }
@@ -1808,6 +1875,7 @@ export function stopSession(sessionId: string): void {
       /* already dead */
     }
   }
+  clearSessionServerRequests(sessionId);
   sessions.delete(sessionId);
   for (const key of pendingAccessTransitions.keys())
     if (key.startsWith(`${sessionId}:`)) pendingAccessTransitions.delete(key);
@@ -1818,12 +1886,6 @@ export function stopSession(sessionId: string): void {
   clearPendingProviderFollowUps(sessionId);
   clearPendingUserTurnRequests(sessionId);
   clearPendingProviderResponses(sessionId, 'Session stopped before provider acknowledgement.');
-  for (const [requestKey, request] of pendingServerRequests) {
-    if (request.sessionId === sessionId) {
-      pendingServerRequests.delete(requestKey);
-      pendingApprovalDetails.delete(requestKey);
-    }
-  }
 }
 
 /** Capture before asynchronous provider discovery as well as process startup. */
@@ -2004,7 +2066,7 @@ export function getCodexSessionModel(sessionId: string): string | null {
 /** Transfer persistence ownership when a browser attaches to an idle Desktop session. */
 export function claimSessionForBrowser(sessionId: string): CodexSession | null {
   const session = sessions.get(sessionId);
-  if (!session) return null;
+  if (!session || session.provider === 'agy') return null;
   session.origin = 'browser';
   return sessionToPublic(session);
 }
@@ -2013,6 +2075,19 @@ export function listPendingApprovalRequests(): MobileApprovalRequest[] {
   return [...pendingApprovalDetails.values()].sort((a, b) =>
     a.createdAt.localeCompare(b.createdAt),
   );
+}
+
+function clearSessionServerRequests(sessionId: string, cancelOn?: AgentProcess): void {
+  const notifyResolution = sessions.get(sessionId)?.provider === 'agy';
+  for (const [key, request] of pendingServerRequests) {
+    if (request.sessionId !== sessionId) continue;
+    pendingServerRequests.delete(key);
+    pendingApprovalDetails.delete(key);
+    if (cancelOn)
+      sendCodexJsonRpcResult(cancelOn, request.requestId, { outcome: { outcome: 'cancelled' } });
+    if (notifyResolution)
+      broadcastEvent(sessionId, { type: 'request_resolved', resolvedRequestId: request.requestId });
+  }
 }
 
 export function getCodexSessionDiagnostics(): {
@@ -2054,17 +2129,35 @@ export function resolveApproval(
     throw new Error('Approval request is no longer active for this session.');
   }
 
-  const result = buildApprovalResponse(
-    request.kind,
-    request.kind === 'permissions' ? request.permissions : undefined,
-    decision,
-    optionId,
-  );
-  const outcome = result.outcome as { outcome?: string; optionId?: string } | undefined;
   const options =
     request.kind === 'permissions' && Array.isArray(request.permissions?.options)
       ? request.permissions.options
       : [];
+  let result: Record<string, unknown>;
+  if (session.provider === 'agy') {
+    if (!session.agyPromptRequestId || session.agyCancelling || !isCurrentSession(session))
+      throw new Error('Antigravity approval is no longer active.');
+    const kind = decision === 'decline' ? 'reject_once' : 'allow_once';
+    const choice =
+      decision !== 'cancel' &&
+      options.find(
+        (option) =>
+          option.kind === kind && (optionId === undefined || option.optionId === optionId),
+      );
+    result = {
+      outcome: choice
+        ? { outcome: 'selected', optionId: choice.optionId }
+        : { outcome: 'cancelled' },
+    };
+  } else {
+    result = buildApprovalResponse(
+      request.kind,
+      request.kind === 'permissions' ? request.permissions : undefined,
+      decision,
+      optionId,
+    );
+  }
+  const outcome = result.outcome as { outcome?: string; optionId?: string } | undefined;
   const selected = options.find(
     (option) => option && typeof option === 'object' && option.optionId === outcome?.optionId,
   );
@@ -2374,7 +2467,7 @@ function observeAcpInitializeResult(session: ManagedSession, line: string): void
   if (msg.method !== undefined || msg.id === undefined || msg.error !== undefined) return;
   const result = msg.result as Record<string, unknown> | undefined;
   const accessModes = advertisedAccessModes(result);
-  if (accessModes !== undefined) session.acpAccessModes = accessModes;
+  if (accessModes !== undefined && session.provider !== 'agy') session.acpAccessModes = accessModes;
   const capabilities = result?.agentCapabilities as Record<string, unknown> | undefined;
   if (capabilities) {
     session.acpLoadSession = capabilities.loadSession === true;
@@ -2395,7 +2488,7 @@ function observeAcpInitializeResult(session: ManagedSession, line: string): void
         sessionId: pending.resumeSessionId,
         cwd: session.cwd,
         mcpServers: acpMcpServers(session),
-        _meta: { systemPrompt: session.systemPrompt },
+        ...(session.provider === 'agy' ? {} : { _meta: { systemPrompt: session.systemPrompt } }),
       };
       if (session.grok) {
         // ACP session/load can acknowledge success without returning a session ID.
@@ -2428,9 +2521,130 @@ function observeAcpInitializeResult(session: ManagedSession, line: string): void
   }
 }
 
+function antigravityErrorMessage(error: unknown, fallback: string): string {
+  const detail = error as { code?: unknown; message?: unknown } | undefined;
+  return detail?.code === -32000 ||
+    (typeof detail?.message === 'string' && isAcpAuthError(detail.message))
+    ? 'Sign in locally with agy acp --login, then reopen the chat.'
+    : fallback;
+}
+
+/** Correlate Antigravity replies and restrict server requests to the implemented ACP subset. */
+function filterAntigravityMessage(
+  session: ManagedSession,
+  msg: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (!msg || msg.jsonrpc !== '2.0') return;
+  const id = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : undefined;
+  if (typeof msg.method === 'string') {
+    const params = msg.params as Record<string, unknown> | undefined;
+    const active =
+      session.agyPromptRequestId && session.threadId && params?.sessionId === session.threadId;
+    if (msg.method === 'session/update' && id === undefined && active) return msg;
+    if (id === undefined) return;
+    if (msg.method !== 'session/request_permission') {
+      sendCodexMethodNotFound(session.process, id);
+      return;
+    }
+    const options = Array.isArray(params?.options)
+      ? params.options.filter(
+          (option) =>
+            option &&
+            typeof option.optionId === 'string' &&
+            (option.kind === 'allow_once' || option.kind === 'reject_once'),
+        )
+      : [];
+    if (!active || session.agyCancelling || options.length === 0) {
+      sendCodexJsonRpcResult(session.process, id, { outcome: { outcome: 'cancelled' } });
+      return;
+    }
+    return { ...msg, params: { ...params, options } };
+  }
+  if (id === undefined) return;
+  const startup = session.agyStartup;
+  if (startup?.id === id) {
+    session.agyStartup = undefined;
+    if (msg.error) {
+      const fallback = `Antigravity rejected ${startup.method}.`;
+      const message = antigravityErrorMessage(msg.error, fallback);
+      // Report auth failures immediately rather than retrying session/load as session/new.
+      if (message !== fallback) failProviderStartup(session, new Error(message));
+      else return { ...msg, error: { message } };
+      return;
+    }
+    const result = msg.result as Record<string, unknown> | null | undefined;
+    if (startup.method === 'initialize' && result?.protocolVersion === 1)
+      return {
+        ...msg,
+        result: { protocolVersion: 1, agentCapabilities: result.agentCapabilities },
+      };
+    if (
+      startup.method === 'session/new' &&
+      typeof result?.sessionId === 'string' &&
+      result.sessionId
+    )
+      return { ...msg, result: { sessionId: result.sessionId } };
+    if (
+      startup.method === 'session/load' &&
+      (result === null || (result && typeof result === 'object' && !Array.isArray(result))) &&
+      (result?.sessionId === undefined || result.sessionId === startup.resumeId)
+    )
+      return { ...msg, result: { sessionId: startup.resumeId } };
+    failProviderStartup(
+      session,
+      new Error(`Antigravity sent an invalid ${startup.method} response.`),
+    );
+    return;
+  }
+  const key = buildPendingRequestKey(session.id, id);
+  if (pendingProviderResponses.has(key)) {
+    const result = msg.result;
+    if (
+      msg.error ||
+      (result !== null &&
+        (typeof result !== 'object' ||
+          Array.isArray(result) ||
+          Object.keys(result).some((key) => key !== '_meta')))
+    ) {
+      return {
+        ...msg,
+        error: { message: 'Antigravity did not apply the requested approval mode.' },
+      };
+    }
+    return { jsonrpc: '2.0', id, result: {} };
+  }
+  if (id !== session.agyPromptRequestId) return;
+  session.agyPromptRequestId = undefined;
+  if (msg.error) {
+    return {
+      ...msg,
+      error: {
+        message: antigravityErrorMessage(msg.error, 'Antigravity could not complete the prompt.'),
+      },
+    };
+  }
+  const result = msg.result as { stopReason?: string } | undefined;
+  const stopReason = result?.stopReason;
+  return {
+    ...msg,
+    result: {
+      stopReason:
+        stopReason &&
+        ['end_turn', 'cancelled', 'max_tokens', 'max_turn_requests', 'refusal'].includes(stopReason)
+          ? stopReason
+          : 'invalid_response',
+    },
+  };
+}
+
 function handleServerMessage(session: ManagedSession, line: string): void {
   try {
     const reply = JSON.parse(line);
+    if (session.provider === 'agy') {
+      const filtered = filterAntigravityMessage(session, reply);
+      if (!filtered) return;
+      line = JSON.stringify(filtered);
+    }
     const grok = session.grok;
     const resume = grok?.resumeRequest;
     // ACP load replays history before the acknowledgement. Mezair already has
@@ -2450,6 +2664,7 @@ function handleServerMessage(session: ManagedSession, line: string): void {
       pendingAccessTransitions.delete(key);
     }
   } catch {
+    if (session.provider === 'agy') return;
     /* protocol parser reports malformed lines */
   }
 
@@ -2469,6 +2684,10 @@ function handleServerMessage(session: ManagedSession, line: string): void {
       session.status = 'busy';
     },
     onTurnCompleted: (status) => {
+      if (session.provider === 'agy') {
+        clearSessionServerRequests(session.id);
+        emitCompanionEvent('approvals');
+      }
       cancelAgentQuestionsForSession(session.id, status === 'completed');
       session.status = 'ready';
       setSessionThreadAttention(
@@ -3033,6 +3252,10 @@ function failPendingProviderFollowUp(
   const pending = pendingProviderFollowUps.get(key);
   if (!pending) return false;
   pendingProviderFollowUps.delete(key);
+  if (session.provider === 'agy') {
+    clearSessionServerRequests(session.id);
+    emitCompanionEvent('approvals');
+  }
   setFollowUpResult(
     session.id,
     pending.receipt,
@@ -3061,6 +3284,10 @@ function failPendingUserTurnRequest(
   const pending = pendingUserTurnRequests.get(key);
   if (!pending) return false;
   pendingUserTurnRequests.delete(key);
+  if (session.provider === 'agy') {
+    clearSessionServerRequests(session.id);
+    emitCompanionEvent('approvals');
+  }
   const reason = `${acpProcessLabel(session.provider)} rejected ${pending.method}: ${error.message || 'request failed'}`;
   session.status = 'ready';
   setSessionThreadAttention(session, 'failed');

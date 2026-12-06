@@ -42,7 +42,7 @@ export function portableAgentAccess(
   profile?: PermissionProfile,
   execution: 'interactive' | 'print' = 'interactive',
 ): { mode: CodexMode; permissionProfile: PermissionProfile } {
-  if (mode === 'workspace-auto' && isAcpAgentProvider(provider))
+  if (mode === 'workspace-auto' && isAcpAgentProvider(provider) && provider !== 'agy')
     return {
       mode: 'on-request',
       permissionProfile:
@@ -63,6 +63,7 @@ export function assertWorkerAccessSupported(
   remote = false,
   strictWorkspace = false,
 ): void {
+  if (provider === 'agy') throw new Error('Antigravity supports local interactive chat only.');
   if (remote && profile !== 'default')
     throw new Error(
       'Remote workers cannot preserve this approval profile. Choose default approvals or a local worker.',
@@ -79,6 +80,14 @@ export function assertWorkerAccessSupported(
     throw new Error(
       `${provider} cannot preserve allowlist-only permissions. Choose a replacement access setting.`,
     );
+}
+
+export function assertAntigravityAccess(
+  mode: CodexMode,
+  profile: PermissionProfile = 'default',
+): void {
+  if (mode !== 'on-request' || profile !== 'default')
+    throw new Error('Antigravity requires on-request access with default approvals.');
 }
 
 export function translateInteractiveAccess(
@@ -101,6 +110,7 @@ export function translateInteractiveAccess(
       : inheritedPermissionProfile(target, requested.permissionProfile);
   if (target === 'devin' && requested.mode === 'on-request' && nextProfile === 'auto-review')
     return { mode: 'workspace-auto', permissionProfile: 'default' };
+  if (target === 'agy') assertAntigravityAccess(requested.mode, nextProfile);
   if (!supportsPermissionProfile(target, nextProfile))
     throw new Error('Choose a replacement access setting for this provider.');
   return { ...requested, permissionProfile: nextProfile };
@@ -108,6 +118,7 @@ export function translateInteractiveAccess(
 
 /** Provider-native controls. These are approval modes, not equivalent OS sandboxes. */
 export const ACP_ACCESS_MODES: Record<AcpAgentProvider, readonly string[]> = {
+  agy: [],
   claude: ['agent', 'accept-edits', 'auto', 'dont-ask', 'bypass', 'plan'],
   cursor: ['ask', 'agent', 'plan'],
   devin: ['ask', 'accept-edits', 'smart', 'bypass', 'plan'],
@@ -119,6 +130,10 @@ export function providerAccessMode(
   collaborationMode?: 'default' | 'plan',
   profile: PermissionProfile = 'default',
 ): string {
+  if (provider === 'agy') {
+    assertAntigravityAccess(collaborationMode === 'plan' ? 'read-only' : mode, profile);
+    return 'on-request';
+  }
   if (collaborationMode === 'plan') return 'plan';
   if (provider === 'claude') {
     if (mode === 'read-only') return 'plan';

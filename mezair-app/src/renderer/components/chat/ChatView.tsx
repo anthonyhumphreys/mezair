@@ -1107,10 +1107,13 @@ export function ChatView({ userRole }: ChatViewProps) {
 
   const availableChatModelOptions = useMemo(
     () =>
-      isTemporaryChat || activeThread?.purpose === 'side-question'
-        ? modelOptions.filter((option) => !isAcpAgentProvider(option.provider))
-        : modelOptions,
-    [activeThread?.purpose, isTemporaryChat, modelOptions],
+      modelOptions.filter((option) => {
+        if (runTarget.remote && option.provider === 'agy') return false;
+        if (isTemporaryChat || activeThread?.purpose === 'side-question')
+          return !isAcpAgentProvider(option.provider);
+        return true;
+      }),
+    [activeThread?.purpose, isTemporaryChat, modelOptions, runTarget.remote],
   );
 
   // CH5 — classified error notice with retry / provider-switch recovery.
@@ -1559,7 +1562,17 @@ export function ChatView({ userRole }: ChatViewProps) {
       ),
     });
   }
-  if (runTarget.hosted && !runTarget.record && !runTarget.providerReady) {
+  if (runTarget.remote && !runTarget.record && modelProvider === 'agy') {
+    attentionItems.push({
+      id: 'hosted-provider',
+      label: 'Antigravity runs on this device',
+      node: (
+        <p className="rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs text-text-secondary">
+          Choose This device to run Antigravity, or select another provider.
+        </p>
+      ),
+    });
+  } else if (runTarget.hosted && !runTarget.record && !runTarget.providerReady) {
     attentionItems.push({
       id: 'hosted-provider',
       label: 'Cloud agent setup',

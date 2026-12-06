@@ -1,4 +1,5 @@
 import type { AgentProvider } from '../../shared/types.js';
+import { WORKER_AGENT_PROVIDERS } from '../../shared/agent-providers.js';
 import type { ChatDelegationDestination } from '../../shared/chat-delegation.js';
 import type { AgentToolSessionContext } from '../agent-tools/dispatch.js';
 import { supportsRemoteWorkflowProvider } from '../../shared/workflow-target.js';
@@ -34,9 +35,9 @@ export async function discoverDelegationCapabilities(
   ctx: AgentToolSessionContext,
 ): Promise<DelegationCapabilities> {
   const settings = getSettings();
-  const enabled = settings.enabledLlmProviders?.length
-    ? settings.enabledLlmProviders
-    : [settings.llmProvider];
+  const enabled = (
+    settings.enabledLlmProviders?.length ? settings.enabledLlmProviders : [settings.llmProvider]
+  ).filter((provider) => WORKER_AGENT_PROVIDERS.includes(provider));
   const [codex, cursor, devin, gateway, claude] = await Promise.all([
     enabled.some((p) => p !== 'cursor' && p !== 'devin' && p !== 'claude')
       ? detectCodexCli().catch(() => null)

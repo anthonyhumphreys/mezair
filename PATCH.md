@@ -891,6 +891,9 @@ production retains waitlist approval.
 Desktop uses device authorization when the reviewed backend advertises it for
 the WorkOS AuthKit issuer. Keep the complete browser verification URL in main,
 bind enrollment to the reviewed backend, and preserve opt-in for Sync and Mesh.
+The mobile companion shares that flow and checks the issuer and public client
+against its build-selected hosted backend before opening WorkOS. Account proof
+goes only to that HTTPS broker. Codes remain available for self-hosted setup.
 Custom OIDC browser sign-in retains the loopback PKCE contract. Older Desktop
 builds need the loopback port wildcard on their matching WorkOS application.
 Use one shared backend compatibility identifier in the discovery descriptor and

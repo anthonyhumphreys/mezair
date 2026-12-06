@@ -8,16 +8,18 @@ const result = await build({
   write: false,
   platform: 'node',
   format: 'esm',
+  define: { 'process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV': '"production"' },
   plugins: [
     {
-      name: 'secure-store-test-adapter',
+      name: 'native-test-adapters',
       setup(api) {
         api.onResolve({ filter: /^expo-secure-store$/ }, () => ({
           path: 'store',
           namespace: 'test',
         }));
-        api.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
-          contents: `
+        api.onResolve({ filter: /^expo\/fetch$/ }, () => ({ path: 'fetch', namespace: 'test' }));
+        api.onLoad({ filter: /.*/, namespace: 'test' }, ({ path }) => ({
+          contents: path === 'fetch' ? 'export const fetch = (...args) => globalThis.fetch(...args);' : `
           export const getItemAsync = async (key) => globalThis.__meshAccountStore.get(key) ?? null;
           export const setItemAsync = async (key, value) => { await globalThis.__meshAccountWrite?.(); globalThis.__meshAccountStore.set(key, value); };
           export const deleteItemAsync = async (key) => { globalThis.__meshAccountStore.delete(key); };
@@ -43,7 +45,9 @@ const session = (accountId) => ({
   enrollmentId: 'phone',
   datasetEpoch: 'dataset',
   accessToken: `access-${accountId}`,
+  accessExpiresAt: '2026-12-07T00:00:00Z',
   refreshToken: `refresh-${accountId}`,
+  credentialGeneration: 1,
 });
 const seed = () => {
   globalThis.__meshAccountStore = new Map([
@@ -52,6 +56,115 @@ const seed = () => {
   ]);
 };
 const response = (body) => new Response(JSON.stringify(body), { status: 200 });
+
+const productionOrigin = 'https://mezair-sync-hosted-production.mezair.workers.dev';
+const productionClient = 'client_01M69C8R4SFHSC6YPKRM6JFD2V';
+const workosIssuer = 'https://api.workos.com/user_management';
+const hostedDescriptor = {
+  descriptorVersion: 1,
+  deploymentId: 'prod',
+  displayName: 'Mezair',
+  protocols: ['mezair-backend/2'],
+  apiPath: 'v1',
+  socketPath: 'v1/connect',
+  authModes: ['workos-device'],
+  auth: { issuer: workosIssuer, publicClientId: productionClient, scopes: ['openid'] },
+  limits: { entityBytes: 65536, pageBytes: 262144, batchChanges: 50, liveFrameBytes: 16384 },
+};
+const challenge = {
+  device_code: 'private-workos-device-code',
+  user_code: 'MEZA-IR00',
+  verification_uri: 'https://test.authkit.app/device',
+  verification_uri_complete: 'https://test.authkit.app/device?user_code=MEZA-IR00',
+  interval: 1,
+  expires_in: 300,
+};
+
+test('hosted WorkOS sign-in opens the prefilled browser link and enrolls at the verified broker', async () => {
+  globalThis.__meshAccountStore = new Map();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init });
+    if (url.endsWith('/.well-known/mezair-backend')) return response(hostedDescriptor);
+    if (url === `${workosIssuer}/authorize/device`) return response(challenge);
+    if (requests.length === 3) {
+      return new Response(JSON.stringify({ error: { code: 'device-authorization-pending' } }), { status: 503 });
+    }
+    return response(session('hosted'));
+  };
+  try {
+    const controller = new AbortController();
+    const connected = await account.signInWithWorkOS({
+      displayName: 'iPhone',
+      signal: controller.signal,
+      onChallenge(publicChallenge) {
+        assert.equal(publicChallenge.verificationUriComplete, challenge.verification_uri_complete);
+        assert.doesNotMatch(JSON.stringify(publicChallenge), /private-workos-device-code/);
+      },
+    });
+    assert.deepEqual(requests.map(({ url }) => url), [
+      `${productionOrigin}/.well-known/mezair-backend`,
+      `${workosIssuer}/authorize/device`,
+      `${productionOrigin}/v1/enroll`,
+      `${productionOrigin}/v1/enroll`,
+    ]);
+    assert.ok(requests.every(({ init }) => init.redirect === 'error' && init.credentials === 'omit'));
+    assert.equal(new URLSearchParams(requests[1].init.body).get('client_id'), productionClient);
+    const enrollment = JSON.parse(requests[3].init.body);
+    assert.deepEqual(enrollment.proof, { method: 'workos-device', issuer: workosIssuer, deviceCode: challenge.device_code });
+    assert.equal(enrollment.displayName, 'iPhone');
+    assert.equal(connected.apiUrl, `${productionOrigin}/v1`);
+    assert.deepEqual(await account.getAccountConnection(), connected);
+    assert.ok([...globalThis.__meshAccountStore.values()].every(value => !value.includes(challenge.device_code)));
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.__meshAccountStore;
+  }
+});
+
+test('hosted sign-in rejects a mismatched WorkOS client before opening the browser', async () => {
+  globalThis.__meshAccountStore = new Map();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.equal(url, `${productionOrigin}/.well-known/mezair-backend`);
+    return response({ ...hostedDescriptor, auth: { ...hostedDescriptor.auth, publicClientId: 'client_wrong' } });
+  };
+  try {
+    await assert.rejects(account.signInWithWorkOS({
+      displayName: 'iPhone',
+      signal: new AbortController().signal,
+      onChallenge: () => assert.fail('unverified sign-in opened a browser'),
+    }), { code: 'workos-unavailable' });
+    assert.equal(await account.getAccountConnection(), null);
+    assert.equal(globalThis.__meshAccountStore.size, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.__meshAccountStore;
+  }
+});
+
+test('cancelling the WorkOS challenge stops enrollment and retains the stored connection', async () => {
+  seed();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/.well-known/mezair-backend')) return response(hostedDescriptor);
+    assert.equal(url, `${workosIssuer}/authorize/device`);
+    return response(challenge);
+  };
+  try {
+    const controller = new AbortController();
+    await assert.rejects(account.signInWithWorkOS({
+      displayName: 'iPhone',
+      signal: controller.signal,
+      onChallenge: () => controller.abort(),
+    }), { code: 'cancelled' });
+    assert.equal((await account.getAccountConnection()).session.accountId, 'old');
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.__meshAccountStore;
+  }
+});
 
 test('sign-out hides credentials immediately and a late refresh cannot overwrite new enrollment', async () => {
   seed();

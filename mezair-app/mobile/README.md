@@ -36,6 +36,12 @@ The desktop app must have Settings -> Devices & system -> Mobile Companion enabl
 
 ## Account Mesh networking
 
+For hosted Sync & Mesh, open **Settings → Mezair account → Sign in with WorkOS**.
+Complete the browser sign-in and return to the companion. Use the same WorkOS
+account as Desktop. A staging build can set
+`EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=staging`. For a compatible self-hosted
+backend, choose **Use a self-hosted backend** and use a code from its administrator.
+
 Account connections share one host-session manager across screens. It prefers advertised direct
 routes, prepares authenticated replay before changing an established route, and retains an old
 connection while its pending requests settle. Commands are never automatically replayed after a

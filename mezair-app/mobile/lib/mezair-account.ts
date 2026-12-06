@@ -1,7 +1,15 @@
 import * as SecureStore from 'expo-secure-store';
+import { fetch as expoFetch } from 'expo/fetch';
 import { PROTOCOL } from '../../cloud/contract/version';
 import type { DeviceListResult, DeviceSession, EnrollResult } from '../../cloud/contract/auth';
 import type { DevicePresenceResult } from '../../cloud/contract/companion';
+import { resolveBackendPaths, validateDescriptor } from '../../cloud/contract/discovery';
+import {
+  WORKOS_AUTHKIT_ISSUER,
+  runWorkOSDeviceFlow,
+  type WorkOSDeviceChallenge,
+} from '../../src/shared/workos-device-auth';
+import { readBoundedResponseText } from './bounded-response';
 import { invalidateMobileMeshAccount, mobileMeshAccountScope } from './mesh-account-lifecycle';
 import {
   MESH_MACHINE_CAPABILITIES,
@@ -10,12 +18,8 @@ import {
   type MeshMachineHost,
 } from '../../cloud/contract/machine';
 
-// MOB-01 Phase 1: account-connected companion mode. The phone enrolls on
-// the user's sync account with a single-use enrollment code (minted from
-// the website "Connect a device" card or another enrolled device), keeps
-// the device session in SecureStore, and talks to the account coordinator
-// for the device roster and presence — the directory the dial-order
-// selection in Phase 2 is built on.
+// Account-connected companion mode stores the backend-issued device session
+// in SecureStore and uses it to reach the device roster and Mesh hosts.
 //
 // This module mirrors the wire contract in
 // src/main/services/sync-backend-client.service.ts: plain-JSON auth routes
@@ -26,6 +30,17 @@ const SESSION_KEY = 'mezair.account.session.v1';
 const BACKEND_KEY = 'mezair.account.backend.v1';
 const INSTALLATION_KEY = 'mezair.account.installation.v1';
 const ACCOUNT_REQUEST_TIMEOUT_MS = 12_000;
+const MAX_AUTH_RESPONSE_BYTES = 64 * 1024;
+const HOSTED_SIGN_IN = {
+  production: {
+    origin: 'https://mezair-sync-hosted-production.mezair.workers.dev',
+    clientId: 'client_01M69C8R4SFHSC6YPKRM6JFD2V',
+  },
+  staging: {
+    origin: 'https://mezair-sync-hosted-staging.mezair.workers.dev',
+    clientId: 'client_01M69BP4G15B6F6GQ4F0JM8GEA',
+  },
+} as const;
 let accountGeneration = 0;
 let accountUnavailable = false;
 let accountWrites: Promise<unknown> = Promise.resolve();
@@ -49,12 +64,14 @@ export interface AccountConnection {
 export class AccountRpcError extends Error {
   readonly code: string;
   readonly retryable: boolean;
+  readonly details?: Record<string, unknown>;
 
-  constructor(code: string, retryable: boolean, message: string) {
+  constructor(code: string, retryable: boolean, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'AccountRpcError';
     this.code = code;
     this.retryable = retryable;
+    this.details = details;
   }
 }
 
@@ -72,7 +89,13 @@ function randomId(): string {
 
 async function fetchJson(
   url: string,
-  init: { body?: unknown; accessToken?: string; method?: 'GET' | 'POST'; signal?: AbortSignal },
+  init: {
+    body?: unknown;
+    accessToken?: string;
+    method?: 'GET' | 'POST';
+    signal?: AbortSignal;
+    maxResponseBytes?: number;
+  },
 ): Promise<unknown> {
   const requestUrl = new URL(url);
   if (
@@ -94,24 +117,29 @@ async function fetchJson(
   else init.signal?.addEventListener('abort', abort, { once: true });
   const timeout = setTimeout(() => controller.abort(), ACCOUNT_REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(url, {
+    const response = await expoFetch(url, {
       method: init.method ?? 'POST',
       headers: {
-        'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         ...(init.accessToken === undefined ? {} : { Authorization: `Bearer ${init.accessToken}` }),
       },
+      credentials: 'omit',
       redirect: 'error',
       signal: controller.signal,
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
-    const payload = (await response.json().catch(() => null)) as unknown;
+    const payload: unknown = await (init.maxResponseBytes === undefined
+      ? response.json()
+      : readBoundedResponseText(response.body, init.maxResponseBytes).then(JSON.parse)
+    ).catch(() => null);
     if (isRecord(payload) && isRecord(payload['error'])) {
       const errorBody = payload['error'];
       throw new AccountRpcError(
         typeof errorBody['code'] === 'string' ? errorBody['code'] : 'unauthenticated',
         errorBody['retryable'] === true,
         `backend request rejected: ${typeof errorBody['code'] === 'string' ? errorBody['code'] : response.status}`,
+        isRecord(errorBody['details']) ? errorBody['details'] : undefined,
       );
     }
     if (!response.ok) {
@@ -149,11 +177,16 @@ async function installationId(): Promise<string> {
   return created;
 }
 
-async function storeConnection(connection: AccountConnection, generation: number): Promise<void> {
+async function storeConnection(
+  connection: AccountConnection,
+  generation: number,
+  signal?: AbortSignal,
+): Promise<void> {
   await serializeAccountWrite(async () => {
     assertAccountGeneration(generation);
     const previous = await readStoredConnection();
     assertAccountGeneration(generation);
+    if (signal?.aborted) throw new AccountRpcError('cancelled', false, 'Sign-in was cancelled.');
     if (
       previous === null ||
       mobileMeshAccountScope(previous) !== mobileMeshAccountScope(connection)
@@ -192,11 +225,76 @@ async function readStoredConnection(): Promise<AccountConnection | null> {
   }
 }
 
-/** Redeems a single-use enrollment code and persists the device session. */
+async function enrollAccount(
+  connect: (generation: number) => Promise<AccountConnection>,
+  signal?: AbortSignal,
+): Promise<AccountConnection> {
+  const generation = ++accountGeneration;
+  accountUnavailable = true;
+  invalidateMobileMeshAccount();
+  try {
+    const connection = await connect(generation);
+    await storeConnection(connection, generation, signal);
+    return connection;
+  } finally {
+    if (generation === accountGeneration) accountUnavailable = false;
+  }
+}
+
+/** Uses the hosted broker selected at build time to enroll this device through WorkOS. */
+export async function signInWithWorkOS(options: {
+  displayName: string;
+  onChallenge: (challenge: WorkOSDeviceChallenge) => void | Promise<void>;
+  signal: AbortSignal;
+}): Promise<AccountConnection> {
+  const environment = process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV ?? 'production';
+  if (environment !== 'production' && environment !== 'staging') {
+    throw new AccountRpcError('invalid-environment', false, 'This build has an invalid hosted environment.');
+  }
+  const { origin, clientId } = HOSTED_SIGN_IN[environment];
+  return enrollAccount(async (generation) => {
+    const { signal } = options;
+    const discovered = await fetchJson(new URL('/.well-known/mezair-backend', origin).href, {
+      method: 'GET',
+      signal,
+      maxResponseBytes: MAX_AUTH_RESPONSE_BYTES,
+    }).catch(() => null);
+    const validated = validateDescriptor(discovered);
+    if (
+      !validated.ok ||
+      !validated.descriptor.authModes.includes('workos-device') ||
+      validated.descriptor.auth.issuer.replace(/\/+$/, '') !== WORKOS_AUTHKIT_ISSUER ||
+      validated.descriptor.auth.publicClientId !== clientId
+    ) {
+      throw new AccountRpcError('workos-unavailable', false, 'Mezair could not verify its sign-in service.');
+    }
+    assertAccountGeneration(generation);
+    const { apiUrl } = resolveBackendPaths(origin, validated.descriptor);
+    const session = await runWorkOSDeviceFlow({
+      clientId,
+      installationId: await installationId(),
+      signal,
+      onChallenge: options.onChallenge,
+      fetchFn: (url, init) => expoFetch(url, { ...init, credentials: 'omit' }),
+      enrollFn: async (params, pollSignal) => {
+        assertAccountGeneration(generation);
+        return (await fetchJson(routeUrl(apiUrl, 'enroll'), {
+          body: { ...params, displayName: options.displayName.trim() || 'Mezair Mobile' },
+          signal: pollSignal,
+          maxResponseBytes: MAX_AUTH_RESPONSE_BYTES,
+        })) as EnrollResult;
+      },
+    });
+    return { apiUrl, session };
+  }, options.signal);
+}
+
+/** Enrolls with a code issued by a compatible self-hosted backend. */
 export async function enrollWithCode(
   apiUrl: string,
   code: string,
   displayName: string,
+  signal?: AbortSignal,
 ): Promise<AccountConnection> {
   const trimmedApi = apiUrl.trim().replace(/\/+$/, '');
   const parsedApi = new URL(trimmedApi);
@@ -211,27 +309,22 @@ export async function enrollWithCode(
   if (!normalizedApi) throw new Error('Backend URL is required.');
   const trimmedCode = code.trim();
   if (!trimmedCode) throw new Error('Enrollment code is required.');
-  const generation = ++accountGeneration;
-  accountUnavailable = true;
-  invalidateMobileMeshAccount();
-  try {
+  return enrollAccount(async () => {
     const session = (await fetchJson(routeUrl(normalizedApi, 'enroll'), {
       body: {
         proof: { method: 'enrollment-code', code: trimmedCode },
         installationId: await installationId(),
         displayName: displayName.trim() || 'Mezair Mobile',
       },
+      signal,
+      maxResponseBytes: MAX_AUTH_RESPONSE_BYTES,
     })) as EnrollResult;
     if (typeof session.accessToken !== 'string') {
       throw new Error('Enrollment returned a malformed session.');
     }
 
-    const connection = { apiUrl: normalizedApi, session };
-    await storeConnection(connection, generation);
-    return connection;
-  } finally {
-    if (generation === accountGeneration) accountUnavailable = false;
-  }
+    return { apiUrl: normalizedApi, session };
+  }, signal);
 }
 
 /**

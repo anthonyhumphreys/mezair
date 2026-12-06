@@ -585,17 +585,17 @@ uses to label factory-started runs and send control back to the factory. The
 renderer may save a pinned graph as a new workflow or relink a factory to a
 matching saved workflow, but only through a new reviewed revision.
 
-Supported limits are observed shell command count across workers and repairs,
-wall-clock duration, concurrency and repair rounds. Reserve acceptance and
-post-merge command capacity, meter command-start events, deduplicate observations
-and terminate promptly when exhausted. This is not a hard pre-execution command
-allowlist or a spend/dollar ceiling. Pin model/persona choices in the graph. The
-editor and conversational draft share a 160-command, one-run concurrency
-default. A manual draft starts with empty check commands because checks run
-offline from the repository root. Preserve the verification reserve when
-reporting worker exhaustion and reject retries that exceed the run's pinned
-worker allowance. Run details show failed local workflow steps to readers with
-source access.
+Supported limits are wall-clock duration, concurrency and repair rounds.
+Meter and deduplicate observed shell command starts across workers and repairs.
+The editor and conversational draft share defaults of one concurrent run and
+advisory command counts. An explicit command cap reserves slots for acceptance
+and post-merge checks. Active runs retain their pinned cap when it is raised or
+removed. A stricter current cap also applies to active runs. Preserve the
+verification reserve when reporting worker exhaustion and reject retries that
+exceed the run's pinned worker allowance. A manual draft starts with empty check
+commands because checks run offline from the repository root. Pin model/persona
+choices in the graph. Run details show failed local workflow steps to readers
+with source access.
 
 The pure state machine/store can run without Electron; the shipped runtime binding
 is the existing trusted Electron automation daemon on a supported, awake host.

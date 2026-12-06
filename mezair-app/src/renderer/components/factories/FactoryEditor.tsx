@@ -1023,7 +1023,7 @@ export function FactoryEditor({
         <EditorStation
           id="station-limits"
           title="Limits"
-          description="Planning, implementation, review and repairs share one budget per issue."
+          description="Set per-issue time and repair limits. Add a command cap if you want workers to stop at a command count."
           issues={issuesFor('limits')}
         >
           <div className="grid grid-cols-2 gap-4 @lg:grid-cols-4">
@@ -1036,7 +1036,7 @@ export function FactoryEditor({
                   label={range.label}
                   hint={
                     key === 'maxCommands'
-                      ? `${reserved} reserved for checks`
+                      ? `Optional. At least ${reserved + 1} when set.`
                       : `${range.min} to ${range.max}`
                   }
                 >
@@ -1044,13 +1044,16 @@ export function FactoryEditor({
                     className={inputClass('tabular-nums')}
                     type="number"
                     inputMode="numeric"
-                    min={range.min}
+                    min={key === 'maxCommands' ? reserved + 1 : range.min}
                     max={range.max}
-                    value={Number.isFinite(value) ? value : ''}
+                    placeholder={key === 'maxCommands' ? 'Advisory' : undefined}
+                    value={value !== undefined && Number.isFinite(value) ? value : ''}
                     onChange={(event) => {
                       const next =
                         event.target.value === ''
-                          ? Number.NaN
+                          ? key === 'maxCommands'
+                            ? undefined
+                            : Number.NaN
                           : Math.trunc(Number(event.target.value));
                       onDefinition((current) => ({
                         ...current,
@@ -1063,8 +1066,7 @@ export function FactoryEditor({
             })}
           </div>
           <p className="text-xs text-text-tertiary">
-            Higher limits apply to new runs after activation. Existing runs keep their original
-            ceiling.
+            Existing runs keep their original cap when it is raised or removed.
           </p>
         </EditorStation>
 

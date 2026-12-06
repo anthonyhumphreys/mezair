@@ -6,6 +6,7 @@ import { getSettings } from './settings.service.js';
 import { FactoryStore } from './factory-persistence.service.js';
 import { validateFactoryWorkItemConnection } from './factory-workitems.service.js';
 import {
+  factoryCommandCap,
   factoryDelivery,
   factoryReadyLabel,
   factoryVerificationReserve,
@@ -64,6 +65,8 @@ export function assertFactoryWorkerActive(runId: string): void {
   validateFactoryWorkItemConnection(factory.definition);
   if (Date.now() > Date.parse(run.deadlineAt))
     throw new Error('Factory wall-clock budget exhausted.');
+  const commandCap = factoryCommandCap(run.snapshot.definition, factory.definition);
+  if (commandCap === undefined) return;
   const used = getDb()
     .prepare('SELECT COALESCE(SUM(commands),0) AS n FROM factory_worker_usage WHERE run_id=?')
     .get(run.id) as { n: number };
@@ -71,10 +74,7 @@ export function assertFactoryWorkerActive(runId: string): void {
   const verification = run.receipts
     .filter((r) => r.status === 'succeeded' && (r.kind === 'verify' || r.kind === 'post-merge'))
     .reduce((n, r) => n + ((r.result as { commands?: unknown[] })?.commands?.length ?? 0), 0);
-  if (
-    used.n + verification + reserved >
-    Math.min(run.snapshot.definition.limits.maxCommands, factory.definition.limits.maxCommands)
-  )
+  if (used.n + verification + reserved > commandCap)
     throw new Error('Factory command budget exhausted.');
 }
 

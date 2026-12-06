@@ -175,10 +175,12 @@ export function AuthorityRows({
           on the merge commit before the run counts as done.
         </Row>
         <Row icon={Timer} label="Limits">
-          {plural(definition.limits.maxCommands, 'command')} and{' '}
           {plural(definition.limits.maxRunMinutes, 'minute')} per issue,{' '}
           {plural(definition.limits.repairRounds, 'repair round')},{' '}
-          {plural(definition.limits.maxConcurrentRuns, 'issue')} at once.
+          {plural(definition.limits.maxConcurrentRuns, 'issue')} at once.{' '}
+          {definition.limits.maxCommands === undefined
+            ? 'Command counts are advisory.'
+            : `Hard cap of ${plural(definition.limits.maxCommands, 'command')} per issue.`}
         </Row>
         <Row icon={Eye} label="Visible to">
           {audience(definition.access)}

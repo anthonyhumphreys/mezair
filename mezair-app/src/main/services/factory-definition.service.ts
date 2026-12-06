@@ -203,7 +203,9 @@ export function validateFactoryDefinition(value: unknown): FactoryDefinitionInpu
     limits: {
       repairRounds: integer(limits.repairRounds, 'repair rounds', 0, 8),
       maxRunMinutes: integer(limits.maxRunMinutes, 'run minutes', 1, 1440),
-      maxCommands: integer(limits.maxCommands, 'command budget', 1, 1000),
+      ...(limits.maxCommands === undefined
+        ? {}
+        : { maxCommands: integer(limits.maxCommands, 'command cap', 1, 1000) }),
       maxConcurrentRuns: integer(limits.maxConcurrentRuns, 'concurrent runs', 1, 8),
     },
     publication: {
@@ -218,7 +220,10 @@ export function validateFactoryDefinition(value: unknown): FactoryDefinitionInpu
     },
     access: audience,
   };
-  if (result.limits.maxCommands <= factoryVerificationReserve(result))
+  if (
+    result.limits.maxCommands !== undefined &&
+    result.limits.maxCommands <= factoryVerificationReserve(result)
+  )
     throw new Error(
       'Command budget must leave room for implementation, acceptance and post-merge checks.',
     );
@@ -246,7 +251,7 @@ export function factoryPreview(
       `${factoryIntakeDescription(definition)}; deliver to ${factoryDeliveryLabel(definition)}; base ${factoryDelivery(definition).baseBranch}`,
       `Pinned graph ${workflow.name}; ${workflow.nodes.length} steps; models ${[...new Set(workflow.nodes.map((n) => n.model))].join(', ')}`,
       `Each ordered criterion is bound to the verification command at the same index; subjective acceptance requires human review.`,
-      `${definition.criteria.length} acceptance checks; ${definition.postMergeChecks.length} post-merge checks; ${definition.limits.maxCommands} observed shell commands; ${definition.limits.maxRunMinutes} wall-clock minutes; ${definition.limits.repairRounds} repair rounds.`,
+      `${definition.criteria.length} acceptance checks; ${definition.postMergeChecks.length} post-merge checks; ${definition.limits.maxCommands === undefined ? 'advisory command counts' : `hard cap of ${definition.limits.maxCommands} observed shell commands`}; ${definition.limits.maxRunMinutes} wall-clock minutes; ${definition.limits.repairRounds} repair rounds.`,
       definition.publication.enabled
         ? 'Standing authority to publish verified task branches and pull requests.'
         : 'Publication disabled; runs cannot publish.',

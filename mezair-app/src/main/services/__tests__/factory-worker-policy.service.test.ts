@@ -166,4 +166,25 @@ describe('isolated factory workers', () => {
     store.updateRun({ ...run, stage: 'paused' });
     expect(() => assertFactoryWorkerActive(runId)).toThrow('paused');
   });
+
+  it('meters commands and still enforces the deadline with advisory counting', () => {
+    const factory = store.getFactory('factory')!;
+    delete factory.definition.limits.maxCommands;
+    store.updateFactory(factory);
+    const run = store.getRun(runId)!;
+    store.updateRun({ ...run, snapshot: factory });
+    for (let i = 0; i < 6; i++)
+      observeFactoryWorkerEvent(runId, 'worker', {
+        type: 'command_exec',
+        itemId: String(i),
+        command: 'pnpm test',
+        toolStatus: 'running',
+      });
+    expect(state.db.prepare('SELECT commands FROM factory_worker_usage').get()).toEqual({
+      commands: 6,
+    });
+    const current = store.getRun(runId)!;
+    store.updateRun({ ...current, deadlineAt: new Date(0).toISOString() });
+    expect(() => assertFactoryWorkerActive(runId)).toThrow('wall-clock budget exhausted');
+  });
 });

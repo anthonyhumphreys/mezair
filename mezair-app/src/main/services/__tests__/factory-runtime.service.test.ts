@@ -183,6 +183,31 @@ afterEach(() => {
 });
 
 describe('durable factory lifecycle', () => {
+  it.each([
+    { pinned: undefined, current: undefined, blocked: false },
+    { pinned: 40, current: undefined, blocked: true },
+    { pinned: undefined, current: 40, blocked: true },
+  ])(
+    'enforces only reviewed command caps ($pinned pinned, $current current)',
+    async ({ pinned, current, blocked }) => {
+      const withCap = (maxCommands: number | undefined): FactoryDefinition => ({
+        ...factory,
+        definition: {
+          ...factory.definition,
+          limits: { ...factory.definition.limits, maxCommands },
+        },
+      });
+      store.intake(withCap(pinned), issue, now);
+      store.updateFactory(withCap(current));
+      vi.mocked(worker.read).mockResolvedValue({ status: 'completed', commandsUsed: 1_100 });
+      const result = await advance();
+      expect(result.commandsUsed).toBe(blocked ? 1_100 : 1_101);
+      expect(result.stage).toBe(blocked ? 'blocked' : 'merging');
+      if (blocked) expect(result.error).toContain('command budget exhausted');
+      expect(provider.verifyCheckout).toHaveBeenCalledTimes(blocked ? 0 : 1);
+    },
+  );
+
   it('refreshes queued issue content before starting the worker', async () => {
     const received = store.intake(factory, issue, now);
     vi.mocked(provider.readIssue).mockResolvedValueOnce({

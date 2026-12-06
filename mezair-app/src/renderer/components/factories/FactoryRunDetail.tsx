@@ -665,7 +665,7 @@ export function FactoryRunDetail({
               <span className="text-xs text-text-tertiary">
                 Branch <Mono>{run.pullRequest?.branch ?? run.checkout?.branch}</Mono>
               </span>
-            )}
+              )}
           </div>
         )}
       </header>
@@ -741,13 +741,18 @@ export function FactoryRunDetail({
                 </span>
               )}
             </dd>
-            <div className="factory-meter mt-1.5" data-tone={budget.tone} aria-hidden="true">
-              <span style={{ transform: `scaleX(${Math.min(1, budget.ratio)})` }} />
-            </div>
-            {budget.id === 'commands' && position.station === 'build' && reservedCommands > 0 && (
-              <p className="mt-1 text-xs text-text-tertiary">
-                {reservedCommands} reserved for checks
-              </p>
+            {budget.limit !== undefined && (
+              <div className="factory-meter mt-1.5" data-tone={budget.tone} aria-hidden="true">
+                <span style={{ transform: `scaleX(${Math.min(1, budget.ratio)})` }} />
+              </div>
+            )}
+            {budget.id === 'commands' &&
+              budget.limit !== undefined &&
+              position.station === 'build' &&
+              reservedCommands > 0 && (
+                <p className="mt-1 text-xs text-text-tertiary">
+                  {reservedCommands} reserved for checks
+                </p>
             )}
           </div>
         ))}

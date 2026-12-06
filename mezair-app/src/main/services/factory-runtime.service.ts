@@ -10,6 +10,7 @@ import type {
 } from '../../shared/factories.js';
 import {
   FACTORY_TERMINAL_STAGES,
+  factoryCommandCap,
   factoryDelivery,
   factoryReadyLabel,
   factoryRunExhaustedWorkerBudget,
@@ -135,16 +136,13 @@ export class FactoryRuntime {
           'Current-head checks, approval or acceptance evidence no longer permits merge.',
         );
     }
-    if (
-      kind === 'verify' &&
-      run.commandsUsed + run.snapshot.definition.checks.length >
-        Math.min(run.snapshot.definition.limits.maxCommands, current.definition.limits.maxCommands)
-    )
+    const commandCap = factoryCommandCap(run.snapshot.definition, current.definition);
+    if (commandCap === undefined) return;
+    if (kind === 'verify' && run.commandsUsed + run.snapshot.definition.checks.length > commandCap)
       throw new Error('Not enough command budget remains for the declared acceptance checks.');
     if (
       kind === 'post-merge' &&
-      run.commandsUsed + run.snapshot.definition.postMergeChecks.length >
-        Math.min(run.snapshot.definition.limits.maxCommands, current.definition.limits.maxCommands)
+      run.commandsUsed + run.snapshot.definition.postMergeChecks.length > commandCap
     )
       throw new Error('Not enough command budget remains for post-merge checks.');
   }
@@ -325,10 +323,8 @@ export class FactoryRuntime {
       }
       if (this.now().getTime() > Date.parse(run.deadlineAt))
         throw new Error('Run wall-clock budget exhausted.');
-      if (
-        run.commandsUsed >=
-        Math.min(run.snapshot.definition.limits.maxCommands, current.definition.limits.maxCommands)
-      )
+      const commandCap = factoryCommandCap(run.snapshot.definition, current.definition);
+      if (commandCap !== undefined && run.commandsUsed >= commandCap)
         throw new Error('Run command budget exhausted.');
       if (run.stage === 'received') {
         if (this.options.claimIssue && !(await this.options.claimIssue(current, run)))
@@ -368,11 +364,8 @@ export class FactoryRuntime {
           nextPollAt: new Date(this.now().getTime() + pollInMs).toISOString(),
         });
         if (
-          run.commandsUsed + factoryVerificationReserve(run.snapshot.definition) >
-          Math.min(
-            run.snapshot.definition.limits.maxCommands,
-            current.definition.limits.maxCommands,
-          )
+          commandCap !== undefined &&
+          run.commandsUsed + factoryVerificationReserve(run.snapshot.definition) > commandCap
         )
           throw new Error('Worker command budget exhausted. Check commands have reserved slots.');
         if (worker.status === 'running') return;

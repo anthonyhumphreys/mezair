@@ -125,6 +125,24 @@ describe('factory definition review contract', () => {
       'same order',
     );
   });
+  it('reviews advisory counting and an explicit cap as different policies', () => {
+    const advisory = validateFactoryDefinition({
+      ...definition,
+      limits: { ...definition.limits, maxCommands: undefined },
+    });
+    expect(advisory.limits).not.toHaveProperty('maxCommands');
+    const preview = factoryPreview(advisory, workflow, 'scope');
+    expect(preview.summary.join(' ')).toContain('advisory command counts');
+    expect(preview.confirmation).not.toBe(
+      factoryPreview(definition, workflow, 'scope').confirmation,
+    );
+    expect(() =>
+      validateFactoryDefinition({
+        ...definition,
+        limits: { ...definition.limits, maxCommands: 2 },
+      }),
+    ).toThrow('must leave room');
+  });
   it('rejects invalid roles, sources and unbounded limits', () => {
     for (const change of [
       { github: { ...definition.github!, host: 'file:///local' } },

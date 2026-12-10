@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const safeStorageMock = vi.hoisted(() => ({
@@ -416,6 +417,64 @@ describe('refreshSession', () => {
     expect(fake.refreshCalls[0]).toEqual({ refreshToken: 'refresh-1', enrollmentId: 'enr-1' });
   });
 
+  it('shares one rotation between processes with the same saved session', async () => {
+    await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
+    const other = createSyncAuthService({ userDataDir });
+    expect(other.getAccessToken()).toBe('access-1');
+
+    const [first, second] = await Promise.all([
+      service.refreshSession(fake.refresh),
+      other.refreshSession(fake.refresh),
+    ]);
+
+    expect(first.state).toBe('signed-in');
+    expect(second).toEqual(first);
+    expect(other.getAccessToken()).toBe('access-2');
+    expect(fake.refreshCalls).toHaveLength(1);
+  });
+
+  it('adopts a re-enrollment held by another process without sending its credentials to the old backend', async () => {
+    await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
+    const other = createSyncAuthService({ userDataDir });
+    await other.enrollWithCode('HELLO', fake.enroll, 'backend-2');
+
+    expect(await service.refreshSession(fake.refresh)).toEqual(other.getPublicSnapshot());
+    expect(service.getSessionScopeFields()?.backendId).toBe('backend-2');
+    expect(fake.refreshCalls).toHaveLength(0);
+  });
+
+  it('uses credentials that are still fresh without rotating again', async () => {
+    const freshUntil = new Date(Date.now() + 15 * 60_000).toISOString();
+    await service.enrollWithCode(
+      'HELLO',
+      async (params) => ({ ...(await fake.enroll(params)), accessExpiresAt: freshUntil }),
+      'backend-1',
+    );
+
+    expect(await service.refreshSession(fake.refresh, 60_000)).toMatchObject({
+      state: 'signed-in',
+      expiresAt: freshUntil,
+    });
+    expect(fake.refreshCalls).toHaveLength(0);
+  });
+
+  it('persists the rotated credentials when another process briefly holds the write lock', async () => {
+    await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
+    const writer = new Database(join(userDataDir, 'sync-mesh-session.lock'));
+    try {
+      await service.refreshSession(async (params) => {
+        const rotated = await fake.refresh(params);
+        writer.exec('BEGIN IMMEDIATE');
+        setTimeout(() => writer.close(), 20);
+        return rotated;
+      });
+      expect(readSessionFile(userDataDir)['credentialGeneration']).toBe(2);
+      expect(fake.refreshCalls).toHaveLength(1);
+    } finally {
+      if (writer.open) writer.close();
+    }
+  });
+
   it('wipes the local session when the old refresh is flagged as reused', async () => {
     await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
     const oldRefresh = storedRefreshToken(userDataDir);
@@ -460,6 +519,26 @@ describe('revokeSession', () => {
     const again = await service.revokeSession(fake.revoke);
     expect(again.state).toBe('signed-out');
     expect(fake.revokeCalls).toBe(1);
+  });
+
+  it('preserves a new enrollment that replaces the one being revoked', async () => {
+    await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
+    const original = service.getSessionScopeFields();
+    let completeRevoke!: (result: { revoked: boolean }) => void;
+    const pending = service.revokeSession(
+      () =>
+        new Promise((resolve) => {
+          completeRevoke = resolve;
+        }),
+    );
+    const other = createSyncAuthService({ userDataDir });
+    await other.enrollWithCode('HELLO', fake.enroll, 'backend-2');
+    await service.refreshSession(fake.refresh);
+    completeRevoke({ revoked: true });
+
+    expect(await pending).toEqual(other.getPublicSnapshot());
+    expect(service.signOutLocal(original)).toEqual(other.getPublicSnapshot());
+    expect(readSessionFile(userDataDir)['backendId']).toBe('backend-2');
   });
 });
 
@@ -545,6 +624,7 @@ describe('backend binding and session fencing', () => {
         release = resolve;
       });
     const pending = service.refreshSession(slowRefresh);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
     service.signOutLocal();
     release({
       accessToken: 'access-stale',
@@ -559,6 +639,25 @@ describe('backend binding and session fencing', () => {
     expect(snapshot.state).toBe('signed-out');
     expect(existsSync(sessionFilePath(userDataDir))).toBe(false);
     expect(service.getAccessToken()).toBeNull();
+  });
+
+  it('retains a replacement session when an earlier refresh is rejected as reused', async () => {
+    await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
+    const other = createSyncAuthService({ userDataDir });
+    let rejectRefresh!: (error: Error) => void;
+    const pending = service.refreshSession(
+      () =>
+        new Promise<DeviceSession>((_, reject) => {
+          rejectRefresh = reject;
+        }),
+    );
+    await vi.waitFor(() => expect(rejectRefresh).toBeTypeOf('function'));
+    await other.enrollWithCode('HELLO', fake.enroll, 'backend-2');
+    rejectRefresh(Object.assign(new Error('Refresh reused'), { code: 'refresh-reuse-detected' }));
+
+    expect(await pending).toEqual(other.getPublicSnapshot());
+    expect(readSessionFile(userDataDir)['backendId']).toBe('backend-2');
+    expect(service.getAccessToken()).toBe('access-2');
   });
 
   it('discards an enrollment response that lands after sign-out', async () => {

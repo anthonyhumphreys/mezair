@@ -493,7 +493,8 @@ export function SyncConnectionSetup({
         : 'Sync is enabled. Live updates are unavailable, and Mezair will keep retrying.';
 
   const startSignIn = async (): Promise<void> => {
-    if (hostedOrLocal) await setup.handleConnectHosted();
+    if (runtime?.sessionExpired && setup.backendPinned) await setup.handleSignIn();
+    else if (hostedOrLocal) await setup.handleConnectHosted();
     else await setup.handleSignIn();
   };
 
@@ -643,7 +644,7 @@ export function SyncConnectionSetup({
                   </p>
                 )}
               </div>
-            ) : security === null ? null : runtime?.sessionExpired === true ? (
+            ) : runtime?.sessionExpired === true ? (
               <div className="space-y-2 border-t border-border pt-3" role="status">
                 <p className="text-sm text-error">
                   This device’s session expired. Sign in again to resume Sync.
@@ -669,7 +670,7 @@ export function SyncConnectionSetup({
                   </label>
                 )}
               </div>
-            ) : !security.configured ? null : syncEnabled && !keyReady ? (
+            ) : !security?.configured ? null : syncEnabled && !keyReady ? (
               <div className="space-y-2 border-t border-border pt-3" role="status">
                 <p className="text-sm text-text-secondary">
                   Sync is enabled, but this device cannot unlock the account data yet.{' '}

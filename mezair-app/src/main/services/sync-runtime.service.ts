@@ -399,6 +399,7 @@ let keyringOnboardingRunning = false;
 let lastKeyringOnboardingAttemptAt = 0;
 let dashboardCommandPumpTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionRefreshInFlight: { generation: number; promise: Promise<void> } | null = null;
 let lastError: string | null = null;
 let sessionExpired = false;
 let rpcOverride: SyncEngineRpc | undefined;
@@ -4497,19 +4498,32 @@ function clearSessionRefresh(): void {
   }
 }
 
-async function runSessionRefresh(): Promise<void> {
+function runSessionRefresh(): Promise<void> {
+  const generation = runtimeGeneration;
+  if (sessionRefreshInFlight?.generation === generation) return sessionRefreshInFlight.promise;
+  const promise = refreshRuntimeSession(generation).finally(() => {
+    if (sessionRefreshInFlight?.promise === promise) sessionRefreshInFlight = null;
+  });
+  sessionRefreshInFlight = { generation, promise };
+  return promise;
+}
+
+async function refreshRuntimeSession(generation: number): Promise<void> {
   const backend = pinnedBackend();
   const service = auth;
   if (!backend || !service || backend.identityReviewRequired) {
     return;
   }
-  const generation = runtimeGeneration;
   const fields = service.getSessionScopeFields();
   if (!sessionBoundToBackend(backend, fields)) {
     return;
   }
+  const previous = service.getPublicSnapshot();
   try {
-    const snapshot = await service.refreshSession(refreshAgainst(backend, fetchOverride));
+    const snapshot = await service.refreshSession(
+      refreshAgainst(backend, fetchOverride),
+      REFRESH_AHEAD_MS,
+    );
     if (generation !== runtimeGeneration) {
       return;
     }
@@ -4517,7 +4531,12 @@ async function runSessionRefresh(): Promise<void> {
       sessionExpired = false;
       scheduleSessionRefresh();
       // The socket authenticates at connect time; rotate it onto the new token.
-      reconnectLiveChannel();
+      if (
+        snapshot.expiresAt !== previous.expiresAt ||
+        snapshot.enrollmentId !== previous.enrollmentId
+      ) {
+        reconnectLiveChannel();
+      }
     } else if (snapshot.state === 'signed-out') {
       // The service wiped the session (e.g. refresh-reuse detection).
       sessionExpired = true;
@@ -4592,7 +4611,7 @@ export function enableSync(): SyncRuntimeStatus {
 export async function signOutSync(): Promise<SyncRuntimeStatus> {
   // Fence first: any in-flight engine work from the old session fails its
   // generation check at the next durable write.
-  runtimeGeneration += 1;
+  const generation = ++runtimeGeneration;
   retireDeferredSyncWork();
   stopMeshNetworkMonitoring();
   meshHostPool?.stop();
@@ -4604,6 +4623,7 @@ export async function signOutSync(): Promise<SyncRuntimeStatus> {
   const backend = pinnedBackend();
   const service = requireAuth();
   const fields = service.getSessionScopeFields();
+  service.cancelPendingLogin();
   if (backend !== null && sessionBoundToBackend(backend, fields)) {
     try {
       await service.revokeSession(revokeAgainst(backend));
@@ -4611,7 +4631,9 @@ export async function signOutSync(): Promise<SyncRuntimeStatus> {
       // Best effort: the local session is wiped regardless.
     }
   }
-  service.signOutLocal();
+  if (generation !== runtimeGeneration || service.signOutLocal(fields).state === 'signed-in') {
+    return getRuntimeStatus();
+  }
   disconnectBackend();
   syncLocalMeshHostListener();
   configureMeshManagedEndpointLifecycle(null);

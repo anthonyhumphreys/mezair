@@ -118,8 +118,8 @@ export function CloudAgentSettingsPanel(): ReactNode {
           Cloud agents
         </h3>
         <p className="mt-1 text-sm text-text-secondary">
-          Choose which providers Mezair Cloud Agents or your own cloud machines may use. Saved
-          sign-in details use your protected credential storage.
+          The provider switches below apply to Mezair Cloud Agents and your own cloud machines.
+          Grok Build Cloud connects separately. Saved sign-in details use protected storage.
         </p>
       </div>
       {PROVIDERS.map(({ id, label, description }) => {

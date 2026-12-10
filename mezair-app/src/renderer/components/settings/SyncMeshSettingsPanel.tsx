@@ -878,7 +878,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
 
       <Panel
         title="Cloud agents"
-        description="Choose providers available to Mezair Cloud Agents and your own cloud machines."
+        description="Configure Mezair workers and your own cloud machines, or connect directly to Grok Build Cloud."
       >
         <CloudAgentSettingsPanel />
       </Panel>

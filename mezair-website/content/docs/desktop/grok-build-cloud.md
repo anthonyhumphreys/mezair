@@ -25,7 +25,7 @@ Use the settings field for the key, not Chat, a workflow or a repository file. M
 ## Start a GitHub run
 
 1. Open **Start a new GitHub run**. Enter the HTTPS URL for a GitHub repository connected to your Grok Build account and the prompt. Use a disposable repository when trying this for the first time.
-2. Choose **Review launch…** and check the repository, prompt and account. The run can use your Grok Build allowance and edit files.
+2. Choose **Review launch…** and check the repository and prompt. Separately, confirm in the Grok Build dashboard which account owns the key selected by Mezair and will be billed. Desktop does not verify or display that account. The run can use its allowance and edit files.
 3. Choose **Confirm Grok Build launch** only when you are ready. Mezair requests a separate branch and leaves automatic pull requests off. Grok Build still controls what the agent can do.
 
 Try this first prompt:

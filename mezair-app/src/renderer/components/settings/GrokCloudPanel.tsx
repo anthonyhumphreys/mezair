@@ -293,9 +293,9 @@ export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }
               />
             </label>
             <p>
-              Uses your connected Grok Build repository and may incur provider charges. Grok Build
-              can push a new branch. Mezair does not request a pull request or a push to the default
-              branch.
+              Check in the Grok Build dashboard which account owns the key and will be billed.
+              This run can push a new branch. Mezair does not request a pull request or a push to
+              the default branch.
             </p>
             {!launchConfirmation ? (
               <button

@@ -745,6 +745,12 @@ Account route-change hints contain enrollment IDs only and require the explicit
 `machine.routes-changed/1` socket feature opt-in, since old parsers reject unknown
 frames. Periodic active-client discovery covers missed hints. Repeated failures
 respect dwell/backoff, and background mobile clients cancel network preparation.
+Desktop reuses acknowledged worker policy, live leases and replica summaries
+across socket reconnects within the same enrollment and dataset. Reconnect still
+pulls missed jobs and Sync changes. Lease renewals do not broadcast another
+availability hint. Presence publishes changed routes immediately and refreshes
+unchanged routes before they expire. Reserved WebSocket close codes are never
+echoed by the close callback.
 `MEZAIR_MESH_ROUTE_UPGRADES=false` disables desktop/daemon upgrades;
 `EXPO_PUBLIC_MEZAIR_MESH_ROUTE_UPGRADES=false` does so for a native mobile build.
 Neither switch disables ordinary reconnect or changes authorization.

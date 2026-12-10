@@ -5382,7 +5382,9 @@ function connectLiveChannel(): void {
         armFallbackPoll();
         meshHostPool?.start();
         startMeshNetworkMonitoring();
-        meshNetworkMonitor?.sampleNow(true);
+        // Discovery already ran for this reconnect. Only a changed interface
+        // set should trigger another pass; system resume still forces one.
+        meshNetworkMonitor?.sampleNow();
         syncLocalMeshHostListener();
         // Catch up anything missed while the channel was down.
         meshWorkerOnSyncReady();

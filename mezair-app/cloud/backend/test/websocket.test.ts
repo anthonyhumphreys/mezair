@@ -1,7 +1,8 @@
-import { SELF } from 'cloudflare:test';
+import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import type { SyncPushResult } from '../../contract/sync';
+import type { AccountCoordinator } from '../src/account-coordinator';
 import {
   expectSuccess,
   hashedChange,
@@ -12,6 +13,15 @@ import {
 } from './helpers';
 
 describe('live channel', () => {
+  it('cleans up an abnormal close without trying to echo reserved code 1006', async () => {
+    const { accountId } = uniqueIds('ws-abnormal-close');
+    await runInDurableObject(env.ACCOUNT.get(env.ACCOUNT.idFromName(accountId)), async (instance: AccountCoordinator) => {
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      await instance.webSocketClose(pair[1], 1006, '', false);
+    });
+  });
+
   it('delivers sync.invalidate after an accepted push', async () => {
     const ids = uniqueIds('ws-invalidate');
     const auth = spikeBearer(ids.accountId, ids.enrollmentId);

@@ -72,7 +72,7 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
       params: unknown,
     ): Promise<{ result: unknown; serverTime: string }> => {
       rpcCalls.push({ operation, params });
-      const result = rpcHandler(operation, params);
+      const result = await rpcHandler(operation, params);
       // Scoped claims pull credential grants and task-key wraps — default
       // to empty collections unless the test's handler supplies its own.
       const normalized =
@@ -326,7 +326,6 @@ describe('mesh worker opt-in', () => {
     rpcCalls.length = 0;
     await meshWorkerHeartbeatForTests();
     expect(rpcCalls.map((call) => call.operation)).toEqual([
-      'device.policy.publish',
       'worker.connect',
       'worker.capabilities.publish',
     ]);
@@ -335,6 +334,52 @@ describe('mesh worker opt-in', () => {
       connected: true,
       lastError: null,
     });
+  });
+
+  it('catches up queued jobs on socket reconnect without repeating acknowledged metadata', async () => {
+    const id = 'metadata-reconnect';
+    db.prepare("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))")
+      .run(id, 'Metadata reconnect');
+    rpcHandler = (op) => {
+      if (op === 'worker.connect') {
+        return { workerIncarnation: 'inc-1', leaseExpiresAt: new Date(Date.now() + 90_000).toISOString() };
+      }
+      if (op === 'job.list') return { jobs: [] };
+      if (op === 'environment.list') return { environments: [] };
+      return {};
+    };
+    try {
+      await setMeshWorkerEnabled(true);
+      await vi.waitFor(() => expect(rpcCalls.filter((c) => c.operation === 'worker.replica.publish')).toHaveLength(1));
+      rpcCalls.length = 0;
+      meshWorkerOnSyncReady();
+      await vi.waitFor(() => expect(rpcCalls.map((c) => c.operation)).toEqual(['job.list', 'environment.list']));
+
+      db.prepare('UPDATE workspaces SET name = ? WHERE id = ?').run('Changed', id);
+      rpcCalls.length = 0;
+      meshWorkerOnSyncReady();
+      await vi.waitFor(() => expect(rpcCalls.map((c) => c.operation)).toEqual(['worker.replica.publish', 'job.list', 'environment.list']));
+    } finally {
+      db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+    }
+  });
+
+  it('retries a failed capability publication while reusing its live lease', async () => {
+    let failCapabilities = true;
+    rpcHandler = (operation) => {
+      if (operation === 'worker.connect') {
+        return { workerIncarnation: 'inc-1', leaseExpiresAt: new Date(Date.now() + 90_000).toISOString() };
+      }
+      if (operation === 'worker.capabilities.publish' && failCapabilities) {
+        throw new BackendRpcError({ code: 'unavailable', retryable: true });
+      }
+      return {};
+    };
+    await setMeshWorkerEnabled(true);
+    failCapabilities = false;
+    rpcCalls.length = 0;
+    await meshWorkerHeartbeatForTests();
+    expect(rpcCalls.map((c) => c.operation)).toEqual(['worker.capabilities.publish']);
   });
 
   it('publishes a denying policy and drops the incarnation on disable', async () => {
@@ -351,6 +396,54 @@ describe('mesh worker opt-in', () => {
     expect(status.workerIncarnation).toBeNull();
     expect(rpcCalls[0].operation).toBe('device.policy.publish');
     expect((rpcCalls[0].params as { worker: { allowJobs: boolean } }).worker.allowJobs).toBe(false);
+  });
+
+  it('sends the pending opt-out to its original session after sign-out', async () => {
+    const allow = Promise.withResolvers<unknown>();
+    rpcHandler = (_operation, params) =>
+      (params as { worker: { allowJobs: boolean } }).worker.allowJobs ? allow.promise : {};
+    const enabling = setMeshWorkerEnabled(true);
+    const disabling = setMeshWorkerEnabled(false);
+    configureMeshWorkerContext(() => null);
+    expect(rpcCalls).toHaveLength(1);
+    allow.resolve({});
+    await Promise.all([enabling, disabling]);
+    expect(rpcCalls).toHaveLength(2);
+    expect(rpcCalls[1]).toEqual({
+      operation: 'device.policy.publish',
+      params: { worker: { allowJobs: false } },
+    });
+    expect(isMeshWorkerEnabled()).toBe(false);
+  });
+
+  it('serializes repeated disables before the next enable', async () => {
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    const pendingDenials = [first, second];
+    rpcHandler = (operation, params) => {
+      if (operation === 'device.policy.publish' &&
+          !(params as { worker: { allowJobs: boolean } }).worker.allowJobs) {
+        return pendingDenials.shift()?.promise;
+      }
+      if (operation === 'worker.connect') {
+        return { workerIncarnation: 'inc-1', leaseExpiresAt: new Date(Date.now() + 90_000).toISOString() };
+      }
+      return {};
+    };
+    const disabling = setMeshWorkerEnabled(false);
+    const disablingAgain = setMeshWorkerEnabled(false);
+    const enabling = setMeshWorkerEnabled(true);
+    expect(rpcCalls).toHaveLength(1);
+    first.resolve({});
+    await disabling;
+    expect(rpcCalls).toHaveLength(2);
+    second.resolve({});
+    await Promise.all([disablingAgain, enabling]);
+    expect(rpcCalls.map((c) => c.operation)).toEqual([
+      'device.policy.publish', 'device.policy.publish', 'device.policy.publish',
+      'worker.connect', 'worker.capabilities.publish',
+    ]);
+    expect(getMeshWorkerStatus()).toMatchObject({ enabled: true, connected: true });
   });
 });
 

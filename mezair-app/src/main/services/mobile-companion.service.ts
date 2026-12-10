@@ -838,6 +838,7 @@ function currentCompanionEndpoints(): CompanionEndpoint[] {
 
 const companionAdvertisementPublisher = new LatestMeshAdvertisementPublisher({
   scope: companionAdvertisementScopeKey,
+  refreshAfterMs: ADVERTISE_REFRESH_MS,
   build: () => {
     const settings = ensureMobileCompanionSettings();
     const owner = currentMeshHostOwner();

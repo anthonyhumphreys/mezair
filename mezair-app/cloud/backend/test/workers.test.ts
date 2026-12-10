@@ -416,6 +416,31 @@ describe('worker incarnation lifecycle', () => {
 });
 
 describe('worker mailbox', () => {
+  it('announces a live worker opting back in and suppresses routine renewals', async () => {
+    const ids = uniqueIds('mailbox-renewal');
+    const workerAuth = spikeBearer(ids.accountId, ids.enrollmentId);
+    const observer = await openSocket(spikeBearer(ids.accountId, `enr-observer-${crypto.randomUUID()}`));
+    const announcements: unknown[] = [];
+    observer.addEventListener('message', (event) => {
+      const frame = JSON.parse(String(event.data)) as { type: string };
+      if (frame.type === 'worker.available') announcements.push(frame);
+    });
+    try {
+      const first = nextFrameOfType(observer, 'worker.available');
+      await publishPolicy(workerAuth);
+      const connected = await connectWorker(workerAuth);
+      await first;
+      expect((await connectWorker(workerAuth)).workerIncarnation).toBe(connected.workerIncarnation);
+      await publishPolicy(workerAuth, { worker: { allowJobs: false } });
+      const restored = nextFrameOfType(observer, 'worker.available');
+      await publishPolicy(workerAuth);
+      expect(await restored).toMatchObject({ incarnation: connected.workerIncarnation });
+      expect(announcements).toHaveLength(2);
+    } finally {
+      observer.close(1000, 'done');
+    }
+  });
+
   it('delivers worker.available to the account’s other sockets, not the connector’s', async () => {
     const ids = uniqueIds('mailbox');
     const workerAuth = spikeBearer(ids.accountId, ids.enrollmentId);

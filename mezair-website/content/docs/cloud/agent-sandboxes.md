@@ -253,6 +253,8 @@ bearer are never written to leases, events, results, or renderer state.
 
 ## Use a Codex or Cursor subscription
 
+This section uses Codex or the legacy Cursor CLI **inside the selected Mezair worker**. It does not connect to an OpenAI-hosted Codex Cloud session or a Grok Build cloud agent. For existing Grok Build agents, see the separate [Desktop preview](/docs/desktop/grok-build-cloud).
+
 The execution contract supports two model-auth modes:
 
 - a cloud-managed credential name, where the control plane owns secret

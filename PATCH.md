@@ -1187,3 +1187,8 @@ navigation invalidates earlier normal-thread creation requests.
 The combined model/run-settings panel retains keyboard focus when a run starts
 and replaces model selection with locked-state settings. Opening it while busy
 focuses an editable setting; Escape closes it and returns focus to the trigger.
+
+
+### Provider-hosted Grok Build Cloud
+
+Grok Build Cloud v1 is a separate privileged Desktop integration, not a Mesh job or provisioned Mezair worker. Preserve the local/worker Cursor provider and its encrypted SDK credential. A separate encrypted Cloud key is preferred when present, never exposed to renderer reads, sync, or worker inputs; fallback to the old key requires a successful provider list. Pin API origin and bind subsequent controls to the credential that loaded the agent list. Keep agent and run identity distinct. Stream reads resume by opaque provider event ID; writes are explicit and never auto-retried. A new GitHub launch requires confirmation, stable agent ID for ambiguous outcomes, and requests neither automatic PR nor pushing to the current branch. Disconnecting or stopping a watch never cancels an agent. Don't imply native approval or Companion support until separately verified.

@@ -289,6 +289,30 @@ import type {
 } from './overview';
 
 export interface MezairAPI {
+  grokCloud: {
+    hasKey: () => Promise<boolean>;
+    saveKey: (key: string) => Promise<void>;
+    clearKey: () => Promise<void>;
+    list: (cursor?: string) => Promise<import('./grok-cloud').GrokCloudAgentPage>;
+    launch: (
+      repository: string,
+      task: string,
+      requestId: string,
+    ) => Promise<{ agentId: string; runId: string }>;
+    runs: (agent: string) => Promise<import('./grok-cloud').GrokCloudRun[]>;
+    send: (
+      agent: string,
+      prompt: string,
+      mode: 'follow-up' | 'steer',
+    ) => Promise<import('./grok-cloud').GrokCloudMessageReceipt>;
+    cancel: (agent: string, run: string) => Promise<void>;
+    watch: (agent: string, run: string, watchId: string) => Promise<void>;
+    unwatch: (watchId: string) => Promise<void>;
+    onUpdate: (
+      callback: (update: import('./grok-cloud').GrokCloudStreamUpdate) => void,
+    ) => () => void;
+  };
+
   cloudAgentSettings: {
     get: () => Promise<CloudAgentSettingsSnapshot>;
     setEnabled: (provider: AgentProvider, enabled: boolean) => Promise<CloudAgentSettingsSnapshot>;

@@ -8,6 +8,7 @@ import type {
   CloudAgentSettingsSnapshot,
 } from '../../../shared/cloud-agent';
 import { settingsPanelDomId } from './settings-route';
+import { GrokCloudPanel } from './GrokCloudPanel';
 
 const PROVIDERS: Array<{ id: AgentProvider; label: string; description: string }> = [
   {
@@ -216,6 +217,13 @@ export function CloudAgentSettingsPanel(): ReactNode {
           </div>
         );
       })}
+      <GrokCloudPanel
+        legacyConnected={
+          snapshot?.providers.some(
+            (provider) => provider.provider === 'cursor' && provider.connected,
+          ) ?? false
+        }
+      />
       {snapshot === null && !error && (
         <p className="text-xs text-text-tertiary">Loading provider access…</p>
       )}

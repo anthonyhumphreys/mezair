@@ -133,3 +133,14 @@ Live host-cache authentication and refresh, fallback account sign-in, two-device
 repository access and interactive UI acceptance remain pending in ANV-11.
 The staging backend deployment still requires the correctly scoped Cloudflare
 D1 deployment token. These local checks do not clear those gates.
+
+
+## Grok Build Cloud provider-hosted runs
+
+In Desktop, use **Grok Build Cloud** beside the chat run picker, or go to **Settings → Sync & Mesh → Cloud agents → Grok Build Cloud**. This opens a separate provider run panel and does not move the current Mezair chat. It does not need Mezair Cloud Agents capacity or a Mesh connection. Grok Build runs the work and applies your provider account's repository access, allowance and billing.
+
+1. Select **Load Grok Build agents** to check access using a saved Cloud key or, if no separate key is saved, an existing Cursor SDK connection. If Grok Build rejects the existing key, create a personal Grok Build key with **Run agents** permission and enter it in the panel. This separately encrypted key does not overwrite the Legacy Cursor SDK worker connection. Removing it disconnects it from Mezair, not from Grok Build, and does not stop any run. Revoke the credential in Grok Build if needed.
+2. Select an existing agent and use **Refresh runs** or **Watch run output**. Stopping a watch leaves the remote run going. Refresh to get the final snapshot after expired stream history. Use **Send follow-up** after a turn finishes, or **Steer run (may queue)** to send a message during a live run. Follow-ups and steering can trigger provider usage and repository changes. Refresh before trying again when delivery is uncertain; Mezair does not retry writes automatically.
+3. To start a new run, supply a GitHub HTTPS URL already connected in Grok Build, review the task, then use **Confirm Grok Build launch**. Mezair asks the provider not to open a PR or push to the current branch; Grok Build can still push its new branch. **Stop this run…** requires confirmation and does not undo changes that already happened.
+
+This initial path is Desktop-only. Existing local, trusted-device, and Mezair-hosted Codex/Cursor CLI flows are unchanged. OpenAI-hosted Codex Cloud, Companion and team approval routing are not implemented by this path. Grok Build's API is in beta and some accounts may not have steering. Keep provider approvals and team policy in Grok Build.

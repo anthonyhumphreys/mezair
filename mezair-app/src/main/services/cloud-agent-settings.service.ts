@@ -32,6 +32,54 @@ const DEVIN_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_ENABLED: readonly AgentProvider[] = ['codex'];
 const CURSOR_KEY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const connectingProviders = new Set<CloudAgentConnectionProvider>();
+const DIRECT_GROK_KEY = 'grok-cloud-api';
+
+export function hasDirectGrokCloudKey(): boolean {
+  return Boolean(
+    getDb()
+      .prepare('SELECT credential_blob FROM cloud_agent_provider_settings WHERE provider = ?')
+      .get(DIRECT_GROK_KEY),
+  );
+}
+
+export function saveDirectGrokCloudKey(value: unknown): void {
+  if (typeof value !== 'string' || !/^[!-~]{8,4096}$/.test(value.trim())) {
+    throw new Error('Enter a valid Grok Build Cloud API key.');
+  }
+  const blob = encryptSecret(value.trim());
+  getDb()
+    .prepare(
+      `INSERT INTO cloud_agent_provider_settings (provider, enabled, credential_blob)
+     VALUES (?, 0, ?) ON CONFLICT(provider) DO UPDATE SET credential_blob = excluded.credential_blob,
+       updated_at = datetime('now')`,
+    )
+    .run(DIRECT_GROK_KEY, blob);
+}
+
+export function removeDirectGrokCloudKey(): void {
+  getDb()
+    .prepare('DELETE FROM cloud_agent_provider_settings WHERE provider = ?')
+    .run(DIRECT_GROK_KEY);
+}
+
+/** Main-process only. An explicitly configured Cloud key never falls back to a worker key. */
+export function getDirectGrokCloudKey(): string {
+  const direct = getDb()
+    .prepare('SELECT credential_blob FROM cloud_agent_provider_settings WHERE provider = ?')
+    .get(DIRECT_GROK_KEY) as Pick<ProviderRow, 'credential_blob'> | undefined;
+  if (direct) {
+    const key = direct.credential_blob && decryptSecret(direct.credential_blob, 'Grok Build Cloud');
+    if (key) return key;
+    throw new Error('Unlock saved credentials or replace the Grok Build Cloud key.');
+  }
+  const expiry = cursorExpiration();
+  if (expiry !== undefined && expiry <= Date.now()) {
+    throw new Error('The saved Cursor SDK key expired. Reconnect or save a Cloud key.');
+  }
+  const legacy = decryptCredential('cursor')?.secret;
+  if (!legacy) throw new Error('Connect Cursor SDK or save a Grok Build Cloud API key.');
+  return legacy;
+}
 
 interface ProviderRow {
   provider: string;

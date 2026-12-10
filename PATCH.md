@@ -931,6 +931,9 @@ existing agent-client session controls; Claude is not an ACP subprocess.
 - Keep authentication in the local CLI. Return only installed/authenticated
   state and model metadata to the renderer. Do not copy OAuth files or export
   Claude credentials to remote workers. Drop unrelated providers' API keys.
+- Include the native macOS and Linux install directory, `~/.local/bin`, in
+  Claude subprocess PATH fallback. Preserve the user's PATH order and launch
+  discovery probes, browser sign-in and the SDK with the resolved executable.
 - Preserve persona instructions, queued follow-ups, approvals, user questions,
   streaming text, tool results, successful file-change evidence and cumulative
   usage accounting. Cancellation is interrupted, provider errors are failed.

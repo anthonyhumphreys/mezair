@@ -73,7 +73,7 @@ import {
 import { ROLE_FEATURES } from '../../shared/types.js';
 import { openWorkflowValidationTools } from './workflow-validation-tools.js';
 import { cancelAgentQuestionsForSession } from './agent-question.service.js';
-import { providerSpawnEnv } from './agent-spawn-env.js';
+import { claudeSpawnEnv, providerSpawnEnv } from './agent-spawn-env.js';
 import { workflowAccessMode, assertWorkerAccessSupported } from '../../shared/agent-access.js';
 import { acpProviderLabel, buildAcpPrintInvocation } from './acp-print-cli.js';
 import { cursorRuntimeEnv, resolveCursorRuntime } from './cursor-runtime.js';
@@ -1209,7 +1209,11 @@ async function runAcpCliThread(input: {
   });
   const proc = spawn(executable, args, {
     cwd,
-    env: cursorRuntime ? cursorRuntimeEnv(cursorRuntime.kind) : providerSpawnEnv(),
+    env: cursorRuntime
+      ? cursorRuntimeEnv(cursorRuntime.kind)
+      : input.provider === 'claude'
+        ? claudeSpawnEnv()
+        : providerSpawnEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   retainManagedWorkerProcess(proc, [...input.repoRows.map((repo) => repo.path), cwd]);

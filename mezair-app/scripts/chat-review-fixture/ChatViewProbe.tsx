@@ -32,6 +32,7 @@ let payload: unknown;
 let forks = 0;
 let emptyFork = false;
 let checkpointMode = false;
+let remoteBinding = false;
 let finishRestore: (() => void) | undefined;
 const errors: string[] = [];
 const presetSelections: unknown[] = [];
@@ -71,6 +72,8 @@ const api = (parts: string[] = []): unknown =>
           enabledLlmProviders: ['codex'],
           llmProvider: 'codex',
         });
+      if (parts.join('.') === 'syncRuntime.hasRemoteChatBinding')
+        return Promise.resolve(remoteBinding);
       if (parts.join('.') === 'syncRuntime.status')
         return Promise.resolve({ backends: [], meshHosts: [], authState: 'signed-out' });
       if (method.startsWith('get')) return Promise.resolve(null);
@@ -690,6 +693,23 @@ Object.assign(window, {
     check(
       composer.value === '/new' && state.activeThreadId === 'source',
       'A blocked /new must retain its draft in the work-item conversation',
+    );
+    remoteBinding = true;
+    button('Remount chat view').click();
+    await until(() => document.body.textContent?.includes('This remote chat is disconnected.'));
+    const remoteDraft = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Chat message"]',
+    )!;
+    const previousPayload = payload;
+    type(remoteDraft, 'Hold this draft');
+    await frame();
+    remoteDraft.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    await frame();
+    check(
+      remoteDraft.value === 'Hold this draft' && previousPayload === payload,
+      'A reopened remote thread without Sync must keep drafts editable and block local sends',
     );
     return { passed: true, assertions };
   },

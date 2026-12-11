@@ -267,6 +267,7 @@ const api = (parts: string[] = []): unknown =>
           llmProvider: 'cursor',
           theme: 'dark',
         });
+      if (path === 'syncRuntime.hasRemoteChatBinding') return Promise.resolve(false);
       if (path === 'syncRuntime.status')
         return Promise.resolve({ backends: [], meshHosts: [], authState: 'signed-out' });
       if (method.startsWith('get')) return Promise.resolve(null);

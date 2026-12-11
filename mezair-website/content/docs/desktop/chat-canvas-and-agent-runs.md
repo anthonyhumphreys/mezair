@@ -32,7 +32,7 @@ New chats use your primary provider. Mezair can drive:
   CLI you have installed. When both are present, new chats use the legacy CLI.
 - **Devin**, through the Devin CLI
 
-Those are chat runtimes. For an agent already running on Grok Build’s infrastructure, see the separate [Grok Build Cloud preview](/docs/desktop/grok-build-cloud).
+Those are chat runtimes. For an agent already managed by Grok Build, see the separate [Grok Build Cloud preview](/docs/desktop/grok-build-cloud).
 
 The model list follows the provider you pick. Reasoning effort is a setting on the run, not something hidden in the prompt. Whether a provider works depends on it being installed and signed in on your machine, not only on your Mezair settings.
 

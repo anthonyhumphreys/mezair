@@ -129,7 +129,7 @@ export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }
           Grok Build Cloud
         </h4>
         <p className="text-xs text-text-secondary">
-          Open existing agents on Grok Build’s infrastructure, not a Mezair worker. Messages may use
+          Open agents managed by Grok Build without starting a Mezair worker. Messages may use
           your Grok Build allowance and change the agent’s repository.
         </p>
       </div>
@@ -293,9 +293,9 @@ export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }
               />
             </label>
             <p>
-              Check in the Grok Build dashboard which account owns the key and will be billed.
-              This run can push a new branch. Mezair does not request a pull request or a push to
-              the default branch.
+              Check the billing account and execution settings in the Grok Build dashboard.
+              Mezair does not choose an execution target. The run can push a new branch;
+              Mezair does not request a pull request or a push to the default branch.
             </p>
             {!launchConfirmation ? (
               <button

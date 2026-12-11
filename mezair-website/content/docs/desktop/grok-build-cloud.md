@@ -10,7 +10,7 @@ order: 55
 
 # Grok Build Cloud preview
 
-Use this preview to open a Grok Build cloud agent from Mezair Desktop, or start a run on a connected GitHub repository without starting a Mezair worker. The agent and its checkout stay on Grok Build's infrastructure. This is separate from [running the Grok Build CLI in Desktop](/docs/desktop/chat-canvas-and-agent-runs) and from [Mezair Cloud agent sandboxes](/docs/cloud/agent-sandboxes).
+Use this preview to open a Grok Build cloud agent from Mezair Desktop, or start a run on a connected GitHub repository without starting a Mezair worker. Grok Build manages the agent. Its tools can run in Grok Build’s cloud or on a customer machine or pool, depending on the provider configuration. Mezair does not select or display the execution target. This is separate from [running the Grok Build CLI in Desktop](/docs/desktop/chat-canvas-and-agent-runs) and from [Mezair Cloud agent sandboxes](/docs/cloud/agent-sandboxes).
 
 These steps apply only to Desktop builds that include the **Grok Build Cloud** panel. If it isn't there, use the Grok Build dashboard for existing runs.
 
@@ -25,7 +25,7 @@ Use the settings field for the key, not Chat, a workflow or a repository file. M
 ## Start a GitHub run
 
 1. Open **Start a new GitHub run**. Enter the HTTPS URL for a GitHub repository connected to your Grok Build account and the prompt. Use a disposable repository when trying this for the first time.
-2. Choose **Review launch…** and check the repository and prompt. Separately, confirm in the Grok Build dashboard which account owns the key selected by Mezair and will be billed. Desktop does not verify or display that account. The run can use its allowance and edit files.
+2. Choose **Review launch…** and check the repository and prompt. Separately, confirm in the Grok Build dashboard which account owns the key selected by Mezair and will be billed. Desktop does not verify or display that account. Check the execution settings there too. If you need a specific machine or pool, launch it in Grok Build instead. The run can use the account’s allowance and edit files.
 3. Choose **Confirm Grok Build launch** only when you are ready. Mezair requests a separate branch and leaves automatic pull requests off. Grok Build still controls what the agent can do.
 
 Try this first prompt:

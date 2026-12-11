@@ -29,7 +29,7 @@ Choose one primary provider for new Chat threads and app-level AI work, then ena
 - Azure AI Foundry configuration through the Codex provider configuration
 - optional local helper routing through Apple Foundation Models, Ollama, or LM Studio
 
-For existing runs hosted by Grok Build, see the [Grok Build Cloud preview](/docs/desktop/grok-build-cloud). It has a separate connection under **Sync & Mesh → Cloud agents** and does not change your local CLI or Mezair worker settings.
+For existing runs managed by Grok Build, see the [Grok Build Cloud preview](/docs/desktop/grok-build-cloud). It has a separate connection under **Sync & Mesh → Cloud agents** and does not change your local CLI or Mezair worker settings.
 
 Connection tests report configuration or authentication failures. A successful test does not grant the model broader repository permissions than the selected Chat mode.
 

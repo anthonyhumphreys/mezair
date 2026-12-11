@@ -5,6 +5,11 @@ import { SCHEMA_SQL } from '../../db/schema';
 const db = new Database(':memory:');
 db.exec(SCHEMA_SQL);
 
+const pinWorkspace = vi.fn(async () => ({
+  workspaceDefinitionRevision: 'prepared-revision',
+  repositories: [{ repositoryId: 'prepared-repo', commit: 'prepared-target-commit' }],
+  bootstrapDigest: 'prepared-bootstrap',
+}));
 const calls: unknown[] = [];
 const rpcCalls: Array<{ operation: string; params: unknown }> = [];
 let submit: (params: unknown) => Promise<{ id: string }> = async () => ({ id: 'prep-job-1' });
@@ -39,7 +44,7 @@ const environmentRequests: Array<{ environmentId: string; displayName: string }>
 let hostedEnvironments: Array<{
   environmentId: string;
   provider: 'mezair-managed';
-  state: 'provisioning' | 'enrolled' | 'running' | 'suspended';
+  state: 'provisioning' | 'enrolled' | 'running' | 'suspended' | 'expired';
   enrollmentId?: string;
 }> = [];
 vi.mock('../cloud-agent-settings.service.js', () => ({
@@ -57,6 +62,8 @@ vi.mock('../sync-backend-client.service.js', () => ({
   },
 }));
 vi.mock('../mesh-worker.service.js', () => ({
+  RemoteWorkspaceChangedError: class extends Error {},
+  pinRemoteWorkspace: () => pinWorkspace(),
   preparePrepareWorkspaceJob: (input: unknown) => prepare(input),
   prepareStartSessionJob: (input: unknown) => prepareStart(input),
   submitPreparedJob: (params: unknown) => {
@@ -97,6 +104,9 @@ import {
   getRemoteChat,
   listRemoteChats,
   remoteChatTick,
+  remoteChatOnReady,
+  remoteChatOnGone,
+  remoteChatOnHostConnectivityChanged,
   resetRemoteChatForTests,
   endRemoteChat,
   sendRemoteChat,
@@ -114,6 +124,7 @@ const context = {
 beforeEach(() => {
   vi.stubEnv('MEZAIR_CLOUD_AGENTS_ENABLED', 'true');
   db.exec('DELETE FROM remote_chats; DELETE FROM mesh_remote_provider_sessions;');
+  pinWorkspace.mockClear();
   calls.length = 0;
   rpcCalls.length = 0;
   submit = async () => ({ id: 'prep-job-1' });
@@ -175,7 +186,11 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  resetRemoteChatForTests();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 const input = {
   workspaceId: 'workspace-a',
@@ -205,6 +220,168 @@ describe('remote chat controller', () => {
       expect(calls).toHaveLength(0);
     },
   );
+
+  it('leaves no worker, job or thread binding when a workspace cannot be prepared', async () => {
+    db.prepare(
+      `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a','A',datetime('now'),datetime('now'))`,
+    ).run();
+    db.prepare(
+      `INSERT OR IGNORE INTO chat_threads (id,workspace_id,persona_id,title) VALUES ('thread-a','workspace-a','codex','A')`,
+    ).run();
+    for (const target of ['device', 'mezair-hosted-cloud'] as const) {
+      pinWorkspace.mockRejectedValueOnce(new Error('Review repository setup'));
+      await expect(
+        createRemoteChat({ ...input, sourceThreadId: 'thread-a', target }),
+      ).rejects.toThrow('Review repository setup');
+    }
+    expect(listRemoteChats()).toEqual([]);
+    expect(environmentRequests).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('binds a single hosted allocation when duplicate submissions finish local preflight together', async () => {
+    db.prepare(
+      `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a','A',datetime('now'),datetime('now'))`,
+    ).run();
+    db.prepare(
+      `INSERT OR IGNORE INTO chat_threads (id,workspace_id,persona_id,title) VALUES ('thread-a','workspace-a','codex','A')`,
+    ).run();
+    const launch = () =>
+      createRemoteChat({ ...input, sourceThreadId: 'thread-a', target: 'mezair-hosted-cloud' });
+    const [first, second] = await Promise.all([launch(), launch()]);
+    expect(first.id).toEqual(second.id);
+    expect(environmentRequests).toHaveLength(1);
+    expect(listRemoteChats()).toHaveLength(1);
+    expect(first).not.toHaveProperty('launchWorkspacePin');
+  });
+
+  it('advances a first chat without a push and disarms polling on disconnect', async () => {
+    vi.useFakeTimers();
+    remoteChatOnReady();
+    await remoteChatTick();
+    expect(vi.getTimerCount()).toBe(0);
+    rpcHandler = async () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    await createRemoteChat(input);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2500);
+    remoteChatOnHostConnectivityChanged();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toHaveLength(2);
+    remoteChatOnGone();
+    remoteChatOnHostConnectivityChanged();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(rpcCalls).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retires an expired allocation without repeated provisioning or suspension attempts', async () => {
+    vi.useFakeTimers();
+    remoteChatOnReady();
+    await remoteChatTick();
+    db.prepare(
+      `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a', 'A', datetime('now'), datetime('now'))`,
+    ).run();
+    db.prepare(
+      `INSERT OR IGNORE INTO chat_threads (id, workspace_id, persona_id, title) VALUES ('thread-a', 'workspace-a', 'codex', 'Thread A')`,
+    ).run();
+    const created = await createRemoteChat({
+      ...input,
+      provider: 'codex',
+      target: 'mezair-hosted-cloud',
+      sourceThreadId: 'thread-a',
+    });
+    hostedEnvironments = [
+      {
+        environmentId: created.environmentId!,
+        provider: 'mezair-managed',
+        state: 'expired',
+      },
+    ];
+    await vi.advanceTimersByTimeAsync(7 * 60_000);
+    expect(getRemoteChat(created.id)).toMatchObject({
+      state: 'ended',
+      turns: [{ state: 'failed', error: expect.stringContaining('expired') }],
+    });
+    expect(environmentRequests).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never resurrects an ended chat when a provisioning reply arrives late', async () => {
+    db.prepare(
+      `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a', 'A', datetime('now'), datetime('now'))`,
+    ).run();
+    db.prepare(
+      `INSERT OR IGNORE INTO chat_threads (id, workspace_id, persona_id, title) VALUES ('thread-a', 'workspace-a', 'codex', 'Thread A')`,
+    ).run();
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<{ job: never }>();
+    configureRemoteChatContext(() => ({
+      ...context,
+      requestHostedEnvironment: async () => {
+        started.resolve();
+        return reply.promise;
+      },
+      reapHostedEnvironment: async () => undefined,
+    }));
+    const creating = createRemoteChat({
+      ...input,
+      provider: 'codex',
+      target: 'mezair-hosted-cloud',
+      sourceThreadId: 'thread-a',
+    });
+    await started.promise;
+    const id = listRemoteChats()[0]!.id;
+    expect((await endRemoteChat(id)).state).toBe('ended');
+    reply.resolve({ job: { id: 'late' } as never });
+    expect((await creating).state).toBe('ended');
+    await remoteChatTick();
+    expect(getRemoteChat(id)?.state).toBe('ended');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('fails a changed workspace once and still suspends the unused worker', async () => {
+    vi.useFakeTimers();
+    remoteChatOnReady();
+    await remoteChatTick();
+    const { RemoteWorkspaceChangedError } = await import('../mesh-worker.service');
+    const mismatch = vi.fn(async () => {
+      throw new RemoteWorkspaceChangedError('Review the repositories');
+    });
+    prepare = mismatch;
+    db.prepare(
+      `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a', 'A', datetime('now'), datetime('now'))`,
+    ).run();
+    db.prepare(
+      `INSERT OR IGNORE INTO chat_threads (id, workspace_id, persona_id, title) VALUES ('thread-a', 'workspace-a', 'codex', 'Thread A')`,
+    ).run();
+    const created = await createRemoteChat({
+      ...input,
+      provider: 'codex',
+      target: 'mezair-hosted-cloud',
+      sourceThreadId: 'thread-a',
+    });
+    hostedEnvironments = [
+      {
+        environmentId: created.environmentId!,
+        provider: 'mezair-managed',
+        state: 'running',
+        enrollmentId: 'enr-hosted',
+      },
+    ];
+    resolveDevice = () => ({
+      devices: [{ enrollmentId: 'enr-hosted', revoked: false, enrollmentClass: 'ephemeral' }],
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(getRemoteChat(created.id)).toMatchObject({
+      state: 'failed',
+      turns: [{ state: 'failed', error: 'Review the repositories' }],
+    });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(hostedEnvironments[0]?.state).toBe('suspended');
+    expect(mismatch).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it('ends a hosted chat, reaps its environment, and rejects future turns', async () => {
     db.prepare(
@@ -409,6 +586,9 @@ describe('remote chat controller', () => {
   });
 
   it('suspends after a completed turn and automatically resumes the same environment for a follow-up', async () => {
+    vi.useFakeTimers();
+    remoteChatOnReady();
+    await remoteChatTick();
     db.prepare(
       `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a', 'A', datetime('now'), datetime('now'))`,
     ).run();
@@ -479,16 +659,11 @@ describe('remote chat controller', () => {
     await remoteChatTick();
     expect(getRemoteChat(created.id)?.state).toBe('completed');
     expect(hostedEnvironments[0]?.state).toBe('enrolled');
-    const completed = db
-      .prepare('SELECT record_json FROM remote_chats WHERE id = ?')
-      .get(created.id) as { record_json: string };
-    const record = JSON.parse(completed.record_json) as Record<string, unknown>;
-    record['hostedIdleSince'] = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    db.prepare('UPDATE remote_chats SET record_json = ? WHERE id = ?').run(
-      JSON.stringify(record),
-      created.id,
-    );
-    await remoteChatTick();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(hostedEnvironments[0]?.state).toBe('enrolled');
+    remoteChatOnHostConnectivityChanged();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
     expect(getRemoteChat(created.id)?.state).toBe('paused');
     expect(hostedEnvironments[0]?.state).toBe('suspended');
 

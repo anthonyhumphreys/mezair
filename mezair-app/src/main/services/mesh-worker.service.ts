@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { relative, sep } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { uploadAttemptArtifact } from './mesh-artifact.service.js';
-import { startWorkspaceClone } from './workspace-materialization.service.js';
+import { startWorkspaceClone, transportRejection } from './workspace-materialization.service.js';
 import { boundedRemoteAssistantOutput } from './mesh-session-output.js';
 import {
   installTaskWorkspaceDefinition,
@@ -3680,47 +3680,87 @@ export interface PrepareWorkspaceJobInput {
   model?: string;
 }
 
-/**
- * `prepare-workspace` (SESSION-02): pins the workspace's current definition
- * revision and every repository's resolved HEAD. Unmapped local definitions
- * cannot be pinned — the source can only commit to what it can prove.
- */
-export async function preparePrepareWorkspaceJob(
-  input: PrepareWorkspaceJobInput,
-): Promise<JobCreateParams> {
-  const revision = workspaceDefinitionRevision(input.workspaceId);
-  if (revision === null) {
-    throw new Error(`workspace not found: ${input.workspaceId}`);
-  }
-  const commits = await resolveWorkspaceCommits(input.workspaceId);
+export class RemoteWorkspaceChangedError extends Error {}
+
+export type RemoteWorkspacePin = Pick<
+  ExecutionManifest,
+  'workspaceDefinitionRevision' | 'repositories' | 'bootstrapDigest'
+>;
+
+/** Resolve before binding a thread or allocating compute. Fresh environments
+ * need clone sources. A mapped, trusted peer can use its own local checkout. */
+export async function pinRemoteWorkspace(
+  workspaceId: string,
+  destination: 'hosted' | 'device' | 'prepare',
+): Promise<RemoteWorkspacePin> {
+  const revision = workspaceDefinitionRevision(workspaceId);
+  if (revision === null) throw new Error('Open a workspace before starting a remote session.');
   const defs = getDb()
     .prepare(
-      `SELECT portable_id, mapped_repo_id FROM workspace_repo_definitions WHERE workspace_id = ?`,
+      `SELECT portable_id, mapped_repo_id, remote_url FROM workspace_repo_definitions WHERE workspace_id = ? ORDER BY portable_id`,
     )
-    .all(input.workspaceId) as Array<{ portable_id: string; mapped_repo_id: string | null }>;
+    .all(workspaceId) as Array<{
+    portable_id: string;
+    mapped_repo_id: string | null;
+    remote_url: string | null;
+  }>;
+  if (!defs.length && destination !== 'prepare') {
+    throw new Error('Add a repository to this workspace before starting a remote chat.');
+  }
+  if (
+    destination === 'hosted' &&
+    defs.some(
+      (def) =>
+        !def.remote_url?.trim() ||
+        transportRejection(def.remote_url, { fromSyncedDefinition: true }) !== null,
+    )
+  ) {
+    throw new Error(
+      'Each repository needs a Git remote the worker can clone. Check repository setup before starting a cloud chat.',
+    );
+  }
+  const commits = await resolveWorkspaceCommits(workspaceId);
+  if (workspaceDefinitionRevision(workspaceId) !== revision)
+    throw new Error('The workspace changed during setup. Review the repositories and try again.');
   const repositories = defs.map((def) => {
     const commit = commits[def.portable_id];
-    if (def.mapped_repo_id === null || commit === undefined) {
+    if (
+      def.mapped_repo_id === null ||
+      !commit ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit)
+    ) {
       throw new Error(
-        `repository ${def.portable_id} has no resolved commit on this device — map a checkout first`,
+        'A repository has no resolved commit on this device. Map a checkout and commit your work first.',
       );
     }
     return { repositoryId: def.portable_id, commit };
   });
-  const recipe = getWorkspaceBootstrap(input.workspaceId);
-  const policy = bootstrapManifestPolicy();
+  const recipe = getWorkspaceBootstrap(workspaceId);
   const bootstrapDigest =
     recipe === null
       ? 'none'
       : computeBootstrapDigest({
           recipe,
           repositoryCommits: commits,
-          executionPolicy: policy,
+          executionPolicy: bootstrapManifestPolicy(),
         });
+  return { workspaceDefinitionRevision: revision, repositories, bootstrapDigest };
+}
+
+/** A newly allocated worker must receive the source revision selected at
+ * submission even when another local commit lands during provisioning. */
+export async function preparePrepareWorkspaceJob(
+  input: PrepareWorkspaceJobInput,
+  pin?: RemoteWorkspacePin,
+): Promise<JobCreateParams> {
+  const workspacePin = pin ?? (await pinRemoteWorkspace(input.workspaceId, 'prepare'));
+  if (workspaceDefinitionRevision(input.workspaceId) !== workspacePin.workspaceDefinitionRevision) {
+    throw new RemoteWorkspaceChangedError(
+      'The workspace changed while the worker was starting. Review the repositories and start a new chat.',
+    );
+  }
   const manifest: ExecutionManifest = {
-    workspaceDefinitionRevision: revision,
-    repositories,
-    bootstrapDigest,
+    ...workspacePin,
     provider: input.provider ?? 'local',
     model: input.model ?? 'none',
     configVersions: {},

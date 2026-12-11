@@ -1278,6 +1278,14 @@ from a worker authenticated through Sync.
   keys to the chosen adapter. A missing grant cannot use the worker's ambient
   login or a locally saved API key. Preserve device login and private account
   homes for the explicitly selected authentication method.
+- Resolve checkout mappings and pin committed revisions before binding a remote
+  thread. A new cloud environment needs a supported clone source for every
+  repository. Refuse a changed workspace definition during provisioning.
+  Reuse the submitted revision when local branches advance.
+- A new launch must progress without any push traffic. Keep fallback checks
+  bounded, stop them on disconnect, and retain the five-minute idle deadline
+  for completed, failed and cancelled hosted turns. Late replies cannot revive
+  an ended allocation. Never allocate a replacement when waking a paused chat.
 - Hosted capacity is advisory. Keep compatibility with servers that omit
   available slots, and enforce allocation limits atomically in the coordinator.
   Never infer access from a connected provider or change the C13 rollout flags.

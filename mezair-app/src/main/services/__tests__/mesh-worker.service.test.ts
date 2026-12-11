@@ -7,11 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
-import {
-  DEFAULT_LIMITS,
-  DESCRIPTOR_VERSION,
-  PROTOCOL,
-} from '../../../../cloud/contract/version';
+import { DEFAULT_LIMITS, DESCRIPTOR_VERSION, PROTOCOL } from '../../../../cloud/contract/version';
 import type { ExecutionAttempt, MeshJob } from '../../../../cloud/contract/jobs';
 import type { AgentProvider } from '../../../shared/types';
 import { REMOTE_REVIEW_CAPABILITY_REQUIREMENTS_FEATURE } from '../../../shared/remote-review-candidate';
@@ -121,6 +117,8 @@ import {
   configureMeshWorkerContext,
   createCodeTaskJob,
   createPrepareWorkspaceJob,
+  preparePrepareWorkspaceJob,
+  pinRemoteWorkspace,
   createStartSessionJob,
   getMeshWorkerStatus,
   handleJobAvailable,
@@ -338,11 +336,15 @@ describe('mesh worker opt-in', () => {
 
   it('catches up queued jobs on socket reconnect without repeating acknowledged metadata', async () => {
     const id = 'metadata-reconnect';
-    db.prepare("INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))")
-      .run(id, 'Metadata reconnect');
+    db.prepare(
+      "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+    ).run(id, 'Metadata reconnect');
     rpcHandler = (op) => {
       if (op === 'worker.connect') {
-        return { workerIncarnation: 'inc-1', leaseExpiresAt: new Date(Date.now() + 90_000).toISOString() };
+        return {
+          workerIncarnation: 'inc-1',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
       }
       if (op === 'job.list') return { jobs: [] };
       if (op === 'environment.list') return { environments: [] };
@@ -350,15 +352,25 @@ describe('mesh worker opt-in', () => {
     };
     try {
       await setMeshWorkerEnabled(true);
-      await vi.waitFor(() => expect(rpcCalls.filter((c) => c.operation === 'worker.replica.publish')).toHaveLength(1));
+      await vi.waitFor(() =>
+        expect(rpcCalls.filter((c) => c.operation === 'worker.replica.publish')).toHaveLength(1),
+      );
       rpcCalls.length = 0;
       meshWorkerOnSyncReady();
-      await vi.waitFor(() => expect(rpcCalls.map((c) => c.operation)).toEqual(['job.list', 'environment.list']));
+      await vi.waitFor(() =>
+        expect(rpcCalls.map((c) => c.operation)).toEqual(['job.list', 'environment.list']),
+      );
 
       db.prepare('UPDATE workspaces SET name = ? WHERE id = ?').run('Changed', id);
       rpcCalls.length = 0;
       meshWorkerOnSyncReady();
-      await vi.waitFor(() => expect(rpcCalls.map((c) => c.operation)).toEqual(['worker.replica.publish', 'job.list', 'environment.list']));
+      await vi.waitFor(() =>
+        expect(rpcCalls.map((c) => c.operation)).toEqual([
+          'worker.replica.publish',
+          'job.list',
+          'environment.list',
+        ]),
+      );
     } finally {
       db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
     }
@@ -368,7 +380,10 @@ describe('mesh worker opt-in', () => {
     let failCapabilities = true;
     rpcHandler = (operation) => {
       if (operation === 'worker.connect') {
-        return { workerIncarnation: 'inc-1', leaseExpiresAt: new Date(Date.now() + 90_000).toISOString() };
+        return {
+          workerIncarnation: 'inc-1',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
       }
       if (operation === 'worker.capabilities.publish' && failCapabilities) {
         throw new BackendRpcError({ code: 'unavailable', retryable: true });
@@ -421,12 +436,17 @@ describe('mesh worker opt-in', () => {
     const second = Promise.withResolvers<unknown>();
     const pendingDenials = [first, second];
     rpcHandler = (operation, params) => {
-      if (operation === 'device.policy.publish' &&
-          !(params as { worker: { allowJobs: boolean } }).worker.allowJobs) {
+      if (
+        operation === 'device.policy.publish' &&
+        !(params as { worker: { allowJobs: boolean } }).worker.allowJobs
+      ) {
         return pendingDenials.shift()?.promise;
       }
       if (operation === 'worker.connect') {
-        return { workerIncarnation: 'inc-1', leaseExpiresAt: new Date(Date.now() + 90_000).toISOString() };
+        return {
+          workerIncarnation: 'inc-1',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
       }
       return {};
     };
@@ -440,8 +460,11 @@ describe('mesh worker opt-in', () => {
     second.resolve({});
     await Promise.all([disablingAgain, enabling]);
     expect(rpcCalls.map((c) => c.operation)).toEqual([
-      'device.policy.publish', 'device.policy.publish', 'device.policy.publish',
-      'worker.connect', 'worker.capabilities.publish',
+      'device.policy.publish',
+      'device.policy.publish',
+      'device.policy.publish',
+      'worker.connect',
+      'worker.capabilities.publish',
     ]);
     expect(getMeshWorkerStatus()).toMatchObject({ enabled: true, connected: true });
   });
@@ -743,6 +766,24 @@ describe('attempt heartbeat', () => {
 });
 
 describe('createPrepareWorkspaceJob (SESSION-02)', () => {
+  it('requires repositories and credential-free remote sources before allocating a fresh worker', async () => {
+    db.prepare(
+      `INSERT INTO workspaces (id,name,created_at,updated_at) VALUES ('w-cloud','W',datetime('now'),'rev')`,
+    ).run();
+    await expect(pinRemoteWorkspace('w-cloud', 'hosted')).rejects.toThrow('Add a repository');
+    await expect(pinRemoteWorkspace('w-cloud', 'device')).rejects.toThrow('Add a repository');
+    db.prepare(
+      `INSERT INTO workspace_repo_definitions (workspace_id, portable_id, name, created_at, updated_at) VALUES ('w-cloud','p1','test',datetime('now'),'now')`,
+    ).run();
+    for (const url of [null, '/private/source', 'https://key@example.test/repo.git']) {
+      db.prepare(
+        `UPDATE workspace_repo_definitions SET remote_url=? WHERE workspace_id='w-cloud'`,
+      ).run(url);
+      await expect(pinRemoteWorkspace('w-cloud', 'hosted')).rejects.toThrow('Git remote');
+    }
+    expect(rpcCalls).toHaveLength(0);
+  });
+
   it('rejects when a definition has no resolved commit on this device', async () => {
     db.prepare(
       `INSERT INTO workspaces (id, name, created_at, updated_at) VALUES ('w1', 'W', datetime('now'), 'rev-1')`,
@@ -810,6 +851,20 @@ describe('createPrepareWorkspaceJob (SESSION-02)', () => {
       expect(params.inputManifest.repositories).toEqual([{ repositoryId: 'p1', commit: head }]);
       expect(params.inputManifest.bootstrapDigest).toBe('none');
       expect(params.inputManifest.inputs['workspaceId']).toBe('w2');
+      db.prepare(
+        "UPDATE workspace_repo_definitions SET remote_url = 'https://example.test/repo.git' WHERE workspace_id='w2'",
+      ).run();
+      const pin = await pinRemoteWorkspace('w2', 'hosted');
+      execFileSync(
+        'git',
+        ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'next'],
+        { cwd: dir },
+      );
+      const input = { requestId: 'original-pins', workspaceId: 'w2', targetEnrollmentId: 'enr-9' };
+      const prepared = await preparePrepareWorkspaceJob(input, pin);
+      expect(prepared.inputManifest.repositories).toEqual([{ repositoryId: 'p1', commit: head }]);
+      db.prepare("UPDATE workspaces SET name='Renamed' WHERE id='w2'").run();
+      await expect(preparePrepareWorkspaceJob(input, pin)).rejects.toThrow('workspace changed');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

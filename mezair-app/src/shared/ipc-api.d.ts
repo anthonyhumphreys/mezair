@@ -289,6 +289,7 @@ import type {
 } from './overview';
 
 export interface MezairAPI {
+  providerCloud: import('./provider-cloud').ProviderCloudAPI;
   grokCloud: {
     hasKey: () => Promise<boolean>;
     saveKey: (key: string) => Promise<void>;

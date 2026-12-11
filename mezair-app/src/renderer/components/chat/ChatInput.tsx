@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleHelp,
+  Cloud,
   File as FileIcon,
   Image as ImageIcon,
   Hammer,
@@ -39,6 +40,7 @@ import type {
   CodexMode,
   ReasoningEffort,
 } from '../../../shared/types';
+import { ProviderCloudDialog } from './ProviderCloudDialog';
 import { VoiceInputButton } from './VoiceInputButton';
 import { ContextMeter, type ChatContextUsage } from './ContextMeter';
 import { ModelPicker } from './ModelPicker';
@@ -193,6 +195,8 @@ interface ChatInputProps {
   contextControls?: ReactNode;
   /** Agent and destination controls, grouped with conversation context. */
   leadingControls?: ReactNode;
+  cloudWorkspaceId?: string;
+  cloudExchange?: import('./cloud-exchange').CloudExchange;
   /** The selected agent and destination stay visible while setup is closed. */
   setupSummary?: string;
   onPrefillApplied?: (id: string) => void;
@@ -255,6 +259,8 @@ function ChatInputImpl({
   onFastModeChange,
   contextControls,
   leadingControls,
+  cloudWorkspaceId,
+  cloudExchange,
   setupSummary = 'Chat setup',
   prefill,
   onPrefillApplied,
@@ -326,6 +332,7 @@ function ChatInputImpl({
   const [selectedSkillMentionIndex, setSelectedSkillMentionIndex] = useState(0);
   const [dragDepth, setDragDepth] = useState(0);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const [cloudScope, setCloudScope] = useState<{ workspaceId: string; draftKey?: string }>();
   const [syntaxHelpOpen, setSyntaxHelpOpen] = useState(false);
   const [compactFooter, setCompactFooter] = useState(true);
   const [veryCompactFooter, setVeryCompactFooter] = useState(false);
@@ -1143,6 +1150,7 @@ function ChatInputImpl({
     markDraftChanged();
     skipNextDraftSaveRef.current = true;
     skipNextAttachmentSaveRef.current = true;
+    setCloudScope(undefined);
     const nextDraft = loadDraft(draftKey);
     setValue(nextDraft);
     valueRef.current = nextDraft;
@@ -1679,6 +1687,29 @@ function ChatInputImpl({
                         <div className="flex flex-wrap items-center gap-1">{contextControls}</div>
                       </div>
                     )}
+                    {cloudWorkspaceId && (
+                      <button
+                        type="button"
+                        className="mt-3 flex w-full items-center gap-2 border-t border-border-subtle pt-3 text-left text-xs text-text-secondary hover:text-text-primary"
+                        aria-haspopup="dialog"
+                        onClick={() => {
+                          setContextMenuOpen(false);
+                          contextTriggerRef.current?.focus();
+                          setCloudScope({ workspaceId: cloudWorkspaceId, draftKey });
+                        }}
+                      >
+                        <Cloud size={16} aria-hidden="true" />
+                        <span className="flex-1">
+                          <span className="block font-medium text-text-primary">
+                            Provider cloud sessions
+                          </span>
+                          <span className="block leading-5">
+                            Separate tasks billed by the provider
+                          </span>
+                        </span>
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1889,6 +1920,37 @@ function ChatInputImpl({
           </div>
         </div>
       )}
+      {cloudWorkspaceId &&
+        cloudScope?.workspaceId === cloudWorkspaceId &&
+        draftKey === cloudScope.draftKey && (
+          <ProviderCloudDialog
+            workspaceId={cloudWorkspaceId}
+            modelProvider={modelProvider}
+            draft={value}
+            exchange={cloudExchange}
+            onClose={() => {
+              setCloudScope(undefined);
+              requestAnimationFrame(() => contextTriggerRef.current?.focus());
+            }}
+            appendReply={
+              disabled
+                ? undefined
+                : (source, reply) => {
+                    markDraftChanged();
+                    const quote = reply
+                      .trim()
+                      .split('\n')
+                      .map((line) => '> ' + line)
+                      .join('\n');
+                    setValue((previous) =>
+                      appendComposerPrefill(previous, 'Reply from ' + source + '\n\n' + quote),
+                    );
+                    setCloudScope(undefined);
+                    composerAutosize.schedule(() => textareaRef.current?.focus());
+                  }
+            }
+          />
+        )}
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {preparingAttachments ? 'Preparing attachments.' : ''}
       </p>

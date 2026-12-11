@@ -1,20 +1,38 @@
 # Remote chats and worker providers
 
-## Desktop 0.8.2 execution paths
+## Desktop execution paths
 
 | Destination | Available providers | Controls and boundaries |
 | --- | --- | --- |
 | This device | Codex, OpenAI, Azure, LLMGateway, Grok Build, Devin, Claude Code, Antigravity | The chosen local adapter owns authentication and approval behavior. Claude Code and Antigravity stay here. |
 | Trusted Mesh device | Codex, OpenAI, Azure, LLMGateway, Grok Build/Cursor, Devin | Prepare a pinned checkout, run, review approvals, stop and follow up. Trust, live connection and permission to execute are separate requirements. |
 | Mezair Cloud Agents | Same six remote adapters, subject to worker image and credentials | Off by default. Requires an enabled installation, account access and provider setup. Enabling a provider alone does not grant compute. |
-| Provider cloud | Grok Build Cloud preview | List, launch, watch, steer, follow up and cancel through the provider. Billing, repository access and approvals remain with Grok. No native OpenAI-hosted Codex Cloud control path. |
+| Provider cloud preview | Codex Cloud, Devin Cloud, Claude Code on the web, Grok Build Cloud | Use the provider's account, repository permissions and billing. The controls depend on the provider. |
 
 For a regular chat, choose a provider and access mode, then use **Run on**.
 Grok Build and Devin remote sessions cannot enforce read-only access. Keep the
-access requirement and choose another compatible provider. Opening **Grok Build
-Cloud** beside the picker keeps the original thread, draft and destination intact.
-Only submit the task you want Grok to receive. Provider processing falls outside
-the end-to-end encryption boundary between Mezair devices.
+access requirement and choose another compatible provider.
+
+Use **Chat setup → Provider cloud sessions** for independently operated work.
+In builds before this dialog, **Grok Build Cloud** appears beside **Run on**.
+Provider processing falls outside the encryption boundary between Mezair devices.
+Opening the dialog sends no task. **Copy chat draft text** and **Add last
+exchange** each copy visible text to the task editor for review. Only the
+last question and answer are offered. Check that text before sending. You can
+append a completed answer to your unsent chat draft without changing the run
+destination. Attachments, approvals and local tools never accompany this action.
+
+| Provider | Controls and requirements |
+| --- | --- |
+| Codex Cloud | Installed Codex CLI with `exec --cloud` and ChatGPT sign-in. Start a default or saved environment, resume a cloud thread by UUID, read the answer or request an interrupt. |
+| Devin Cloud | Installed Devin CLI with `acp --cloud`. Create a session, load recent sessions or resume by ID when supported, read answers and request cancellation. No local tool or filesystem access is granted. |
+| Claude Code on the web | Signed-in Claude CLI with `-p --cloud`. Queue a message for an existing web session ID. Check progress and approvals on the web. |
+| Grok Build Cloud | Load agents, launch a connected GitHub repository, watch, steer, follow up and cancel. See the dedicated key settings in Sync & Mesh. |
+
+The CLI session list in Desktop is scoped to the current workspace and window.
+Copy any needed session ID before closing the window. Closing only the dialog
+keeps tracking active. A queue receipt or interrupted connection does not prove
+the task has finished. Check with the provider before retrying an uncertain send.
 
 For a second computer, sign in to the same account, unlock encrypted access and
 review local items before connecting. Keep a trusted device online or use the

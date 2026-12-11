@@ -19,7 +19,7 @@ export function ExternalAgentLauncher({
   return (
     <>
       <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
-        <Plug size={14} /> External agent
+        <Plug size={14} /> Connect AG-UI agent
       </Button>
       {open && <ConnectionForm onClose={() => setOpen(false)} onOpenThread={onOpenThread} />}
     </>
@@ -80,7 +80,7 @@ function ConnectionForm({
     <Dialog
       open
       onClose={working ? () => {} : onClose}
-      title="Chat with an external agent"
+      title="Connect an AG-UI agent"
       description="The configured endpoint receives the messages in this thread. Repository files, workspace context, and Mezair tools are excluded."
       footer={
         <>

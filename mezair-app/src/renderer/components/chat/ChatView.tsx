@@ -1,4 +1,4 @@
-import { GrokCloudDialog } from './GrokCloudDialog';
+import { lastCloudExchange } from './cloud-exchange';
 import { localOnlyProvider } from '../../../shared/remote-chat';
 import {
   useChatModel,
@@ -232,7 +232,6 @@ export function ChatView({ userRole }: ChatViewProps) {
     setWorkspaceAccessDefault,
   } = useWorkspace();
   const navigate = useNavigate();
-  const [grokOpen, setGrokOpen] = useState(false);
 
   const [showFindings, setShowFindings] = useState(true);
   const [dismissedFindings, setDismissedFindings] = useState<Set<number>>(new Set());
@@ -780,6 +779,13 @@ export function ChatView({ userRole }: ChatViewProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleJumpToQuestion, interrupt, runTarget.stop, selectThread]);
 
+  const cloudExchange = useMemo(
+    () =>
+      busy || isTemporaryChat || scaffoldModeActive
+        ? undefined
+        : lastCloudExchange(composedTurns, runTarget.remote, runTarget.record),
+    [busy, isTemporaryChat, scaffoldModeActive, composedTurns, runTarget.remote, runTarget.record],
+  );
   const leadingControls = useMemo(
     () =>
       !scaffoldModeActive && !isTemporaryChat ? (
@@ -792,15 +798,12 @@ export function ChatView({ userRole }: ChatViewProps) {
             onSelect={handleSwitchPersona}
           />
           <ChatRunTargetSelect run={targetSelect} disabled={busy || !activeWorkspace} />
-          <button
-            type="button"
-            className="h-8 shrink-0 rounded-lg px-2 text-xs text-text-secondary hover:bg-bg-tertiary"
-            aria-haspopup="dialog"
-            onClick={() => setGrokOpen(true)}
-            title="Manage separately billed Grok agents. This chat stays here."
-          >
-            Grok Build Cloud
-          </button>
+          {!targetSelect.record && !targetSelect.localOnly && targetSelect.devices.length === 0 && (
+            <p className="basis-full px-2 text-xs leading-5 text-text-secondary">
+              <SettingsLink to="sync">Set up Mesh</SettingsLink> to run on a trusted device.
+              {!targetSelect.hostedAgentsEnabled && ' Mezair Cloud Agents are unavailable here.'}
+            </p>
+          )}
         </>
       ) : undefined,
     [
@@ -1922,7 +1925,6 @@ export function ChatView({ userRole }: ChatViewProps) {
               onRetry={runTarget.remote ? undefined : handleRetry}
             />
           )}
-          {grokOpen && <GrokCloudDialog onClose={() => setGrokOpen(false)} />}
           {rewindTarget && rewindTarget.workspaceId === workspaceKey && (
             <CheckpointRewindDialog
               open
@@ -2058,6 +2060,10 @@ export function ChatView({ userRole }: ChatViewProps) {
                         ?.displayName ?? 'Remote device')
                     : 'This device',
               ].join(' · ')}
+              cloudExchange={cloudExchange}
+              cloudWorkspaceId={
+                isTemporaryChat || scaffoldModeActive ? undefined : activeWorkspace?.id
+              }
               leadingControls={composerLeadingControls}
               contextControls={contextControls}
               prefill={isTemporaryChat ? null : composerPrefill}

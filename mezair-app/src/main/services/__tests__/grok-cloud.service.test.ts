@@ -163,3 +163,14 @@ describe('Grok Build Cloud stream', () => {
     });
   });
 });
+
+it('prevents publishing likely credentials to a new or existing agent', async () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const client = createGrokCloudClient('fake', fetcher);
+  const secret = 'sk-' + '0123456789'.repeat(4);
+  await expect(
+    client.launch('https://github.com/team/repo', secret, crypto.randomUUID()),
+  ).rejects.toThrow(/secret/);
+  await expect(client.send('bc-test', secret, 'steer')).rejects.toThrow(/secret/);
+  expect(fetcher).not.toHaveBeenCalled();
+});

@@ -15,6 +15,7 @@ import { registerSyncRuntimeHandlers } from './ipc/sync-runtime.ipc.js';
 import { registerCodexRegistryHandlers } from './ipc/codex-registry.ipc.js';
 import { registerCodexUsageHandlers } from './ipc/codex-usage.ipc.js';
 import { registerMezairCloudHandlers } from './ipc/mezair-cloud.ipc.js';
+import { registerProviderCloudHandlers } from './ipc/provider-cloud.ipc.js';
 import { registerCloudAgentSettingsHandlers } from './ipc/cloud-agent-settings.ipc.js';
 import { registerDiagnosticsHandlers } from './ipc/diagnostics.ipc.js';
 import { registerMetricsHandlers } from './ipc/metrics.ipc.js';
@@ -428,6 +429,7 @@ app.whenReady().then(() => {
   registerCodexUsageHandlers();
   registerMezairCloudHandlers();
   registerCloudAgentSettingsHandlers();
+  registerProviderCloudHandlers();
   registerDiagnosticsHandlers();
   registerMetricsHandlers();
   registerRepoHandlers();

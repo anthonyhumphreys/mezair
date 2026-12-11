@@ -1,3 +1,4 @@
+import { scanForSecrets } from './share-secret-scan.js';
 import { createHash } from 'node:crypto';
 import { activeGrokCloudRun } from '../../shared/grok-cloud.js';
 import type {
@@ -314,6 +315,8 @@ export function createGrokCloudClient(key: string, fetcher: typeof fetch = fetch
       if (typeof value !== 'string' || !value.trim() || value.length > 8_000) {
         throw new Error('Enter a task of up to 8,000 characters.');
       }
+      if (scanForSecrets(value).length)
+        throw new Error('This task appears to contain a secret. Remove it before sending.');
       if (
         typeof rawRequest !== 'string' ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(rawRequest)
@@ -348,6 +351,8 @@ export function createGrokCloudClient(key: string, fetcher: typeof fetch = fetch
       if (typeof value !== 'string' || !value.trim() || value.length > 8_000) {
         throw new Error('Enter a message of up to 8,000 characters.');
       }
+      if (scanForSecrets(value).length)
+        throw new Error('This task appears to contain a secret. Remove it before sending.');
       if (mode !== 'follow-up' && mode !== 'steer') throw new Error('Invalid delivery mode.');
       const result = record(
         await request('/' + agentId + '/runs', 'POST', {

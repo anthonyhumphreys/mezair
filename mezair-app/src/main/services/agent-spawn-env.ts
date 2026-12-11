@@ -104,6 +104,11 @@ export function meshExecEnv(): Record<string, string> {
 
 /** Preserve local Antigravity config paths without forwarding API keys or Git credentials. */
 export function agySpawnEnv(): Record<string, string> {
+  return cliLoginEnv();
+}
+
+/** Local CLI login via user configuration only, with no API keys or Git transport. */
+export function cliLoginEnv(): Record<string, string> {
   const env = meshExecEnv();
   for (const key of [
     'XDG_CONFIG_HOME',

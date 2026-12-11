@@ -120,6 +120,21 @@ import type {
 } from '../shared/agent-ui-intents.js';
 
 const api: MezairAPI = {
+  providerCloud: {
+    check: (provider) => ipcRenderer.invoke('provider-cloud:check', provider),
+    listDevinSessions: () => ipcRenderer.invoke('provider-cloud:list-devin'),
+    review: (workspaceId, task) => ipcRenderer.invoke('provider-cloud:review', workspaceId, task),
+    discard: (reviewId) => ipcRenderer.invoke('provider-cloud:discard', reviewId),
+    confirm: (workspaceId, reviewId) =>
+      ipcRenderer.invoke('provider-cloud:confirm', workspaceId, reviewId),
+    runs: (workspaceId) => ipcRenderer.invoke('provider-cloud:runs', workspaceId),
+    stop: (workspaceId, runId) => ipcRenderer.invoke('provider-cloud:stop', workspaceId, runId),
+    onChange: (listener) => {
+      const changed = (_: Electron.IpcRendererEvent, workspaceId: string) => listener(workspaceId);
+      ipcRenderer.on('provider-cloud:changed', changed);
+      return () => ipcRenderer.removeListener('provider-cloud:changed', changed);
+    },
+  },
   grokCloud: {
     hasKey: () => ipcRenderer.invoke('grok-cloud:has-key'),
     saveKey: (key) => ipcRenderer.invoke('grok-cloud:save-key', key),

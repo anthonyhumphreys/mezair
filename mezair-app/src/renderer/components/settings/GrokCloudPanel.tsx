@@ -1,3 +1,4 @@
+import { CloudDraftActions } from '../chat/CloudDraftActions';
 import { useEffect, useRef, useState } from 'react';
 import { activeGrokCloudRun } from '../../../shared/grok-cloud';
 import type { GrokCloudAgent, GrokCloudRun } from '../../../shared/grok-cloud';
@@ -5,8 +6,14 @@ import type { GrokCloudAgent, GrokCloudRun } from '../../../shared/grok-cloud';
 export function GrokCloudPanel({
   legacyConnected,
   onBusyChange,
+  draft,
+  exchange,
+  appendReply,
 }: {
   legacyConnected: boolean;
+  draft?: string;
+  exchange?: import('../chat/cloud-exchange').CloudExchange;
+  appendReply?: (source: string, text: string) => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
   const [key, setKey] = useState('');
@@ -128,10 +135,7 @@ export function GrokCloudPanel({
   }
 
   return (
-    <section
-      className="space-y-3 rounded-lg border border-border p-3"
-      aria-labelledby="grok-build-cloud-title"
-    >
+    <section className="space-y-3" aria-labelledby="grok-build-cloud-title">
       <div>
         <h4 id="grok-build-cloud-title" className="text-sm font-medium text-text-primary">
           Grok Build Cloud
@@ -300,9 +304,21 @@ export function GrokCloudPanel({
                 }}
               />
             </label>
+            <CloudDraftActions
+              draft={draft}
+              exchange={exchange}
+              limit={8000}
+              value={launchTask}
+              busy={busy}
+              change={(text) => {
+                setLaunchTask(text);
+                setLaunchConfirmation(false);
+                launchRequest.current = undefined;
+              }}
+            />
             <p>
               Check the billing account and execution settings in the Grok Build dashboard. Mezair
-              does not choose an execution target. The run can push a new branch; Mezair does not
+              does not choose an execution target. The run can push a new branch. Mezair does not
               request a pull request or a push to the default branch.
             </p>
             {!launchConfirmation ? (
@@ -367,6 +383,19 @@ export function GrokCloudPanel({
               {liveText || latest.result}
             </p>
           )}
+          {appendReply &&
+            latest.status === 'FINISHED' &&
+            latest.result &&
+            latest.result.length < 65536 && (
+              <button
+                type="button"
+                disabled={busy}
+                className="rounded px-2 py-1 text-xs hover:bg-bg-tertiary"
+                onClick={() => appendReply('Grok Build Cloud', latest.result!)}
+              >
+                Append reply to chat draft
+              </button>
+            )}
           <button
             type="button"
             disabled={busy}

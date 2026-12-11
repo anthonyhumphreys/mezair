@@ -1209,3 +1209,36 @@ focuses an editable setting; Escape closes it and returns focus to the trigger.
 ### Provider-hosted Grok Build Cloud
 
 The Chat dialog and Settings share the same provider controls. Opening the dialog must not send thread context, change the run destination or discard the draft. Grok Build Cloud v1 is a separate privileged Desktop integration, not a Mesh job or provisioned Mezair worker. Preserve the local/worker Cursor provider and its encrypted SDK credential. A separate encrypted Cloud key is preferred when present, never exposed to renderer reads, sync, or worker inputs; fallback to the old key requires a successful provider list. Pin API origin and bind subsequent controls to the credential that loaded the agent list. Keep agent and run identity distinct. Stream reads resume by opaque provider event ID; writes are explicit and never auto-retried. A new GitHub launch requires confirmation, stable agent ID for ambiguous outcomes, and requests neither automatic PR nor pushing to the current branch. Disconnecting or stopping a watch never cancels an agent. Don't imply native approval or Companion support until separately verified.
+
+### C18: Reviewed provider cloud sessions
+
+Status: active
+Owner project: `mezair-app`
+
+`provider-cloud.service.ts`, its CLI adapters, the typed bridge and the Chat
+dialog handle provider-operated tasks separately from local threads, Mesh and
+Mezair Cloud Agents. The Grok Build entry above continues to govern that API.
+
+- Use installed CLIs with explicit cloud commands. Probe support and sign-in,
+  keep credentials in the CLI and launch outside a checkout. Never fall back
+  to a local run, inherit repository context, attach tools, or forward API keys.
+  The pinned LLMGateway runtime remains independent.
+- A new Codex environment and an existing thread UUID are mutually exclusive.
+  Devin uses cloud ACP with no client capabilities or MCP servers. Reject local
+  tool and permission requests and ignore history during session load.
+  Claude only queues messages into explicitly identified web sessions through
+  the local CLI. C14's local adapter and worker restrictions are unchanged.
+- Show exactly what leaves the device. Draft text and the last visible exchange
+  are separate user actions. Keep them editable and scan for likely secrets.
+  Confirmation consumes a single-use, expiring review in the originating
+  window and workspace. Check the CLI sign-in again before launch. Never retry
+  an uncertain write or turn an unconfirmed interrupt into a cancellation.
+- Keep recent CLI runs bounded in window memory. Return only the selected
+  workspace's results and session IDs, never raw tool or diagnostic streams.
+  The user can append a completed answer as a quote in an unsent chat draft.
+  Closing the dialog leaves a running task alone. Closing the window ends
+  tracking and requests interruption, which the provider may not acknowledge.
+
+Verify with `provider-cloud.test.ts`, `cloud-exchange.test.ts`, Grok service
+and IPC tests, and a synthetic launch, close, resume and return to draft in
+Electron. Verify each live account independently before claiming live support.

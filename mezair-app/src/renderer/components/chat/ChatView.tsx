@@ -1,3 +1,5 @@
+import { GrokCloudDialog } from './GrokCloudDialog';
+import { localOnlyProvider } from '../../../shared/remote-chat';
 import {
   useChatModel,
   useChatArtifacts,
@@ -230,6 +232,7 @@ export function ChatView({ userRole }: ChatViewProps) {
     setWorkspaceAccessDefault,
   } = useWorkspace();
   const navigate = useNavigate();
+  const [grokOpen, setGrokOpen] = useState(false);
 
   const [showFindings, setShowFindings] = useState(true);
   const [dismissedFindings, setDismissedFindings] = useState<Set<number>>(new Set());
@@ -690,6 +693,8 @@ export function ChatView({ userRole }: ChatViewProps) {
       record: runTarget.record,
       hostedAgentsEnabled: runTarget.hostedAgentsEnabled,
       devices: runTarget.devices,
+      meshHosts: runTarget.meshHosts,
+      localOnly: localOnlyProvider(modelProvider),
     }),
     [
       runTarget.target,
@@ -699,6 +704,8 @@ export function ChatView({ userRole }: ChatViewProps) {
       runTarget.record,
       runTarget.hostedAgentsEnabled,
       runTarget.devices,
+      runTarget.meshHosts,
+      modelProvider,
     ],
   );
   // --- Keyboard: stop, jump to request, move between threads -----------------
@@ -788,8 +795,9 @@ export function ChatView({ userRole }: ChatViewProps) {
           <button
             type="button"
             className="h-8 shrink-0 rounded-lg px-2 text-xs text-text-secondary hover:bg-bg-tertiary"
-            onClick={() => navigate('/settings/sync#cloud-agents')}
-            title="Open the separately billed Grok Build Cloud controls in Settings"
+            aria-haspopup="dialog"
+            onClick={() => setGrokOpen(true)}
+            title="Manage separately billed Grok agents. This chat stays here."
           >
             Grok Build Cloud
           </button>
@@ -804,7 +812,6 @@ export function ChatView({ userRole }: ChatViewProps) {
       personaColour,
       handleSwitchPersona,
       targetSelect,
-      navigate,
       busy,
       activeWorkspace,
     ],
@@ -1571,13 +1578,13 @@ export function ChatView({ userRole }: ChatViewProps) {
       ),
     });
   }
-  if (runTarget.remote && !runTarget.record && modelProvider === 'agy') {
+  if (runTarget.launchError) {
     attentionItems.push({
       id: 'hosted-provider',
-      label: 'Antigravity runs on this device',
+      label: 'Choose a compatible destination',
       node: (
         <p className="rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs text-text-secondary">
-          Choose This device to run Antigravity, or select another provider.
+          {runTarget.launchError}
         </p>
       ),
     });
@@ -1915,6 +1922,7 @@ export function ChatView({ userRole }: ChatViewProps) {
               onRetry={runTarget.remote ? undefined : handleRetry}
             />
           )}
+          {grokOpen && <GrokCloudDialog onClose={() => setGrokOpen(false)} />}
           {rewindTarget && rewindTarget.workspaceId === workspaceKey && (
             <CheckpointRewindDialog
               open

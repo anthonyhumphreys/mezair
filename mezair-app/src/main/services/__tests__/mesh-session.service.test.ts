@@ -239,16 +239,19 @@ afterEach(() => {
 });
 
 describe('mesh-session provider driver', () => {
-  it('rejects Antigravity without probing or spawning a remote provider', async () => {
-    const spawn = vi.fn();
-    const probeCli = vi.fn();
-    configureMeshSessionForTests({ spawn, probeCli });
-    await expect(runRemoteSessionTurn(spec({ provider: 'agy' }), {} as never)).rejects.toThrow(
-      'provider-unsupported-remote: agy',
-    );
-    expect(probeCli).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
-  });
+  it.each(['agy', 'claude'] as const)(
+    'rejects %s without probing or spawning a remote provider',
+    async (provider) => {
+      const spawn = vi.fn();
+      const probeCli = vi.fn();
+      configureMeshSessionForTests({ spawn, probeCli });
+      await expect(runRemoteSessionTurn(spec({ provider }), {} as never)).rejects.toThrow(
+        `provider-unsupported-remote: ${provider}`,
+      );
+      expect(probeCli).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it('reports a numeric version for the unified Grok CLI', async () => {
     const { resolveCursorRuntime } = await import('../cursor-runtime.js');

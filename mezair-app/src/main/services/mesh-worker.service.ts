@@ -1,3 +1,4 @@
+import { localOnlyProvider } from '../../shared/remote-chat.js';
 import { bootstrapCommandArgv } from './bootstrap-runner.service.js';
 import { executeMeshCommand } from './mesh-command.service.js';
 // MESH-02: device-local worker runtime.
@@ -820,7 +821,10 @@ async function sweepClaimableJobs(registration: WorkerRegistration): Promise<voi
   }
   let result: JobListResult;
   try {
-    result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', { state: 'queued', limit: 20 });
+    result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', {
+      state: 'queued',
+      limit: 20,
+    });
   } catch {
     return;
   }
@@ -889,7 +893,11 @@ async function heartbeat(): Promise<void> {
 export async function publishReplicas(): Promise<void> {
   const registration = workerRegistration;
   const context = workerContext();
-  if (registration?.incarnation == null || context === null || !isCurrentRegistration(registration)) {
+  if (
+    registration?.incarnation == null ||
+    context === null ||
+    !isCurrentRegistration(registration)
+  ) {
     return;
   }
   if (registration.replicasInFlight !== null) {
@@ -3788,7 +3796,7 @@ export async function prepareStartSessionJob(
   input: StartSessionJobInput,
 ): Promise<JobCreateParams> {
   const provider: RemoteSessionProvider = input.provider ?? 'codex';
-  if (provider === 'agy') throw new Error('provider-unsupported-remote: agy');
+  if (localOnlyProvider(provider)) throw new Error(`provider-unsupported-remote: ${provider}`);
   const revision =
     input.manifestPin?.workspaceDefinitionRevision ??
     workspaceDefinitionRevision(input.workspaceId);

@@ -1,3 +1,4 @@
+import { localOnlyProvider } from '../../shared/remote-chat.js';
 import type { PermissionMode } from '../../../cloud/contract/permissions.js';
 // SESSION-02: remote `start-session` provider driver. Codex/Azure/OpenAI run
 // an app-server turn; Cursor, Devin, and LLMGateway reuse the Desktop session
@@ -177,7 +178,7 @@ async function probeCodexCli(
 }
 
 export async function probeSessionCli(provider: AgentProvider = 'codex'): Promise<string | null> {
-  if (provider === 'agy') return null;
+  if (localOnlyProvider(provider)) return null;
   return cliProbeImpl(provider);
 }
 
@@ -604,7 +605,8 @@ export async function runRemoteSessionTurn(
   spec: RemoteSessionSpec,
   hooks: RemoteSessionHooks,
 ): Promise<RemoteSessionResult> {
-  if (spec.provider === 'agy') throw new Error('provider-unsupported-remote: agy');
+  if (localOnlyProvider(spec.provider))
+    throw new Error(`provider-unsupported-remote: ${spec.provider}`);
   const cliVersion = await cliProbeImpl(spec.provider, spec);
   if (spec.authMode === 'codex-account' && spec.provider !== 'codex') {
     throw new Error('codex-account-auth-requires-codex-provider');

@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { activeGrokCloudRun } from '../../../shared/grok-cloud';
 import type { GrokCloudAgent, GrokCloudRun } from '../../../shared/grok-cloud';
 
-export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }) {
+export function GrokCloudPanel({
+  legacyConnected,
+  onBusyChange,
+}: {
+  legacyConnected: boolean;
+  onBusyChange?: (busy: boolean) => void;
+}) {
   const [key, setKey] = useState('');
   const [hasKey, setHasKey] = useState(false);
   const [agents, setAgents] = useState<GrokCloudAgent[]>([]);
@@ -77,6 +83,7 @@ export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }
     if (operation.current) return;
     operation.current = true;
     setBusy(true);
+    onBusyChange?.(true);
     setProblem('');
     setNotice('');
     try {
@@ -90,6 +97,7 @@ export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }
     } finally {
       operation.current = false;
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 
@@ -129,8 +137,8 @@ export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }
           Grok Build Cloud
         </h4>
         <p className="text-xs text-text-secondary">
-          Open agents managed by Grok Build without starting a Mezair worker. Messages may use
-          your Grok Build allowance and change the agent’s repository.
+          Open agents managed by Grok Build without starting a Mezair worker. Messages may use your
+          Grok Build allowance and change the agent’s repository.
         </p>
       </div>
       <form
@@ -293,9 +301,9 @@ export function GrokCloudPanel({ legacyConnected }: { legacyConnected: boolean }
               />
             </label>
             <p>
-              Check the billing account and execution settings in the Grok Build dashboard.
-              Mezair does not choose an execution target. The run can push a new branch;
-              Mezair does not request a pull request or a push to the default branch.
+              Check the billing account and execution settings in the Grok Build dashboard. Mezair
+              does not choose an execution target. The run can push a new branch; Mezair does not
+              request a pull request or a push to the default branch.
             </p>
             {!launchConfirmation ? (
               <button

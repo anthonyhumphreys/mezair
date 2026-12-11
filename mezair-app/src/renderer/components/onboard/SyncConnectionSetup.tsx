@@ -17,7 +17,6 @@ import {
 } from '../../../shared/sync-backend';
 import type { SyncIssuedEnrollmentCode } from '../../../shared/sync-runtime';
 import type { SyncMeshSetupController } from '../../hooks/useSyncMeshSetup';
-import { SettingsLink } from '../shared/SettingsLink';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { DeviceSecurityPanel } from '../settings/DeviceSecurityPanel';
 import { CredentialStorageSetup } from './CredentialStorageSetup';
@@ -509,9 +508,32 @@ export function SyncConnectionSetup({
             Sync &amp; Mesh
           </h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-text-secondary">
-            Keep your workspace setup and selected settings in sync across devices. Repository files
-            stay on each machine. You choose whether a device can run jobs sent from another.
+            Sync protects workspace setup and selected settings with end-to-end encryption.
+            Repository files stay on each machine. Mesh jobs need separate permission.
           </p>
+          {!preview && !syncEnabled && !runtime?.sessionExpired && (
+            <ol
+              aria-label="Sync setup"
+              className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-tertiary"
+            >
+              {['Sign in', 'Unlock this device', 'Review and connect'].map((step, index) => {
+                const current = !setup.signedIn
+                  ? 0
+                  : !keyReady || setup.recoveryCodePending
+                    ? 1
+                    : 2;
+                return (
+                  <li
+                    key={step}
+                    aria-current={index === current ? 'step' : undefined}
+                    className={index === current ? 'font-medium text-text-primary' : undefined}
+                  >
+                    {index < current ? '✓' : index + 1} {step}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
         </div>
 
         {preview ? (
@@ -676,11 +698,6 @@ export function SyncConnectionSetup({
                   Sync is enabled, but this device cannot unlock the account data yet.{' '}
                   {securityMessage(security)}
                 </p>
-                {(security.requiresRecovery || security.trustState === 'pending') && (
-                  <SettingsLink to="sync#sync-mesh" className="text-xs">
-                    Review device security
-                  </SettingsLink>
-                )}
                 {runtime?.meshWorker.enabled === true && (
                   <label className="flex items-start gap-2 text-sm text-text-secondary">
                     <input
@@ -734,8 +751,8 @@ export function SyncConnectionSetup({
                       Allow this device to run Mesh jobs
                     </span>
                     <span className="mt-0.5 block text-xs text-text-tertiary">
-                      Off by default. This only allows this computer to run jobs; Cloud Agents stays
-                      off.
+                      To run jobs here, enable Mesh on this computer. On your other device, open a
+                      chat and choose this computer under Run on. Cloud Agents stay separate.
                     </span>
                   </span>
                 </label>
@@ -816,7 +833,7 @@ export function SyncConnectionSetup({
           </>
         )}
       </section>
-      {setup.signedIn && setup.credentialStorage.isReady && (
+      {setup.signedIn && setup.credentialStorage.isReady && !runtime?.sessionExpired && (
         <>
           {securityError && (
             <p
@@ -858,7 +875,7 @@ export function SyncConnectionSetup({
           <AdvancedConnectionSettings setup={setup}>{advancedContent}</AdvancedConnectionSettings>
         </>
       )}
-      {!preview && !setup.signedIn && (
+      {!preview && (!setup.signedIn || runtime?.sessionExpired) && (
         <AdvancedConnectionSettings setup={setup}>{advancedContent}</AdvancedConnectionSettings>
       )}
     </>

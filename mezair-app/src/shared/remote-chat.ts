@@ -4,11 +4,7 @@ import type { PermissionMode } from '../../cloud/contract/permissions.js';
 import type { AgentProvider, ReasoningEffort } from './types.js';
 
 export type RemoteCredentialChoice =
-  | 'target-local'
-  | 'codex-host-auth'
-  | 'codex-account'
-  | 'openai-api-key'
-  | 'cloud-provider';
+  'target-local' | 'codex-host-auth' | 'codex-account' | 'openai-api-key' | 'cloud-provider';
 
 export type RemoteChatState =
   | 'provisioning'
@@ -25,12 +21,7 @@ export type RemoteChatState =
   | 'cancelled';
 
 export type RemoteChatTurnState =
-  | 'queued'
-  | 'running'
-  | 'awaiting-approval'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+  'queued' | 'running' | 'awaiting-approval' | 'completed' | 'failed' | 'cancelled';
 
 export interface RemoteChatTurn {
   id: string;
@@ -91,4 +82,20 @@ export interface RemoteChatRecord {
   error?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// A local adapter must never fall through to the worker's Codex protocol.
+export function localOnlyProvider(provider: string | null | undefined): string | null {
+  if (provider === 'claude') return 'Claude Code';
+  if (provider === 'agy') return 'Antigravity';
+  return null;
+}
+
+export function remoteLaunchError(provider: AgentProvider, mode: PermissionMode): string | null {
+  const local = localOnlyProvider(provider);
+  if (local) return `Choose This device to run ${local}, or select another provider.`;
+  if (mode === 'read-only' && (provider === 'cursor' || provider === 'devin')) {
+    return 'This provider cannot enforce read-only access remotely. Choose a different provider to keep read-only access.';
+  }
+  return null;
 }

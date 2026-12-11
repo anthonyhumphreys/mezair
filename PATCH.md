@@ -970,6 +970,14 @@ Haiku stream smoke check used a single `OK` response.
 Status: active
 Owner project: `mezair-app`
 
+Desktop keeps Claude Code and Antigravity local for interactive chat. Reject
+remote launches and handoffs before worker preparation or CLI probes. Preserve
+the chosen destination and error after a failed launch, including when the
+source thread was just created. A hosted entitlement change must not reroute
+a pending draft locally. Show Mesh connection state separately from trust and
+execution permission. Sync setup keeps key access, adoption review and worker
+opt-in separate.
+
 Keep provider mode mappings in `src/shared/agent-access.ts`. Prefer live ACP
 session capabilities, including an explicitly empty list, and reject modes the
 provider does not advertise. Ask, Plan, Accept edits and Smart describe native
@@ -1200,4 +1208,4 @@ focuses an editable setting; Escape closes it and returns focus to the trigger.
 
 ### Provider-hosted Grok Build Cloud
 
-Grok Build Cloud v1 is a separate privileged Desktop integration, not a Mesh job or provisioned Mezair worker. Preserve the local/worker Cursor provider and its encrypted SDK credential. A separate encrypted Cloud key is preferred when present, never exposed to renderer reads, sync, or worker inputs; fallback to the old key requires a successful provider list. Pin API origin and bind subsequent controls to the credential that loaded the agent list. Keep agent and run identity distinct. Stream reads resume by opaque provider event ID; writes are explicit and never auto-retried. A new GitHub launch requires confirmation, stable agent ID for ambiguous outcomes, and requests neither automatic PR nor pushing to the current branch. Disconnecting or stopping a watch never cancels an agent. Don't imply native approval or Companion support until separately verified.
+The Chat dialog and Settings share the same provider controls. Opening the dialog must not send thread context, change the run destination or discard the draft. Grok Build Cloud v1 is a separate privileged Desktop integration, not a Mesh job or provisioned Mezair worker. Preserve the local/worker Cursor provider and its encrypted SDK credential. A separate encrypted Cloud key is preferred when present, never exposed to renderer reads, sync, or worker inputs; fallback to the old key requires a successful provider list. Pin API origin and bind subsequent controls to the credential that loaded the agent list. Keep agent and run identity distinct. Stream reads resume by opaque provider event ID; writes are explicit and never auto-retried. A new GitHub launch requires confirmation, stable agent ID for ambiguous outcomes, and requests neither automatic PR nor pushing to the current branch. Disconnecting or stopping a watch never cancels an agent. Don't imply native approval or Companion support until separately verified.

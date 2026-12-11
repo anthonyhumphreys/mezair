@@ -1,3 +1,4 @@
+import { localOnlyProvider } from '../../shared/remote-chat.js';
 import { captureThreadContinuation } from './chat-continuation.service.js';
 import { isCloudAgentProviderEnabled } from './cloud-agent-settings.service.js';
 import type { RemoteCodexAccountAuthChoice } from '../../shared/remote-chat.js';
@@ -318,8 +319,7 @@ function sessionRepositories(sessionId: string): SessionRepoRef[] {
   const out: SessionRepoRef[] = [];
   for (const repoId of repoIds) {
     const repo = getDb().prepare('SELECT id, path FROM repos WHERE id = ?').get(repoId) as
-      | { id: string; path: string }
-      | undefined;
+      { id: string; path: string } | undefined;
     if (repo !== undefined) out.push({ repositoryId: repoId, path: repo.path });
   }
   return out;
@@ -346,13 +346,13 @@ export async function evaluateHandoffReadiness(
 ): Promise<{ ok: boolean; blockers: HandoffBlocker[] }> {
   const provider =
     getCodexSession(sessionId)?.provider ?? sessionCheckpointContext(sessionId)?.provider;
-  if (provider === 'agy') {
+  if (localOnlyProvider(provider)) {
     return {
       ok: false,
       blockers: [
         {
           code: 'provider-local-only',
-          remediation: 'Antigravity supports local Desktop chat only.',
+          remediation: `${localOnlyProvider(provider)} supports local Desktop chat only.`,
         },
       ],
     };
@@ -539,8 +539,7 @@ async function prepareHandoffTarget(input: {
 }
 
 export type InitiateHandoffResult =
-  | { ok: true; handoff: HandoffRecord }
-  | { ok: false; blockers: HandoffBlocker[] };
+  { ok: true; handoff: HandoffRecord } | { ok: false; blockers: HandoffBlocker[] };
 
 /**
  * Source-side orchestration. Durable writes precede backend advances at
@@ -589,7 +588,7 @@ async function initiateHandoffWithId(input: {
   }
   const activeSession = getCodexSession(input.sessionId);
   const provider = activeSession?.provider ?? sourceContext.provider;
-  if (!isAgentProvider(provider) || provider === 'agy') {
+  if (!isAgentProvider(provider) || localOnlyProvider(provider)) {
     throw new Error(`handoff provider cannot start remotely: ${provider}`);
   }
   const model = getCodexSessionModel(input.sessionId) ?? sourceContext.model ?? 'default';
@@ -889,11 +888,7 @@ export async function reconcileHandoffsOnBoot(): Promise<void> {
             activation_model: string | null;
             activation_permission_mode: PermissionMode | null;
             activation_auth_mode:
-              | 'target-local'
-              | 'codex-host-auth'
-              | 'codex-account'
-              | 'cloud-provider'
-              | null;
+              'target-local' | 'codex-host-auth' | 'codex-account' | 'cloud-provider' | null;
           }
         | undefined;
       // source_checkpoint_json is written only after stopSessionAndWait
@@ -1014,11 +1009,7 @@ export async function reconcileHandoffsOnBoot(): Promise<void> {
             activation_model: string | null;
             activation_permission_mode: PermissionMode | null;
             activation_auth_mode:
-              | 'target-local'
-              | 'codex-host-auth'
-              | 'codex-account'
-              | 'cloud-provider'
-              | null;
+              'target-local' | 'codex-host-auth' | 'codex-account' | 'cloud-provider' | null;
           }
         | undefined;
       if (activation?.activation_request_json != null) {

@@ -1,3 +1,4 @@
+import { remoteLaunchError } from '../../../shared/remote-chat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentProvider,
@@ -144,6 +145,7 @@ export function useChatRunTarget(input: {
   const setTarget = useCallback(
     (next: string) => {
       if (next === HOSTED_CHAT_TARGET && !hostedAgentsEnabled) return;
+      setError(null);
       updateTarget(next);
       setCredentialChoice(next === HOSTED_CHAT_TARGET ? 'codex-host-auth' : 'target-local');
     },
@@ -318,17 +320,27 @@ export function useChatRunTarget(input: {
 
   useEffect(() => setLegacyId(null), [input.threadId]);
 
+  const previousDestination = useRef<string | undefined>(undefined);
   useEffect(() => {
-    setError(null);
+    const destination = JSON.stringify([
+      input.threadId,
+      record?.id,
+      record?.environmentId,
+      record?.targetEnrollmentId,
+    ]);
+    if (previousDestination.current === destination) return;
+    previousDestination.current = destination;
+    // Creating the source thread changes threadId during launch. Keep the
+    // selected destination and any failure visible until the user switches.
     if (sending && !record) return;
+    setError(null);
     updateTarget(
       record ? (record.environmentId ? HOSTED_CHAT_TARGET : record.targetEnrollmentId) : 'local',
     );
   }, [input.threadId, record?.id, record?.environmentId, record?.targetEnrollmentId, sending]);
 
-  useEffect(() => {
-    if (!record && !hostedAgentsEnabled && target === HOSTED_CHAT_TARGET) updateTarget('local');
-  }, [hostedAgentsEnabled, record?.id, target]);
+  const launchError =
+    !record && remote ? remoteLaunchError(input.provider, input.permissionMode) : null;
 
   const jobId = record?.jobId ?? record?.prepareJobId;
   useEffect(() => {
@@ -397,10 +409,7 @@ export function useChatRunTarget(input: {
     async (prompt: string, attachments: ChatAttachment[] = []) => {
       const workspaceId = input.workspaceId;
       if (!workspaceId || !cacheScopeKey || busy || !prompt.trim()) return false;
-      if (!record && input.provider === 'agy') {
-        setError('Choose This device to run Antigravity, or select another provider.');
-        return false;
-      }
+      if (launchError) return false;
       if (
         !hostedAgentsEnabled &&
         (target === HOSTED_CHAT_TARGET || record?.environmentId !== undefined)
@@ -511,7 +520,17 @@ export function useChatRunTarget(input: {
         setSending(false);
       }
     },
-    [input, busy, record, target, hosted, hostedAgentsEnabled, credentialChoice, cacheScopeKey],
+    [
+      input,
+      busy,
+      record,
+      target,
+      hosted,
+      hostedAgentsEnabled,
+      credentialChoice,
+      cacheScopeKey,
+      launchError,
+    ],
   );
 
   const stop = useCallback(async () => {
@@ -578,6 +597,7 @@ export function useChatRunTarget(input: {
     devices,
     meshHosts,
     providerReady,
+    launchError,
     hostedAgentsEnabled,
     sessionLimitSeconds,
     record,

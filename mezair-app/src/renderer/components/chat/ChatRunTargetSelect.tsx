@@ -7,8 +7,15 @@ export function ChatRunTargetSelect({
 }: {
   run: Pick<
     ReturnType<typeof useChatRunTarget>,
-    'target' | 'setTarget' | 'hosted' | 'busy' | 'record' | 'hostedAgentsEnabled' | 'devices'
-  >;
+    | 'target'
+    | 'setTarget'
+    | 'hosted'
+    | 'busy'
+    | 'record'
+    | 'hostedAgentsEnabled'
+    | 'devices'
+    | 'meshHosts'
+  > & { localOnly: string | null };
   disabled: boolean;
 }) {
   const Icon = run.hosted ? Cloud : Monitor;
@@ -28,18 +35,30 @@ export function ChatRunTargetSelect({
             : undefined
         }
       >
-        <option value="local">This device</option>
-        {(run.hostedAgentsEnabled || run.record?.environmentId !== undefined) && (
-          <option value={HOSTED_CHAT_TARGET} disabled={!run.hostedAgentsEnabled}>
+        <option value="local">{run.localOnly ? 'This device only' : 'This device'}</option>
+        {(run.hostedAgentsEnabled || run.hosted) && (
+          <option value={HOSTED_CHAT_TARGET} disabled={!run.hostedAgentsEnabled || !!run.localOnly}>
             {run.hostedAgentsEnabled ? 'Mezair Cloud Agents' : 'Mezair Cloud Agents (unavailable)'}
           </option>
         )}
-        {run.devices.map((device) => (
-          <option key={device.enrollmentId} value={device.enrollmentId}>
-            {device.displayName ?? 'Remote device'}
-          </option>
-        ))}
-        {run.record &&
+        {run.devices.length > 0 && (
+          <optgroup label="Trusted Mesh devices">
+            {run.devices.map((device) => {
+              const host = run.meshHosts.find((row) => row.enrollmentId === device.enrollmentId);
+              return (
+                <option
+                  disabled={!!run.localOnly}
+                  key={device.enrollmentId}
+                  value={device.enrollmentId}
+                >
+                  {device.displayName ?? 'Remote device'}
+                  {host ? ` · ${host.state}` : ''}
+                </option>
+              );
+            })}
+          </optgroup>
+        )}
+        {run.target !== 'local' &&
           !run.hosted &&
           !run.devices.some((device) => device.enrollmentId === run.target) && (
             <option value={run.target}>Remote device</option>

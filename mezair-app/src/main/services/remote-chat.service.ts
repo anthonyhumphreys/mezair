@@ -1,3 +1,4 @@
+import { localOnlyProvider } from '../../shared/remote-chat.js';
 import {
   captureThreadContinuation,
   prependThreadContinuation,
@@ -162,8 +163,7 @@ function assertScope(
 
 function readStored(id: string): StoredChat | null {
   const row = getDb().prepare('SELECT record_json FROM remote_chats WHERE id = ?').get(id) as
-    | { record_json: string }
-    | undefined;
+    { record_json: string } | undefined;
   if (row === undefined) return null;
   const current = contextProvider?.() ?? null;
   if (current?.scope === undefined) return null;
@@ -296,14 +296,14 @@ function publicRecord(record: StoredChat): RemoteChatRecord {
     state: record.state,
     turns: record.turns.map(
       ({ id, prompt, state, response, responseTruncated, jobId, error, createdAt }) => ({
-      id,
-      prompt,
-      state,
-      ...(response === undefined ? {} : { response }),
-      ...(responseTruncated === undefined ? {} : { responseTruncated }),
-      ...(jobId === undefined ? {} : { jobId }),
-      ...(error === undefined ? {} : { error }),
-      createdAt,
+        id,
+        prompt,
+        state,
+        ...(response === undefined ? {} : { response }),
+        ...(responseTruncated === undefined ? {} : { responseTruncated }),
+        ...(jobId === undefined ? {} : { jobId }),
+        ...(error === undefined ? {} : { error }),
+        createdAt,
       }),
     ),
     ...(record.prepareJobId === undefined ? {} : { prepareJobId: record.prepareJobId }),
@@ -413,8 +413,7 @@ export function adoptHandoffRemoteChat(input: {
       'SELECT id FROM remote_chats WHERE handoff_id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?',
     )
     .get(input.handoffId, ctx.scope!.backendId, ctx.scope!.accountId, ctx.scope!.datasetEpoch) as
-    | { id: string }
-    | undefined;
+    { id: string } | undefined;
   if (duplicate !== undefined) {
     const existing = readStored(duplicate.id);
     if (existing === null)
@@ -496,7 +495,8 @@ async function submitExactRequest(
 }
 
 export async function createRemoteChat(input: CreateRemoteChatInput): Promise<RemoteChatRecord> {
-  if (input.provider === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
+  const localOnly = localOnlyProvider(input.provider);
+  if (localOnly) throw new Error(`${localOnly} supports local Desktop chat only.`);
   const ctx = context();
   if (input.target === 'mezair-hosted-cloud') {
     assertMezairCloudAgentsEnabled();
@@ -562,8 +562,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
       'SELECT id FROM remote_chats WHERE create_request_id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?',
     )
     .get(requestId, ctx.scope!.backendId, ctx.scope!.accountId, ctx.scope!.datasetEpoch) as
-    | { id: string }
-    | undefined;
+    { id: string } | undefined;
   if (duplicate !== undefined) {
     const existing = readStored(duplicate.id);
     if (existing === null) throw new Error('remote chat request conflicts with another sync scope');
@@ -690,8 +689,7 @@ async function createHostedRemoteChat(
       'SELECT id FROM remote_chats WHERE create_request_id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?',
     )
     .get(requestId, ctx.scope!.backendId, ctx.scope!.accountId, ctx.scope!.datasetEpoch) as
-    | { id: string }
-    | undefined;
+    { id: string } | undefined;
   if (duplicate !== undefined) {
     const existing = readStored(duplicate.id);
     if (existing === null) throw new Error('remote chat request conflicts with another sync scope');
@@ -1342,7 +1340,8 @@ async function tickChat(id: string): Promise<void> {
       if (job.state === 'cancelled') {
         chat.state = 'cancelled';
         active.state = 'cancelled';
-        if (chat.target === 'mezair-hosted-cloud') chat.hostedIdleSince ??= new Date().toISOString();
+        if (chat.target === 'mezair-hosted-cloud')
+          chat.hostedIdleSince ??= new Date().toISOString();
       } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
         await observeJob(chat, active, activeJobId);
       } else {
@@ -1547,15 +1546,15 @@ function needsFallbackTick(): boolean {
   if (current === null) return false;
   for (const row of rows()) {
     const chat = readStored(row.id);
-    if (chat === null || ['paused', 'ended', 'completed', 'failed', 'cancelled'].includes(chat.state))
+    if (
+      chat === null ||
+      ['paused', 'ended', 'completed', 'failed', 'cancelled'].includes(chat.state)
+    )
       continue;
     if (chat.target === 'mezair-hosted-cloud') return true;
     const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
     const jobId = active?.jobId ?? chat.prepareJobId;
-    if (
-      jobId === undefined ||
-      current.hasHealthyHostPush?.(chat.targetEnrollmentId) !== true
-    )
+    if (jobId === undefined || current.hasHealthyHostPush?.(chat.targetEnrollmentId) !== true)
       return true;
   }
   return false;

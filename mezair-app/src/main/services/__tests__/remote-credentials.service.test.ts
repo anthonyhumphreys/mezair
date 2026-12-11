@@ -201,6 +201,23 @@ describe('remote-credentials.service', () => {
     expect(mockRpc).not.toHaveBeenCalled();
   });
 
+  it('checks saved keys and provider compatibility before allocating a cloud worker', () => {
+    for (const key of [undefined, 'your_api_key', '••••••••', '   ']) {
+      mockGetSettings.mockReturnValue({ openaiApiKey: key });
+      expect(() => validateRemoteCredentialAvailability('openai-api-key', 'codex')).toThrow(
+        /usable OpenAI API key/,
+      );
+    }
+    expect(() => validateRemoteCredentialAvailability('codex-host-auth', 'devin')).toThrow(
+      /appropriate/,
+    );
+    expect(() => validateRemoteCredentialAvailability('cloud-provider', 'codex')).toThrow(
+      /appropriate/,
+    );
+    expect(mockReadCodexHostAuthJson).not.toHaveBeenCalled();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
   it('preflights host auth without returning or persisting the auth JSON', async () => {
     validateRemoteCredentialAvailability('codex-host-auth');
     expect(mockValidateCodexHostAuthJson).toHaveBeenCalledWith(CODEX_AUTH_JSON);

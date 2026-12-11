@@ -210,6 +210,8 @@ export interface EnvironmentListResult {
 export interface EnvironmentLimitsResult {
   maxTtlSeconds: number;
   maxConcurrent: number;
+  /** Missing on older backends. Admission is checked again when allocating. */
+  availableSlots?: number;
 }
 
 /**

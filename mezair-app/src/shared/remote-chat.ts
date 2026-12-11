@@ -6,6 +6,10 @@ import type { AgentProvider, ReasoningEffort } from './types.js';
 export type RemoteCredentialChoice =
   'target-local' | 'codex-host-auth' | 'codex-account' | 'openai-api-key' | 'cloud-provider';
 
+export function sharesSourceCredential(choice: RemoteCredentialChoice): boolean {
+  return choice === 'codex-host-auth' || choice === 'openai-api-key' || choice === 'cloud-provider';
+}
+
 export type RemoteChatState =
   | 'provisioning'
   | 'preparing'
@@ -35,7 +39,17 @@ export interface RemoteChatTurn {
   createdAt: string;
 }
 
-export interface CreateRemoteChatInput {
+/** Guard a renderer selection against an account change between polling and submission. */
+export interface RemoteChatSelection {
+  expectedScope: import('./sync-mesh').SyncScope & { enrollmentId: string };
+}
+
+export interface ReviewedRemoteChatSelection extends RemoteChatSelection {
+  credentialChoice: RemoteCredentialChoice;
+  grantApproved: boolean;
+}
+
+export interface CreateRemoteChatInput extends Partial<RemoteChatSelection> {
   workspaceId: string;
   /** Omitted or `device` preserves the existing trusted-device flow. */
   target?: 'device' | 'mezair-hosted-cloud';
@@ -51,7 +65,7 @@ export interface CreateRemoteChatInput {
   requestId?: string;
 }
 
-export interface SendRemoteChatInput {
+export interface SendRemoteChatInput extends Partial<RemoteChatSelection> {
   sessionId: string;
   requestId: string;
   prompt: string;

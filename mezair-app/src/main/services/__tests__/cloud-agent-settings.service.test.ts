@@ -86,6 +86,22 @@ describe('cloud agent provider settings', () => {
     ).toBe(true);
   });
 
+  it('shows portable Codex credentials separately from ambient keys and device sign-in', () => {
+    vi.stubEnv('OPENAI_API_KEY', 'not-for-a-worker');
+    vi.stubEnv('CODEX_API_KEY', 'other-ambient-key');
+    const status = () => getCloudAgentSettings().providers.find((row) => row.provider === 'codex');
+    expect(status()).toMatchObject({
+      connected: false,
+      codexAuth: { hostLogin: false, savedApiKey: false },
+    });
+    expect(readCloudAgentCredential('codex')).toEqual({ env: {} });
+    settings.openaiApiKey = 'sk-placeholder';
+    expect(status()?.connected).toBe(false);
+    settings.openaiApiKey = 'sk-test-usable';
+    expect(status()?.codexAuth).toEqual({ hostLogin: false, savedApiKey: true });
+    expect(JSON.stringify(status())).not.toContain('sk-test-usable');
+  });
+
   it('enables Mezair Cloud Agents only when the explicit flag is true', () => {
     vi.stubEnv('MEZAIR_CLOUD_AGENTS_ENABLED', '1');
     expect(getCloudAgentSettings().mezairCloudAgentsEnabled).toBe(false);

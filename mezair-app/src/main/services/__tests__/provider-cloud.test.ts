@@ -222,6 +222,31 @@ const message = (sessionId: string, text: string) => ({
 });
 
 describe('Devin Cloud ACP', () => {
+  it('reports a provider quota rejection without leaking the error or retrying', async () => {
+    const send = vi.fn();
+    const response = await devinCloud(
+      {
+        send,
+        progress: vi.fn(),
+        signal: new AbortController().signal,
+        events: events(initialized, result(2, { sessionId: 'devin-2' }), {
+          jsonrpc: '2.0',
+          id: 3,
+          error: {
+            code: -32603,
+            message: 'remote error: quota exceeded',
+            data: { token: 'private' },
+          },
+        }),
+      },
+      { kind: 'turn', prompt: 'test' },
+    );
+    expect(response.status).toBe('failed');
+    expect(response.detail).toContain('quota');
+    expect(response.detail).not.toContain('private');
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('resumes without replaying history, granting authority or reading unrelated updates', async () => {
     const send = vi.fn();
     const progress = vi.fn();

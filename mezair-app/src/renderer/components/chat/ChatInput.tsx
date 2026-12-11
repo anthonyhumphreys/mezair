@@ -150,6 +150,7 @@ interface ChatInputProps {
     attachments?: ChatAttachment[],
   ) => void | boolean | Promise<void | boolean>;
   onStop?: () => void;
+  destinationBlocked?: boolean;
   disabled: boolean;
   busy?: boolean;
   followUpCapabilities?: { guide: boolean; queue: boolean };
@@ -228,6 +229,7 @@ interface ChatInputProps {
 function ChatInputImpl({
   onSend,
   onStop,
+  destinationBlocked = false,
   disabled,
   busy,
   followUpCapabilities,
@@ -289,7 +291,7 @@ function ChatInputImpl({
     ),
   );
   const buildModeRequired = modelProvider === 'agy' && collaborationMode === 'plan';
-  const sendBlocked = recoveryBlocked || buildModeRequired;
+  const sendBlocked = destinationBlocked || recoveryBlocked || buildModeRequired;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const allowAttachmentsRef = useRef(allowAttachments);

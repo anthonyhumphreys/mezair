@@ -1000,6 +1000,8 @@ const api: MezairAPI = {
 
   syncRuntime: {
     createRemoteChat: (input) => ipcRenderer.invoke('sync-runtime:remote-chat-create', input),
+    hasRemoteChatBinding: (workspaceId, threadId, sessionId) =>
+      ipcRenderer.invoke('sync-runtime:remote-chat-bound', { workspaceId, threadId, sessionId }),
     listRemoteChats: (workspaceId) =>
       ipcRenderer.invoke('sync-runtime:remote-chat-list', { workspaceId }),
     getRemoteChat: (id) => ipcRenderer.invoke('sync-runtime:remote-chat-get', { id }),
@@ -1028,6 +1030,8 @@ const api: MezairAPI = {
     getManagedEnvironmentLimits: (): Promise<{
       maxTtlSeconds: number;
       maxConcurrent: number;
+      /** Missing on older backends. Admission is checked again when allocating. */
+      availableSlots?: number;
     }> => ipcRenderer.invoke('sync-runtime:managed-environment-limits'),
     requestCloudEnvironment: (input: {
       provider: EnvironmentProviderId;

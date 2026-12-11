@@ -1,3 +1,5 @@
+import { usableOpenAiKey } from './remote-api-key.js';
+import { readCodexHostAuthJson } from './codex-host-auth.js';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
@@ -262,7 +264,7 @@ function runDevinLogin(signal?: AbortSignal): Promise<void> {
 function settingsHaveKey(settings: AppSettings, provider: AgentProvider): boolean {
   switch (provider) {
     case 'openai':
-      return Boolean(settings.openaiApiKey?.trim());
+      return usableOpenAiKey(settings.openaiApiKey);
     case 'azure':
       return Boolean(
         settings.foundryApiKey?.trim() &&
@@ -279,39 +281,24 @@ function settingsHaveKey(settings: AppSettings, provider: AgentProvider): boolea
 function localReadiness(
   provider: AgentProvider,
   settings: AppSettings,
-): { connected: boolean; detail?: string } {
+): Pick<CloudAgentProviderStatus, 'connected' | 'detail' | 'codexAuth'> {
   if (provider === 'codex') {
-    const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex');
-    let hasHostAuth = false;
+    let hostLogin = false;
     try {
-      const authPath = path.join(codexHome, 'auth.json');
-      const stat = lstatSync(authPath);
-      if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 1024 * 1024) {
-        const auth = JSON.parse(readFileSync(authPath, 'utf8')) as {
-          OPENAI_API_KEY?: unknown;
-          tokens?: { access_token?: unknown };
-        };
-        hasHostAuth =
-          typeof auth.tokens?.access_token === 'string' || typeof auth.OPENAI_API_KEY === 'string';
-      }
+      readCodexHostAuthJson();
+      hostLogin = true;
     } catch {
-      hasHostAuth = false;
+      // A keyring-only CLI login is valid for local chat but cannot be exported.
     }
-    const hasExplicitFallback = Boolean(
-      settings.openaiApiKey?.trim() ||
-      process.env.CODEX_API_KEY?.trim() ||
-      process.env.OPENAI_API_KEY?.trim(),
-    );
-    if (hasHostAuth) return { connected: true };
-    if (hasExplicitFallback)
-      return {
-        connected: true,
-        detail: 'A saved API key is available as an explicit Codex authentication option.',
-      };
-    // A missing host token must not prevent the explicitly authorized device-code flow.
+    const savedApiKey = usableOpenAiKey(settings.openaiApiKey);
     return {
-      connected: false,
-      detail: 'No Codex host login is available; cloud runs can use device sign-in.',
+      connected: hostLogin || savedApiKey,
+      codexAuth: { hostLogin, savedApiKey },
+      detail: hostLogin
+        ? 'Your Codex login is available for a session grant.'
+        : savedApiKey
+          ? 'Choose the saved OpenAI API key or sign in on the worker.'
+          : 'Sign in on the worker when starting a session.',
     };
   }
   if (provider === 'openai' || provider === 'azure' || provider === 'llmgateway') {
@@ -387,9 +374,8 @@ function providerStatus(provider: AgentProvider, settings: AppSettings): CloudAg
   return {
     provider,
     enabled: isEnabled,
-    connected: ready.connected,
+    ...ready,
     connectionState: ready.connected ? 'connected' : 'disconnected',
-    ...(ready.detail ? { detail: ready.detail } : {}),
   };
 }
 
@@ -525,11 +511,8 @@ export function readCloudAgentCredential(provider: AgentProvider): {
   const settings = getSettings();
   switch (provider) {
     case 'codex': {
-      const token =
-        settings.openaiApiKey?.trim() ||
-        process.env.CODEX_API_KEY?.trim() ||
-        process.env.OPENAI_API_KEY?.trim();
-      return { env: token ? { OPENAI_API_KEY: token } : {} };
+      const token = settings.openaiApiKey?.trim();
+      return { env: usableOpenAiKey(token) ? { OPENAI_API_KEY: token } : {} };
     }
     case 'openai':
       return { env: { OPENAI_API_KEY: settings.openaiApiKey! } };
@@ -562,6 +545,7 @@ export function validateCloudAgentProvider(
   if (!validProvider(provider)) throw new Error('Invalid cloud agent provider.');
   if (!enabled(provider)) throw new Error(`${provider} is disabled for cloud agents.`);
   const status = providerStatus(provider, getSettings());
-  if (provider === 'codex' && status.detail?.includes('cloud runs can use device sign-in')) return;
+  // Device sign-in is an explicit option even without a portable account cache.
+  if (provider === 'codex') return;
   if (!status.connected) throw new Error(status.detail ?? `${provider} is not connected.`);
 }

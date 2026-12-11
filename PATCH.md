@@ -1233,6 +1233,8 @@ Mezair Cloud Agents. The Grok Build entry above continues to govern that API.
   Confirmation consumes a single-use, expiring review in the originating
   window and workspace. Check the CLI sign-in again before launch. Never retry
   an uncertain write or turn an unconfirmed interrupt into a cancellation.
+  Treat an explicit ACP quota error as a provider rejection, suppressing raw
+  diagnostics. Preserve an unknown outcome for an interrupted connection.
 - Keep recent CLI runs bounded in window memory. Return only the selected
   workspace's results and session IDs, never raw tool or diagnostic streams.
   The user can append a completed answer as a quote in an unsent chat draft.
@@ -1242,3 +1244,29 @@ Mezair Cloud Agents. The Grok Build entry above continues to govern that API.
 Verify with `provider-cloud.test.ts`, `cloud-exchange.test.ts`, Grok service
 and IPC tests, and a synthetic launch, close, resume and return to draft in
 Electron. Verify each live account independently before claiming live support.
+
+### C19: Chat destination and credential review
+
+The Chat setup control, remote chat controller, typed IPC and environment
+coordinator own this behavior. Keep provider-operated tasks under C18 distinct
+from a worker authenticated through Sync.
+
+- Preserve the selected destination through refresh, startup and loss of a
+  Sync session. A saved remote thread cannot silently run locally or allocate
+  another worker. Check its local binding without disclosing another account's
+  details. Keep idempotent retries and leave blocked drafts editable.
+- Recheck the reviewed backend, account, dataset and enrollment at submission.
+  Require a credential choice and explicit session consent before exporting a
+  saved secret. A target-local login and interactive sign-in do not authorize
+  a credential grant. Validate the actual source credential before allocation.
+  Keep encrypted delivery bound to the intended worker and attempt. Apply C16
+  to follow-ups, including providers that cannot enforce read-only access.
+- Hosted capacity is advisory. Keep compatibility with servers that omit
+  available slots, and enforce allocation limits atomically in the coordinator.
+  Never infer access from a connected provider or change the C13 rollout flags.
+
+Verify the remote chat, credential and launch suites and backend environment
+tests. Start the built daemon in a disposable profile and run
+`pnpm verify:mesh-devices` for mutual device verification, selective encrypted
+Sync, explicit worker consent, sealed job delivery and revocation. This local
+test cannot establish physical network reachability or hosted entitlement.

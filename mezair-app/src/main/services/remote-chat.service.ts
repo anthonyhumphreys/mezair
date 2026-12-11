@@ -1,4 +1,5 @@
-import { localOnlyProvider } from '../../shared/remote-chat.js';
+import { hasRemoteChatBinding } from './remote-chat-binding.js';
+import { localOnlyProvider, remoteLaunchError } from '../../shared/remote-chat.js';
 import {
   captureThreadContinuation,
   prependThreadContinuation,
@@ -141,10 +142,19 @@ export function configureRemoteChatContext(provider: () => RemoteChatContext | n
   reconcileRemoteChatHostDemand();
 }
 
-function context(): RemoteChatContext {
+function context(expected?: CreateRemoteChatInput['expectedScope']): RemoteChatContext {
   const current = contextProvider?.() ?? null;
   if (current === null) throw new Error('remote chat requires an enrolled sync connection');
   if (current.scope === undefined) throw new Error('remote chat requires a sync scope');
+  if (
+    expected &&
+    (expected.accountId !== current.scope.accountId ||
+      expected.backendId !== current.scope.backendId ||
+      expected.datasetEpoch !== current.scope.datasetEpoch ||
+      expected.enrollmentId !== current.enrollmentId)
+  ) {
+    throw new Error('The Sync account or device changed. Choose the destination again.');
+  }
   return current;
 }
 
@@ -497,7 +507,7 @@ async function submitExactRequest(
 export async function createRemoteChat(input: CreateRemoteChatInput): Promise<RemoteChatRecord> {
   const localOnly = localOnlyProvider(input.provider);
   if (localOnly) throw new Error(`${localOnly} supports local Desktop chat only.`);
-  const ctx = context();
+  const ctx = context(input.expectedScope);
   if (input.target === 'mezair-hosted-cloud') {
     assertMezairCloudAgentsEnabled();
     return createHostedRemoteChat(input, ctx);
@@ -523,6 +533,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
       scopeEpoch: ctx.scope!.datasetEpoch,
     },
   );
+  if (input.expectedScope) context(input.expectedScope);
   const targetDevice = deviceList.devices.find(
     (device) => device.enrollmentId === targetEnrollmentId,
   );
@@ -571,6 +582,8 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
     await remoteChatTick();
     return publicRecord(readStored(duplicate.id) ?? existing);
   }
+  if (input.sourceThreadId && hasRemoteChatBinding(input.workspaceId, input.sourceThreadId))
+    throw new Error('This thread already has a remote chat. Reconnect Sync or start a new chat.');
   const now = new Date().toISOString();
   const id = randomUUID();
   const turnId = randomUUID();
@@ -698,6 +711,8 @@ async function createHostedRemoteChat(
     await remoteChatTick();
     return publicRecord(readStored(duplicate.id) ?? existing);
   }
+  if (input.sourceThreadId && hasRemoteChatBinding(input.workspaceId, input.sourceThreadId))
+    throw new Error('This thread already has a remote chat. Reconnect Sync or start a new chat.');
   const now = new Date().toISOString();
   const id = randomUUID();
   const environmentId = `remote-${id}`;
@@ -770,7 +785,7 @@ async function requestProvisioning(chat: StoredChat): Promise<void> {
 }
 
 export async function sendRemoteChat(input: SendRemoteChatInput): Promise<RemoteChatRecord> {
-  context();
+  context(input.expectedScope);
   const chat = readStored(input.sessionId);
   if (chat === null) throw new Error(`remote chat not found: ${input.sessionId}`);
   if (chat.target === 'mezair-hosted-cloud') assertMezairCloudAgentsEnabled();
@@ -790,6 +805,8 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
   if (chat.credentialChoice === 'cloud-provider')
     validateRemoteCredentialAvailability(chat.credentialChoice, chat.provider);
   const nextPermissionMode = input.permissionMode ?? chat.permissionMode;
+  const accessIssue = remoteLaunchError(chat.provider, nextPermissionMode);
+  if (accessIssue) throw new Error(accessIssue);
   const nextReasoningEffort = input.reasoningEffort ?? chat.reasoningEffort;
   const retryHandoffFromCheckpoint = chat.state === 'failed' && chat.handoffId !== undefined;
   if (

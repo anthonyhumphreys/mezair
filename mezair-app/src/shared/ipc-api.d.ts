@@ -14,6 +14,8 @@ import type {
 import type { AgentProvider } from './types.js';
 import type {
   CreateRemoteChatInput,
+  RemoteChatSelection,
+  ReviewedRemoteChatSelection,
   SendRemoteChatInput,
   RemoteChatRecord,
 } from './remote-chat.js';
@@ -1014,10 +1016,17 @@ export interface MezairAPI {
   };
 
   syncRuntime: {
-    createRemoteChat: (input: CreateRemoteChatInput) => Promise<RemoteChatRecord>;
+    createRemoteChat: (
+      input: CreateRemoteChatInput & ReviewedRemoteChatSelection,
+    ) => Promise<RemoteChatRecord>;
+    hasRemoteChatBinding: (
+      workspaceId: string,
+      threadId?: string,
+      sessionId?: string,
+    ) => Promise<boolean>;
     listRemoteChats: (workspaceId?: string) => Promise<RemoteChatRecord[]>;
     getRemoteChat: (id: string) => Promise<RemoteChatRecord | null>;
-    sendRemoteChat: (input: SendRemoteChatInput) => Promise<RemoteChatRecord>;
+    sendRemoteChat: (input: SendRemoteChatInput & RemoteChatSelection) => Promise<RemoteChatRecord>;
     cancelRemoteChat: (id: string) => Promise<RemoteChatRecord>;
     endRemoteChat: (id: string) => Promise<RemoteChatRecord>;
 
@@ -1037,6 +1046,8 @@ export interface MezairAPI {
     getManagedEnvironmentLimits: () => Promise<{
       maxTtlSeconds: number;
       maxConcurrent: number;
+      /** Missing on older backends. Admission is checked again when allocating. */
+      availableSlots?: number;
     }>;
     requestCloudEnvironment: (input: {
       provider: EnvironmentProviderId;

@@ -1,3 +1,4 @@
+import { LOST_CHAT_TARGET, grantDescription } from './remote-launch';
 import { lastCloudExchange } from './cloud-exchange';
 import { localOnlyProvider } from '../../../shared/remote-chat';
 import {
@@ -688,7 +689,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       target: runTarget.target,
       setTarget: runTarget.setTarget,
       hosted: runTarget.hosted,
-      busy: runTarget.busy,
+      busy: runTarget.busy || runTarget.missingRecord,
       record: runTarget.record,
       hostedAgentsEnabled: runTarget.hostedAgentsEnabled,
       devices: runTarget.devices,
@@ -700,6 +701,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       runTarget.setTarget,
       runTarget.hosted,
       runTarget.busy,
+      runTarget.missingRecord,
       runTarget.record,
       runTarget.hostedAgentsEnabled,
       runTarget.devices,
@@ -1446,6 +1448,22 @@ export function ChatView({ userRole }: ChatViewProps) {
       agentLabel,
     ],
   );
+  const destinationName = runTarget.hosted
+    ? 'Mezair Cloud Agents'
+    : runTarget.target === LOST_CHAT_TARGET
+      ? runTarget.missingRecord
+        ? 'Remote chat disconnected'
+        : 'Choose destination'
+      : runTarget.remote
+        ? (runTarget.devices.find((device) => device.enrollmentId === runTarget.target)
+            ?.displayName ?? 'Remote device')
+        : 'This device';
+  const needsProvider = runTarget.hosted && !runTarget.record && !runTarget.providerReady;
+  const grant = runTarget.requiresGrant
+    ? grantDescription(runTarget.credential, agentProviderLabel(modelProvider) ?? 'provider')
+    : null;
+  const destinationBlocked =
+    !!runTarget.launchError || needsProvider || (!!grant && !runTarget.grantApproved);
   // Run-target details live with the run-target picker, not above the composer.
   const runTargetNotes =
     runTarget.legacyRecords.length > 0 ||
@@ -1473,35 +1491,50 @@ export function ChatView({ userRole }: ChatViewProps) {
         )}
         {runTarget.hosted && !runTarget.record && runTarget.sessionLimitSeconds !== null && (
           <p className="basis-full text-xs text-text-secondary">
-            Pauses after 5 idle minutes. Your account allows up to{' '}
+            {runTarget.availableSlots !== undefined && (
+              <>
+                {runTarget.availableSlots} {runTarget.availableSlots === 1 ? 'slot' : 'slots'}{' '}
+                available.{' '}
+              </>
+            )}
+            Pauses after 5 idle minutes. Up to{' '}
             {runTarget.sessionLimitSeconds >= 3600
               ? `${runTarget.sessionLimitSeconds / 3600} hours`
               : `${runTarget.sessionLimitSeconds / 60} minutes`}{' '}
             per active cloud session.
           </p>
         )}
-        {runTarget.remote && !runTarget.record && modelProvider === 'codex' && (
-          <details className="basis-full text-xs text-text-secondary">
-            <summary className="cursor-pointer">Codex sign-in options</summary>
-            <select
-              aria-label="Codex remote authentication"
-              className="mt-2 rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              value={runTarget.credentialChoice}
-              onChange={(event) =>
-                runTarget.setCredentialChoice(
-                  event.target.value as typeof runTarget.credentialChoice,
-                )
-              }
-            >
-              {!runTarget.hosted && (
-                <option value="target-local">Use the destination's existing login</option>
-              )}
-              <option value="codex-host-auth">Use my Codex login from this device</option>
-              <option value="codex-account">Sign in on the destination</option>
-              <option value="openai-api-key">Use my saved OpenAI API key</option>
-            </select>
-          </details>
-        )}
+        {runTarget.remote &&
+          runTarget.target !== LOST_CHAT_TARGET &&
+          !runTarget.record &&
+          modelProvider === 'codex' && (
+            <label className="grid min-w-0 basis-full text-xs text-text-secondary">
+              Codex sign-in
+              <select
+                aria-label="Codex remote authentication"
+                className="mt-2 rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                value={runTarget.credentialChoice}
+                disabled={runTarget.sending}
+                onChange={(event) => {
+                  runTarget.approveGrant(false);
+                  runTarget.setCredentialChoice(
+                    event.target.value as typeof runTarget.credentialChoice,
+                  );
+                }}
+              >
+                {!runTarget.hosted && (
+                  <option value="target-local">Use the destination's existing login</option>
+                )}
+                <option value="codex-host-auth" disabled={!runTarget.codexAuth?.hostLogin}>
+                  Use my Codex login{!runTarget.codexAuth?.hostLogin && ' (unavailable)'}
+                </option>
+                <option value="codex-account">Sign in on the destination</option>
+                <option value="openai-api-key" disabled={!runTarget.codexAuth?.savedApiKey}>
+                  Use my OpenAI API key{!runTarget.codexAuth?.savedApiKey && ' (unavailable)'}
+                </option>
+              </select>
+            </label>
+          )}
       </>
     ) : null;
   const composerLeadingControls =
@@ -1587,11 +1620,17 @@ export function ChatView({ userRole }: ChatViewProps) {
       label: 'Choose a compatible destination',
       node: (
         <p className="rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs text-text-secondary">
-          {runTarget.launchError}
+          {runTarget.launchError}{' '}
+          {runTarget.target === LOST_CHAT_TARGET && (
+            <SettingsLink to="sync">Open Sync</SettingsLink>
+          )}
+          {runTarget.credential === 'openai-api-key' && !runTarget.codexAuth?.savedApiKey && (
+            <SettingsLink to="providers#agent-providers">AI connections</SettingsLink>
+          )}
         </p>
       ),
     });
-  } else if (runTarget.hosted && !runTarget.record && !runTarget.providerReady) {
+  } else if (needsProvider) {
     attentionItems.push({
       id: 'hosted-provider',
       label: 'Cloud agent setup',
@@ -1600,6 +1639,27 @@ export function ChatView({ userRole }: ChatViewProps) {
           Enable and connect {agentProviderLabel(modelProvider)} in{' '}
           <SettingsLink to="sync#cloud-agents">Cloud agent settings</SettingsLink> before sending.
         </p>
+      ),
+    });
+  } else if (grant) {
+    attentionItems.push({
+      id: 'remote-grant',
+      label: 'Confirm remote access',
+      node: (
+        <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs leading-5 text-text-secondary">
+          <input
+            type="checkbox"
+            checked={runTarget.grantApproved}
+            disabled={runTarget.sending}
+            className="mt-1 accent-accent"
+            onChange={(event) => runTarget.approveGrant(event.target.checked)}
+          />
+          <span>
+            Allow <strong className="text-text-primary">{destinationName}</strong> to use {grant}{' '}
+            for this session. The worker receives the credential through an encrypted grant and can
+            use it during the session.
+          </span>
+        </label>
       ),
     });
   }
@@ -1994,6 +2054,7 @@ export function ChatView({ userRole }: ChatViewProps) {
                 activeThread?.purpose !== 'side-question'
               }
               onSideQuestion={startSideQuestion}
+              destinationBlocked={destinationBlocked}
               onStop={runTarget.remote ? stopRemote : interrupt}
               disabled={
                 chatInputDisabled ||
@@ -2051,15 +2112,7 @@ export function ChatView({ userRole }: ChatViewProps) {
               fastModeAvailable={!runTarget.remote && fastModeTarget.available}
               onFastModeChange={scaffoldModeActive || runTarget.remote ? undefined : setFastMode}
               showSyntaxHint={isEmpty}
-              setupSummary={[
-                activePersona?.name ?? 'Agent',
-                runTarget.hosted
-                  ? 'Mezair Cloud Agents'
-                  : runTarget.remote
-                    ? (runTarget.devices.find((device) => device.enrollmentId === runTarget.target)
-                        ?.displayName ?? 'Remote device')
-                    : 'This device',
-              ].join(' · ')}
+              setupSummary={[activePersona?.name ?? 'Agent', destinationName].join(' · ')}
               cloudExchange={cloudExchange}
               cloudWorkspaceId={
                 isTemporaryChat || scaffoldModeActive ? undefined : activeWorkspace?.id

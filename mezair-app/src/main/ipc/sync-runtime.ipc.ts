@@ -1,4 +1,6 @@
 import { isAgentProvider } from '../../shared/agent-providers.js';
+import { sharesSourceCredential } from '../../shared/remote-chat.js';
+import { hasRemoteChatBinding } from '../services/remote-chat-binding.js';
 import {
   createRemoteChat,
   endRemoteChat,
@@ -92,6 +94,17 @@ function requiredText(payload: Record<string, unknown>, field: string, maxLength
   return value;
 }
 
+function expectedChatScope(payload: Record<string, unknown>) {
+  const scope = payload.expectedScope;
+  if (!isRecord(scope)) throw new Error('Choose the destination for this account again.');
+  return {
+    backendId: requiredText(scope, 'backendId'),
+    accountId: requiredText(scope, 'accountId'),
+    datasetEpoch: requiredText(scope, 'datasetEpoch'),
+    enrollmentId: requiredText(scope, 'enrollmentId'),
+  };
+}
+
 function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return (
     value === 'none' ||
@@ -135,7 +148,6 @@ export function registerSyncRuntimeHandlers(): void {
       );
     }
     if (
-      credentialChoice !== undefined &&
       credentialChoice !== 'target-local' &&
       credentialChoice !== 'codex-host-auth' &&
       credentialChoice !== 'codex-account' &&
@@ -144,10 +156,13 @@ export function registerSyncRuntimeHandlers(): void {
     ) {
       throw new Error('Unsupported remote credential choice');
     }
+    if (sharesSourceCredential(credentialChoice) && payload.grantApproved !== true)
+      throw new Error('Confirm credential access for this session before sending.');
     if (payload.reasoningEffort !== undefined && !isReasoningEffort(payload.reasoningEffort)) {
       throw new Error('Remote chat requires a supported reasoning effort');
     }
     return createRemoteChat({
+      expectedScope: expectedChatScope(payload),
       workspaceId: requiredText(payload, 'workspaceId'),
       ...(target === undefined ? {} : { target }),
       ...(targetEnrollmentId === undefined ? {} : { targetEnrollmentId }),
@@ -159,9 +174,17 @@ export function registerSyncRuntimeHandlers(): void {
         : { reasoningEffort: payload.reasoningEffort }),
       permissionMode: payload.permissionMode,
       prompt: requiredText(payload, 'prompt', 100_000),
-      ...(credentialChoice === undefined ? {} : { credentialChoice }),
+      credentialChoice,
       ...(payload.requestId === undefined ? {} : { requestId: requiredText(payload, 'requestId') }),
     });
+  });
+  ipcMain.handle('sync-runtime:remote-chat-bound', (_event, payload: unknown) => {
+    if (!isRecord(payload)) throw new Error('Remote chat lookup requires a workspace.');
+    return hasRemoteChatBinding(
+      requiredText(payload, 'workspaceId'),
+      payload.threadId === undefined ? undefined : requiredText(payload, 'threadId'),
+      payload.sessionId === undefined ? undefined : requiredText(payload, 'sessionId'),
+    );
   });
   ipcMain.handle('sync-runtime:remote-chat-list', (_event, payload: unknown) => {
     if (!isRecord(payload)) throw new Error('Remote chat list requires an object');
@@ -182,6 +205,7 @@ export function registerSyncRuntimeHandlers(): void {
       throw new Error('Remote chat send requires a supported reasoning effort');
     }
     return sendRemoteChat({
+      expectedScope: expectedChatScope(payload),
       sessionId: requiredText(payload, 'sessionId'),
       requestId: requiredText(payload, 'requestId'),
       prompt: requiredText(payload, 'prompt', 100_000),

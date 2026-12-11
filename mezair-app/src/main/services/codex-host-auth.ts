@@ -24,8 +24,28 @@ export function readCodexHostAuthJson(): string {
   const authPath = path.join(resolveCodexHostAuthHome(), 'auth.json');
   let value: string;
   try {
-    value = fs.readFileSync(authPath, 'utf8');
-  } catch {
+    const info = fs.lstatSync(authPath);
+    if (!info.isFile()) throw new Error('Invalid account cache.');
+    if (info.size > MAX_CREDENTIAL_GRANT_CODEX_AUTH_JSON_BYTES)
+      throw new Error('codex-host-auth-too-large');
+    const fd = fs.openSync(authPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = fs.fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino)
+        throw new Error('Account cache changed.');
+      const bytes = Buffer.alloc(MAX_CREDENTIAL_GRANT_CODEX_AUTH_JSON_BYTES + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const count = fs.readSync(fd, bytes, length, bytes.length - length, null);
+        if (!count) break;
+        length += count;
+      }
+      value = bytes.toString('utf8', 0, length);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'codex-host-auth-too-large') throw error;
     throw new Error('codex-host-auth-missing');
   }
   validateCodexHostAuthJson(value);

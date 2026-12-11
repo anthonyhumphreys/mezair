@@ -8295,6 +8295,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     return rpcSuccessResponse(requestId, {
       maxTtlSeconds: caps.maxTtlSeconds,
       maxConcurrent: caps.maxConcurrent,
+      availableSlots: this.availableManagedSlots(auth.accountId, caps.maxConcurrent),
     } satisfies EnvironmentLimitsResult);
   }
 
@@ -8722,6 +8723,15 @@ export class AccountCoordinator extends DurableObject<Env> {
     accountId: string,
     caps: { maxTtlSeconds: number; maxConcurrent: number },
   ): void {
+    if (this.availableManagedSlots(accountId, caps.maxConcurrent) === 0) {
+      throw new RpcFailure('forbidden', {
+        reason: 'managed-concurrency-cap',
+        maxConcurrent: caps.maxConcurrent,
+      });
+    }
+  }
+
+  private availableManagedSlots(accountId: string, maxConcurrent: number): number {
     // Concurrency counts live managed environments and managed provision
     // jobs still in flight. Parked snapshots consume no compute slot, while a
     // burst of creates or resumes cannot slip the window
@@ -8743,12 +8753,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         accountId,
       )
       .one().n;
-    if (live >= caps.maxConcurrent) {
-      throw new RpcFailure('forbidden', {
-        reason: 'managed-concurrency-cap',
-        maxConcurrent: caps.maxConcurrent,
-      });
-    }
+    return Math.max(0, maxConcurrent - live);
   }
 
   /**

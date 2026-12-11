@@ -101,6 +101,7 @@ import {
   endRemoteChat,
   sendRemoteChat,
 } from '../remote-chat.service';
+import { hasRemoteChatBinding } from '../remote-chat-binding';
 
 const scope = { backendId: 'backend-a', accountId: 'account-a', datasetEpoch: '1' };
 const context = {
@@ -187,6 +188,24 @@ const input = {
 };
 
 describe('remote chat controller', () => {
+  it.each(['accountId', 'backendId', 'datasetEpoch', 'enrollmentId'])(
+    'rejects a stale renderer %s before any device or hosted operation',
+    async (field) => {
+      const expectedScope = { ...scope, enrollmentId: context.enrollmentId, [field]: 'changed' };
+      await expect(createRemoteChat({ ...input, expectedScope })).rejects.toThrow(
+        /account or device changed/,
+      );
+      await expect(
+        createRemoteChat({ ...input, target: 'mezair-hosted-cloud', expectedScope }),
+      ).rejects.toThrow(/account or device changed/);
+      await expect(
+        sendRemoteChat({ sessionId: 'id', prompt: 'test', requestId: 'id', expectedScope }),
+      ).rejects.toThrow(/account or device changed/);
+      expect(environmentRequests).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+    },
+  );
+
   it('ends a hosted chat, reaps its environment, and rejects future turns', async () => {
     db.prepare(
       `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a', 'A', datetime('now'), datetime('now'))`,
@@ -212,6 +231,9 @@ describe('remote chat controller', () => {
       },
     ];
     const ended = await endRemoteChat(created.id);
+    expect(hasRemoteChatBinding('workspace-a', 'thread-a')).toBe(true);
+    expect(hasRemoteChatBinding('workspace-b', 'thread-a')).toBe(false);
+    expect(hasRemoteChatBinding('workspace-a', 'another-thread')).toBe(false);
     expect(ended.state).toBe('ended');
     expect(hostedEnvironments).toEqual([]);
     await expect(
@@ -255,6 +277,9 @@ describe('remote chat controller', () => {
 
     const replay = await createRemoteChat(hostedInput);
     expect(replay.id).toBe(first.id);
+    await expect(
+      createRemoteChat({ ...hostedInput, requestId: 'different-request' }),
+    ).rejects.toThrow(/already has a remote chat/);
     expect(environmentRequests.map((request) => request.environmentId)).toEqual([
       first.environmentId,
       first.environmentId,
@@ -992,6 +1017,15 @@ describe('remote chat controller', () => {
     expect(completed.turns[0]).toMatchObject({ response: 'The answer.' });
     expect(completed.turns[0]).not.toHaveProperty('resumeHandle');
 
+    await expect(
+      sendRemoteChat({
+        sessionId: created.id,
+        requestId: 'unsupported-read-only',
+        prompt: 'Continue',
+        permissionMode: 'read-only',
+      }),
+    ).rejects.toThrow(/read-only/);
+    expect(getRemoteChat(created.id)?.turns).toHaveLength(1);
     const followupInput: Record<string, unknown>[] = [];
     prepareStart = async (value) => {
       followupInput.push(value as Record<string, unknown>);

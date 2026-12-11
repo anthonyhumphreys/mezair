@@ -60,6 +60,23 @@ describe('Codex host auth cache', () => {
     expect(() => validateCodexHostAuthJson(authJson)).not.toThrow();
   });
 
+  it('keeps oversized caches out of the grant path and preserves the reason', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mezair-codex-auth-'));
+    tempDirs.push(directory);
+    fs.writeFileSync(path.join(directory, 'auth.json'), 'x'.repeat(64 * 1024 + 1));
+    vi.stubEnv('CODEX_HOME', directory);
+    expect(() => readCodexHostAuthJson()).toThrow('codex-host-auth-too-large');
+  });
+
+  it.skipIf(process.platform === 'win32')('never follows a symlink to credentials', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mezair-codex-auth-'));
+    tempDirs.push(directory);
+    fs.writeFileSync(path.join(directory, 'other.json'), fixtureAuthJson());
+    fs.symlinkSync('other.json', path.join(directory, 'auth.json'));
+    vi.stubEnv('CODEX_HOME', directory);
+    expect(() => readCodexHostAuthJson()).toThrow('codex-host-auth-missing');
+  });
+
   it('rejects incomplete or oversized caches with redacted errors', () => {
     expect(() =>
       validateCodexHostAuthJson(

@@ -2,11 +2,7 @@ import type { AgentProvider } from './types.js';
 
 export type CloudAgentConnectionProvider = 'cursor' | 'devin';
 export type CloudAgentConnectionState =
-  | 'connected'
-  | 'disconnected'
-  | 'locked'
-  | 'expired'
-  | 'connecting';
+  'connected' | 'disconnected' | 'locked' | 'expired' | 'connecting';
 
 export interface CloudAgentProviderStatus {
   provider: AgentProvider;
@@ -14,6 +10,8 @@ export interface CloudAgentProviderStatus {
   connected: boolean;
   connectionState: CloudAgentConnectionState;
   detail?: string;
+  /** Main has validated the actual source options for Codex credential grants. */
+  codexAuth?: { hostLogin: boolean; savedApiKey: boolean };
 }
 
 export interface CloudAgentSettingsSnapshot {

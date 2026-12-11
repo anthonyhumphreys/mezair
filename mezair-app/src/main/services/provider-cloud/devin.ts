@@ -81,6 +81,16 @@ export async function devinCloud(
       if (event.id !== pending) continue;
       if (pending !== 3 && signal.aborted) return cancelled;
       if (!record(event.result) || event.error) {
+        // A plan limit can arrive as an ACP RPC error even after session/new
+        // succeeds. Never render provider diagnostics, which can contain tokens.
+        if (
+          record(event.error) &&
+          /quota|insufficient[_ -]credits/i.test(JSON.stringify(event.error))
+        ) {
+          return failed(
+            'Devin reported a usage limit. Check your quota and the session in Devin before sending again.',
+          );
+        }
         return pending === 3
           ? disconnected
           : failed('Devin could not open this session. Check your cloud access and session ID.');

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { assertNoManagedWorkerWrites } from '../services/managed-worker-paths.js';
 import { guardLocalChatStream } from '../services/local-chat-stream.js';
+import { hasRemoteChatBinding } from '../services/remote-chat-binding.js';
 import {
   createThreadWithPullRequest,
   linkThreadPullRequest,
@@ -620,6 +621,14 @@ export function registerChatHandlers(): void {
 
       await sendMessage(sessionId, enrichedMessage, attachments, options, undefined, async () => {
         assertCodexSessionScope(sessionId);
+        const session = getCodexSession(sessionId);
+        if (
+          session?.workspaceId &&
+          hasRemoteChatBinding(session.workspaceId, session.appThreadId, sessionId)
+        )
+          throw new Error(
+            'This chat runs remotely. Reconnect Sync or start a new chat to run locally.',
+          );
         const checkpointKey = options?.checkpointKey;
         if (
           typeof checkpointKey === 'string' &&

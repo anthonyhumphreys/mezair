@@ -1,3 +1,4 @@
+import { usableOpenAiKey } from './remote-api-key.js';
 import {
   readCloudAgentCredential,
   validateCloudAgentProvider,
@@ -79,6 +80,16 @@ export function validateRemoteCredentialAvailability(
   choice: RemoteCredentialChoice,
   provider?: AgentProvider,
 ): void {
+  if (
+    choice !== 'target-local' &&
+    provider !== undefined &&
+    (choice === 'cloud-provider' ? provider === 'codex' : provider !== 'codex')
+  ) {
+    throw new Error('Choose credentials appropriate for the remote provider.');
+  }
+  if (choice === 'openai-api-key' && !usableOpenAiKey(getSettings().openaiApiKey)) {
+    throw new Error('Save a usable OpenAI API key before granting it to the remote session.');
+  }
   if (choice === 'cloud-provider') {
     if (provider === undefined) throw new Error('Choose a cloud agent provider.');
     validateCloudAgentProvider(provider);
@@ -190,7 +201,7 @@ async function deliverGrant(
     devinCredentialsToml = credential.devinCredentialsToml;
   } else if (input.choice === 'openai-api-key') {
     const apiKey = getSettings().openaiApiKey?.trim();
-    if (apiKey === undefined || apiKey.length === 0 || isPlaceholderApiKey(apiKey)) {
+    if (!usableOpenAiKey(apiKey)) {
       throw new Error('Save a usable OpenAI API key before granting it to the remote session.');
     }
     kind = 'remote-codex-api-key';
@@ -257,19 +268,6 @@ async function isHostedEnvironmentTarget(
         ['enrolled', 'running'].includes(environment.state) &&
         environment.enrollmentId === input.targetEnrollmentId,
     ) === true
-  );
-}
-
-function isPlaceholderApiKey(value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  return (
-    normalized === '••••••••' ||
-    /^(your|replace|placeholder|example|changeme|change-me|todo|<|\[)/.test(normalized) ||
-    normalized.includes('your_openai_api_key') ||
-    normalized.includes('your_api_key') ||
-    normalized.includes('example') ||
-    /^sk(?:-proj)?[-_](?:your|example|placeholder)|^sk-\.{2,}/.test(normalized) ||
-    normalized.includes('placeholder')
   );
 }
 

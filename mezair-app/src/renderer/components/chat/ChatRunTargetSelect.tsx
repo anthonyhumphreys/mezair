@@ -1,3 +1,4 @@
+import { LOST_CHAT_TARGET } from './remote-launch';
 import { Cloud, Monitor } from 'lucide-react';
 import { HOSTED_CHAT_TARGET, type useChatRunTarget } from './useChatRunTarget';
 
@@ -61,7 +62,13 @@ export function ChatRunTargetSelect({
         {run.target !== 'local' &&
           !run.hosted &&
           !run.devices.some((device) => device.enrollmentId === run.target) && (
-            <option value={run.target}>Remote device</option>
+            <option value={run.target} disabled>
+              {run.target === LOST_CHAT_TARGET
+                ? run.busy
+                  ? 'Remote chat disconnected'
+                  : 'Choose destination'
+                : 'Remote device unavailable'}
+            </option>
           )}
       </select>
     </label>

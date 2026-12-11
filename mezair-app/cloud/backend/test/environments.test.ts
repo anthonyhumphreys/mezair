@@ -724,7 +724,7 @@ describe('managed environments (ENV-09)', () => {
     const limits = expectSuccess<EnvironmentLimitsResult>(
       await postRpc('environment.limits', {}, fx.provisionerAuth),
     );
-    expect(limits).toEqual({ maxTtlSeconds: 30 * 60, maxConcurrent: 1 });
+    expect(limits).toEqual({ maxTtlSeconds: 30 * 60, maxConcurrent: 1, availableSlots: 1 });
 
     const workerLimits = await stubRpc(fx.accountId, fx.envAuth, 'environment.limits', {});
     expect(isRpcError(workerLimits.body)).toBe(true);
@@ -870,6 +870,11 @@ describe('managed environments (ENV-09)', () => {
     await sweepAccount(fx.accountId);
     await waitJobTerminal(fx.provisionerAuth, first.job.id);
 
+    expect(
+      expectSuccess<EnvironmentLimitsResult>(
+        await postRpc('environment.limits', {}, fx.provisionerAuth),
+      ).availableSlots,
+    ).toBe(0);
     const second = await createManagedJob(fx.provisionerAuth, 'env_c4', 1800);
     expect(isRpcError(second.body)).toBe(true);
 
@@ -1059,6 +1064,11 @@ describe('managed environments (ENV-09)', () => {
       await postRpc('environment.get', { environmentId }, fx.provisionerAuth),
     );
     expect(parked.environment.state).toBe('suspended');
+    expect(
+      expectSuccess<EnvironmentLimitsResult>(
+        await postRpc('environment.limits', {}, fx.provisionerAuth),
+      ).availableSlots,
+    ).toBe(1);
     expect(parked.environment.enrollmentId).toBeUndefined();
     expect((await provisionerLast())?.path).toBe(`/v1/environments/sb-${environmentId}/suspend`);
   });

@@ -1,11 +1,28 @@
 # Remote chats and worker providers
 
-Remote chats use the same provider choices as Desktop: Codex, OpenAI, Azure,
-Cursor, Devin and LLMGateway. There is no standalone Claude provider. Choose
-provider and model in the normal chat header, choose the access mode, then
-open **Run on another device**. Select an enrolled, trusted device with remote
-work enabled and submit a prompt. Provisioned cloud workers appear as devices
-after enrollment. Approve the destination identity in Settings before launching.
+## Desktop 0.8.2 execution paths
+
+| Destination | Available providers | Controls and boundaries |
+| --- | --- | --- |
+| This device | Codex, OpenAI, Azure, LLMGateway, Grok Build, Devin, Claude Code, Antigravity | The chosen local adapter owns authentication and approval behavior. Claude Code and Antigravity stay here. |
+| Trusted Mesh device | Codex, OpenAI, Azure, LLMGateway, Grok Build/Cursor, Devin | Prepare a pinned checkout, run, review approvals, stop and follow up. Trust, live connection and permission to execute are separate requirements. |
+| Mezair Cloud Agents | Same six remote adapters, subject to worker image and credentials | Off by default. Requires an enabled installation, account access and provider setup. Enabling a provider alone does not grant compute. |
+| Provider cloud | Grok Build Cloud preview | List, launch, watch, steer, follow up and cancel through the provider. Billing, repository access and approvals remain with Grok. No native OpenAI-hosted Codex Cloud control path. |
+
+For a regular chat, choose a provider and access mode, then use **Run on**.
+Grok Build and Devin remote sessions cannot enforce read-only access. Keep the
+access requirement and choose another compatible provider. Opening **Grok Build
+Cloud** beside the picker keeps the original thread, draft and destination intact.
+Only submit the task you want Grok to receive. Provider processing falls outside
+the end-to-end encryption boundary between Mezair devices.
+
+For a second computer, sign in to the same account, unlock encrypted access and
+review local items before connecting. Keep a trusted device online or use the
+saved recovery code. If code verification is selected, compare the codes on
+both devices. On the destination, explicitly enable **Allow this device to run
+Mesh jobs**. Check the destination's permissions and repository mappings before
+sending work. See [device trust](automatic-device-trust.md).
+
 A fresh cloud worker receives the selected portable workspace definition through
 the task envelope. It does not receive the account-wide sync key.
 
@@ -41,7 +58,7 @@ from the checkpoint and preserves destination edits. Recovery also retries
 submission and chat adoption while connected and after restart.
 
 The generic and Cloudflare worker images install pinned Codex, Cursor and Devin
-CLIs. Managed cloud runs support all six Desktop providers when enabled in
+CLIs. Managed cloud runs support the six remote adapters when available and enabled in
 Settings → Sync & Mesh → Cloud agents. Codex is enabled by default; the other
 providers require an explicit opt-in. OpenAI and Azure use Codex app-server;
 LLMGateway uses the managed Codex adapter. For Codex cloud runs, the default is **Use my Codex login from this device**.

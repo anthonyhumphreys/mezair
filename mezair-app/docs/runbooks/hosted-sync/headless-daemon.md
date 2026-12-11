@@ -15,14 +15,20 @@ pnpm install            # daemon needs better-sqlite3 (native) at runtime
 pnpm run build:daemon   # → dist-daemon/mezair-daemon.mjs
 ```
 
-Run the local device-auth integration check before trusting a backend rollout:
+Check the built entry point and exercise two disposable devices before a rollout.
 
 ```sh
-pnpm run verify:daemon-device-auth
+pnpm --dir cloud/backend install --ignore-workspace --frozen-lockfile
+MEZAIR_DATA_DIR="$(mktemp -d)" node dist-daemon/mezair-daemon.mjs status --json
+pnpm verify:daemon-device-auth
+pnpm verify:mesh-devices
 ```
 
-It uses an in-memory WorkOS-compatible provider and Worker, so it does not
-send credentials or requests to the network.
+The first integration check uses an in-memory WorkOS-compatible provider.
+The second starts a loopback Worker and two processes with separate SQLite
+databases and vaults. It verifies mutual approval, workspace selection, a
+sealed Mesh diagnostic, worker opt-out and revocation. Both checks use
+temporary credentials and leave the everyday profile untouched.
 
 If this checkout most recently built or ran Electron, run
 `pnpm run rebuild:native:node` before starting the daemon. Desktop `pnpm dev`

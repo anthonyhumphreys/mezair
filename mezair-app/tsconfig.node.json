@@ -19,6 +19,7 @@
     "src/main/**/*",
     "src/shared/**/*",
     "src/preload/**/*",
+    "scripts/fixtures/mesh-device.ts",
     "cloud/contract/**/*.ts",
     "cloud/contract/**/*.json",
     "cloud/provisioner/src/bootstrap.ts",

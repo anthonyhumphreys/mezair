@@ -104,8 +104,17 @@ jobs:
           pnpm --dir mobile typecheck
           pnpm --dir mobile lint
 
-      - name: Build headless daemon
-        run: pnpm build:daemon
+      - name: Build and start the headless daemon
+        run: |
+          pnpm build:daemon
+          MEZAIR_DATA_DIR="$(mktemp -d)" node dist-daemon/mezair-daemon.mjs status --json
+
+      - name: Install loopback Worker dependencies
+        working-directory: mezair-app/cloud/backend
+        run: pnpm install --ignore-workspace --frozen-lockfile
+
+      - name: Verify encrypted Sync and Mesh between isolated device profiles
+        run: pnpm verify:mesh-devices
 
       - name: Install website dependencies for browser cryptography tests
         working-directory: mezair-website

@@ -19,6 +19,7 @@
     "prebuild": "pnpm run rebuild:native:electron",
     "build": "electron-vite build",
     "build:daemon": "node scripts/build-daemon.mjs",
+    "verify:mesh-devices": "node scripts/verify-mesh-devices.mjs",
     "verify:daemon-device-auth": "node scripts/verify-daemon-device-auth.mjs",
     "staging:status": "node --experimental-strip-types scripts/staging-status.mjs",
     "daemon": "node scripts/build-daemon.mjs && node dist-daemon/mezair-daemon.mjs",

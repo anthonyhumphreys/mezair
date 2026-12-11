@@ -83,8 +83,8 @@ function pushModel(
 export function parseDevinAuthStatus(output: string): boolean | undefined {
   const text = output.trim().toLowerCase();
   if (!text) return undefined;
-  if (text.startsWith('not logged in') || text.includes('not authenticated')) return false;
-  if (text.startsWith('logged in') || text.includes('authenticated')) return true;
+  if (/\b(?:not logged in|not authenticated|unauthenticated)\b/.test(text)) return false;
+  if (/^(?:logged in|authenticated)\b/m.test(text)) return true;
   return undefined;
 }
 

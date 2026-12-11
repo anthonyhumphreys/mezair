@@ -653,6 +653,44 @@ describe('mesh-session provider driver', () => {
     );
   });
 
+  it('distinguishes target Azure configuration, isolated v1 grants and malformed worker credentials', async () => {
+    const calls: string[][] = [];
+    configureMeshSessionForTests({
+      spawn: (_command, args) => {
+        calls.push(args);
+        return fakeAppServer().proc;
+      },
+      probeCli: async () => '0.44.0',
+    });
+    await runRemoteSessionTurn(spec({ provider: 'azure', authMode: 'target-local' }), HOOKS_BASE);
+    expect(calls[0]).toContain('model_provider="azure"');
+    await runRemoteSessionTurn(
+      spec({
+        provider: 'azure',
+        authMode: 'cloud-provider',
+        model: 'demo',
+        extraEnv: {
+          AZURE_OPENAI_API_KEY: 'synthetic-key',
+          AZURE_OPENAI_ENDPOINT: 'https://example.azure.com/openai/v1/',
+          AZURE_OPENAI_API_VERSION: '2024-10-21',
+          AZURE_OPENAI_DEPLOYMENT: 'demo',
+        },
+      }),
+      HOOKS_BASE,
+    );
+    expect(calls[1]).toContain(
+      'model_providers.mezair_remote_azure.base_url="https://example.azure.com/openai/v1"',
+    );
+    expect(calls[1].join(' ')).not.toMatch(/query_params|api-version|synthetic-key/);
+    await expect(
+      runRemoteSessionTurn(
+        spec({ provider: 'azure', authMode: 'cloud-provider', extraEnv: {} }),
+        HOOKS_BASE,
+      ),
+    ).rejects.toThrow('Invalid Azure worker credential');
+    expect(calls).toHaveLength(2);
+  });
+
   it('uses a private OpenAI provider id and disables ChatGPT account auth for API-key grants', async () => {
     const server = fakeAppServer();
     let spawnedArgs: string[] | undefined;

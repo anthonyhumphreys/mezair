@@ -118,3 +118,17 @@ describe('persisted custom themes', () => {
     expect(getSettings().customThemes).toEqual([]);
   });
 });
+
+it('never reuses a stored Azure key on a different origin, even with an unreadable secret', () => {
+  const first = 'https://one.openai.azure.com';
+  const second = 'https://two.openai.azure.com/openai/v1';
+  updateSettings({ foundryEndpoint: first, foundryApiKey: 'synthetic' });
+  updateSettings({ foundryEndpoint: first + '/openai/v1' });
+  expect(() => updateSettings({ foundryEndpoint: second })).toThrow(/key again/);
+  expect(getSettings().foundryEndpoint).toBe(first + '/openai/v1');
+  expect(() =>
+    updateSettings({ foundryEndpoint: first + '?q=data', foundryApiKey: 'changed' }),
+  ).toThrow(/HTTPS/);
+  updateSettings({ foundryEndpoint: second, foundryApiKey: '' });
+  expect(getSettings().foundryEndpoint).toBe(second);
+});

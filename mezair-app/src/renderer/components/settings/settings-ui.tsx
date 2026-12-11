@@ -112,7 +112,7 @@ export function SettingsPanel({
     <Container
       id={panelId ? settingsPanelDomId(panelId) : undefined}
       className={cx(
-        'group scroll-mt-36 border-b py-5',
+        'group border-b py-5',
         tone === 'danger' ? 'border-error/30 bg-error/5' : 'border-border-subtle',
       )}
     >
@@ -208,11 +208,13 @@ export function Field({
         <label htmlFor={inputId} className="block text-sm text-text-secondary">
           {label}
         </label>
-        {saveKey && <PanelSaveStatus keys={[saveKey]} autosave />}
+        {saveKey && <PanelSaveStatus keys={[saveKey]} />}
       </div>
       <input
         id={inputId}
         type={type}
+        autoComplete={type === 'password' ? 'off' : undefined}
+        spellCheck={type === 'password' ? false : undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}

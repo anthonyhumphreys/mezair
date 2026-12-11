@@ -75,3 +75,29 @@ describe('Sync session recovery', () => {
     expect(pending).toMatch(/<button[^>]*disabled[^>]*>Sign in again<\/button>/);
   });
 });
+
+it('puts the vault before sign-in and separates the passphrase from Sync recovery', () => {
+  const setup = {
+    mode: 'local',
+    busy: null,
+    signedIn: false,
+    credentialStorage: {
+      isReady: false,
+      loading: false,
+      status: { provider: 'vault', state: 'unavailable', vault: { configured: false } },
+    },
+    security: null,
+    discovery: null,
+    adoptionPreview: [],
+    authModes: [],
+    runtime: null,
+  } as unknown as SyncMeshSetupController;
+  const markup = renderToStaticMarkup(<SyncConnectionSetup setup={setup} />);
+  expect(markup).toMatch(/aria-current="step"[^>]*>1 Device vault/);
+  expect(markup).toContain('2 Sign in');
+  expect(markup).toContain('Your Sync recovery code is separate.');
+  expect(markup).toMatch(
+    /id="([^"]+-hint)"[^>]*>\(at least 12 characters\)[\s\S]*aria-describedby="\1"/,
+  );
+  expect(markup).not.toContain('type="checkbox" checked');
+});

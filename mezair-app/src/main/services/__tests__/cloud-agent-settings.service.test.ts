@@ -219,3 +219,29 @@ describe('cloud agent provider settings', () => {
     expect(() => readCloudAgentCredential('cursor')).toThrow(/disabled/);
   });
 });
+
+it('allows a validated Azure v1 credential and never reports missing or malformed grants as ready', () => {
+  setCloudAgentProviderEnabled('azure', true);
+  settings.foundryApiKey = 'synthetic-key';
+  settings.foundryDeploymentName = 'worker';
+  for (const url of [
+    '',
+    'http://example.test',
+    'https://user:pass@example.test',
+    'https://example.test/path',
+    'https://example.test/openai/v1?key=redacted',
+  ]) {
+    settings.foundryEndpoint = url;
+    expect(() => validateCloudAgentProvider('azure')).toThrow();
+  }
+  settings.foundryEndpoint = 'https://example.test/openai/v1/';
+  expect(readCloudAgentCredential('azure').env).toEqual({
+    AZURE_OPENAI_API_KEY: 'synthetic-key',
+    AZURE_OPENAI_ENDPOINT: settings.foundryEndpoint,
+    AZURE_OPENAI_DEPLOYMENT: 'worker',
+    AZURE_OPENAI_API_VERSION: 'v1',
+  });
+  expect(JSON.stringify(getCloudAgentSettings())).not.toContain('synthetic-key');
+  secretStorage.state = 'locked';
+  expect(() => readCloudAgentCredential('azure')).toThrow(/Unlock/);
+});

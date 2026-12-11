@@ -1,3 +1,7 @@
+import { providerTestKeys } from '../settings/settings-keys';
+import { pickSettingsKeys } from '../settings/settings-draft';
+import { AzureCliSetup } from '../shared/AzureCliSetup';
+import { ProviderSetupStatus } from '../shared/ProviderSetupStatus';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BrainCircuit,
@@ -119,7 +123,7 @@ export function ConnectorSetupOverlay({
   };
 
   const requiresCredentialStorage = (provider: AgentProvider) =>
-    provider === 'azure' || provider === 'openai' || provider === 'llmgateway';
+    provider === 'openai' || provider === 'llmgateway';
   const hasUnmaskedApiKey = (value: string | undefined) =>
     Boolean(value?.trim()) && !value?.startsWith('••');
 
@@ -147,6 +151,7 @@ export function ConnectorSetupOverlay({
     llmProviderRef.current = provider;
     setSettings((current) => selectPrimaryAgentProvider(current, provider));
     setLlmStatus('idle');
+    setTestError(null);
     if (provider === 'devin' && !preview) {
       void refreshDevinStatus();
     }
@@ -211,17 +216,20 @@ export function ConnectorSetupOverlay({
       .finally(() => setDevinSigningIn(false));
   };
 
-  const saveSettings = async (requireApiStorage = false): Promise<boolean> => {
+  const saveSettings = async (forProviderTest = false): Promise<boolean> => {
     if (preview) return true;
     setSavingSettings(true);
     const provider = llmProviderRef.current;
+    const patch = forProviderTest
+      ? pickSettingsKeys(settings, providerTestKeys(provider))
+      : settings;
     const hasPendingApiKey =
-      hasUnmaskedApiKey(settings.openaiApiKey) || hasUnmaskedApiKey(settings.llmGatewayApiKey);
+      hasUnmaskedApiKey(patch.openaiApiKey) || hasUnmaskedApiKey(patch.llmGatewayApiKey);
     try {
       if (
-        (hasPendingApiKey || (requireApiStorage && requiresCredentialStorage(provider))) &&
+        (hasPendingApiKey || (forProviderTest && requiresCredentialStorage(provider))) &&
         !(await requireCredentialStorage(
-          requireApiStorage && requiresCredentialStorage(provider)
+          forProviderTest && requiresCredentialStorage(provider)
             ? 'testing this API provider'
             : 'saving this API key',
           provider,
@@ -229,7 +237,7 @@ export function ConnectorSetupOverlay({
       ) {
         return false;
       }
-      await window.mezair.settings.update(settings);
+      await window.mezair.settings.update(patch);
       return true;
     } catch (err) {
       setTestError(presentSetupError(err, 'Could not save connector settings.'));
@@ -335,8 +343,8 @@ export function ConnectorSetupOverlay({
     setTestError(null);
     try {
       const attempt = await runAfterSuccessfulSave(
-        () => saveSettings(requiresCredentialStorage(provider)),
-        () => window.mezair.settings.testFoundryConnection(),
+        () => saveSettings(true),
+        () => window.mezair.settings.testFoundryConnection(provider),
       );
       if (!attempt.saved) {
         setLlmStatus('error');
@@ -467,70 +475,63 @@ export function ConnectorSetupOverlay({
               }}
             >
               <div className="space-y-3">
-                <p className="text-xs text-text-secondary">
-                  Choose one to start. You can add more accounts and switch models in Settings.
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <ProviderButton
-                    label="Codex"
-                    active={llmProvider === 'codex'}
-                    disabled={inputsDisabled}
-                    onClick={() => selectLlmProvider('codex')}
-                  />
-                  <ProviderButton
-                    label="Claude Code"
-                    active={llmProvider === 'claude'}
-                    disabled={inputsDisabled}
-                    onClick={() => selectLlmProvider('claude')}
-                  />
-                  <ProviderButton
-                    label="Grok Build"
-                    active={llmProvider === 'cursor'}
-                    disabled={inputsDisabled}
-                    onClick={() => selectLlmProvider('cursor')}
-                  />
-                  <ProviderButton
-                    label="Devin"
-                    active={llmProvider === 'devin'}
-                    disabled={inputsDisabled}
-                    onClick={() => selectLlmProvider('devin')}
-                  />
-                  <ProviderButton
-                    label="OpenAI"
-                    active={llmProvider === 'openai'}
-                    disabled={inputsDisabled}
-                    onClick={() => selectLlmProvider('openai')}
-                  />
-                  <ProviderButton
-                    label="Azure Foundry"
-                    active={llmProvider === 'azure'}
-                    disabled={inputsDisabled}
-                    onClick={() => selectLlmProvider('azure')}
-                  />
-                  <ProviderButton
-                    label="LLMGateway"
-                    active={llmProvider === 'llmgateway'}
-                    disabled={inputsDisabled}
-                    onClick={() => selectLlmProvider('llmgateway')}
-                  />
-                </div>
+                {(
+                  [
+                    {
+                      label: 'Use a local CLI',
+                      choices: [
+                        ['codex', 'Codex'],
+                        ['claude', 'Claude Code'],
+                        ['cursor', 'Grok Build'],
+                        ['devin', 'Devin'],
+                      ],
+                    },
+                    {
+                      label: 'Use an API or gateway',
+                      choices: [
+                        ['openai', 'OpenAI API'],
+                        ['azure', 'Azure Foundry'],
+                        ['llmgateway', 'LLMGateway'],
+                      ],
+                    },
+                  ] as const
+                ).map((group) => (
+                  <fieldset key={group.label} className="min-w-0">
+                    <legend className="mb-1.5 text-xs font-medium text-text-secondary">
+                      {group.label}
+                    </legend>
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6.25rem),1fr))] gap-1.5">
+                      {group.choices.map(([id, label]) => (
+                        <ProviderButton
+                          key={id}
+                          label={label}
+                          active={llmProvider === id}
+                          disabled={inputsDisabled}
+                          onClick={() => selectLlmProvider(id)}
+                        />
+                      ))}
+                    </div>
+                  </fieldset>
+                ))}
+                {!preview &&
+                  llmStatus === 'idle' &&
+                  ['codex', 'claude', 'cursor', 'azure'].includes(llmProvider) && (
+                    <ProviderSetupStatus provider={llmProvider} />
+                  )}
                 {llmProvider === 'codex' && (
-                  <p className="text-xs text-text-tertiary">
-                    Uses Codex installed on this machine and your ChatGPT sign-in. No API key
-                    needed.
+                  <p className="text-xs leading-5 text-text-secondary">
+                    Use your ChatGPT sign-in with the Codex CLI on this device.
                   </p>
                 )}
                 {llmProvider === 'claude' && (
-                  <p className="text-xs text-text-tertiary">
-                    Uses your installed Claude Code CLI, local sign-in and configured model. Run{' '}
-                    <code>claude auth login</code> to sign in. You can select models in chat or{' '}
-                    <SettingsLink to="providers#model">Settings</SettingsLink>.
+                  <p className="text-xs leading-5 text-text-secondary">
+                    Claude Code uses the CLI’s default model. You can change it in chat.
                   </p>
                 )}
                 {llmProvider === 'cursor' && (
-                  <p className="text-xs text-text-tertiary">
-                    Sign in with <code>grok login</code> for Grok Build CLI 2.x, or run{' '}
-                    <code>cursor-agent login</code> for the legacy Cursor CLI.
+                  <p className="text-xs leading-5 text-text-secondary">
+                    Sign in with <code>grok login</code> for Grok Build CLI 2.x, or{' '}
+                    <code>cursor-agent login</code> for the legacy CLI.
                   </p>
                 )}
                 {llmProvider === 'devin' && (
@@ -541,7 +542,8 @@ export function ConnectorSetupOverlay({
                     </p>
                     {!devinStatus ? (
                       <p className="flex items-center gap-2 text-xs text-text-secondary">
-                        <Loader2 size={12} className="animate-spin" /> Checking for the Devin CLI…
+                        <Loader2 size={12} className="animate-spin motion-reduce:animate-none" />{' '}
+                        Checking for the Devin CLI…
                       </p>
                     ) : !devinStatus.installed ? (
                       <div className="space-y-2">
@@ -570,7 +572,12 @@ export function ConnectorSetupOverlay({
                           onClick={startDevinLogin}
                           className="inline-flex items-center gap-2 rounded-md bg-accent px-3 py-2 text-xs font-medium text-accent-foreground disabled:opacity-50"
                         >
-                          {devinSigningIn && <Loader2 size={13} className="animate-spin" />}
+                          {devinSigningIn && (
+                            <Loader2
+                              size={13}
+                              className="animate-spin motion-reduce:animate-none"
+                            />
+                          )}
                           Sign in with Devin
                         </button>
                         <p className="text-xs text-text-tertiary">
@@ -647,7 +654,9 @@ export function ConnectorSetupOverlay({
                       onClick={() => void connectLlmGateway()}
                       className="inline-flex items-center gap-2 rounded-md bg-accent px-3 py-2 text-xs font-medium text-accent-foreground disabled:opacity-50"
                     >
-                      {llmGatewayConnecting && <Loader2 size={13} className="animate-spin" />}
+                      {llmGatewayConnecting && (
+                        <Loader2 size={13} className="animate-spin motion-reduce:animate-none" />
+                      )}
                       {settings.llmGatewayApiKey && !settings.llmGatewayApiKey.startsWith('••')
                         ? 'Verify API key'
                         : 'Connect in browser'}
@@ -690,71 +699,23 @@ export function ConnectorSetupOverlay({
                     </div>
                   </div>
                 )}
-                {llmProvider === 'azure' && (
-                  <div className="rounded-md border border-border bg-bg-primary p-3 space-y-2">
-                    {!preview && (
-                      <CredentialStorageSetup
-                        storage={credentialStorage}
-                        actionLabel="continue"
-                        onReady={handleCredentialStorageReady}
-                        disabled={inputsDisabled}
-                      />
-                    )}
-                    <p className="text-xs text-text-primary">
-                      Configure via{' '}
-                      <code className="rounded bg-bg-tertiary px-1 py-0.5 font-mono text-text-primary">
-                        ~/.codex/config.toml
-                      </code>
-                    </p>
-                    <div className="rounded bg-bg-tertiary p-2 font-mono text-xs leading-relaxed space-y-0.5 overflow-x-auto">
-                      <p>
-                        <span className="text-text-secondary">model_provider</span>{' '}
-                        <span className="text-text-tertiary">=</span>{' '}
-                        <span className="text-success">"azure"</span>
-                      </p>
-                      <p />
-                      <p>
-                        <span className="text-text-tertiary">[model_providers.azure]</span>
-                      </p>
-                      <p>
-                        <span className="text-text-secondary">base_url</span>{' '}
-                        <span className="text-text-tertiary">=</span>{' '}
-                        <span className="text-success">
-                          "https://your-resource.cognitiveservices.azure.com/openai/v1"
-                        </span>
-                      </p>
-                      <p>
-                        <span className="text-text-secondary">env_key</span>{' '}
-                        <span className="text-text-tertiary">=</span>{' '}
-                        <span className="text-success">"AZURE_OPENAI_API_KEY"</span>
-                      </p>
-                      <p>
-                        <span className="text-text-secondary">wire_api</span>{' '}
-                        <span className="text-text-tertiary">=</span>{' '}
-                        <span className="text-success">"responses"</span>
-                      </p>
-                    </div>
-                    <a
-                      href="https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/codex?tabs=npm"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block text-xs text-info hover:underline"
-                    >
-                      Full setup guide ↗
-                    </a>
+                {llmProvider === 'azure' && <AzureCliSetup />}
+                {llmProvider !== 'azure' && llmProvider !== 'llmgateway' && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <TestButton
+                      status={llmStatus}
+                      onClick={testLlm}
+                      label="Save and send test"
+                      disabled={
+                        preview ||
+                        inputsDisabled ||
+                        (requiresCredentialStorage(llmProvider) && !credentialStorage.isReady)
+                      }
+                    />
+                    <span className="text-xs text-text-secondary">
+                      Sends one short prompt. Provider usage may apply.
+                    </span>
                   </div>
-                )}
-                {llmProvider !== 'azure' && (
-                  <TestButton
-                    status={llmStatus}
-                    onClick={testLlm}
-                    label="Test Connection"
-                    disabled={
-                      preview ||
-                      inputsDisabled ||
-                      (requiresCredentialStorage(llmProvider) && !credentialStorage.isReady)
-                    }
-                  />
                 )}
               </div>
             </ConnectorCard>
@@ -1179,7 +1140,9 @@ function ProviderButton({
     <button
       onClick={onClick}
       disabled={disabled}
-      className={`flex-1 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
+      type="button"
+      aria-pressed={active}
+      className={`flex-1 rounded-md border px-2 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
         active
           ? 'border-accent bg-accent/10 text-accent'
           : 'border-border bg-bg-primary text-text-secondary hover:bg-bg-tertiary'
@@ -1235,10 +1198,11 @@ function TestButton({
     <button
       onClick={onClick}
       disabled={disabled || status === 'testing'}
-      title={disabled ? 'Connection tests are unavailable in preview mode' : undefined}
       className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-text-secondary transition-colors hover:border-text-tertiary hover:text-text-primary disabled:opacity-50"
     >
-      {status === 'testing' && <Loader2 size={12} className="animate-spin" />}
+      {status === 'testing' && (
+        <Loader2 size={12} className="animate-spin motion-reduce:animate-none" />
+      )}
       {status === 'ok' && <CheckCircle size={12} className="text-success" />}
       {status === 'error' && <XCircle size={12} className="text-error" />}
       {label}

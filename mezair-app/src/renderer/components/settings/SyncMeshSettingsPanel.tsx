@@ -876,12 +876,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
         <CloudEnvironmentsPanel onError={setError} />
       )}
 
-      <Panel
-        title="Cloud agents"
-        description="Configure Mezair workers and your own cloud machines, or connect directly to Grok Build Cloud."
-      >
-        <CloudAgentSettingsPanel />
-      </Panel>
+      <CloudAgentSettingsPanel />
 
       {displayError && (
         <p className="flex items-start gap-2 rounded-md border border-error/30 bg-error/5 p-3 text-sm text-error">

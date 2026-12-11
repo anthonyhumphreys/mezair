@@ -6,6 +6,7 @@ import {
   LOST_CHAT_TARGET,
   remoteDestinationError,
   workerCredential,
+  workerProviderLabel,
 } from '../remote-launch';
 
 const base = {
@@ -68,4 +69,18 @@ describe('chat destination checks', () => {
       expect(workerCredential(true, provider, 'codex-host-auth')).toBe('cloud-provider');
     }
   });
+});
+
+it('names the actual saved credential even when the provider shares a CLI driver', () => {
+  expect(workerProviderLabel('cursor', 'target-local')).toBe('Grok Build');
+  for (const [id, label] of [
+    ['cursor', 'Legacy Cursor SDK'],
+    ['openai', 'OpenAI'],
+    ['llmgateway', 'LLMGateway'],
+    ['azure', 'Azure Foundry'],
+  ] as const) {
+    expect(grantDescription('cloud-provider', workerProviderLabel(id, 'cloud-provider'))).toBe(
+      'the saved ' + label + ' credential',
+    );
+  }
 });

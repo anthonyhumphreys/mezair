@@ -23,7 +23,10 @@ import {
   testGitConnection,
   resetOnboardingState,
 } from '../services/settings.service.js';
-import { resetLlmClient } from '../services/llm.service.js';
+import { resetLlmClient, foundryConfigured } from '../services/llm.service.js';
+import { checkProviderSetup } from '../services/provider-setup.service.js';
+import { isAgentProvider } from '../../shared/agent-providers.js';
+import { providerTestFailure } from '../../shared/provider-setup.js';
 import { emitCompanionEvent } from '../services/companion-events.service.js';
 import {
   getLocalLlmCapabilities,
@@ -55,6 +58,7 @@ import {
 import { resumeSyncAfterCredentialStorageReady } from '../services/sync-runtime.service.js';
 
 let themeSettingsRevision = 0;
+const pendingCliChecks = new Map<string, ReturnType<typeof checkProviderSetup>>();
 
 export function registerSettingsHandlers(): void {
   ipcMain.handle('settings:theme-design-options', (_event, force: unknown) => {
@@ -232,11 +236,42 @@ export function registerSettingsHandlers(): void {
     return detectCodexCli();
   });
 
-  ipcMain.handle('settings:test-foundry', async () => {
+  ipcMain.handle('settings:provider-setup', async (_event, provider: unknown) => {
+    if (!isAgentProvider(provider)) throw new Error('Unknown AI connection.');
     try {
+      if (provider === 'openai' || provider === 'llmgateway') {
+        const ready = getCredentialStorageStatus().state === 'ready';
+        return await checkProviderSetup(
+          provider,
+          ready ? getSettings() : {},
+          ready,
+          foundryConfigured,
+        );
+      }
+      // The status bar and setup cards can focus at the same time. Share
+      // only the pending local probe, and never cache account or key data.
+      const pending = pendingCliChecks.get(provider);
+      if (pending) return await pending;
+      const probe = checkProviderSetup(provider, {}, true, foundryConfigured).finally(() =>
+        pendingCliChecks.delete(provider),
+      );
+      pendingCliChecks.set(provider, probe);
+      return await probe;
+    } catch {
+      return 'unknown';
+    }
+  });
+
+  ipcMain.handle('settings:test-foundry', async (_event, provider: unknown) => {
+    try {
+      if (!isAgentProvider(provider) || provider !== getSettings().llmProvider)
+        return {
+          ok: false,
+          error: 'The primary agent changed. Check your selection before sending a test.',
+        };
       return await testFoundryConnection();
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: providerTestFailure(err) };
     }
   });
 

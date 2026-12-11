@@ -1,3 +1,4 @@
+import { ProviderSetupStatus } from '../../shared/ProviderSetupStatus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Save } from 'lucide-react';
 import type {
@@ -21,7 +22,10 @@ import {
   resolveCodexReasoningEffort,
   type CodexModelOption,
 } from '../../../../shared/codex-models';
-import { useBrand } from '../../../contexts/BrandContext';
+import { AzureCliSetup } from '../../shared/AzureCliSetup';
+import { SettingsLink } from '../../shared/SettingsLink';
+import { azureEndpoint } from '../../../../shared/azure-endpoint';
+import { settingsPanelDomId } from '../settings-route';
 import { dispatchCodexSelectionChanged } from '../../../utils/codex-selection';
 import { selectPrimaryAgentProvider } from '../../../utils/agent-provider-settings';
 import {
@@ -33,7 +37,11 @@ import { ModelPickerPreferencesEditor } from '../ModelPickerPreferencesEditor';
 import { Button, SegmentedControl } from '../../ui';
 import { CodexRuntimeSetup } from '../CodexRuntimeSetup';
 import { useSettingsContext } from '../SettingsContext';
-import { PROVIDER_CREDENTIAL_KEYS } from '../settings-keys';
+import {
+  AZURE_WORKER_CREDENTIAL_KEYS,
+  PROVIDER_CREDENTIAL_KEYS,
+  providerTestKeys,
+} from '../settings-keys';
 import {
   ButtonGrid,
   CapabilityChip,
@@ -179,13 +187,11 @@ function AgentProviderManager({
           ))}
         </select>
       </label>
-      <p className="text-sm text-text-secondary">
-        Applies to new conversations and app AI tasks. Existing conversations keep their provider
-        and model.
-      </p>
+
       <details className="border-b border-border-subtle pb-3">
         <summary className="cursor-pointer text-sm font-medium text-text-primary">
-          Additional providers
+          Additional providers ({enabledProviders.filter((id) => id !== primaryProvider).length}{' '}
+          enabled)
         </summary>
         <p className="my-3 text-xs text-text-secondary">
           Enabled providers appear in the model picker. Antigravity is available for local Desktop
@@ -218,7 +224,7 @@ function AgentProviderManager({
 
 export function ProvidersCategory() {
   const { draft, reportError, registerPendingEdit } = useSettingsContext();
-  const brand = useBrand();
+  const [setupRevision, setSetupRevision] = useState(0);
   const { settings } = draft;
 
   const [llmStatus, setLlmStatus] = useState<TestStatus>('idle');
@@ -269,15 +275,9 @@ export function ProvidersCategory() {
   }, [savedAgentMaxThreads]);
 
   const connectionInputs = JSON.stringify(
-    [
-      ...PROVIDER_CREDENTIAL_KEYS,
-      'llmProvider',
-      'foundryEndpoint',
-      'foundryDeploymentName',
-      'foundryApiVersion',
-      'foundryApiKey',
-      'openaiModel',
-    ].map((key) => settings[key as keyof AppSettings]),
+    [...PROVIDER_CREDENTIAL_KEYS, 'llmProvider', 'openaiModel'].map(
+      (key) => settings[key as keyof AppSettings],
+    ),
   );
   const localInputs = JSON.stringify(
     [
@@ -444,17 +444,7 @@ export function ProvidersCategory() {
   const saveCredentialsForTest = async () => {
     setSavingCredentialsForTest(true);
     try {
-      return await draft.saveKeys([
-        'llmProvider',
-        'enabledLlmProviders',
-        'openaiModel',
-        'reasoningLevel',
-        'foundryEndpoint',
-        'foundryDeploymentName',
-        'foundryApiVersion',
-        'foundryApiKey',
-        ...PROVIDER_CREDENTIAL_KEYS,
-      ]);
+      return await draft.saveKeys(providerTestKeys(provider));
     } finally {
       setSavingCredentialsForTest(false);
     }
@@ -470,14 +460,14 @@ export function ProvidersCategory() {
         return;
       }
       if (inputs !== testInputsRef.current.connectionInputs) return;
-      const result = await window.mezair.settings.testFoundryConnection();
+      const result = await window.mezair.settings.testFoundryConnection(provider);
       if (inputs !== testInputsRef.current.connectionInputs) return;
       setLlmStatus(result.ok ? 'ok' : 'error');
       if (result.error) reportError(result.error);
-    } catch (error) {
+    } catch {
       if (inputs !== testInputsRef.current.connectionInputs) return;
       setLlmStatus('error');
-      reportError(error instanceof Error ? error.message : 'Connection test failed.');
+      reportError('Could not complete the provider test. Check your sign-in and connection.');
     }
   };
 
@@ -581,66 +571,9 @@ export function ProvidersCategory() {
   return (
     <>
       <SettingsPanel
-        panelId="model-picker"
-        title="Model picker"
-        description="Choose the models or slider points shown in the simple picker."
-        saveKeys={['modelPicker']}
-        autosave
-      >
-        <ModelPickerPreferencesEditor
-          preferences={settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES}
-          options={buildChatModelOptions(
-            enabledProviders,
-            provider,
-            selectedModelId,
-            codexStatus,
-            cursorStatus,
-            llmGatewayStatus,
-            devinStatus,
-            claudeStatus,
-          )}
-          provider={provider}
-          model={selectedModelId}
-          onChange={(preferences) => draft.update('modelPicker', preferences)}
-        />
-      </SettingsPanel>
-      <SettingsPanel
-        panelId="composer-enter"
-        title="Sending while an agent works"
-        description="What Enter does in the composer during a running turn. Shift+Enter always adds a line, and Escape stops the run."
-        saveKeys={['chatBusyEnter']}
-        autosave
-      >
-        <SegmentedControl<ChatBusyEnterAction>
-          label="Enter while an agent is working"
-          value={settings.chatBusyEnter ?? 'guide'}
-          onChange={(value) => draft.update('chatBusyEnter', value)}
-          options={[
-            {
-              value: 'guide',
-              label: 'Guide now',
-              title: 'Enter steers the running turn; ⌘/Ctrl+Enter queues',
-            },
-            {
-              value: 'queue',
-              label: 'Queue next',
-              title: 'Enter queues for after this turn; ⌘/Ctrl+Enter guides',
-            },
-            { value: 'newline', label: 'New line', title: 'Enter adds a line; ⌘/Ctrl+Enter sends' },
-          ]}
-        />
-        <p className="text-xs text-text-tertiary">
-          {(settings.chatBusyEnter ?? 'guide') === 'guide'
-            ? 'Enter sends guidance the agent picks up mid-run. ⌘/Ctrl+Enter queues it for after the turn instead.'
-            : (settings.chatBusyEnter ?? 'guide') === 'queue'
-              ? 'Enter queues the message for after the current turn. ⌘/Ctrl+Enter guides the running turn instead.'
-              : 'Enter adds a new line. ⌘/Ctrl+Enter sends with the mode selected on the send button.'}
-        </p>
-      </SettingsPanel>
-      <SettingsPanel
         panelId="agent-providers"
         title="AI connections"
-        description="Choose the primary agent for new chats, then enable additional providers for the model picker and workflows."
+        description="Choose the default for new chats and app tasks. Existing chats keep their provider and model."
         saveKeys={['llmProvider', 'enabledLlmProviders', ...PROVIDER_CREDENTIAL_KEYS]}
       >
         <AgentProviderManager
@@ -649,21 +582,13 @@ export function ProvidersCategory() {
           onSetPrimary={setPrimaryProvider}
           onToggle={toggleProvider}
         />
-        <p className="text-xs text-text-tertiary">
-          Workflow steps can use any enabled provider that supports workflow execution.
-        </p>
-
-        {enabledProviders.includes('codex') && (
-          <p className="text-sm text-text-secondary">
-            Codex CLI uses your local ChatGPT sign-in and app-server configuration.
-          </p>
-        )}
+        {llmStatus === 'idle' && <ProviderSetupStatus key={setupRevision} provider={provider} />}
 
         {enabledProviders.includes('claude') && (
           <div className="space-y-3 rounded-md border border-border bg-bg-primary p-4">
             <p className="text-sm text-text-secondary">
               Claude Code uses your installed CLI and its local sign-in. Use CLI default keeps your
-              configured model; you can select a different model below or in chat.
+              configured model. You can select another model below or in chat.
             </p>
             <div className="flex flex-wrap items-center gap-3">
               {claudeStatus?.installed && claudeStatus.authenticated !== true && (
@@ -789,16 +714,23 @@ export function ProvidersCategory() {
           </div>
         )}
 
-        {enabledProviders.includes('openai') && (
+        <details id={settingsPanelDomId('openai-key')} open={enabledProviders.includes('openai')}>
+          <summary className="cursor-pointer rounded text-sm font-medium text-text-primary focus-visible:ring-2 focus-visible:ring-accent">
+            OpenAI API key
+          </summary>
+          <p className="mb-3 mt-1 text-xs leading-5 text-text-secondary">
+            Used by the OpenAI API or when you choose to share a key with a Codex worker. Codex CLI
+            can use your existing sign-in.
+          </p>
           <Field
-            label="API Key"
+            label="OpenAI API key"
             value={settings.openaiApiKey ?? ''}
             onChange={(v) => draft.update('openaiApiKey', v)}
             type="password"
             placeholder="sk-..."
             saveKey="openaiApiKey"
           />
-        )}
+        </details>
 
         {enabledProviders.includes('llmgateway') && (
           <div className="space-y-4 rounded-md border border-border bg-bg-primary p-4">
@@ -870,86 +802,31 @@ export function ProvidersCategory() {
         )}
 
         {enabledProviders.includes('azure') && (
-          <div className="rounded-md border border-border bg-bg-primary p-4 space-y-3">
-            <p className="text-sm text-text-primary">
-              Azure AI Foundry is configured through the Codex CLI&apos;s{' '}
-              <code className="rounded bg-bg-tertiary px-1.5 py-0.5 text-xs font-mono text-text-primary">
-                ~/.codex/config.toml
-              </code>
-            </p>
-            <div className="rounded-md bg-bg-tertiary p-3 font-mono text-xs leading-relaxed space-y-0.5 overflow-x-auto">
-              <p className="text-text-tertiary select-none"># ~/.codex/config.toml</p>
-              <p>
-                <span className="text-text-secondary">model</span>{' '}
-                <span className="text-text-tertiary">=</span>{' '}
-                <span className="text-success">&quot;gpt-5.6-sol&quot;</span>{' '}
-                <span className="text-text-tertiary">
-                  # Replace with your actual Azure model deployment name
-                </span>
-              </p>
-              <p>
-                <span className="text-text-secondary">model_provider</span>{' '}
-                <span className="text-text-tertiary">=</span>{' '}
-                <span className="text-success">&quot;azure&quot;</span>
-              </p>
-              <p>
-                <span className="text-text-secondary">model_reasoning_effort</span>{' '}
-                <span className="text-text-tertiary">=</span>{' '}
-                <span className="text-success">&quot;medium&quot;</span>
-              </p>
-              <p />
-              <p>
-                <span className="text-text-tertiary">[model_providers.azure]</span>
-              </p>
-              <p>
-                <span className="text-text-secondary">name</span>{' '}
-                <span className="text-text-tertiary">=</span>{' '}
-                <span className="text-success">&quot;Azure OpenAI&quot;</span>
-              </p>
-              <p>
-                <span className="text-text-secondary">base_url</span>{' '}
-                <span className="text-text-tertiary">=</span>{' '}
-                <span className="text-success">
-                  &quot;https://your-resource.cognitiveservices.azure.com/openai/v1&quot;
-                </span>
-              </p>
-              <p>
-                <span className="text-text-secondary">env_key</span>{' '}
-                <span className="text-text-tertiary">=</span>{' '}
-                <span className="text-success">&quot;AZURE_OPENAI_API_KEY&quot;</span>
-              </p>
-              <p>
-                <span className="text-text-secondary">wire_api</span>{' '}
-                <span className="text-text-tertiary">=</span>{' '}
-                <span className="text-success">&quot;responses&quot;</span>
-              </p>
-            </div>
-            <p className="text-sm text-text-secondary">
-              Set{' '}
-              <code className="rounded bg-bg-tertiary px-1.5 py-0.5 text-xs font-mono text-text-primary">
-                AZURE_OPENAI_API_KEY
-              </code>{' '}
-              to your Azure API key in your shell profile, then restart {brand.appName}.
-            </p>
-            <a
-              href="https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/codex?tabs=npm"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-sm text-info hover:underline"
-            >
-              Full setup guide — Microsoft Learn ↗
-            </a>
-          </div>
+          <>
+            <AzureCliSetup />
+            <SettingsLink className="text-xs" to="providers#azure-worker">
+              Set up Azure for cloud agents
+            </SettingsLink>
+          </>
         )}
 
-        <CredentialSaveControls keys={PROVIDER_CREDENTIAL_KEYS} />
+        <CredentialSaveControls
+          keys={PROVIDER_CREDENTIAL_KEYS}
+          onSaved={() => setSetupRevision((revision) => revision + 1)}
+        />
 
-        {provider !== 'azure' && (
-          <TestButton
-            status={llmStatus}
-            onClick={testLlm}
-            savingCredentials={savingCredentialsForTest}
-          />
+        {provider !== 'azure' && provider !== 'agy' && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <TestButton
+              status={llmStatus}
+              onClick={testLlm}
+              savingCredentials={savingCredentialsForTest}
+              label="Save and send test"
+            />
+            <p className="text-xs text-text-secondary">
+              Sends one short prompt. Provider usage may apply.
+            </p>
+          </div>
         )}
       </SettingsPanel>
 
@@ -1271,6 +1148,108 @@ export function ProvidersCategory() {
             </div>
           </div>
         )}
+      </SettingsPanel>
+
+      <SettingsPanel
+        panelId="model-picker"
+        title="Model picker"
+        description="Choose the models or slider points shown in the simple picker."
+        saveKeys={['modelPicker']}
+        autosave
+      >
+        <ModelPickerPreferencesEditor
+          preferences={settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES}
+          options={buildChatModelOptions(
+            enabledProviders,
+            provider,
+            selectedModelId,
+            codexStatus,
+            cursorStatus,
+            llmGatewayStatus,
+            devinStatus,
+            claudeStatus,
+          )}
+          provider={provider}
+          model={selectedModelId}
+          onChange={(preferences) => draft.update('modelPicker', preferences)}
+        />
+      </SettingsPanel>
+      <SettingsPanel
+        panelId="composer-enter"
+        title="Sending while an agent works"
+        description="What Enter does in the composer during a running turn. Shift+Enter always adds a line, and Escape stops the run."
+        saveKeys={['chatBusyEnter']}
+        autosave
+      >
+        <SegmentedControl<ChatBusyEnterAction>
+          label="Enter while an agent is working"
+          value={settings.chatBusyEnter ?? 'guide'}
+          onChange={(value) => draft.update('chatBusyEnter', value)}
+          options={[
+            {
+              value: 'guide',
+              label: 'Guide now',
+              title: 'Enter steers the running turn; ⌘/Ctrl+Enter queues',
+            },
+            {
+              value: 'queue',
+              label: 'Queue next',
+              title: 'Enter queues for after this turn; ⌘/Ctrl+Enter guides',
+            },
+            { value: 'newline', label: 'New line', title: 'Enter adds a line; ⌘/Ctrl+Enter sends' },
+          ]}
+        />
+        <p className="text-xs text-text-tertiary">
+          {(settings.chatBusyEnter ?? 'guide') === 'guide'
+            ? 'Enter sends guidance the agent picks up mid-run. ⌘/Ctrl+Enter queues it for after the turn instead.'
+            : (settings.chatBusyEnter ?? 'guide') === 'queue'
+              ? 'Enter queues the message for after the current turn. ⌘/Ctrl+Enter guides the running turn instead.'
+              : 'Enter adds a new line. ⌘/Ctrl+Enter sends with the mode selected on the send button.'}
+        </p>
+      </SettingsPanel>
+      <SettingsPanel
+        expandable
+        panelId="azure-worker"
+        title="Azure worker connection"
+        description="Save a separate Azure deployment for cloud agents and the theme designer. Local chat keeps its Codex configuration."
+        saveKeys={AZURE_WORKER_CREDENTIAL_KEYS}
+      >
+        <Field
+          label="Resource URL"
+          value={settings.foundryEndpoint ?? ''}
+          onChange={(value) => draft.update('foundryEndpoint', value)}
+          placeholder="https://your-resource.openai.azure.com/openai/v1"
+          saveKey="foundryEndpoint"
+        />
+        <Field
+          label="Deployment name"
+          value={settings.foundryDeploymentName ?? ''}
+          onChange={(value) => draft.update('foundryDeploymentName', value)}
+          placeholder="your-deployment"
+          saveKey="foundryDeploymentName"
+        />
+        {settings.foundryEndpoint?.trim() && !azureEndpoint(settings.foundryEndpoint)?.v1 && (
+          <Field
+            label="API version for older resource URLs"
+            value={settings.foundryApiVersion ?? ''}
+            onChange={(value) => draft.update('foundryApiVersion', value)}
+            placeholder="2025-04-01-preview"
+            saveKey="foundryApiVersion"
+          />
+        )}
+        <Field
+          label="Azure API key"
+          value={settings.foundryApiKey ?? ''}
+          type="password"
+          onChange={(value) => draft.update('foundryApiKey', value)}
+          saveKey="foundryApiKey"
+        />
+        <p className="text-xs leading-5 text-text-secondary">
+          Enter the key again if you change resources. Saving keeps it on this device. Allow Azure
+          in <SettingsLink to="sync#cloud-agents">Cloud agents</SettingsLink> and confirm each
+          session before sharing it with a worker.
+        </p>
+        <CredentialSaveControls keys={AZURE_WORKER_CREDENTIAL_KEYS} />
       </SettingsPanel>
 
       <SettingsPanel

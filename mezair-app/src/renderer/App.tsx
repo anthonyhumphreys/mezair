@@ -1,3 +1,4 @@
+import { checkConfiguredConnections, type ConnectionStatus } from './utils/connection-status';
 import { lazy, Suspense, useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
 import {
   Routes,
@@ -292,15 +293,8 @@ function AppContent() {
     const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true;
     return prefersDark ? 'dark' : 'light';
   }, [fallbackBrand.defaultTheme]);
-  const [connectionStatus, setConnectionStatus] = useState<{
-    foundry: boolean | null;
-    ado: boolean | null;
-    confluence: boolean | null;
-  }>({
-    foundry: null,
-    ado: null,
-    confluence: null,
-  });
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus[]>([]);
+  const connectionRevision = useRef(0);
 
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const [appTheme, setAppTheme] = useState<AppTheme>(fallbackBrand.defaultTheme);
@@ -317,6 +311,7 @@ function AppContent() {
   const themeStateGenerationRef = useRef(0);
 
   const checkConnections = useCallback(async () => {
+    const revision = ++connectionRevision.current;
     const themeStateGeneration = themeStateGenerationRef.current;
     try {
       const settings = await window.mezair.settings.get();
@@ -348,44 +343,8 @@ function AppContent() {
       }
       setRoleLoaded(true);
 
-      // Only test connections that have credentials configured
-      const hasLlm =
-        settings.llmProvider === 'azure'
-          ? true // Azure is configured via Codex CLI's config.toml
-          : settings.llmProvider === 'codex' ||
-              settings.llmProvider === 'cursor' ||
-              settings.llmProvider === 'devin'
-            ? true // CLI-backed providers use their own local auth — always test
-            : settings.llmProvider === 'llmgateway'
-              ? !!settings.llmGatewayApiKey
-              : !!settings.openaiApiKey;
-      const hasAdo = !!settings.adoOrganizationUrl && !!settings.adoPat;
-      const hasConfluence = !!settings.confluenceBaseUrl && !!settings.confluencePat;
-
-      setConnectionStatus({
-        foundry: hasLlm ? null : null,
-        ado: hasAdo ? null : null,
-        confluence: hasConfluence ? null : null,
-      });
-
-      // Run tests in parallel for configured services
-      const results = await Promise.allSettled([
-        hasLlm
-          ? window.mezair.settings.testFoundryConnection().then((r) => r.ok)
-          : Promise.resolve(null),
-        hasAdo
-          ? window.mezair.settings.testWorkItemProviderConnection().then((r) => r.ok)
-          : Promise.resolve(null),
-        hasConfluence
-          ? window.mezair.settings.testConfluenceConnection().then((r) => r.ok)
-          : Promise.resolve(null),
-      ]);
-
-      setConnectionStatus({
-        foundry: results[0].status === 'fulfilled' ? results[0].value : false,
-        ado: results[1].status === 'fulfilled' ? results[1].value : false,
-        confluence: results[2].status === 'fulfilled' ? results[2].value : false,
-      });
+      const connections = await checkConfiguredConnections(settings, window.mezair.settings);
+      if (revision === connectionRevision.current) setConnectionStatus(connections);
     } catch {
       // If settings aren't accessible yet, leave as null
       setRoleLoaded(true);

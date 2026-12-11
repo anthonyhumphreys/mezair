@@ -1265,6 +1265,14 @@ from a worker authenticated through Sync.
   a credential grant. Validate the actual source credential before allocation.
   Keep encrypted delivery bound to the intended worker and attempt. Apply C16
   to follow-ups, including providers that cannot enforce read-only access.
+- Keep startup and window-focus checks free of provider turns. Name the
+  connection and offer a repair path. Sending a test prompt requires a
+  deliberate action for the active provider and must never persist another
+  provider's pending key. Local Azure uses the device CLI. A granted Azure
+  deployment uses its own saved endpoint and credential, with no dated query
+  parameter for OpenAI v1. Changing resources requires entering a new key or
+  clearing the old one. Worker consent identifies the credential actually used,
+  including legacy Cursor SDK and OpenAI-compatible providers.
 - Hosted capacity is advisory. Keep compatibility with servers that omit
   available slots, and enforce allocation limits atomically in the coordinator.
   Never infer access from a connected provider or change the C13 rollout flags.

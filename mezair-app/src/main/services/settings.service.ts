@@ -1,3 +1,4 @@
+import { azureEndpoint, validAzureApiVersion } from '../../shared/azure-endpoint.js';
 import { acquireCheckpointLifecycle } from './chat-checkpoint-lifecycle.js';
 import type {
   AppSettings,
@@ -581,20 +582,43 @@ export function updateSettings(partial: Partial<AppSettings>): void {
     values.push(partial.threadAssistModel.trim());
   }
   if (partial.foundryEndpoint !== undefined) {
+    const raw = partial.foundryEndpoint.trim();
+    const endpoint = azureEndpoint(raw);
+    if (raw && !endpoint)
+      throw new Error('Use an HTTPS Azure resource URL ending in /openai/v1 or a resource root.');
+    if (
+      partial.foundryApiKey === undefined &&
+      endpoint?.origin !== azureEndpoint(current.foundryEndpoint)?.origin
+    ) {
+      // Also protect an encrypted key while the vault is locked.
+      const hasKey = db
+        .prepare('SELECT 1 FROM settings WHERE id = 1 AND foundry_api_key IS NOT NULL')
+        .get();
+      if (hasKey)
+        throw new Error('Enter the Azure API key again or clear it before changing the resource.');
+    }
     setClauses.push('foundry_endpoint = ?');
-    values.push(partial.foundryEndpoint);
+    values.push(raw);
+  }
+  if (
+    partial.foundryApiVersion !== undefined &&
+    !azureEndpoint(partial.foundryEndpoint ?? current.foundryEndpoint)?.v1 &&
+    partial.foundryApiVersion.trim() &&
+    !validAzureApiVersion(partial.foundryApiVersion)
+  ) {
+    throw new Error('Enter a dated Azure API version, such as 2025-04-01-preview.');
   }
   if (partial.foundryDeploymentName !== undefined) {
     setClauses.push('foundry_deployment = ?');
-    values.push(partial.foundryDeploymentName);
+    values.push(partial.foundryDeploymentName.trim());
   }
   if (partial.foundryApiVersion !== undefined) {
     setClauses.push('foundry_api_version = ?');
-    values.push(partial.foundryApiVersion);
+    values.push(partial.foundryApiVersion.trim());
   }
   if (partial.foundryApiKey !== undefined) {
     setClauses.push('foundry_api_key = ?');
-    values.push(partial.foundryApiKey ? encryptSecret(partial.foundryApiKey) : null);
+    values.push(partial.foundryApiKey?.trim() ? encryptSecret(partial.foundryApiKey.trim()) : null);
   }
   if (partial.openaiApiKey !== undefined) {
     setClauses.push('openai_api_key = ?');

@@ -1,4 +1,4 @@
-import { LOST_CHAT_TARGET, grantDescription } from './remote-launch';
+import { LOST_CHAT_TARGET, grantDescription, workerProviderLabel } from './remote-launch';
 import { lastCloudExchange } from './cloud-exchange';
 import { localOnlyProvider } from '../../../shared/remote-chat';
 import {
@@ -877,7 +877,9 @@ export function ChatView({ userRole }: ChatViewProps) {
   }, [runTarget.stop]);
   // H13 — label strings name the provider the session actually runs on.
   const agentProvider = runTarget.record?.provider ?? session?.provider ?? modelProvider;
-  const agentLabel = agentProviderLabel(agentProvider) ?? 'The agent';
+  const agentLabel = runTarget.record
+    ? workerProviderLabel(runTarget.record.provider, runTarget.record.credentialChoice)
+    : (agentProviderLabel(agentProvider) ?? 'The agent');
   // H12 — goals are a Codex capability; when no session is live yet, fall back
   // to provider truth (ACP providers never support them).
   const capabilities = runTarget.remote ? undefined : session?.capabilities;
@@ -1459,8 +1461,9 @@ export function ChatView({ userRole }: ChatViewProps) {
             ?.displayName ?? 'Remote device')
         : 'This device';
   const needsProvider = runTarget.hosted && !runTarget.record && !runTarget.providerReady;
+  const workerLabel = workerProviderLabel(modelProvider, runTarget.credential);
   const grant = runTarget.requiresGrant
-    ? grantDescription(runTarget.credential, agentProviderLabel(modelProvider) ?? 'provider')
+    ? grantDescription(runTarget.credential, workerLabel)
     : null;
   const destinationBlocked =
     !!runTarget.launchError || needsProvider || (!!grant && !runTarget.grantApproved);
@@ -1625,7 +1628,7 @@ export function ChatView({ userRole }: ChatViewProps) {
             <SettingsLink to="sync">Open Sync</SettingsLink>
           )}
           {runTarget.credential === 'openai-api-key' && !runTarget.codexAuth?.savedApiKey && (
-            <SettingsLink to="providers#agent-providers">AI connections</SettingsLink>
+            <SettingsLink to="providers#openai-key">OpenAI API key</SettingsLink>
           )}
         </p>
       ),
@@ -1636,7 +1639,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       label: 'Cloud agent setup',
       node: (
         <p className="rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs text-text-secondary">
-          Enable and connect {agentProviderLabel(modelProvider)} in{' '}
+          Allow {workerLabel} and check its connection in{' '}
           <SettingsLink to="sync#cloud-agents">Cloud agent settings</SettingsLink> before sending.
         </p>
       ),

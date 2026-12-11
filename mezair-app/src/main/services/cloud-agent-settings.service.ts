@@ -1,3 +1,4 @@
+import { azureEndpoint, azureGrantReady } from '../../shared/azure-endpoint.js';
 import { usableOpenAiKey } from './remote-api-key.js';
 import { readCodexHostAuthJson } from './codex-host-auth.js';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
@@ -266,11 +267,7 @@ function settingsHaveKey(settings: AppSettings, provider: AgentProvider): boolea
     case 'openai':
       return usableOpenAiKey(settings.openaiApiKey);
     case 'azure':
-      return Boolean(
-        settings.foundryApiKey?.trim() &&
-        settings.foundryEndpoint?.trim() &&
-        settings.foundryDeploymentName?.trim(),
-      );
+      return azureGrantReady(settings);
     case 'llmgateway':
       return Boolean(settings.llmGatewayApiKey?.trim());
     default:
@@ -329,7 +326,7 @@ function providerStatus(provider: AgentProvider, settings: AppSettings): CloudAg
         enabled: isEnabled,
         connected: false,
         connectionState: 'expired',
-        detail: 'Grok Build key expired. Connect again.',
+        detail: 'Cursor SDK key expired. Connect again.',
       };
     }
     const key = decryptCredential('cursor');
@@ -368,6 +365,15 @@ function providerStatus(provider: AgentProvider, settings: AppSettings): CloudAg
       detail: localAvailable
         ? 'Devin CLI credentials are available on this device. Connect to reuse them.'
         : 'Connect to sign in to Devin.',
+    };
+  }
+  if (provider !== 'codex' && secretStatus.state !== 'ready') {
+    return {
+      provider,
+      enabled: isEnabled,
+      connected: false,
+      connectionState: 'locked',
+      detail: 'Unlock credential storage to use this provider.',
     };
   }
   const ready = localReadiness(provider, settings);
@@ -474,7 +480,7 @@ export async function connectCloudAgentProvider(
     return { snapshot: getCloudAgentSettings() };
   } catch (error) {
     const message = abortController.signal.aborted
-      ? `${provider === 'cursor' ? 'Grok Build' : 'Devin'} connection ${timedOut ? 'timed out.' : 'cancelled.'}`
+      ? `${provider === 'cursor' ? 'Cursor SDK' : 'Devin'} connection ${timedOut ? 'timed out.' : 'cancelled.'}`
       : provider === 'cursor'
         ? 'Cursor sign-in could not be completed. Check the browser flow and try again.'
         : error instanceof Error
@@ -519,10 +525,14 @@ export function readCloudAgentCredential(provider: AgentProvider): {
     case 'azure':
       return {
         env: {
-          AZURE_OPENAI_API_KEY: settings.foundryApiKey!,
-          AZURE_OPENAI_ENDPOINT: settings.foundryEndpoint,
-          AZURE_OPENAI_API_VERSION: settings.foundryApiVersion,
-          AZURE_OPENAI_DEPLOYMENT: settings.foundryDeploymentName,
+          AZURE_OPENAI_API_KEY: settings.foundryApiKey!.trim(),
+          AZURE_OPENAI_ENDPOINT: settings.foundryEndpoint.trim(),
+          // Existing grant readers require a nonempty version. The v1
+          // driver omits the api-version query parameter entirely.
+          AZURE_OPENAI_API_VERSION: azureEndpoint(settings.foundryEndpoint)?.v1
+            ? 'v1'
+            : settings.foundryApiVersion.trim(),
+          AZURE_OPENAI_DEPLOYMENT: settings.foundryDeploymentName.trim(),
         },
       };
     case 'llmgateway':

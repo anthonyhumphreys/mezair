@@ -1,3 +1,4 @@
+import { azureEndpoint, validAzureApiVersion } from '../../shared/azure-endpoint.js';
 import { localOnlyProvider } from '../../shared/remote-chat.js';
 import type { PermissionMode } from '../../../cloud/contract/permissions.js';
 // SESSION-02: remote `start-session` provider driver. Codex/Azure/OpenAI run
@@ -311,22 +312,34 @@ function argsForProvider(
 ): string[] {
   switch (provider) {
     case 'azure': {
+      // A trusted device uses its own configured Azure provider. A worker
+      // grant always uses an isolated provider definition, with no fallback.
+      if (!extraEnv) return ['app-server', '-c', 'model_provider="azure"'];
+      const endpoint = azureEndpoint(extraEnv.AZURE_OPENAI_ENDPOINT ?? '');
+      const version = extraEnv.AZURE_OPENAI_API_VERSION?.trim() ?? '';
+      if (
+        !endpoint ||
+        (!endpoint.v1 && !validAzureApiVersion(version)) ||
+        !extraEnv.AZURE_OPENAI_API_KEY?.trim() ||
+        !extraEnv.AZURE_OPENAI_DEPLOYMENT?.trim()
+      ) {
+        throw new Error(
+          'Invalid Azure worker credential. Check the resource URL, deployment, key and API version.',
+        );
+      }
       const args = [
         'app-server',
         '-c',
         'model_provider="mezair_remote_azure"',
         '-c',
         'model_providers.mezair_remote_azure.name="Azure"',
+        '-c',
+        `model_providers.mezair_remote_azure.base_url=${JSON.stringify(endpoint.baseUrl)}`,
       ];
-      if (extraEnv?.AZURE_OPENAI_ENDPOINT) {
-        const endpoint = extraEnv.AZURE_OPENAI_ENDPOINT.replace(/\/+$/, '');
-        const baseUrl = /\/openai$/i.test(endpoint) ? endpoint : `${endpoint}/openai`;
-        args.push('-c', `model_providers.mezair_remote_azure.base_url=${JSON.stringify(baseUrl)}`);
-      }
-      if (extraEnv?.AZURE_OPENAI_API_VERSION) {
+      if (!endpoint.v1) {
         args.push(
           '-c',
-          `model_providers.mezair_remote_azure.query_params={ "api-version" = ${JSON.stringify(extraEnv.AZURE_OPENAI_API_VERSION)} }`,
+          `model_providers.mezair_remote_azure.query_params={ "api-version" = ${JSON.stringify(version)} }`,
         );
       }
       if (extraEnv?.AZURE_OPENAI_API_KEY) {
@@ -649,7 +662,7 @@ export async function runRemoteSessionTurn(
   }
   const args = argsForProvider(
     spec.provider,
-    spec.authMode === 'cloud-provider' ? spec.extraEnv : undefined,
+    spec.authMode === 'cloud-provider' ? (spec.extraEnv ?? {}) : undefined,
   );
   if (hostAuth !== undefined || spec.authMode === 'codex-account') {
     args.push('-c', 'cli_auth_credentials_store="file"', '-c', 'forced_login_method="chatgpt"');

@@ -7,11 +7,13 @@ import { presentSetupError } from '../../utils/setup-error';
 export function CredentialStorageSetup({
   storage,
   actionLabel,
+  forSync = false,
   onReady,
   disabled = false,
 }: {
   storage: CredentialStorageController;
   actionLabel: string;
+  forSync?: boolean;
   onReady: () => Promise<void> | void;
   disabled?: boolean;
 }): ReactNode {
@@ -91,59 +93,73 @@ export function CredentialStorageSetup({
         >
           <LockKeyhole size={15} aria-hidden="true" />
           {create
-            ? 'Protect your credentials'
+            ? 'Protect credentials on this device'
             : canUnlock
-              ? 'Unlock your credentials'
+              ? 'Unlock the vault on this device'
               : 'Credential storage needs attention'}
         </h3>
-        <p className="mt-1 text-sm leading-relaxed text-text-secondary">
+        <p className="mt-1 text-sm leading-5 text-text-secondary">
           {create
-            ? 'Mezair needs a secure place for sign-in tokens and API keys. Set a passphrase to encrypt them on this device.'
+            ? 'This passphrase encrypts your sign-in tokens and API keys here.'
             : invalid
-              ? 'Mezair could not read the saved storage configuration. Your existing credentials have been kept; restore the configuration before continuing.'
+              ? 'Mezair could not read the saved storage configuration. Your existing credentials have been kept. Restore the configuration before continuing.'
               : canUnlock
                 ? keyFile
                   ? 'Restore the existing vault key file, then retry. Your saved credentials have been kept.'
                   : 'Enter your vault passphrase to continue. Your saved credentials are still on this device.'
                 : 'Mezair could not check credential storage. Retry before continuing.'}
+          {forSync && actionable && !keyFile && ' Your Sync recovery code is separate.'}
         </p>
       </div>
       {actionable && !keyFile && (
-        <>
-          <label htmlFor={`${id}-passphrase`} className="block text-sm text-text-secondary">
+        <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
+          <label htmlFor={`${id}-passphrase`} className="min-w-0 text-sm text-text-secondary">
             {create ? 'New vault passphrase' : 'Vault passphrase'}
+            {create && (
+              <span id={`${id}-hint`} className="ml-1 text-xs">
+                (at least 12 characters)
+              </span>
+            )}
             <input
               id={`${id}-passphrase`}
               type="password"
               autoComplete={create ? 'new-password' : 'current-password'}
+              minLength={create ? 12 : undefined}
+              required
               value={passphrase}
               disabled={busy}
-              onChange={(event) => setPassphrase(event.target.value)}
+              onChange={(event) => {
+                setPassphrase(event.target.value);
+                setError(null);
+              }}
               className={inputClass}
               aria-describedby={create ? `${id}-hint` : undefined}
             />
           </label>
           {create && (
-            <>
-              <label htmlFor={`${id}-confirmation`} className="block text-sm text-text-secondary">
-                Confirm passphrase
-                <input
-                  id={`${id}-confirmation`}
-                  type="password"
-                  autoComplete="new-password"
-                  value={confirmation}
-                  disabled={busy}
-                  onChange={(event) => setConfirmation(event.target.value)}
-                  className={inputClass}
-                />
-              </label>
-              <p id={`${id}-hint`} className="text-xs leading-relaxed text-text-secondary">
-                Use at least 12 characters. You’ll unlock the vault once after each restart. Keep
-                the passphrase safe; Mezair cannot reset it.
-              </p>
-            </>
+            <label htmlFor={`${id}-confirmation`} className="min-w-0 text-sm text-text-secondary">
+              Confirm passphrase
+              <input
+                id={`${id}-confirmation`}
+                type="password"
+                autoComplete="new-password"
+                required
+                value={confirmation}
+                disabled={busy}
+                onChange={(event) => {
+                  setConfirmation(event.target.value);
+                  setError(null);
+                }}
+                className={inputClass}
+              />
+            </label>
           )}
-        </>
+        </div>
+      )}
+      {create && (
+        <p className="text-xs leading-5 text-text-secondary">
+          You’ll need this passphrase after each restart. Mezair can’t reset it.
+        </p>
       )}
       {keyFile && status?.vault.keyFilePath && (
         <p className="break-all text-xs text-text-secondary">

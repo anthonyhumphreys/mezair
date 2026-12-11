@@ -488,11 +488,24 @@ export function SyncConnectionSetup({
     setup.credentialStorage.isReady &&
     (!runtime?.sessionExpired || setup.recoveryCodePending);
   const keyReady = security?.hasAccountKey === true;
+  const storage = setup.credentialStorage;
+  const showVaultStep = !storage.isReady || storage.status?.provider === 'vault';
+  const steps = [
+    ...(showVaultStep ? [{ label: 'Device vault', done: storage.isReady }] : []),
+    { label: 'Sign in', done: setup.signedIn },
+    {
+      label:
+        security?.canConfigure || setup.recoveryCodePending ? 'Save recovery code' : 'Unlock Sync',
+      done: keyReady && !setup.recoveryCodePending,
+    },
+    { label: 'Review and connect', done: false },
+  ];
+  const currentStep = steps.findIndex((step) => !step.done);
   const connectionCopy =
     runtime?.connectionState === 'live'
       ? 'Sync is enabled and the live connection is up.'
       : runtime?.connectionState === 'connecting'
-        ? 'Sync is enabled. Mezair is connecting; local changes will queue safely.'
+        ? 'Connecting to Sync. Local changes will wait on this device.'
         : 'Sync is enabled. Live updates are unavailable, and Mezair will keep retrying.';
 
   const startSignIn = async (): Promise<void> => {
@@ -509,33 +522,26 @@ export function SyncConnectionSetup({
       >
         <div>
           <h2 id="sync-connection-title" className="text-base font-semibold text-text-primary">
-            Sync &amp; Mesh
+            {securityCompact ? 'Sync & Mesh' : 'Encrypted Sync'}
           </h2>
-          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-text-secondary">
-            Sync protects workspace setup and selected settings with end-to-end encryption.
-            Repository files stay on each machine. Mesh jobs need separate permission.
+          <p className="mt-1 max-w-2xl text-sm leading-5 text-text-secondary">
+            Sync uses end-to-end encryption for workspace setup and selected settings. Repository
+            files stay local. Mesh jobs need separate permission.
           </p>
-          {!preview && !syncEnabled && !runtime?.sessionExpired && (
+          {!preview && !syncEnabled && !runtime?.sessionExpired && !storage.loading && (
             <ol
               aria-label="Sync setup"
-              className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-tertiary"
+              className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-secondary"
             >
-              {['Sign in', 'Unlock this device', 'Review and connect'].map((step, index) => {
-                const current = !setup.signedIn
-                  ? 0
-                  : !keyReady || setup.recoveryCodePending
-                    ? 1
-                    : 2;
-                return (
-                  <li
-                    key={step}
-                    aria-current={index === current ? 'step' : undefined}
-                    className={index === current ? 'font-medium text-text-primary' : undefined}
-                  >
-                    {index < current ? '✓' : index + 1} {step}
-                  </li>
-                );
-              })}
+              {steps.map(({ label }, index) => (
+                <li
+                  key={label}
+                  aria-current={index === currentStep ? 'step' : undefined}
+                  className={index === currentStep ? 'font-semibold text-accent' : undefined}
+                >
+                  {index < currentStep ? '✓' : index + 1} {label}
+                </li>
+              ))}
             </ol>
           )}
         </div>
@@ -600,6 +606,7 @@ export function SyncConnectionSetup({
 
             <CredentialStorageSetup
               storage={setup.credentialStorage}
+              forSync
               actionLabel={setup.signedIn ? 'continue' : 'sign in'}
               onReady={setup.signedIn ? setup.refresh : startSignIn}
               disabled={setup.statusLoading || identityReviewRequired || setup.busy !== null}

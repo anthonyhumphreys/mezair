@@ -72,6 +72,24 @@ export function SettingsView({
   }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    const header = headerRef.current;
+    if (!container || !header) return;
+    const measure = () => {
+      container.style.scrollPaddingTop = `${header.offsetHeight + 12}px`;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [activeCategory, searchQuery]);
 
   const draft = useSettingsDraft({
     onSaved: (keys) => {
@@ -223,7 +241,7 @@ export function SettingsView({
     : !draft.loaded
       ? 'Loading…'
       : dirtyCount === 0
-        ? 'All changes saved'
+        ? 'Preferences saved'
         : `${dirtyCount} unsaved ${dirtyCount === 1 ? 'change' : 'changes'}`;
 
   const categoryDescription = (id: string): string => {
@@ -256,20 +274,34 @@ export function SettingsView({
         reportError: setStatusError,
       }}
     >
-      <div className="@container h-full overflow-auto px-4 [scrollbar-gutter:stable] md:px-6">
+      <div
+        ref={scrollRef}
+        className="@container h-full overflow-auto px-4 [scrollbar-gutter:stable] md:px-6"
+      >
         <div className="mx-auto max-w-7xl space-y-5 pb-6">
-          <header className="sticky top-0 z-20 border-b border-border bg-bg-primary py-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="min-w-0">
-                <div className="flex items-center gap-3">
-                  <Settings size={18} className="shrink-0 text-accent" />
-                  <div>
-                    <h1 className="text-base font-semibold text-text-primary">Settings</h1>
-                    <p className="text-sm text-text-secondary">
-                      Configure identity, AI backends, delivery tools, and local devices.
-                    </p>
-                  </div>
-                </div>
+          <header
+            ref={headerRef}
+            className="sticky top-0 z-20 border-b border-border bg-bg-primary py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <Settings size={17} className="shrink-0 text-accent" aria-hidden="true" />
+                <h1 className="text-base font-semibold text-text-primary">Settings</h1>
+                <select
+                  aria-label="Settings section"
+                  value={activeMeta.id}
+                  onChange={(event) => {
+                    selectCategory(event.target.value);
+                    setSearchQuery('');
+                  }}
+                  className="ml-1 min-w-0 max-w-56 rounded-md border border-border bg-bg-secondary px-2 py-1.5 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @min-[64rem]:hidden"
+                >
+                  {SETTINGS_CATEGORIES.map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="flex min-w-0 flex-wrap items-center gap-3">
@@ -286,9 +318,11 @@ export function SettingsView({
                     onKeyDown={(event) => {
                       if (event.key === 'Escape') setSearchQuery('');
                     }}
-                    placeholder={`Search settings (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}F)`}
+                    placeholder="Search settings"
+                    title={`Search settings (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}F)`}
+                    aria-keyshortcuts="Meta+f Control+f"
                     aria-label="Search settings"
-                    className="w-56 rounded-md border border-border bg-bg-secondary py-1.5 pl-8 pr-7 text-sm text-text-primary placeholder:text-text-tertiary focus:border-accent focus:outline-none"
+                    className="w-44 @min-[64rem]:w-56 rounded-md border border-border bg-bg-secondary py-1.5 pl-8 pr-7 text-sm text-text-primary placeholder:text-text-tertiary focus:border-accent focus:outline-none"
                   />
                   {searchQuery && (
                     <button
@@ -302,21 +336,19 @@ export function SettingsView({
                   )}
                 </div>
                 <span
-                  className={cx(
-                    'inline-flex min-w-[10.5rem] items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-xs',
-                    allSaved
-                      ? 'border-success/30 bg-success/10 text-success'
-                      : 'border-border-subtle bg-bg-primary text-text-tertiary',
-                  )}
+                  role="status"
+                  className="inline-flex items-center gap-1.5 text-xs text-text-secondary"
                 >
                   {settingsSaving ? (
-                    <Loader2 size={12} className="animate-spin" />
+                    <Loader2 size={12} className="animate-spin motion-reduce:animate-none" />
                   ) : allSaved ? (
-                    <CheckCircle size={12} />
+                    <CheckCircle size={13} className="text-success" aria-hidden="true" />
                   ) : (
                     <Save size={12} />
                   )}
-                  {saveStateLabel}
+                  <span className={allSaved ? 'sr-only @min-[42rem]:not-sr-only' : undefined}>
+                    {saveStateLabel}
+                  </span>
                 </span>
                 {dirtyCount > 0 && (
                   <Button
@@ -388,39 +420,18 @@ export function SettingsView({
             </div>
           )}
 
-          <nav
-            className="flex gap-2 overflow-x-auto pb-1 @min-[64rem]:hidden"
-            aria-label="Settings sections"
-          >
-            {SETTINGS_CATEGORIES.map((category) => {
-              const Icon = category.icon;
-              return (
-                <button
-                  key={category.id}
-                  onClick={() => selectCategory(category.id)}
-                  aria-current={activeCategory === category.id ? 'page' : undefined}
-                  className={cx(
-                    'inline-flex shrink-0 items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors',
-                    activeCategory === category.id
-                      ? 'border-accent/40 bg-accent/10 text-accent'
-                      : 'border-border bg-bg-secondary text-text-secondary hover:border-text-tertiary hover:text-text-primary',
-                  )}
-                >
-                  <Icon size={14} />
-                  {category.label}
-                </button>
-              );
-            })}
-          </nav>
-
           <div className="grid gap-6 @min-[64rem]:grid-cols-[16rem_minmax(0,1fr)]">
             <aside className="hidden @min-[64rem]:block">
-              <nav className="sticky top-28 space-y-1" aria-label="Settings sections">
+              <nav
+                className="sticky top-20 max-h-[calc(100vh-9rem)] space-y-1 overflow-y-auto"
+                aria-label="Settings sections"
+              >
                 {SETTINGS_CATEGORIES.map((category) => {
                   const Icon = category.icon;
                   return (
                     <button
                       key={category.id}
+                      title={category.description}
                       onClick={() => selectCategory(category.id)}
                       aria-current={activeCategory === category.id ? 'page' : undefined}
                       className={cx(
@@ -433,9 +444,6 @@ export function SettingsView({
                         <span className="block text-sm font-medium text-text-primary">
                           {category.label}
                         </span>
-                        <span className="block text-xs text-text-tertiary">
-                          {category.description}
-                        </span>
                       </span>
                     </button>
                   );
@@ -444,16 +452,23 @@ export function SettingsView({
             </aside>
 
             <main className="min-w-0 space-y-6">
-              {draft.settings.credentialStorage &&
+              {activeMeta.id !== 'privacy' &&
+                draft.settings.credentialStorage &&
+                (activeMeta.credentialKeys?.length ||
+                  activeMeta.id === 'sync' ||
+                  activeMeta.id === 'agents' ||
+                  draft.settings.credentialStorage.state === 'invalid') &&
+                (activeMeta.id !== 'sync' ||
+                  draft.settings.credentialStorage.state === 'ready' ||
+                  draft.settings.credentialStorage.state === 'invalid') &&
                 (draft.settings.credentialStorage.state !== 'ready' ||
                   Object.values(draft.settings.credentialStorage.credentials).some(
                     (state) => !['available', 'not-configured'].includes(state),
                   )) && (
-                  <div
-                    className="rounded-lg border border-border bg-bg-secondary p-4 text-sm text-text-secondary"
-                    role="status"
-                  >
-                    Credential storage is locked or unavailable. Existing saved values are retained.
+                  <div className="text-sm leading-5 text-text-secondary" role="status">
+                    {draft.settings.credentialStorage.state === 'ready'
+                      ? 'Some saved credentials need attention.'
+                      : 'Unlock or set up credential storage to use saved connections.'}
                     <button
                       className="ml-2 text-accent underline"
                       onClick={() => selectCategory('privacy', 'credential-storage')}
@@ -465,7 +480,7 @@ export function SettingsView({
               <Suspense
                 fallback={
                   <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-secondary p-5 text-sm text-text-secondary">
-                    <Loader2 size={14} className="animate-spin" />
+                    <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />
                     Loading {activeMeta.label}…
                   </div>
                 }
@@ -475,8 +490,8 @@ export function SettingsView({
                   className="space-y-3"
                   aria-label={activeMeta.label}
                 >
-                  <div className="flex items-start gap-3">
-                    <div className="rounded-md border border-border-subtle bg-bg-secondary p-2 text-accent">
+                  <div className="hidden items-start gap-3 @min-[64rem]:flex">
+                    <div className="pt-1 text-accent">
                       <activeMeta.icon size={18} />
                     </div>
                     <div className="min-w-0">

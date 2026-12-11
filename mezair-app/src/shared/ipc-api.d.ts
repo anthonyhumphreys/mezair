@@ -963,7 +963,10 @@ export interface MezairAPI {
     connectLlmGateway: (billingMode: LlmGatewayBillingMode) => Promise<LlmGatewayStatus>;
     disconnectLlmGateway: () => Promise<LlmGatewayStatus>;
     setCodexAgentMaxThreads: (maxThreads: number) => Promise<CodexCliStatus>;
-    testFoundryConnection: () => Promise<{ ok: boolean; error?: string }>;
+    checkProviderSetup: (
+      provider: AgentProvider,
+    ) => Promise<import('./provider-setup').ProviderSetup>;
+    testFoundryConnection: (provider: AgentProvider) => Promise<{ ok: boolean; error?: string }>;
     getLocalLlmCapabilities: () => Promise<LocalLlmCapabilities>;
     testLocalLlm: () => Promise<{ ok: boolean; error?: string }>;
     testWorkItemProviderConnection: () => Promise<{ ok: boolean; error?: string }>;

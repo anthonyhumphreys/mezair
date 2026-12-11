@@ -1,3 +1,4 @@
+import type { ConnectionStatus } from '../../utils/connection-status';
 import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useShortcuts } from '../../hooks/useShortcuts';
@@ -33,11 +34,7 @@ const CommandPalette = lazy(() =>
 );
 
 interface ShellProps {
-  connectionStatus: {
-    foundry: boolean | null;
-    ado: boolean | null;
-    confluence: boolean | null;
-  };
+  connectionStatus: ConnectionStatus[];
   userRole: UserRole;
   cloudFeaturesEnabled: boolean;
 }

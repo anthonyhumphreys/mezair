@@ -953,7 +953,8 @@ const api: MezairAPI = {
     disconnectLlmGateway: () => ipcRenderer.invoke('settings:llmgateway-disconnect'),
     setCodexAgentMaxThreads: (maxThreads) =>
       ipcRenderer.invoke('settings:codex-agent-max-threads', maxThreads),
-    testFoundryConnection: () => ipcRenderer.invoke('settings:test-foundry'),
+    checkProviderSetup: (provider) => ipcRenderer.invoke('settings:provider-setup', provider),
+    testFoundryConnection: (provider) => ipcRenderer.invoke('settings:test-foundry', provider),
     getLocalLlmCapabilities: () => ipcRenderer.invoke('settings:local-llm-capabilities'),
     testLocalLlm: () => ipcRenderer.invoke('settings:test-local-llm'),
     testWorkItemProviderConnection: () => ipcRenderer.invoke('settings:test-workitem-provider'),

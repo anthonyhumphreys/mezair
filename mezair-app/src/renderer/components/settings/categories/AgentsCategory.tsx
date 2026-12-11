@@ -1,3 +1,4 @@
+import { SettingsLink } from '../../shared/SettingsLink';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Cloud, Code2, Loader2, Puzzle, RefreshCcw, Save } from 'lucide-react';
@@ -95,7 +96,9 @@ export function AgentsCategory() {
 
   const updateCloudFeatures = async (enabled: boolean) => {
     if (await draft.saveInstant({ cloudFeaturesEnabled: enabled })) {
-      window.dispatchEvent(new CustomEvent('mezair:cloud-feature-changed', { detail: { enabled } }));
+      window.dispatchEvent(
+        new CustomEvent('mezair:cloud-feature-changed', { detail: { enabled } }),
+      );
     }
   };
 
@@ -212,29 +215,24 @@ export function AgentsCategory() {
 
       <SettingsPanel
         panelId="mezair-cloud"
-        title="Mezair Cloud"
-        description="Expose Cell checks, local runtime inspection, and Lens from inside the app."
+        title="Mezair Cloud CLI"
+        description="Inspect local services, Cell artifacts and logs in the workspace."
         saveKeys={['cloudFeaturesEnabled']}
       >
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-bg-primary p-4 transition-colors hover:bg-bg-tertiary">
+        <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-text-primary">
           <input
             type="checkbox"
             checked={draft.settings.cloudFeaturesEnabled ?? false}
             onChange={(event) => void updateCloudFeatures(event.target.checked)}
-            className="mt-1 h-4 w-4 accent-accent"
+            className="h-4 w-4 accent-accent"
           />
-          <span className="min-w-0">
-            <span className="flex items-center gap-2 text-sm font-medium text-text-primary">
-              <Cloud size={15} className="text-accent" />
-              Enable Cloud workbench
-            </span>
-            <span className="mt-1 block text-sm leading-relaxed text-text-secondary">
-              Adds a workspace tool for Mezair Cloud CLI diagnostics, local Cell artifacts,
-              workflows, services, agents, logs, and Mezair Lens. Nothing is enabled until this box
-              is checked.
-            </span>
-          </span>
+          <Cloud size={15} className="text-accent" />
+          Show Cloud workbench
         </label>
+        <p className="text-sm text-text-secondary">
+          This adds local CLI diagnostics and Mezair Lens. Manage hosted worker access in{' '}
+          <SettingsLink to="sync#cloud-agents">Cloud agents</SettingsLink>.
+        </p>
       </SettingsPanel>
 
       <SettingsPanel

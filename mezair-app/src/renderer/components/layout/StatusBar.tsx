@@ -1,9 +1,10 @@
+import { checkConfiguredConnections, type ConnectionStatus } from '../../utils/connection-status';
 import { useShortcuts } from '../../hooks/useShortcuts';
 import { formatShortcut, shortcutFor } from '../../utils/shortcuts';
 import { pollWhileVisible } from '../../utils/visible-polling';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, CircleDashed, GitBranch, TerminalSquare, XCircle } from 'lucide-react';
+import { CheckCircle2, GitBranch, TerminalSquare, XCircle } from 'lucide-react';
 import { useBrand } from '../../contexts/BrandContext';
 import { useChatNavigation } from '../../contexts/ChatContext';
 import { terminalImport } from '../../utils/tool-preloads';
@@ -11,35 +12,16 @@ import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { buildSettingsPath } from '../settings/settings-route';
 import type { GitStatusResult, RepoInfo } from '../../../shared/types';
 
-interface ConnectionStatus {
-  foundry: boolean | null;
-  ado: boolean | null;
-  confluence: boolean | null;
-}
-
 interface StatusBarProps {
-  connectionStatus: ConnectionStatus;
+  connectionStatus: ConnectionStatus[];
   onToggleTerminal: () => void;
   terminalOpen: boolean;
 }
-
-type ServiceId = keyof ConnectionStatus;
 
 /** Minimum gap between window-focus connection re-tests (NV4 backoff). */
 const FOCUS_RETEST_INTERVAL_MS = 30_000;
 /** Cap per-repo git polling so large workspaces don't stampede git. */
 const MAX_POLLED_REPOS = 10;
-
-const SERVICES: Array<{
-  id: ServiceId;
-  label: string;
-  /** SettingsLink-style `category#panel` the Fix link deep-links to (ST4). */
-  settingsTarget: string;
-}> = [
-  { id: 'foundry', label: 'AI provider', settingsTarget: 'providers#agent-providers' },
-  { id: 'ado', label: 'Azure DevOps (work items)', settingsTarget: 'delivery#work-items' },
-  { id: 'confluence', label: 'Confluence (docs)', settingsTarget: 'delivery#docs' },
-];
 
 export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: StatusBarProps) {
   const brand = useBrand();
@@ -50,14 +32,17 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
   const [appVersion, setAppVersion] = useState<string | null>(null);
   // Local copy of connection status so the status bar can re-test on window
   // focus without the parent (App.tsx owns the startup check) re-rendering.
-  const [services, setServices] = useState<ConnectionStatus>(connectionStatus);
+  const [services, setServices] = useState<ConnectionStatus[]>(connectionStatus);
   const [testing, setTesting] = useState(false);
   const [servicesOpen, setServicesOpen] = useState(false);
   const [reposOpen, setReposOpen] = useState(false);
   const [repoStatuses, setRepoStatuses] = useState<Record<string, GitStatusResult | null>>({});
-  const lastFocusTestRef = useRef(0);
+  const lastFocusTestRef = useRef(Date.now());
+  const checkRevision = useRef(0);
 
   useEffect(() => {
+    checkRevision.current++;
+    setTesting(false);
     setServices(connectionStatus);
   }, [connectionStatus]);
 
@@ -77,34 +62,16 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
   }, []);
 
   const retestConnections = useCallback(async () => {
+    const revision = ++checkRevision.current;
     setTesting(true);
     try {
-      const results = await Promise.all(
-        SERVICES.map(async (service) => {
-          const test =
-            service.id === 'foundry'
-              ? window.mezair.settings.testFoundryConnection
-              : service.id === 'ado'
-                ? window.mezair.settings.testWorkItemProviderConnection
-                : window.mezair.settings.testConfluenceConnection;
-          try {
-            const result = await test();
-            return [service.id, result.ok] as const;
-          } catch {
-            return [service.id, false] as const;
-          }
-        }),
-      );
-      setServices((current) => {
-        const next = { ...current };
-        for (const [id, ok] of results) {
-          // Only overwrite services that were configured (non-null).
-          if (current[id] !== null) next[id] = ok;
-        }
-        return next;
-      });
+      const settings = await window.mezair.settings.get();
+      const results = await checkConfiguredConnections(settings, window.mezair.settings);
+      if (revision === checkRevision.current) setServices(results);
+    } catch {
+      // Keep the last known issues when settings are temporarily unreadable.
     } finally {
-      setTesting(false);
+      if (revision === checkRevision.current) setTesting(false);
     }
   }, []);
 
@@ -149,8 +116,10 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
     };
   }, [repos]);
 
-  const configuredServices = SERVICES.filter((service) => services[service.id] !== null);
-  const connectedCount = configuredServices.filter((s) => services[s.id] === true).length;
+  const issues = services.filter((service) => service.issue !== null);
+  useEffect(() => {
+    if (!issues.length) setServicesOpen(false);
+  }, [issues.length]);
 
   // Prefer the repo the active chat thread is scoped to; fall back to the only
   // repo, then to a generic "N repos" summary (RM6-lite).
@@ -220,7 +189,7 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
         </button>
       </div>
       <div className="relative flex items-center gap-3">
-        {configuredServices.some((service) => services[service.id] === false) && (
+        {issues.length > 0 && (
           <div className="relative">
             <button
               type="button"
@@ -230,13 +199,10 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
               className="flex items-center gap-1.5 rounded-md px-1.5 py-1 transition-colors hover:bg-bg-elevated hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               title="Service connections"
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  connectedCount === configuredServices.length ? 'bg-success' : 'bg-warning'
-                }`}
-                aria-hidden="true"
-              />
-              Connection needs attention
+              <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />
+              {issues.length === 1
+                ? `${issues[0].label} needs attention`
+                : `${issues.length} connections need attention`}
             </button>
             {servicesOpen && (
               <StatusPopover
@@ -244,26 +210,20 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
                 align="end"
                 onClose={() => setServicesOpen(false)}
               >
-                {configuredServices.map((service) => (
-                  <div key={service.id} className="flex items-center gap-2 px-3 py-1.5">
-                    {services[service.id] === true ? (
-                      <CheckCircle2 size={13} className="shrink-0 text-success" />
-                    ) : services[service.id] === false ? (
-                      <XCircle size={13} className="shrink-0 text-error" />
+                {services.map((service) => (
+                  <div key={service.id} className="flex items-start gap-2 px-3 py-2">
+                    {service.issue ? (
+                      <XCircle size={14} className="mt-0.5 shrink-0 text-warning" />
                     ) : (
-                      <CircleDashed size={13} className="shrink-0 text-text-tertiary" />
+                      <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-success" />
                     )}
-                    <span className="min-w-0 flex-1 truncate text-text-primary">
-                      {service.label}
-                    </span>
-                    <span className="text-xs text-text-tertiary">
-                      {services[service.id] === true
-                        ? 'Connected'
-                        : services[service.id] === false
-                          ? 'Failed'
-                          : 'Checking…'}
-                    </span>
-                    {services[service.id] === false && (
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium text-text-primary">{service.label}</span>
+                      <p className="mt-0.5 leading-4 text-text-secondary">
+                        {service.issue ?? service.summary}
+                      </p>
+                    </div>
+                    {service.issue && (
                       <button
                         type="button"
                         onClick={() => {
@@ -274,7 +234,7 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
                         }}
                         className="shrink-0 rounded px-1.5 py-0.5 text-xs font-medium text-accent transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                       >
-                        Fix
+                        Open settings
                       </button>
                     )}
                   </div>
@@ -286,7 +246,7 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
                     onClick={() => void retestConnections()}
                     className="text-xs font-medium text-accent transition-colors hover:text-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50"
                   >
-                    {testing ? 'Re-testing…' : 'Re-test connections'}
+                    {testing ? 'Checking…' : 'Check again'}
                   </button>
                 </div>
               </StatusPopover>
@@ -335,7 +295,7 @@ function StatusPopover({
       ref={ref}
       role="dialog"
       aria-label={label}
-      className={`absolute bottom-full z-50 mb-1.5 w-64 overflow-hidden rounded-xl border border-border bg-bg-elevated py-1 text-xs text-text-secondary shadow-[0_16px_40px_rgba(0,0,0,0.32)] ${
+      className={`absolute bottom-full z-50 mb-1.5 max-w-[calc(100vw-2rem)] ${align === 'end' ? 'w-80' : 'w-64'} overflow-hidden rounded-xl border border-border bg-bg-elevated py-1 text-xs text-text-secondary shadow-[0_16px_40px_rgba(0,0,0,0.32)] ${
         align === 'end' ? 'right-0' : 'left-0'
       }`}
     >

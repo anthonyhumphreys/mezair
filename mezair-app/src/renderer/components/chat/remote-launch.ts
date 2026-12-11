@@ -1,3 +1,4 @@
+import { MODEL_PROVIDER_LABELS } from '../../utils/model-picker';
 import type { CloudAgentProviderStatus } from '../../../shared/cloud-agent';
 import type { RemoteCredentialChoice } from '../../../shared/remote-chat';
 import type { AgentProvider } from '../../../shared/types';
@@ -46,6 +47,14 @@ export function remoteDestinationError(input: {
       return 'Save an OpenAI API key in AI connections or choose another sign-in method.';
   }
   return null;
+}
+
+export function workerProviderLabel(
+  provider: AgentProvider,
+  credential?: RemoteCredentialChoice,
+): string {
+  if (provider === 'cursor' && credential === 'cloud-provider') return 'Legacy Cursor SDK';
+  return MODEL_PROVIDER_LABELS[provider];
 }
 
 /** A device's local login and an interactive code never export source credentials. */

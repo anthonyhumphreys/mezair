@@ -231,6 +231,25 @@ describe('callLlm local model routing', () => {
     );
   });
 
+  it('uses the Azure v1 compatible client without adding a second OpenAI route or API version', async () => {
+    mocks.getSettings.mockReturnValue(openAiSettings());
+    await callLlm('Return a palette', 3000, 0.4, 0, {
+      provider: 'azure',
+      model: 'design',
+      textOnly: true,
+      azureFoundry: {
+        endpoint: 'https://example.test/openai/v1/',
+        apiKey: 'fake',
+        apiVersion: '2024-10-21',
+        deploymentName: 'design',
+      },
+    });
+    expect(OpenAI).toHaveBeenCalledWith({
+      baseURL: 'https://example.test/openai/v1',
+      apiKey: 'fake',
+    });
+  });
+
   it('uses the explicit saved Foundry route for designer Azure calls', async () => {
     mocks.getSettings.mockReturnValue({
       ...openAiSettings(),

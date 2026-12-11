@@ -1,3 +1,5 @@
+import { azureEndpoint } from '../../shared/azure-endpoint.js';
+import { providerTestFailure } from '../../shared/provider-setup.js';
 import { buildGrokPrintArgs } from './acp-print-cli.js';
 import { LEGACY_CURSOR_RUNTIME, cursorRuntimeEnv, resolveCursorRuntime } from './cursor-runtime.js';
 import { AzureOpenAI, OpenAI } from 'openai';
@@ -158,6 +160,11 @@ function readCodexConfig(): { baseUrl: string; model: string; envKey: string } |
   }
 }
 
+export function foundryConfigured(): boolean {
+  const config = readCodexConfig();
+  return Boolean(config && process.env[config.envKey]?.trim());
+}
+
 /** Resolve the utility model without inheriting a coding CLI's unrelated model/effort. */
 export function getConfiguredUtilityModel(
   provider: AgentProvider = getSettings().llmProvider,
@@ -188,11 +195,11 @@ function getClient(
   console.log(`[LLM] getClient: provider=${provider}`);
 
   if (provider === 'azure' && azureFoundry) {
-    const endpoint = azureFoundry.endpoint.trim();
+    const endpoint = azureEndpoint(azureFoundry.endpoint);
     const apiKey = azureFoundry.apiKey.trim();
     const apiVersion = azureFoundry.apiVersion.trim();
     const deploymentName = azureFoundry.deploymentName.trim();
-    if (!endpoint || !apiKey || !apiVersion || !deploymentName) {
+    if (!endpoint || !apiKey || (!endpoint.v1 && !apiVersion) || !deploymentName) {
       throw new Error(
         'Azure AI Foundry theme design needs a key, endpoint, API version, and deployment.',
       );
@@ -202,7 +209,9 @@ function getClient(
     }
     console.log('[LLM] Creating isolated Azure AI Foundry client');
     return {
-      client: new AzureOpenAI({ endpoint, apiKey, apiVersion }),
+      client: endpoint.v1
+        ? new OpenAI({ baseURL: endpoint.baseUrl, apiKey })
+        : new AzureOpenAI({ endpoint: endpoint.origin, apiKey, apiVersion }),
       model: deploymentName,
     };
   }
@@ -230,11 +239,13 @@ function getClient(
     if (!cachedClient) {
       // The SDK appends /openai/deployments/... — strip /openai and any trailing path.
       const endpoint = codexConfig.baseUrl.replace(/\/openai(\/.*)?$/, '');
-      console.log(`[LLM] Creating Azure client: endpoint=${endpoint}`);
-      cachedClient = new AzureOpenAI({
-        endpoint,
-        apiKey,
-      });
+      const route = azureEndpoint(codexConfig.baseUrl);
+      cachedClient = route?.v1
+        ? new OpenAI({ baseURL: route.baseUrl, apiKey })
+        : new AzureOpenAI({
+            endpoint,
+            apiKey,
+          });
     }
     return { client: cachedClient, model: codexConfig.model };
   }
@@ -624,7 +635,7 @@ export async function testLlmConnection(): Promise<{ ok: boolean; error?: string
     console.log('[LLM] Test: connection OK');
     return { ok: true };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = providerTestFailure(err);
     console.error('[LLM] Test: connection FAILED:', msg);
     return { ok: false, error: msg };
   }

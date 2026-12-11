@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, Copy, KeyRound, Loader2, LockKeyhole, ShieldCheck, Trash2 } from 'lucide-react';
 import type {
@@ -61,6 +61,7 @@ export function DeviceSecurityPanel({
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
   const [recoverySaved, setRecoverySaved] = useState(false);
   const [recoveryCopied, setRecoveryCopied] = useState(false);
+  const unlockId = useId();
   const [unlockCode, setUnlockCode] = useState('');
   const [resetConfirmation, setResetConfirmation] = useState('');
 
@@ -334,15 +335,20 @@ export function DeviceSecurityPanel({
                       ? 'Use your saved recovery code if no connected device is available.'
                       : 'This device has a local account key but no retained recovery secret. Enter the recovery code you saved to restore recovery access before changing security settings.'}
                 </p>
+                <label htmlFor={unlockId} className="block text-sm font-medium text-text-primary">
+                  Sync recovery code
+                </label>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input
+                    id={unlockId}
                     type="password"
+                    aria-describedby={`${unlockId}-help`}
                     value={unlockCode}
                     onChange={(event) => setUnlockCode(event.target.value)}
-                    placeholder="Saved recovery code"
+                    placeholder="Enter your saved code"
                     autoComplete="off"
                     spellCheck={false}
-                    className="min-w-0 flex-1 rounded-md border border-border bg-bg-primary px-3 py-1.5 font-mono text-sm text-text-primary placeholder:text-text-tertiary"
+                    className="min-w-0 flex-1 rounded-md border border-border bg-bg-primary px-3 py-1.5 font-mono text-sm text-text-primary placeholder:text-text-tertiary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   />
                   <button
                     type="button"
@@ -359,8 +365,9 @@ export function DeviceSecurityPanel({
                           : 'Restore recovery access'}
                   </button>
                 </div>
-                <p className="text-xs text-text-tertiary">
-                  Your recovery code unlocks data on this device and is never sent to the service.
+                <p id={`${unlockId}-help`} className="text-xs text-text-secondary">
+                  This code unlocks encrypted Sync data here. It is separate from a vault passphrase
+                  and is never sent to the service.
                 </p>
               </div>
             )}

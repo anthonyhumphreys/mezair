@@ -1,3 +1,4 @@
+import { providerTestKeys, AZURE_WORKER_CREDENTIAL_KEYS } from '../settings-keys';
 import { describe, expect, it } from 'vitest';
 import type { AppSettings } from '../../../../shared/types';
 import {
@@ -143,5 +144,24 @@ describe('pickSettingsKeys', () => {
   it('omits keys absent from the draft', () => {
     const draft: Partial<AppSettings> = { theme: 'dark' };
     expect(pickSettingsKeys(draft, ['theme', 'adoPat'])).toEqual({ theme: 'dark' });
+  });
+});
+
+it('saves only the reviewed provider credentials before sending a paid test', () => {
+  const pending = {
+    foundryApiKey: 'azure',
+    foundryEndpoint: 'https://example.test',
+    openaiApiKey: 'openai',
+    llmGatewayApiKey: 'gateway',
+    adoPat: 'delivery',
+  };
+  expect(pickSettingsKeys(pending, providerTestKeys('codex'))).toEqual({});
+  expect(pickSettingsKeys(pending, providerTestKeys('openai'))).toEqual({ openaiApiKey: 'openai' });
+  expect(pickSettingsKeys(pending, providerTestKeys('llmgateway'))).toEqual({
+    llmGatewayApiKey: 'gateway',
+  });
+  expect(pickSettingsKeys(pending, AZURE_WORKER_CREDENTIAL_KEYS)).toEqual({
+    foundryApiKey: 'azure',
+    foundryEndpoint: 'https://example.test',
   });
 });

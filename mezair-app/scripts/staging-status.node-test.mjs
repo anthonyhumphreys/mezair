@@ -7,6 +7,9 @@ import {
   summarizeCheckoutCandidate,
   summarizeRemoteCandidate,
   inspectWorkerFlags,
+  inspectSecrets,
+  backendOnly,
+  rolloutStatus,
   inspectManagedDomain,
   summarizeChecks,
   summarizeWorkflowRun,
@@ -115,7 +118,7 @@ test('managed staging reports missing, invalid and valid domains without exposin
   const disabled = inspectWorkerFlags({ MEZAIR_MESH_MANAGED_ENDPOINTS: 'false' });
   assert.equal(
     disabled.find(({ name }) => name === 'MEZAIR_MESH_MANAGED_ENDPOINTS').state,
-    'mismatch',
+    'match',
   );
 });
 
@@ -134,11 +137,13 @@ test('a workflow run only identifies the current candidate when its head matches
 
 test('the public descriptor must match protocol, WorkOS target and disabled legacy auth', () => {
   const target = {
+    deploymentId: 'staging-worker',
     desktopClientId: 'client_staging_desktop',
     issuer: 'https://api.workos.com/user_management',
   };
   const currentDescriptor = {
     descriptorVersion: 1,
+    deploymentId: 'staging-worker',
     protocols: ['mezair-backend/2'],
     authModes: ['workos-device'],
     auth: { issuer: target.issuer, publicClientId: target.desktopClientId },
@@ -150,6 +155,7 @@ test('the public descriptor must match protocol, WorkOS target and disabled lega
 
   const mismatchedDescriptor = {
     ...currentDescriptor,
+    deploymentId: 'other-worker',
     protocols: ['mezair-backend/1'],
     authModes: ['workos-device', 'enrollment-code'],
     auth: { issuer: 'https://issuer.stale', publicClientId: 'client_stale' },
@@ -157,10 +163,44 @@ test('the public descriptor must match protocol, WorkOS target and disabled lega
   assert.deepEqual(validatePublicDescriptor(mismatchedDescriptor, target), {
     state: 'failed',
     missing: [
+      'deploymentId',
       'protocol mezair-backend/2',
       'legacy enrollment auth disabled',
       'WorkOS issuer target',
       'WorkOS desktop client target',
     ],
   });
+});
+
+test('an opted-out rollout requires only the core secrets, never a tunnel', () => {
+  const config = {
+    HOSTED_CHECKOUT_ENABLED: 'false',
+    MEZAIR_CLOUD_AGENTS_ENABLED: 'false',
+    MEZAIR_MESH_MANAGED_ENDPOINTS: 'false',
+  };
+  const names = new Set([
+    'HOSTED_SERVICE_KEYS',
+    'WORKOS_API_KEY',
+    'WORKOS_WEBHOOK_SECRET',
+    'CLOUDFLARE_DEPLOY_API_TOKEN',
+  ]);
+  assert.equal(rolloutStatus(config).state, 'passed');
+  assert.equal(inspectSecrets(names, false).state, 'passed');
+  assert.equal(inspectSecrets(names, true).requiredMissing.length, 3);
+  assert.equal(rolloutStatus({ ...config, MEZAIR_MESH_MANAGED_ENDPOINTS: 'true' }).state, 'failed');
+  assert.equal(rolloutStatus({ ...config, MEZAIR_MESH_MANAGED_ENDPOINTS: true }).state, 'failed');
+  assert.equal(rolloutStatus({ ...config, MEZAIR_CLOUD_AGENTS_ENABLED: 'true' }).state, 'failed');
+  assert.equal(rolloutStatus({ ...config, HOSTED_CHECKOUT_ENABLED: 'true' }).state, 'failed');
+  names.delete('WORKOS_API_KEY');
+  assert.equal(inspectSecrets(names, false).state, 'failed');
+});
+
+test('only deployment branches without a selected PR use backend-only verification', () => {
+  for (const ref of ['develop', 'main']) {
+    const candidate = { source: 'ref', ref };
+    assert.equal(backendOnly(candidate, null, {}), true);
+    assert.equal(backendOnly(candidate, { number: 9 }, {}), false);
+    assert.equal(backendOnly(candidate, null, { pullRequestNumber: 9 }), false);
+  }
+  assert.equal(backendOnly({ source: 'ref', ref: 'feature/mesh' }, null, {}), false);
 });

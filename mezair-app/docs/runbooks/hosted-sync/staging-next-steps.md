@@ -1,99 +1,71 @@
 # Stage Sync and Mesh
 
-Start here for PR91. The [decision record](../../plans/sync-mesh/decisions.md)
-defines the product and architecture. The [implementation review](../../plans/sync-mesh/host-local-implementation-review.md)
-records the local checks, security fixes and remaining limits.
+Use the [decision record](../../plans/sync-mesh/decisions.md) for the trust model
+and the [launch checklist](launch-checklist.md) for release evidence.
 
 ## 1. Check the candidate
 
-From this checkout:
+Run these read-only checks from `mezair-app`. Choose the branch that supplied
+the deployment. A new commit must have its own matching run.
 
 ```sh
-cd /Users/anthonyhumphreys/Code/mezair/mezair-app
-pnpm staging:status
+pnpm staging:status --ref main
+pnpm staging:status --ref develop
 ```
 
-This command reads GitHub and the public staging descriptor. It does not deploy,
-change credentials or sign in. It distinguishes checks on an older PR head from
-checks on your current commit. A matching descriptor establishes protocol
-compatibility; the successful staging workflow establishes the candidate deployed.
-Neither establishes signed-in or physical-device acceptance.
+The backend check requires the latest staging workflow to have succeeded for
+the selected SHA. It also checks public discovery, the deployment ID, the
+WorkOS issuer and client, secret names and the saved rollout settings.
+A passed backend check leaves desktop packaging and physical testing open.
 
-The core staging target uses existing Worker, D1 and R2 resources. Hosted
-writes require subscription entitlement after account admission. Automatic
-staging checkout is disabled; the paid signup rehearsal uses a separately
-reviewed Stripe test-mode checkout deployment. Mezair Cloud Agents are disabled too. It deploys
-no Cloud Agent provisioner or container image. The managed endpoint pilot is
-enabled for `mezair.dev`; production remains off. Private routes are
-preferred where reachable, with the managed HTTPS tunnel available across
-separate networks.
+For an open desktop PR, run `pnpm staging:status --pr <number>`. This also
+checks the PR head, checks and matching desktop previews. The local checkout
+is reported separately. An uncommitted change has no deployed SHA.
 
-The scoped token `mezair-staging-managed-tunnels` is stored as
-`CLOUDFLARE_TUNNEL_API_TOKEN` in the 1Password Mezair hosted staging Environment
-and GitHub's protected `mezair-staging` environment. Its scope and expiry are recorded in the
-[transport evidence](staging-transport-evidence.md). Keep its value in those
-stores. `pnpm staging:status` checks secret names and domain syntax, not token
-permissions or live connectivity.
+For local coverage, install the backend dependencies and follow the
+[daemon checks](headless-daemon.md#build). The independent profiles exercise
+real encryption and job transport on loopback. Separate networks, live WorkOS
+and a paid worker require their own evidence.
 
-## 2. Deploy and obtain the desktop preview
+## 2. Deploy the backend and obtain a desktop preview
 
-The agent can complete these steps with the existing GitHub staging access.
-Pushing backend, contract or cloud source changes on
-`feature/sync-mesh--foundations` automatically deploys the backend. PR checks
-and the website preview follow their own workflow triggers. Backend workflow
-path filters exclude documentation and operator-script-only changes. For a
-candidate with only those changes, manually dispatch the staging backend
-workflow on the branch so the backend deployment matches the candidate commit.
-For a later candidate:
+The [staging workflow](https://github.com/anthonyhumphreys/mezair/actions/workflows/sync-backend-staging.yml)
+runs on relevant pushes to `develop`. For a reviewed deployment from `main`
+or a change outside the path filters, dispatch that workflow on `main` or
+`develop`. Confirm the remote commit and the returned run before testing.
 
 ```sh
-cd /Users/anthonyhumphreys/Code/mezair
-git status --short
-git push origin feature/sync-mesh--foundations
-# Only needed if the change did not trigger an automatic backend deployment:
-gh workflow run sync-backend-staging.yml \
-  --repo anthonyhumphreys/mezair \
-  --ref feature/sync-mesh--foundations
-gh pr checks 91 --repo anthonyhumphreys/mezair
+gh workflow run sync-backend-staging.yml --ref main
+gh run list --workflow sync-backend-staging.yml --limit 3
+gh run watch <run-id> --exit-status
+pnpm staging:status --ref main
 ```
 
-Dispatch only when the pushed change did not trigger an automatic backend
-deployment. Verify the workflow's commit SHA, then wait for its success and for
-PR checks to pass on that exact candidate. The saved staging managed-endpoint
-setting is preserved; no managed-pilot input is needed. Do not treat earlier
-green checks as acceptance of a new candidate.
-Then build the isolated macOS arm64 and Linux x64 previews in one run:
+This workflow retains the existing staging Worker, D1 and R2 bindings. Checkout
+and Mezair Cloud Agents stay disabled. The saved managed endpoint setting is
+preserved. An enabled tunnel pilot also requires a valid domain and dedicated
+tunnel secrets. Run a paid signup rehearsal only on a separately reviewed
+Stripe test-mode deployment. Account admission alone does not authorize writes.
+
+To request a desktop preview from a PR branch, substitute the actual number.
+The workflow verifies that the branch still points to that PR's head.
 
 ```sh
-mezair_candidate_sha="$(git rev-parse HEAD)"
-gh workflow run app-candidate-preview.yml \
-  --repo anthonyhumphreys/mezair \
-  --ref feature/sync-mesh--foundations \
-  -f pull_request=91 -f head_sha="$mezair_candidate_sha"
+pr=123
+head_sha="$(gh pr view "$pr" --json headRefOid --jq .headRefOid)"
+branch="$(gh pr view "$pr" --json headRefName --jq .headRefName)"
+gh workflow run app-candidate-preview.yml --ref "$branch" -f pull_request="$pr" -f head_sha="$head_sha"
+pnpm staging:status --pr "$pr"
 ```
 
-The [candidate workflow](https://github.com/anthonyhumphreys/mezair/actions/workflows/app-candidate-preview.yml)
-retains separate platform artifacts for 14 days: DMG and ZIP for macOS arm64;
-AppImage, `.deb` and `.pacman` for Linux x64. Each includes a checksum manifest.
-Use both previews from the matching SHA. They have separate application data,
-target staging, and have no update publishing. Mesh is available by default.
-The Linux package and executable identities are distinct from ordinary Mezair.
-No tester flag setup is required. The previews are unsigned; native installation
-acceptance remains part of the rehearsal. See [candidate previews](../../candidate-previews.md)
-for platform details.
+Use the matching isolated macOS and Linux packages and checksum manifests
+from the [candidate workflow](https://github.com/anthonyhumphreys/mezair/actions/workflows/app-candidate-preview.yml).
+They are unsigned, target staging, use separate data and have updates disabled.
+See [candidate previews](../../candidate-previews.md) for platform details.
+Confirm the website commit and the staging WorkOS callback on
+`staging.mezair.dev` before signing in. Leave production hostnames untouched.
 
-Use the [backend workflow](https://github.com/anthonyhumphreys/mezair/actions/workflows/sync-backend-staging.yml)
-to inspect deployment progress. Automatic pushes preserve the saved staging
-managed endpoint setting; they do not silently disable it.
-The website preview is linked from [PR91](https://github.com/anthonyhumphreys/mezair/pull/91).
-Confirm its commit and staging account environment before signing in.
-The staging WorkOS callback returns to `staging.mezair.dev`. For this
-rehearsal, pin that staging hostname to the verified candidate website deployment
-so sign-in returns to the same build. Record the previous deployment for restoring
-the alias. A later `develop` deployment may replace that pin; recheck the website
-SHA before continuing. Leave production hostnames untouched.
-
-## 3. Anth's physical-device rehearsal
+## 3. Physical-device rehearsal
 
 Use one disposable staging account and two physical machines. The candidate
 preview provides an isolated desktop profile. Give a daemon its own protected
@@ -119,7 +91,7 @@ Follow [staging acceptance](staging-acceptance.md) in order. The required result
       resumes, and test cancelling browser sign-in before continuing locally.
 - [ ] A harmless job completes on the second machine. Approval, denial,
       cancellation and the worker's maximum permission mode behave as shown.
-- [ ] With a trusted `cloudflared` installation on each test host, confirm
+- [ ] When the tunnel pilot is enabled, use a trusted `cloudflared` installation on each host to confirm
       managed allocation and first connection. Test host sessions across
       separate WANs, disconnect, sleep/resume and reconnect without duplicate
       commands or silently lost output. A separate private network is not
@@ -132,26 +104,15 @@ Follow [staging acceptance](staging-acceptance.md) in order. The required result
       unavailable gate as FAIL or BLOCKED, with its cause.
 
 Record the candidate SHA, backend run/version, website URL, artifact checksum and
-results. [ANV-11](https://linear.app/mezair-stack/issue/ANV-11/run-hosted-sync-staging-acceptance-for-pr-91)
-is the existing acceptance ticket. Store no recovery codes, tokens or secret
-values in the record. The [four-surface checks](four-device-test-plan.md) cover
+results. Keep recovery codes, tokens and secret values out of this record. The [four-surface checks](four-device-test-plan.md) cover
 browser, mobile and Raycast tests when those clients are included in the pilot.
 
 ## 4. Managed endpoint evidence and cleanup
 
-This is host reachability, separate from Mezair Cloud Agents. Staging uses the
-operator-controlled `mezair.dev` domain and the protected token described in
-the [transport evidence](staging-transport-evidence.md). Allocated hosts use one
-subdomain beneath it. Keep Cloud Agents and checkout disabled, and leave
-production managed endpoints off.
-
-Public HTTPS transport and provider cleanup were verified with a disposable
-synthetic host on 6 October. The script's API audits were rate-limited; separate
-checks confirmed no remaining tunnel or DNS record and no temporary admin
-credential. The [transport evidence](staging-transport-evidence.md) records the
-checks, cleanup fix and limits. No additional synthetic allocation is needed.
-Your next step is the physical-device rehearsal above: sign-in, application
-session authentication and separate-WAN recovery remain open.
+This optional pilot provides host reachability. Check the protected staging
+configuration before testing. The [transport evidence](staging-transport-evidence.md)
+records a previous synthetic test. It cannot establish current tunnel rollout,
+token permissions or application-level connectivity.
 
 The former synthetic transport-smoke helper used admin-issued durable enrollment
 codes. It was removed on 7 October when hosted devices became WorkOS-only. Do
@@ -162,8 +123,7 @@ before deleting the disposable account; a rate-limited audit is not proof of
 deletion.
 
 To disable staging managed allocation, save the rollout flag as `false` and
-deploy. Release active hosts first and verify provider cleanup. Production
-managed provisioning remains off; client availability does not enable a backend.
+deploy. Release active hosts first and verify provider cleanup. Check production rollout separately. Client availability does not enable a backend.
 
 ## 5. Merge and public rollout
 

@@ -885,7 +885,11 @@ than resetting ingress; enabling it requires the dedicated tunnel secrets and
 the existing staging/production credential-isolation checks. A production tunnel
 token requires a valid staging tunnel-token fingerprint in both CI preflight and
 the deployment wrapper; a core-only bootstrap reference cannot establish token
-isolation for managed ingress. Automatic staging keeps checkout off. Production
+isolation for managed ingress. Automatic staging keeps checkout off. Staging status checks the core deployment
+on main and develop independently of PR previews. Require tunnel credentials
+and domain syntax only for an enabled rollout. Match the deployment identity
+and latest successful staging run to the selected revision, leaving signed-in
+and physical acceptance separate. Production
 preserves the explicit protected checkout flag and requires both Stripe secrets,
 all four recurring price IDs and fixed HTTPS return URLs before enabling it.
 Hosted coding agents stay forced off in these workflows. Admission approval

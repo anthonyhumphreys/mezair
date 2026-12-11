@@ -17,6 +17,8 @@ const requiredSecrets = [
   'HOSTED_SERVICE_KEYS',
   'WORKOS_API_KEY',
   'WORKOS_WEBHOOK_SECRET',
+];
+const tunnelSecrets = [
   'CLOUDFLARE_TUNNEL_ACCOUNT_ID',
   'CLOUDFLARE_TUNNEL_ZONE_ID',
   'CLOUDFLARE_TUNNEL_API_TOKEN',
@@ -24,7 +26,7 @@ const requiredSecrets = [
 const expectedFlags = {
   HOSTED_CHECKOUT_ENABLED: 'false',
   MEZAIR_CLOUD_AGENTS_ENABLED: 'false',
-  MEZAIR_MESH_MANAGED_ENDPOINTS: 'true',
+  MEZAIR_MESH_MANAGED_ENDPOINTS: 'false',
 };
 const runFields = 'databaseId,headSha,headBranch,status,conclusion,createdAt';
 
@@ -154,7 +156,12 @@ export function summarizeChecks(checks, available = true) {
 }
 
 export function inspectWorkerFlags(config) {
-  return Object.entries(expectedFlags).map(([name, expected]) => {
+  const expected = {
+    ...expectedFlags,
+    MEZAIR_MESH_MANAGED_ENDPOINTS:
+      config?.MEZAIR_MESH_MANAGED_ENDPOINTS === 'true' ? 'true' : 'false',
+  };
+  return Object.entries(expected).map(([name, expected]) => {
     const value = record(config) ? config[name] : undefined;
     return {
       name,
@@ -176,6 +183,10 @@ export function validatePublicDescriptor(descriptor, target) {
     Array.isArray(descriptor?.[field]) && descriptor[field].includes(value);
   const checks = [
     ['descriptorVersion', descriptor?.descriptorVersion === DESCRIPTOR_VERSION],
+    [
+      'deploymentId',
+      Boolean(target?.deploymentId) && descriptor?.deploymentId === target.deploymentId,
+    ],
     ['protocol ' + PROTOCOL, has('protocols', PROTOCOL)],
     ['WorkOS device auth', has('authModes', 'workos-device')],
     ['legacy enrollment auth disabled', !has('authModes', 'enrollment-code')],
@@ -245,12 +256,15 @@ async function targetFromManifest() {
       !desktopClientId ||
       typeof issuer !== 'string' ||
       !issuer ||
+      typeof staging.deploymentId !== 'string' ||
+      !staging.deploymentId ||
       typeof workerName !== 'string' ||
       !workerName
     )
       return null;
     return {
       url: url.origin,
+      deploymentId: staging.deploymentId,
       workerName,
       issuer,
       descriptorUrl: new URL('/.well-known/mezair-backend', url).href,
@@ -305,7 +319,7 @@ function namesFrom(value) {
     : null;
 }
 
-async function secretStatus() {
+async function secretStatus(flagsPromise) {
   const [repo, env] = await Promise.all([
     ghJson(['secret', 'list', '--json', 'name']),
     ghJson(['secret', 'list', '--env', 'mezair-staging', '--json', 'name']),
@@ -320,9 +334,14 @@ async function secretStatus() {
       reason: 'secret names unavailable',
     };
   }
-  const names = new Set([...repoNames, ...envNames]);
-  const requiredPresent = requiredSecrets.filter((name) => names.has(name));
-  const requiredMissing = requiredSecrets.filter((name) => !names.has(name));
+  const { managed } = await flagsPromise;
+  return inspectSecrets(new Set([...repoNames, ...envNames]), managed);
+}
+
+export function inspectSecrets(names, managed) {
+  const required = managed ? [...requiredSecrets, ...tunnelSecrets] : requiredSecrets;
+  const requiredPresent = required.filter((name) => names.has(name));
+  const requiredMissing = required.filter((name) => !names.has(name));
   return {
     state: requiredMissing.length ? 'failed' : 'passed',
     requiredPresent,
@@ -366,14 +385,20 @@ async function workerFlagStatus() {
       reason: 'worker variable unavailable or invalid',
     };
   }
+  return rolloutStatus(config);
+}
+
+export function rolloutStatus(config) {
   const flags = inspectWorkerFlags(config);
-  const domain = inspectManagedDomain(config);
+  const managed = config.MEZAIR_MESH_MANAGED_ENDPOINTS === 'true';
+  const domain = managed ? inspectManagedDomain(config) : { state: 'not_applicable' };
   return {
     state:
-      flags.every((flag) => flag.state === 'match') && domain.state === 'passed'
+      flags.every((flag) => flag.state === 'match') && (!managed || domain.state === 'passed')
         ? 'passed'
         : 'failed',
     flags,
+    managed,
     domain,
     reason: null,
   };
@@ -449,6 +474,17 @@ function readyRun(run) {
   return run.state === 'passed' && run.relation === 'current';
 }
 
+// Deployment branches can be checked after merge. PR and feature-branch
+// candidates still require review checks and the matching desktop previews.
+export function backendOnly(candidate, pr, options) {
+  return (
+    !pr &&
+    options.pullRequestNumber == null &&
+    (candidate.source === 'ref' || candidate.source === 'checkout') &&
+    ['main', 'develop'].includes(candidate.ref)
+  );
+}
+
 function shellQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -473,13 +509,14 @@ export async function buildStagingStatusReport() {
 
 export async function buildStagingStatusReportFor(options = {}) {
   const target = await targetFromManifest();
+  const flagsPromise = workerFlagStatus();
   const [checkout, latestRaw, latestPreviewRaw, secrets, workerFlags, descriptor] =
     await Promise.all([
       localCheckout(),
       workflowRun('sync-backend-staging.yml'),
       workflowRun('app-candidate-preview.yml'),
-      secretStatus(),
-      workerFlagStatus(),
+      secretStatus(flagsPromise),
+      flagsPromise,
       publicDescriptor(target),
     ]);
   let pr = null;
@@ -556,21 +593,28 @@ export async function buildStagingStatusReportFor(options = {}) {
   block(candidate.headSha !== null, 'selected candidate commit is unavailable');
   if (candidate.source === 'checkout')
     block(checkout.dirty === false, 'selected checkout candidate has uncommitted changes');
-  block(
-    pr?.state === 'open',
-    pr
-      ? `selected PR #${pr.number} is ${pr.state ?? 'not open'}`
-      : 'no open PR is associated with the selected candidate',
-  );
+  const backend = backendOnly(candidate, pr, options);
   block(!prLookupReason, prLookupReason ?? 'pull request lookup was ambiguous');
-  block(
-    !pr || candidate.headSha === pr.headSha,
-    'pull request head differs from the selected candidate',
-  );
-  block(!pr || samePrHead, 'pull request head changed while status was read');
-  if (pr) block(checks.state === 'passed', 'PR checks are not all passing');
+  if (!backend) {
+    block(
+      pr?.state === 'open',
+      pr
+        ? `selected PR #${pr.number} is ${pr.state ?? 'not open'}`
+        : 'no open PR is associated with the selected candidate',
+    );
+    block(
+      !pr || candidate.headSha === pr.headSha,
+      'pull request head differs from the selected candidate',
+    );
+    block(!pr || samePrHead, 'pull request head changed while status was read');
+    if (pr) block(checks.state === 'passed', 'PR checks are not all passing');
+    block(
+      readyRun(candidatePreview),
+      'desktop preview has not succeeded on the selected candidate',
+    );
+  }
+  block(readyRun(latestRun), 'latest staging workflow does not confirm this deployment');
   block(readyRun(candidateBackend), 'staging workflow has not succeeded on the selected candidate');
-  block(readyRun(candidatePreview), 'desktop preview has not succeeded on the selected candidate');
   block(descriptor.state === 'passed', 'public descriptor does not match the staging target');
   block(secrets.state === 'passed', 'required staging secrets are missing or unavailable');
   block(
@@ -578,7 +622,12 @@ export async function buildStagingStatusReportFor(options = {}) {
     'desired staging worker flags are missing, wrong, or unavailable',
   );
   report.preflight = {
-    state: blockers.length ? 'blocked' : 'ready_for_manual_acceptance',
+    scope: backend ? 'backend' : 'desktop',
+    state: blockers.length
+      ? 'blocked'
+      : backend
+        ? 'backend_verified'
+        : 'ready_for_manual_acceptance',
     blockers,
   };
 
@@ -591,7 +640,7 @@ export async function buildStagingStatusReportFor(options = {}) {
       `Build the exact macOS and Linux previews with: gh workflow run app-candidate-preview.yml --ref ${shellQuote(pr.branch)} -f pull_request=${pr.number} -f head_sha=${pr.headSha}`,
     );
   }
-  if (!pr && !prLookupReason)
+  if (!backend && !pr && !prLookupReason)
     report.nextCommands.push(
       'Select an open PR explicitly with `pnpm staging:status --pr <number>` to check PR gates.',
     );
@@ -611,7 +660,7 @@ function render(report) {
         : 'clean local tree'
       : `local checkout ${report.candidate.localCheckoutRelation}${report.checkout.dirty ? ' and modified' : ''}`;
   const lines = [
-    `Automated preflight: ${report.preflight.state === 'ready_for_manual_acceptance' ? 'PASS, ready for manual acceptance' : 'BLOCKED'}`,
+    `${report.preflight.scope === 'backend' ? 'Backend deployment' : 'Desktop candidate'} preflight: ${report.preflight.state === 'blocked' ? 'BLOCKED' : 'PASS'}`,
     ...report.preflight.blockers.map((reason) => `Blocked: ${reason}`),
     `Checkout: ${report.checkout.branch ?? 'branch unavailable'} ${report.checkout.headSha ?? 'HEAD unavailable'} (${report.checkout.dirty === null ? 'dirty state unavailable' : report.checkout.dirty ? 'dirty' : 'clean'})`,
     report.pullRequest.headSha
@@ -621,15 +670,21 @@ function render(report) {
     `Latest staging workflow: ${formatRun(report.backend.latestRun)}`,
     `Staging workflow for selected candidate: ${formatRun(report.backend.candidateRun)}`,
     'A successful staging workflow identifies its commit; it does not prove signed-in or physical-device acceptance.',
-    `Latest desktop preview: ${formatRun(report.preview.latestRun)}`,
-    `Desktop preview for selected candidate: ${formatRun(report.preview.candidateRun)}`,
+    ...(report.preflight.scope === 'desktop'
+      ? [
+          `Latest desktop preview: ${formatRun(report.preview.latestRun)}`,
+          `Desktop preview for selected candidate: ${formatRun(report.preview.candidateRun)}`,
+        ]
+      : ['Desktop previews and PR checks are separate. Use --pr <number> to check them.']),
     `Staging backend target: ${report.backend.targetName ?? 'unavailable'} at ${report.backend.targetUrl ?? 'unavailable'}`,
     report.backend.descriptor.state === 'passed'
       ? 'Public backend descriptor: PASS'
       : `Public backend descriptor: ${report.backend.descriptor.state.toUpperCase()} (${report.backend.descriptor.reason ?? report.backend.descriptor.missing.join(', ')})`,
     `Required GitHub secrets: ${report.secrets.state}${report.secrets.requiredPresent.length ? `, present ${report.secrets.requiredPresent.join(', ')}` : ''}${report.secrets.requiredMissing.length ? `, missing ${report.secrets.requiredMissing.join(', ')}` : ''}${report.secrets.reason ? ` (${report.secrets.reason})` : ''}`,
     `Desired staging worker flags: ${report.workerFlags.flags.map(({ name, expected, state }) => `${name}=${expected} (${state})`).join(', ')}${report.workerFlags.reason ? ` (${report.workerFlags.reason})` : ''}`,
-    `Managed endpoint domain: ${report.workerFlags.domain.state}. Secret presence and domain syntax do not prove provider permissions or tunnel connectivity.`,
+    report.workerFlags.managed === false
+      ? 'Managed endpoints are disabled in the saved staging configuration.'
+      : `Managed endpoint domain: ${report.workerFlags.domain.state}. Secret presence and domain syntax do not prove provider permissions or tunnel connectivity.`,
     'Manual acceptance: NOT VERIFIED. CI and a matching descriptor do not pass signed-in or physical-device tests.',
     'Next:',
     ...report.nextCommands.map((command) => `  - ${command}`),
@@ -649,7 +704,7 @@ async function main() {
   }
   if (options.help) {
     process.stdout.write(
-      'Read-only staging preflight for the current checkout. Use --pr <number> to select a PR or --ref <branch> to select a remote branch. Use `pnpm --silent staging:status --json` for sanitized output.\n',
+      'Read-only staging preflight for the current checkout. Use --pr <number> to select a PR or --ref main or --ref develop to verify the deployed backend separately. Use `pnpm --silent staging:status --json` for sanitized output.\n',
     );
     return;
   }
@@ -658,7 +713,8 @@ async function main() {
     process.stdout.write(
       options.json ? `${JSON.stringify(report, null, 2)}\n` : `${render(report)}\n`,
     );
-    if (report.preflight.state !== 'ready_for_manual_acceptance') process.exitCode = 1;
+    if (!['ready_for_manual_acceptance', 'backend_verified'].includes(report.preflight.state))
+      process.exitCode = 1;
   } catch {
     process.stderr.write('Staging status check failed; details were suppressed.\n');
     process.exitCode = 1;

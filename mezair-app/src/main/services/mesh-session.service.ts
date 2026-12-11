@@ -26,7 +26,7 @@ import {
   sendCodexJsonRpcResult,
   type CodexProtocolState,
 } from './codex-protocol.service.js';
-import { providerSpawnEnv } from './agent-spawn-env.js';
+import { meshExecEnv, meshProviderEnv, providerSpawnEnv } from './agent-spawn-env.js';
 import { codexHostAuthIdentity } from './codex-host-auth.js';
 import { getSettings } from './settings.service.js';
 import type { CodexEvent, ReasoningEffort } from '../../shared/types.js';
@@ -168,7 +168,7 @@ async function probeCodexCli(
             : 'codex';
       const { stdout } = await execFileAsync(command, ['--version'], {
         timeout: 10_000,
-        env: providerSpawnEnv(),
+        env: meshExecEnv(),
       });
       version = String(stdout).trim();
     }
@@ -364,16 +364,27 @@ function argsForProvider(
         '-c',
         'model_providers.mezair_remote_openai.name="OpenAI"',
       ];
-      if (extraEnv?.OPENAI_BASE_URL) {
-        args.push(
-          '-c',
-          `model_providers.mezair_remote_openai.base_url=${JSON.stringify(extraEnv.OPENAI_BASE_URL)}`,
-        );
-      }
-      if (extraEnv?.OPENAI_API_KEY) {
-        args.push('-c', 'model_providers.mezair_remote_openai.env_key="OPENAI_API_KEY"');
-      }
-      args.push('-c', 'model_providers.mezair_remote_openai.requires_openai_auth=false');
+      const baseUrl = extraEnv?.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
+      if (!URL.canParse(baseUrl)) throw new Error('Invalid OpenAI worker endpoint.');
+      const endpoint = new URL(baseUrl);
+      if (
+        endpoint.protocol !== 'https:' ||
+        endpoint.username ||
+        endpoint.password ||
+        endpoint.search ||
+        endpoint.hash
+      )
+        throw new Error('Invalid OpenAI worker endpoint.');
+      args.push(
+        '-c',
+        `model_providers.mezair_remote_openai.base_url=${JSON.stringify(baseUrl)}`,
+        '-c',
+        'model_providers.mezair_remote_openai.env_key="OPENAI_API_KEY"',
+        '-c',
+        'model_providers.mezair_remote_openai.wire_api="responses"',
+        '-c',
+        'model_providers.mezair_remote_openai.requires_openai_auth=false',
+      );
       return args;
     }
     case 'codex':
@@ -491,6 +502,7 @@ async function runDesktopAdapterTurn(
     model: spec.model,
     ...(spec.extraEnv ? { extraEnv: spec.extraEnv } : {}),
     codexMode,
+    authMode: spec.authMode ?? 'target-local',
     headless: true,
     bypassEnabledProviderGate: true,
     onSessionCreated: (id) => {
@@ -644,22 +656,16 @@ export async function runRemoteSessionTurn(
     spec.authMode === 'codex-host-auth'
       ? provisionCodexHostAuth(spec.codexAuthJson, spec.codexAuthHome)
       : undefined;
-  const settings = getSettings();
-  const env = providerSpawnEnv({
-    ...(spec.provider === 'openai' || spec.authMode === 'openai-api-key'
-      ? { OPENAI_API_KEY: settings.openaiApiKey }
-      : {}),
-    // ENV-06: grant bindings merge last — a granted credential supersedes
-    // the ambient provider key for this attempt only.
+  const localOpenAi =
+    spec.provider === 'openai' && (spec.authMode ?? 'target-local') === 'target-local'
+      ? getSettings().openaiApiKey?.trim()
+      : undefined;
+  const prepared = providerSpawnEnv({
+    ...(localOpenAi ? { OPENAI_API_KEY: localOpenAi } : {}),
     ...(spec.extraEnv ?? {}),
   });
-  if (hostAuth !== undefined) {
-    env.CODEX_HOME = hostAuth.home;
-  }
-  if (hostAuth !== undefined || spec.authMode === 'codex-account') {
-    delete env.OPENAI_API_KEY;
-    delete env.CODEX_API_KEY;
-  }
+  const env = meshProviderEnv(spec.provider, prepared, spec.authMode, spec.extraEnv);
+  if (hostAuth) env.CODEX_HOME = hostAuth.home;
   const args = argsForProvider(
     spec.provider,
     spec.authMode === 'cloud-provider' ? (spec.extraEnv ?? {}) : undefined,
@@ -682,7 +688,7 @@ export async function runRemoteSessionTurn(
       'model_providers.mezair_api.requires_openai_auth=false',
     );
   }
-  if (spec.authMode === 'openai-api-key' && !env.OPENAI_API_KEY) {
+  if (spec.provider === 'openai' && !env.OPENAI_API_KEY?.trim()) {
     throw new Error('openai-api-key-missing');
   }
   const proc = spawnImpl('codex', args, {

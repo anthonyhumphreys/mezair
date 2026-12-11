@@ -73,7 +73,12 @@ import {
 } from './codex-protocol.service.js';
 import { emitCompanionEvent } from './companion-events.service.js';
 import { normaliseCodexModel, normaliseReasoningEffort } from '../../shared/codex-models.js';
-import { agySpawnEnv, claudeSpawnEnv, providerSpawnEnv } from './agent-spawn-env.js';
+import {
+  agySpawnEnv,
+  claudeSpawnEnv,
+  providerSpawnEnv,
+  meshProviderEnv,
+} from './agent-spawn-env.js';
 import { assertSessionTurnAllowed } from './mesh-ownership.service.js';
 import { notifyChatActivity, type ChatActivityKind } from './notification.service.js';
 import { getLlmGatewayCodexConfigArgs, LLM_GATEWAY_KEY_ENV } from '../../shared/llm-gateway.js';
@@ -227,6 +232,7 @@ export interface RemoteSessionRuntimeOptions {
   provider: AgentProvider;
   model: string;
   extraEnv?: Record<string, string>;
+  authMode?: import('../../shared/remote-chat.js').RemoteCredentialChoice;
   codexMode: CodexMode;
   headless: true;
   bypassEnabledProviderGate: true;
@@ -652,6 +658,9 @@ async function startManagedSession(
         : cursorRuntime
           ? cursorRuntimeEnv(cursorRuntime.kind, runtime?.extraEnv)
           : await buildCodexProcessEnvironment(agentProvider, settings, runtime?.extraEnv);
+    if (runtime?.headless) {
+      env = meshProviderEnv(agentProvider, env, runtime.authMode, runtime.extraEnv);
+    }
   } catch (err) {
     revokeAgentMcpToken(id);
     throw err;

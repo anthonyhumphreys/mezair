@@ -1273,6 +1273,11 @@ from a worker authenticated through Sync.
   parameter for OpenAI v1. Changing resources requires entering a new key or
   clearing the old one. Worker consent identifies the credential actually used,
   including legacy Cursor SDK and OpenAI-compatible providers.
+- Both remote drivers drop ambient Git transports and unrelated providers'
+  credential variables before spawning a worker session. Restrict target-local
+  keys to the chosen adapter. A missing grant cannot use the worker's ambient
+  login or a locally saved API key. Preserve device login and private account
+  homes for the explicitly selected authentication method.
 - Hosted capacity is advisory. Keep compatibility with servers that omit
   available slots, and enforce allocation limits atomically in the coordinator.
   Never infer access from a connected provider or change the C13 rollout flags.

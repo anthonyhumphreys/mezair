@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { claudeSpawnEnv, providerSpawnEnv } from '../agent-spawn-env.js';
+import { claudeSpawnEnv, meshProviderEnv, providerSpawnEnv } from '../agent-spawn-env.js';
 
 const STASHED: Record<string, string | undefined> = {};
 const VARS = [
@@ -95,5 +95,80 @@ describe('providerSpawnEnv', () => {
     });
     expect(env['OTEL_SDK_DISABLED']).toBe('true');
     expect(env['HTTPS_PROXY']).toBeUndefined();
+  });
+});
+
+describe('Mesh provider credential boundaries', () => {
+  const target = {
+    PATH: '/bin',
+    HOME: '/user',
+    HTTPS_PROXY: 'https://proxy.example',
+    SSH_AUTH_SOCK: 'agent',
+    GIT_SSH_COMMAND: 'ssh',
+    GIT_ASKPASS: 'ask',
+    CLAUDE_CONFIG_DIR: '/personal/claude',
+    CODEX_HOME: '/personal/codex',
+    OPENAI_API_KEY: 'local-openai',
+    CODEX_API_KEY: 'local-codex',
+    AZURE_OPENAI_API_KEY: 'local-azure',
+    DEVIN_API_KEY: 'local-devin',
+    WINDSURF_API_KEY: 'local-windsurf',
+    LLMGATEWAY_API_KEY: 'local-llm',
+    CURSOR_API_KEY: 'local-cursor',
+    XAI_API_KEY: 'local-grok',
+  };
+  it.each([
+    ['codex', ['CODEX_API_KEY', 'OPENAI_API_KEY']],
+    ['azure', ['AZURE_OPENAI_API_KEY']],
+    ['openai', ['OPENAI_API_KEY']],
+    ['devin', ['DEVIN_API_KEY', 'WINDSURF_API_KEY']],
+    ['llmgateway', ['LLMGATEWAY_API_KEY']],
+    ['cursor', ['CURSOR_API_KEY', 'XAI_API_KEY']],
+  ] as const)('keeps only %s login keys on the selected trusted device', (provider, expected) => {
+    const env = meshProviderEnv(provider, target);
+    expect(
+      Object.keys(env)
+        .filter((key) => key.endsWith('_API_KEY'))
+        .sort(),
+    ).toEqual(expected);
+    expect(env).toMatchObject({
+      PATH: '/bin',
+      HOME: '/user',
+      HTTPS_PROXY: 'https://proxy.example',
+    });
+    expect(env.SSH_AUTH_SOCK).toBeUndefined();
+    expect(env.GIT_SSH_COMMAND).toBeUndefined();
+    expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+  });
+  it('uses granted material for the selected account, keeping API keys out of device login and file-backed grants', () => {
+    const grants = { OPENAI_API_KEY: 'remote-key' };
+    expect(meshProviderEnv('codex', target, 'openai-api-key', grants).OPENAI_API_KEY).toBe(
+      'remote-key',
+    );
+    for (const mode of ['codex-host-auth', 'codex-account'] as const) {
+      expect(JSON.stringify(meshProviderEnv('codex', target, mode, grants))).not.toContain(
+        'local-',
+      );
+    }
+    const devin = meshProviderEnv(
+      'devin',
+      { ...target, XDG_DATA_HOME: '/private' },
+      'cloud-provider',
+    );
+    expect(JSON.stringify(devin)).not.toContain('local-');
+    expect(devin.XDG_DATA_HOME).toBe('/private');
+    const cursor = meshProviderEnv('cursor', target, 'cloud-provider', {
+      CURSOR_API_KEY: 'worker',
+    });
+    expect(cursor.CURSOR_API_KEY).toBe('worker');
+    expect(cursor.XAI_API_KEY).toBeUndefined();
+  });
+  it('never substitutes available local keys for missing or empty grants', () => {
+    expect(() => meshProviderEnv('codex', target, 'openai-api-key')).toThrow(/missing/);
+    for (const provider of ['openai', 'azure', 'cursor', 'llmgateway'] as const) {
+      expect(() =>
+        meshProviderEnv(provider, target, 'cloud-provider', { OPENAI_API_KEY: ' ' }),
+      ).toThrow(/missing/);
+    }
   });
 });

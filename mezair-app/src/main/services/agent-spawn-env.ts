@@ -1,3 +1,5 @@
+import type { AgentProvider } from '../../shared/types.js';
+import type { RemoteCredentialChoice } from '../../shared/remote-chat.js';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -158,6 +160,57 @@ export function claudeSpawnEnv(): Record<string, string> {
     if (!searchPath.split(delimiter).includes(nativeBin)) {
       env.PATH = [searchPath, nativeBin].join(delimiter);
     }
+  }
+  return env;
+}
+
+const MESH_LOGIN_KEYS: Partial<Record<AgentProvider, readonly string[]>> = {
+  codex: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  azure: ['AZURE_OPENAI_API_KEY'],
+  cursor: ['CURSOR_API_KEY', 'XAI_API_KEY'],
+  devin: ['DEVIN_API_KEY', 'WINDSURF_API_KEY'],
+  llmgateway: ['LLMGATEWAY_API_KEY'],
+};
+
+/** The interactive Desktop environment also contains credentials for unrelated
+ * providers and Git transports. Filter it at the last hop on both Mesh drivers.
+ * Preserve separately granted application variables and driver-owned paths. */
+export function meshProviderEnv(
+  provider: AgentProvider,
+  prepared: Readonly<Record<string, string>>,
+  authMode: RemoteCredentialChoice = 'target-local',
+  grants?: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const env = { ...prepared };
+  for (const key of [
+    ...GIT_TRANSPORT_ALLOWLIST,
+    ...PROVIDER_CREDENTIAL_ALLOWLIST,
+    'GIT_ASKPASS',
+    'SSH_ASKPASS',
+    'XAI_API_KEY',
+    'LLMGATEWAY_API_KEY',
+  ])
+    delete env[key];
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.ANTHROPIC_MODEL;
+  if (provider === 'devin' || provider === 'cursor') delete env.CODEX_HOME;
+  if (provider !== 'devin' || authMode !== 'target-local') {
+    for (const key of PROVIDER_CONFIG_ALLOWLIST) if (key.startsWith('DEVIN_')) delete env[key];
+  }
+  if (authMode === 'target-local') {
+    for (const key of MESH_LOGIN_KEYS[provider] ?? []) {
+      if (prepared[key]) env[key] = prepared[key];
+    }
+  } else if (authMode === 'openai-api-key') {
+    if (!grants?.OPENAI_API_KEY?.trim()) throw new Error('openai-api-key-missing');
+    env.OPENAI_API_KEY = grants.OPENAI_API_KEY;
+  } else if (authMode === 'cloud-provider' && provider !== 'devin') {
+    // Devin uses a private, account-bound credentials file, never an API
+    // key inherited from the worker. Cursor SDK grants always use legacy.
+    const key = MESH_LOGIN_KEYS[provider]?.[0];
+    if (!key || !grants?.[key]?.trim()) throw new Error('worker-provider-key-missing');
+    env[key] = grants[key];
   }
   return env;
 }

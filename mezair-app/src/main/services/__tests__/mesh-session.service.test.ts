@@ -687,8 +687,33 @@ describe('mesh-session provider driver', () => {
         spec({ provider: 'azure', authMode: 'cloud-provider', extraEnv: {} }),
         HOOKS_BASE,
       ),
-    ).rejects.toThrow('Invalid Azure worker credential');
+    ).rejects.toThrow('worker-provider-key-missing');
     expect(calls).toHaveLength(2);
+  });
+
+  it('refuses missing grants even with usable local keys and limits the child environment', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'local-openai');
+    vi.stubEnv('SSH_AUTH_SOCK', '/agent');
+    vi.stubEnv('DEVIN_API_KEY', 'local-devin');
+    const fake = fakeAppServer();
+    const spawn = vi.fn((_command, _args, _opts) => fake.proc);
+    configureMeshSessionForTests({ spawn, probeCli: async () => '0.44.0' });
+    await expect(
+      runRemoteSessionTurn(spec({ provider: 'codex', authMode: 'openai-api-key' }), HOOKS_BASE),
+    ).rejects.toThrow('openai-api-key-missing');
+    await expect(
+      runRemoteSessionTurn(spec({ provider: 'openai', authMode: 'cloud-provider' }), HOOKS_BASE),
+    ).rejects.toThrow('worker-provider-key-missing');
+    expect(spawn).not.toHaveBeenCalled();
+    await runRemoteSessionTurn(spec({ provider: 'openai', authMode: 'target-local' }), HOOKS_BASE);
+    const [, args, opts] = spawn.mock.calls[0];
+    expect(opts.env.OPENAI_API_KEY).toBe('local-openai');
+    expect(opts.env.DEVIN_API_KEY).toBeUndefined();
+    expect(opts.env.SSH_AUTH_SOCK).toBeUndefined();
+    expect(args).toContain(
+      'model_providers.mezair_remote_openai.base_url="https://api.openai.com/v1"',
+    );
+    expect(args).toContain('model_providers.mezair_remote_openai.env_key="OPENAI_API_KEY"');
   });
 
   it('uses a private OpenAI provider id and disables ChatGPT account auth for API-key grants', async () => {

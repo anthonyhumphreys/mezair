@@ -161,7 +161,9 @@ export function RunButton({ compact = false }: RunButtonProps) {
 
   if (!featureAvailability.repoFeaturesEnabled) {
     return (
-      <div className={`border-b border-border-subtle ${compact ? 'px-3 py-3' : 'px-5 py-3'}`}>
+      <div
+        className={`border-b border-border-subtle [@media(max-height:640px)]:py-1 ${compact ? 'px-3 py-3' : 'px-5 py-3'}`}
+      >
         <button
           disabled
           title={featureAvailability.repoFeatureReason ?? 'Repository setup is still in progress.'}
@@ -179,7 +181,7 @@ export function RunButton({ compact = false }: RunButtonProps) {
   return (
     <div
       ref={buttonRef}
-      className={`relative border-b border-border-subtle ${compact ? 'px-1 py-3' : 'px-5 py-3'}`}
+      className={`relative border-b border-border-subtle [@media(max-height:640px)]:py-1 ${compact ? 'px-1 py-3' : 'px-5 py-3'}`}
     >
       <div className="flex w-full min-w-0 items-center gap-1">
         {/* Status dot */}

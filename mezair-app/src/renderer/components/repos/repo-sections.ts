@@ -53,3 +53,12 @@ export function resolveRepoHealthTab(
   }
   return available[0] ?? null;
 }
+
+/** Resolve an explicit link exactly. Only infer the selection for an unambiguous workspace. */
+export function resolveRepoSelection<T extends { id: string }>(
+  repos: readonly T[],
+  requested: string | null,
+) {
+  if (requested !== null) return repos.find((repo) => repo.id === requested) ?? null;
+  return repos.length === 1 ? repos[0] : null;
+}

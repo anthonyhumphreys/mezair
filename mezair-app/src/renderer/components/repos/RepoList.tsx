@@ -1,3 +1,4 @@
+import { plural } from '../../utils/plural';
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -66,17 +67,7 @@ export function RepoList({ repos, selectedRepoId, onSelect }: RepoListProps) {
 
   return (
     <div>
-      <div className="flex items-center justify-between px-2 pb-2">
-        <h2 className="text-sm font-semibold text-text-primary">Repositories</h2>
-        <span className="text-xs tabular-nums text-text-tertiary">{repos.length}</span>
-      </div>
-
-      {repos.length === 0 && (
-        <p className="px-1 text-sm leading-relaxed text-text-tertiary">
-          No repositories are connected to this workspace.
-        </p>
-      )}
-
+      <h2 className="sr-only">Workspace repositories</h2>
       <div className="space-y-1">
         {repos.map((repo) => {
           const git = gitStatus?.repos.find((entry) => entry.repoId === repo.id);
@@ -261,8 +252,8 @@ function RepoCard({
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
-        <span>{repo.fileCount} files</span>
-        <span>{repo.branchCount} branches</span>
+        <span>{plural(repo.fileCount, 'file')}</span>
+        <span>{plural(repo.branchCount, 'branch', 'branches')}</span>
         {topLanguages.map((lang) => (
           <span
             key={lang.language}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Code, Plus } from 'lucide-react';
 import type {
@@ -18,7 +18,12 @@ import { EmptyState, InlineNotice, ViewHeader } from '../layout/ViewScaffold';
 import { ViewTabs } from '../library/ViewTabs';
 import { RepoHealthPanel } from './RepoHealthPanel';
 import { RepoSetupPanel } from './RepoSetupPanel';
-import { HEALTH_HINT_LABELS, REPO_SECTIONS, resolveRepoSection } from './repo-sections';
+import {
+  HEALTH_HINT_LABELS,
+  REPO_SECTIONS,
+  resolveRepoSection,
+  resolveRepoSelection,
+} from './repo-sections';
 import { repoDetailPath, type RepoDetailSection } from '../../utils/sidebar-navigation';
 
 /**
@@ -30,7 +35,6 @@ import { repoDetailPath, type RepoDetailSection } from '../../utils/sidebar-navi
  */
 export function ReposView() {
   const { repos, refreshWorkspaces } = useWorkspace();
-  const repoIndex = useRepoIndex();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const {
@@ -39,57 +43,11 @@ export function ReposView() {
     tab: routeTab,
   } = useParams<{ repoId?: string; section?: string; tab?: string }>();
   const selectedRepoId = routeRepoId ?? searchParams.get('repo');
-  const { section, tab, hint } = resolveRepoSection(routeSection, routeTab, searchParams);
-  const selectionRequestId = useRef(0);
-  const [selectedRepo, setSelectedRepo] = useState<RepoInfo | null>(null);
-  const [summary, setSummary] = useState<RepoSummary | null>(null);
-  const [mapStatus, setMapStatus] = useState<RepoMapStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const selectedRepo = resolveRepoSelection(repos, selectedRepoId);
+  const destination = resolveRepoSection(routeSection, routeTab, searchParams);
+  const { hint } = destination;
+  const { section, tab } = selectedRepo && !selectedRepoId && hint ? hint : destination;
   const [showAddDialog, setShowAddDialog] = useState(false);
-
-  // Refresh summary/mapStatus when a job for the selected repo settles.
-  useEffect(() => {
-    if (!selectedRepo || !repoIsMapped(selectedRepo)) return;
-    let cancelled = false;
-    void Promise.all([
-      window.mezair.repo.getSummary(selectedRepo.id),
-      window.mezair.repo.getMapStatus(selectedRepo.id),
-    ])
-      .then(([nextSummary, nextMapStatus]) => {
-        if (cancelled) return;
-        setSummary(nextSummary);
-        setMapStatus(nextMapStatus);
-      })
-      .catch((err) => {
-        if (!cancelled) console.error('Failed to refresh summary:', err);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // settledJobsVersion bumps when a job reaches a terminal state.
-  }, [repoIndex.settledJobsVersion, selectedRepo]);
-
-  const handleSelect = useCallback(async (repo: RepoInfo) => {
-    const requestId = ++selectionRequestId.current;
-    setSelectedRepo(repo);
-    setSummary(null);
-    setMapStatus(null);
-    if (repoIsMapped(repo)) {
-      try {
-        const [nextSummary, nextMapStatus] = await Promise.all([
-          window.mezair.repo.getSummary(repo.id),
-          window.mezair.repo.getMapStatus(repo.id),
-        ]);
-        if (requestId !== selectionRequestId.current) return;
-        setSummary(nextSummary);
-        setMapStatus(nextMapStatus);
-      } catch (err) {
-        if (requestId === selectionRequestId.current) {
-          console.error('Failed to load summary:', err);
-        }
-      }
-    }
-  }, []);
 
   const handleRepoSelection = (repo: RepoInfo) => {
     if (selectedRepoId === repo.id) return;
@@ -110,94 +68,6 @@ export function ReposView() {
   const selectSection = (next: RepoDetailSection) => {
     if (!selectedRepo || next === section) return;
     navigate(repoDetailPath(selectedRepo.id, next, tab));
-  };
-
-  // Keep selection in the URL so Activity links, refreshes, and browser
-  // back/forward all open the same repository detail.
-  useEffect(() => {
-    if (!selectedRepoId) {
-      selectionRequestId.current += 1;
-      if (selectedRepo) {
-        setSelectedRepo(null);
-        setSummary(null);
-        setMapStatus(null);
-      }
-      return;
-    }
-    const repo = repos.find((item) => item.id === selectedRepoId);
-    if (repo && selectedRepo?.id !== repo.id) void handleSelect(repo);
-    if (!repo && selectedRepo?.id !== selectedRepoId && selectedRepo) {
-      selectionRequestId.current += 1;
-      setSelectedRepo(null);
-      setSummary(null);
-      setMapStatus(null);
-    }
-  }, [handleSelect, repos, selectedRepo, selectedRepoId]);
-
-  // Drop the detail panel when the selected repo leaves the workspace, and
-  // keep it in sync with refreshed RepoInfo (e.g. indexTier updates).
-  useEffect(() => {
-    if (!selectedRepo) return;
-
-    const workspaceRepo = repos.find((repo) => repo.id === selectedRepo.id);
-    if (!workspaceRepo) {
-      setSelectedRepo(null);
-      setSummary(null);
-      setMapStatus(null);
-      return;
-    }
-    if (
-      workspaceRepo.status === selectedRepo.status &&
-      workspaceRepo.name === selectedRepo.name &&
-      workspaceRepo.indexTier === selectedRepo.indexTier
-    ) {
-      return;
-    }
-
-    setSelectedRepo((prev) => (prev ? { ...prev, ...workspaceRepo } : prev));
-
-    if (!repoIsMapped(workspaceRepo)) {
-      setSummary(null);
-      setMapStatus(null);
-    }
-  }, [repos, selectedRepo]);
-
-  // On-commit map freshness check — re-polls mapStatus while the detail panel
-  // shows an on_commit policy so the "changes since map" hint stays current.
-  useEffect(() => {
-    const repoId = selectedRepo?.id;
-    if (!repoId || mapStatus?.refreshMode !== 'on_commit') return;
-
-    let cancelled = false;
-    const checkForCommit = async () => {
-      try {
-        const nextStatus = await window.mezair.repo.getMapStatus(repoId);
-        if (cancelled) return;
-        setMapStatus(nextStatus);
-      } catch (err) {
-        if (!cancelled) {
-          console.error('Failed to check repository map freshness:', err);
-        }
-      }
-    };
-
-    void checkForCommit();
-    const interval = window.setInterval(checkForCommit, 15_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [mapStatus?.refreshMode, selectedRepo?.id]);
-
-  const handleMapRefreshModeChange = async (refreshMode: RepoMapRefreshMode) => {
-    if (!selectedRepo) return;
-    try {
-      setError(null);
-      const nextStatus = await window.mezair.repo.setMapRefreshMode(selectedRepo.id, refreshMode);
-      setMapStatus(nextStatus);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update the map refresh policy');
-    }
   };
 
   return (
@@ -225,27 +95,27 @@ export function ReposView() {
 
         <div className="flex min-h-0 flex-1">
           {/* Left panel — repo list */}
-          <div className="w-72 shrink-0 overflow-auto border-r border-border-subtle bg-bg-secondary/35 p-3">
-            {error && (
-              <InlineNotice tone="error" className="mb-3">
-                {error}
-              </InlineNotice>
-            )}
-
-            <RepoList
-              repos={repos}
-              selectedRepoId={selectedRepo?.id ?? null}
-              onSelect={handleRepoSelection}
-            />
-          </div>
+          {repos.length > 0 && (
+            <div className="w-48 shrink-0 overflow-auto border-r border-border-subtle bg-bg-secondary/35 p-2 lg:w-56 lg:p-3 xl:w-72">
+              <RepoList
+                repos={repos}
+                selectedRepoId={selectedRepo?.id ?? null}
+                onSelect={handleRepoSelection}
+              />
+            </div>
+          )}
 
           {/* Right panel — repo detail: Overview | Health | Setup (spec §12). */}
           <div className="flex min-w-0 flex-1 flex-col">
             {selectedRepo ? (
               <>
-                <div className="flex shrink-0 items-center gap-4 border-b border-border-subtle px-4">
+                <div className="flex shrink-0 flex-wrap items-center gap-x-4 border-b border-border-subtle px-4">
                   <span
-                    className="max-w-[40%] truncate py-2 text-sm font-semibold text-text-primary"
+                    className={
+                      section === 'overview'
+                        ? 'sr-only'
+                        : 'max-w-[40%] truncate py-2 text-sm font-semibold text-text-primary'
+                    }
                     title={selectedRepo.path}
                   >
                     {selectedRepo.name}
@@ -270,13 +140,7 @@ export function ReposView() {
                     <RepoSetupPanel key={selectedRepo.id} repo={selectedRepo} />
                   ) : (
                     <div className="min-h-0 flex-1 overflow-auto p-4">
-                      <RepoDetail
-                        repo={selectedRepo}
-                        summary={summary}
-                        mapStatus={mapStatus}
-                        onRefreshMap={() => void repoIndex.startIndex(selectedRepo.id)}
-                        onMapRefreshModeChange={(mode) => void handleMapRefreshModeChange(mode)}
-                      />
+                      <SelectedRepoOverview key={selectedRepo.id} repo={selectedRepo} />
                     </div>
                   )}
                 </div>
@@ -285,12 +149,18 @@ export function ReposView() {
               <div className="min-h-0 flex-1 overflow-auto p-4">
                 <EmptyState
                   icon={Code}
-                  title={repos.length === 0 ? 'Add a repository' : 'Choose a repository'}
+                  title={
+                    repos.length === 0
+                      ? 'Add a repository'
+                      : selectedRepoId
+                        ? 'Repository unavailable in this workspace'
+                        : 'Choose a repository'
+                  }
                   description={
                     repos.length === 0
-                      ? 'Connect a local folder, clone a remote repo, or scaffold a fresh project — Mezair indexes it in the background.'
+                      ? 'Connect a local folder, clone a remote repository or create a new project.'
                       : hint?.section === 'setup'
-                        ? 'Select a repository to set it up for agents: AGENTS.md, devcontainer, and environment checks.'
+                        ? 'Choose a repository to review its agent instructions, dev container and environment.'
                         : hint?.section === 'health'
                           ? `Select a repository to see its ${HEALTH_HINT_LABELS[hint.tab ?? 'security']}.`
                           : 'Select a repository to inspect its structure, health, and setup.'
@@ -307,6 +177,114 @@ export function ReposView() {
         onClose={() => setShowAddDialog(false)}
         onReposAdded={() => void refreshWorkspaces()}
       />
+    </>
+  );
+}
+
+/** A keyed component keeps each map and late IPC response with its own repo. */
+function SelectedRepoOverview({ repo }: { repo: RepoInfo }) {
+  const repoIndex = useRepoIndex();
+  const mapped = repoIsMapped(repo);
+  const [loading, setLoading] = useState(mapped);
+  const [summary, setSummary] = useState<RepoSummary | null>(null);
+  const [mapStatus, setMapStatus] = useState<RepoMapStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (!mapped) {
+      setSummary(null);
+      setMapStatus(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    setError(null);
+    void Promise.all([
+      window.mezair.repo.getSummary(repo.id),
+      window.mezair.repo.getMapStatus(repo.id),
+    ])
+      .then(([nextSummary, nextStatus]) => {
+        if (cancelled) return;
+        setSummary(nextSummary);
+        setMapStatus(nextStatus);
+      })
+      .catch(() => {
+        if (!cancelled) setError('Could not load this repository’s map and summary.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repo.id, mapped, repoIndex.settledJobsVersion, revision]);
+
+  // On-commit map freshness check — re-polls mapStatus while the detail panel
+  // shows an on_commit policy so the "changes since map" hint stays current.
+  useEffect(() => {
+    const repoId = repo.id;
+    if (mapStatus?.refreshMode !== 'on_commit') return;
+
+    let cancelled = false;
+    const checkForCommit = async () => {
+      try {
+        const nextStatus = await window.mezair.repo.getMapStatus(repoId);
+        if (cancelled) return;
+        setMapStatus(nextStatus);
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Failed to check repository map freshness:', err);
+        }
+      }
+    };
+
+    const interval = window.setInterval(checkForCommit, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [mapStatus?.refreshMode, repo.id]);
+
+  const handleMapRefreshModeChange = async (refreshMode: RepoMapRefreshMode) => {
+    try {
+      setError(null);
+      const nextStatus = await window.mezair.repo.setMapRefreshMode(repo.id, refreshMode);
+      setMapStatus(nextStatus);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update the map refresh policy');
+    }
+  };
+
+  if (loading)
+    return (
+      <p role="status" className="text-sm text-text-secondary">
+        Loading repository…
+      </p>
+    );
+  return (
+    <>
+      {error && (
+        <InlineNotice tone="error" className="mb-3">
+          {error}{' '}
+          <button
+            className="font-medium underline"
+            onClick={() => setRevision((value) => value + 1)}
+          >
+            Try again
+          </button>
+        </InlineNotice>
+      )}
+      {(!error || summary) && (
+        <RepoDetail
+          repo={repo}
+          summary={summary}
+          mapStatus={mapStatus}
+          onRefreshMap={() => void repoIndex.startIndex(repo.id)}
+          onMapRefreshModeChange={(mode) => void handleMapRefreshModeChange(mode)}
+        />
+      )}
     </>
   );
 }

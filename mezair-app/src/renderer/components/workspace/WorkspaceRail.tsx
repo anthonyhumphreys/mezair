@@ -102,15 +102,25 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
     setPanelKind(kind);
   };
 
+  const activeItem = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (compact) activeItem.current?.scrollIntoView({ block: 'nearest' });
+  }, [activeWorkspace?.id, compact, workspaces.length]);
+
   if (compact) {
     return (
-      <div className="flex flex-col items-center gap-1.5">
+      <div
+        role="group"
+        aria-label="Switch workspace"
+        className="flex max-h-[clamp(5.5rem,calc(100dvh-34rem),12rem)] flex-col items-center gap-1.5 overflow-y-auto overscroll-contain py-1"
+      >
         {workspaces.map((workspace) => {
           const active = workspace.id === activeWorkspace?.id;
           const activity = activityByWorkspace.get(workspace.id);
           return (
             <button
               key={workspace.id}
+              ref={active ? activeItem : undefined}
               type="button"
               onClick={() => {
                 if (!active) void switchWorkspace(workspace.id);
@@ -122,7 +132,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
                 if (!active) void switchWorkspace(workspace.id);
               }}
               className={cx(
-                'titlebar-no-drag relative grid h-9 w-9 place-items-center rounded-lg text-xs font-semibold transition-colors',
+                'titlebar-no-drag relative grid h-9 w-9 shrink-0 place-items-center rounded-lg text-xs font-semibold transition-colors',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
                 active
                   ? 'bg-accent text-bg-primary'
@@ -156,7 +166,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
         <button
           type="button"
           onClick={onCreateNew}
-          className="titlebar-no-drag grid h-9 w-9 place-items-center rounded-lg border border-dashed border-border text-text-tertiary transition-colors hover:border-accent/50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          className="titlebar-no-drag grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-dashed border-border text-text-tertiary transition-colors hover:border-accent/50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           title="New workspace"
           aria-label="New workspace"
         >
@@ -183,7 +193,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
         </button>
       </div>
 
-      <div className="max-h-44 space-y-0.5 overflow-y-auto rounded-lg border border-border-subtle bg-bg-primary/40 p-1">
+      <div className="max-h-[clamp(3.5rem,calc(100dvh-35rem),11rem)] space-y-0.5 overflow-y-auto rounded-lg border border-border-subtle bg-bg-primary/40 p-1">
         {workspaces.map((workspace) => {
           const active = workspace.id === activeWorkspace?.id;
           const activity = activityByWorkspace.get(workspace.id);
@@ -304,7 +314,9 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
                   )}
                   <MenuItem
                     icon={<Download size={14} />}
-                    onSelect={() => void window.mezair.workspace.exportVSCodeWorkspace(workspace.id)}
+                    onSelect={() =>
+                      void window.mezair.workspace.exportVSCodeWorkspace(workspace.id)
+                    }
                   >
                     Export VS Code workspace
                   </MenuItem>

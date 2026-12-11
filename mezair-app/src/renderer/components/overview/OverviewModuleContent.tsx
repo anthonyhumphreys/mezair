@@ -508,7 +508,7 @@ function WorkspaceTable({
       columns={[
         { id: 'workspace', label: 'Workspace', className: 'w-full' },
         { id: 'repositories', label: 'Repositories' },
-        { id: 'activity', label: 'Latest activity' },
+        { id: 'activity', label: 'Last update' },
         { id: 'findings', label: 'Findings' },
       ]}
     >
@@ -518,7 +518,9 @@ function WorkspaceTable({
             icon={Layers}
             title={row.name}
             detail={
-              row.needsAttention > 0 ? `${plural(row.needsAttention, 'item')} need you` : undefined
+              row.needsAttention > 0
+                ? `${plural(row.needsAttention, 'item')} ${row.needsAttention === 1 ? 'needs' : 'need'} attention`
+                : undefined
             }
             target={row.target}
             onOpen={onOpen}
@@ -531,9 +533,21 @@ function WorkspaceTable({
           </Cell>
           <Cell show={visible.has('activity')}>
             {row.latestActivityAt ? (
-              <When value={row.latestActivityAt} now={now} />
+              <span className="whitespace-nowrap">
+                {row.latestActivityKind && (
+                  <span className="text-text-secondary">
+                    {
+                      { commit: 'Commit', chat: 'Chat', automation: 'Run', note: 'Note' }[
+                        row.latestActivityKind
+                      ]
+                    }{' '}
+                    ·{' '}
+                  </span>
+                )}
+                <When value={row.latestActivityAt} now={now} />
+              </span>
             ) : (
-              <span className="text-text-tertiary">No activity yet</span>
+              <span className="text-text-tertiary">No updates yet</span>
             )}
           </Cell>
           <Cell show={visible.has('findings')} className="whitespace-nowrap">

@@ -459,7 +459,7 @@ async function loadPullRequests(
     emptyReason: fetch.applicable === 0 ? 'no-sources' : 'no-matches',
     message:
       fetch.applicable === 0
-        ? 'No repository here has a GitHub or Azure DevOps remote.'
+        ? 'Connect a repository with a GitHub or Azure DevOps remote to see pull requests.'
         : undefined,
     viewAllRoute: ctx.scope.kind === 'workspace' ? '/codereview' : undefined,
     ...pullRequestFailureState(fetch),
@@ -672,33 +672,35 @@ function loadWorkspaces(
 ): OverviewModuleResult<'workspaces'> {
   const db = getDb();
   const ids = ctx.workspaces.map((workspace) => workspace.id);
-  const latest = new Map<string, string>();
-  const bump = (workspaceId: string, value: string | null) => {
+  type UpdateKind = NonNullable<OverviewWorkspaceRow['latestActivityKind']>;
+  const latest = new Map<string, { at: string; kind: UpdateKind }>();
+  const bump = (workspaceId: string, value: string | null, kind: UpdateKind) => {
     if (!value) return;
     const current = latest.get(workspaceId);
-    if (!current || dateValue(value) > dateValue(current)) latest.set(workspaceId, value);
+    if (!current || dateValue(value) > dateValue(current.at))
+      latest.set(workspaceId, { at: value, kind });
   };
   if (ids.length) {
     const marks = placeholders(ids.length);
-    const queries = [
-      `SELECT workspace_id, MAX(COALESCE(last_message_at, updated_at)) AS at FROM chat_threads
+    const queries: Record<Exclude<UpdateKind, 'commit'>, string> = {
+      chat: `SELECT workspace_id, MAX(COALESCE(last_message_at, updated_at)) AS at FROM chat_threads
        WHERE workspace_id IN (${marks}) GROUP BY workspace_id`,
-      `SELECT workspace_id, MAX(COALESCE(completed_at, started_at)) AS at FROM automation_runs
+      automation: `SELECT workspace_id, MAX(COALESCE(completed_at, started_at)) AS at FROM automation_runs
        WHERE workspace_id IN (${marks}) GROUP BY workspace_id`,
-      `SELECT workspace_id, MAX(created_at) AS at FROM workspace_notes
+      note: `SELECT workspace_id, MAX(created_at) AS at FROM workspace_notes
        WHERE workspace_id IN (${marks}) GROUP BY workspace_id`,
-    ];
-    for (const sql of queries) {
+    };
+    for (const [kind, sql] of Object.entries(queries)) {
       for (const row of db.prepare(sql).all(...ids) as Array<{
         workspace_id: string;
         at: string | null;
       }>) {
-        bump(row.workspace_id, row.at);
+        bump(row.workspace_id, row.at, kind as UpdateKind);
       }
     }
   }
   for (const repo of ctx.repos) {
-    for (const workspaceId of repo.workspaceIds) bump(workspaceId, repo.lastCommitDate);
+    for (const workspaceId of repo.workspaceIds) bump(workspaceId, repo.lastCommitDate, 'commit');
   }
 
   const findings = collectFindings(ctx, { findingStatus: 'unlogged', severity: 'medium' });
@@ -726,7 +728,8 @@ function loadWorkspaces(
     workspaceId: workspace.id,
     name: workspace.name,
     repoCount: repoCounts.get(workspace.id) ?? 0,
-    latestActivityAt: iso(latest.get(workspace.id)),
+    latestActivityAt: iso(latest.get(workspace.id)?.at),
+    latestActivityKind: latest.get(workspace.id)?.kind,
     findingsToReview: findingCounts.get(workspace.id) ?? 0,
     needsAttention: attention.get(workspace.id) ?? 0,
     target: { workspaceId: workspace.id, route: '/workspace' },

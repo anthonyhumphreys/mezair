@@ -440,3 +440,10 @@ it('does not repopulate a cleared source cache from an older request', async () 
   expect(cached.rows).toEqual(fresh.rows);
   expect(mocks.listPullRequests).toHaveBeenCalledTimes(2);
 });
+
+it('names the latest workspace change even when the activity feed excludes commits', async () => {
+  const result = await loadOverviewModule(request(global, createOverviewModule('workspaces')));
+  expect(result.rows).toHaveLength(2);
+  for (const row of result.rows)
+    expect(row).toMatchObject({ latestActivityAt: now, latestActivityKind: 'commit' });
+});

@@ -124,10 +124,11 @@ export function Sidebar({
     minWidth: 224,
     maxWidth: 340,
   });
-  // Chat gets the room on narrower windows. Derived during render (not in an
-  // effect) so a route change lays out once at the final width.
-  const [narrowWindow, setNarrowWindow] = useState(() => window.innerWidth < 1500);
-  const autoCompact = location.pathname.startsWith('/chat') && narrowWindow;
+  // Keep controls usable in tool-sized windows without overwriting the
+  // preferred sidebar width. Chat needs extra room for the thread rail.
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  const autoCompact =
+    windowWidth < 960 || (location.pathname.startsWith('/chat') && windowWidth < 1500);
   const [narrowExpansion, setNarrowExpansion] = useState(false);
   const [automateOpen, setAutomateOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -137,7 +138,7 @@ export function Sidebar({
   const compact = collapsed || (autoCompact && !narrowExpansion);
 
   useEffect(() => {
-    const updateNarrowWindow = () => setNarrowWindow(window.innerWidth < 1500);
+    const updateNarrowWindow = () => setWindowWidth(window.innerWidth);
     window.addEventListener('resize', updateNarrowWindow);
     return () => window.removeEventListener('resize', updateNarrowWindow);
   }, []);
@@ -334,13 +335,17 @@ export function Sidebar({
       style={{ width: compact ? 72 : width }}
     >
       {/* Titlebar drag region — clears macOS traffic lights outside fullscreen. */}
-      {reserveTitlebarSpace && <div className="titlebar-drag h-14" />}
+      {reserveTitlebarSpace && (
+        <div className="titlebar-drag h-14 [@media(max-height:640px)]:h-11" />
+      )}
 
       {/* Border starts below the traffic lights */}
       <div className="flex min-h-0 flex-1 flex-col border-r border-border">
         {/* Branding + workspace rail */}
-        <div className="shrink-0 px-3 pb-3 pt-2.5">
-          <div className={`flex items-center pb-2 ${compact ? 'justify-center' : 'gap-2.5 px-1'}`}>
+        <div className="shrink-0 px-3 pb-3 pt-2.5 [@media(max-height:640px)]:py-1">
+          <div
+            className={`flex items-center pb-2 [@media(max-height:640px)]:hidden ${compact ? 'justify-center' : 'gap-2.5 px-1'}`}
+          >
             <MezairLogo size={compact ? 34 : 26} />
             {!compact && (
               <span className="truncate text-sm font-semibold text-text-primary">
@@ -349,7 +354,10 @@ export function Sidebar({
             )}
           </div>
           {/* Scope by position: these span every workspace, so they sit above the switcher. */}
-          <nav aria-label="All workspaces" className="mb-3 flex flex-col gap-1">
+          <nav
+            aria-label="All workspaces"
+            className="mb-3 flex flex-col gap-1 [@media(max-height:640px)]:mb-1"
+          >
             {navigation.primary
               .filter((item) => item.scope === 'global')
               .map((item) => renderPrimaryItem(item))}
@@ -367,15 +375,15 @@ export function Sidebar({
         </div>
 
         {/* Navigation */}
-        <div className="min-h-0 flex-1 px-2.5 py-2.5">
-          <nav className="h-full overflow-y-auto pr-1">
+        <div className="min-h-0 flex-1 px-2.5 py-2.5 [@media(max-height:640px)]:py-1">
+          <nav aria-label="Workspace tools" className="h-full overflow-y-auto pr-1">
             <div className="flex flex-col gap-1">
               {navigation.primary
                 .filter((item) => item.scope !== 'global')
                 .map((item) => renderPrimaryItem(item))}
 
               {pinnedItems.length > 0 && (
-                <div className={compact ? 'mt-1 flex flex-col gap-1' : 'mt-1 flex flex-col gap-1'}>
+                <div className="mt-1 flex flex-col gap-1">
                   {pinnedItems.map((item) => (
                     <SidebarNavButton
                       key={item.path}
@@ -532,11 +540,11 @@ export function Sidebar({
         </div>
 
         {/* Footer — connection status + settings */}
-        <div className="shrink-0 border-t border-border-subtle p-2.5">
+        <div className="shrink-0 border-t border-border-subtle p-2.5 [@media(max-height:640px)]:py-1">
           <button
             type="button"
             onClick={handleCollapseToggle}
-            className={`titlebar-no-drag mb-2 flex h-9 w-full items-center rounded-lg text-sm text-text-tertiary transition-colors hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+            className={`titlebar-no-drag mb-2 flex h-9 [@media(max-height:640px)]:mb-0 [@media(max-height:640px)]:h-7 w-full items-center rounded-lg text-sm text-text-tertiary transition-colors hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
               compact ? 'justify-center' : 'gap-2 px-2.5'
             }`}
             title={compact ? 'Expand navigation' : 'Collapse navigation'}
@@ -690,7 +698,7 @@ function SidebarNavButton({
         onClick={() => onNavigate(item.path)}
         onContextMenu={(event) => onContextMenu(event, item)}
         aria-disabled={gated || undefined}
-        className={`titlebar-no-drag relative flex min-w-0 flex-1 items-center rounded-lg border text-sm transition-colors ${
+        className={`titlebar-no-drag relative flex min-w-0 flex-1 items-center rounded-lg border text-sm transition-colors [@media(max-height:640px)]:py-1.5 ${
           compactDensity ? 'py-1.5' : 'py-2'
         } ${
           active
@@ -750,7 +758,7 @@ function SidebarFooterButton({
       <button
         type="button"
         onClick={() => onNavigate(path)}
-        className={`titlebar-no-drag flex min-w-0 flex-1 items-center rounded-lg py-2 text-sm font-medium transition-colors ${
+        className={`titlebar-no-drag flex min-w-0 flex-1 items-center rounded-lg py-2 text-sm font-medium transition-colors [@media(max-height:640px)]:py-1 ${
           active
             ? 'border-accent/30 bg-accent/10 text-text-primary'
             : 'border-transparent text-text-secondary hover:bg-bg-tertiary hover:text-text-primary'

@@ -106,6 +106,4 @@ export function cleanIpcError(error: unknown): string {
   );
 }
 
-export function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : pluralForm}`;
-}
+export { plural } from '../../utils/plural';

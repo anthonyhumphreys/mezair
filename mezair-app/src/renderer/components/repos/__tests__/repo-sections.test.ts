@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveRepoHealthTab, resolveRepoSection } from '../repo-sections';
+import { resolveRepoHealthTab, resolveRepoSection, resolveRepoSelection } from '../repo-sections';
 import { resolveWorkspaceTab } from '../../workspace/workspace-tabs';
 import { resolveNotesTab } from '../../notes/notes-tabs';
 
@@ -80,4 +80,14 @@ describe('resolveNotesTab', () => {
     expect(resolveNotesTab('meeting', ['workspace'])).toBe('workspace');
     expect(resolveNotesTab('workspace', [])).toBeNull();
   });
+});
+
+it('opens a sole repository and never replaces an explicit missing destination', () => {
+  const repo = { id: 'api' };
+  const other = { id: 'web' };
+  expect(resolveRepoSelection([], null)).toBeNull();
+  expect(resolveRepoSelection([repo], null)).toBe(repo);
+  expect(resolveRepoSelection([repo], 'removed')).toBeNull();
+  expect(resolveRepoSelection([repo, other], null)).toBeNull();
+  expect(resolveRepoSelection([repo, other], other.id)).toBe(other);
 });

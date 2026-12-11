@@ -32,11 +32,7 @@ export type OverviewScope = { kind: 'global' } | { kind: 'workspace'; workspaceI
 export type OverviewLayoutTarget = 'global' | 'workspace-default' | `workspace:${string}`;
 
 export type OverviewActivityEventType =
-  | 'pull-request'
-  | 'session'
-  | 'automation'
-  | 'finding'
-  | 'note';
+  'pull-request' | 'session' | 'automation' | 'finding' | 'note';
 export type OverviewPullRequestState = 'open' | 'merged' | 'closed';
 export type OverviewFindingSource = 'security' | 'code-review';
 export type OverviewSeverityFloor = 'high' | 'medium' | 'all';
@@ -93,10 +89,7 @@ export interface OverviewLayout {
 }
 
 export type OverviewLayoutSource =
-  | 'personal'
-  | 'workspace-override'
-  | 'workspace-default'
-  | 'built-in';
+  'personal' | 'workspace-override' | 'workspace-default' | 'built-in';
 
 export interface OverviewLayoutState {
   layout: OverviewLayout;
@@ -192,6 +185,7 @@ export interface OverviewWorkspaceRow {
   name: string;
   repoCount: number;
   latestActivityAt?: string;
+  latestActivityKind?: 'commit' | 'chat' | 'automation' | 'note';
   findingsToReview: number;
   needsAttention: number;
   target: OverviewTarget;
@@ -435,7 +429,7 @@ export const OVERVIEW_MODULES: Record<OverviewModuleType, OverviewModuleDefiniti
     columns: [
       { id: 'workspace', label: 'Workspace', required: true },
       { id: 'repositories', label: 'Repositories' },
-      { id: 'activity', label: 'Latest activity' },
+      { id: 'activity', label: 'Last update' },
       { id: 'findings', label: 'Findings' },
     ],
     defaultConfig: { sort: 'newest' },
@@ -689,7 +683,11 @@ export function buildDefaultOverviewLayout(
       ? [
           createOverviewModule('activity', { id: 'activity-default' }),
           createOverviewModule('findings', { id: 'findings-default' }),
-          createOverviewModule('workspaces', { id: 'workspaces-default', rows: 5 }),
+          createOverviewModule('workspaces', {
+            id: 'workspaces-default',
+            rows: 5,
+            width: tickets ? 'two-thirds' : 'full',
+          }),
           ...ticketModule,
           createOverviewModule('sessions', { id: 'sessions-default' }),
           createOverviewModule('ideas', {
@@ -702,6 +700,7 @@ export function buildDefaultOverviewLayout(
           createOverviewModule('findings', { id: 'findings-default' }),
           createOverviewModule('pull-requests', {
             id: 'pull-requests-default',
+            width: tickets ? 'two-thirds' : 'full',
             rows: 5,
             config: { columns: ['number', 'repository', 'status', 'updated'] },
           }),

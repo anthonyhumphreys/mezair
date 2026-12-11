@@ -1,3 +1,4 @@
+import { plural } from '../../utils/plural';
 import type {
   RepoInfo,
   RepoMapRefreshMode,
@@ -210,10 +211,10 @@ export function RepoDetail({
 
         <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-text-secondary">
           <span className="flex items-center gap-1">
-            <FileCode size={14} /> {repo.fileCount} files
+            <FileCode size={14} /> {plural(repo.fileCount, 'file')}
           </span>
           <span className="flex items-center gap-1">
-            <GitBranch size={14} /> {repo.branchCount} branches
+            <GitBranch size={14} /> {plural(repo.branchCount, 'branch', 'branches')}
           </span>
           {repo.lastCommitDate && (
             <span className="flex items-center gap-1">

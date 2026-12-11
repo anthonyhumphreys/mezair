@@ -25,6 +25,7 @@ import {
   type OverviewTarget,
   type OverviewTimeRange,
 } from '../../../shared/overview';
+import { WORKSPACE_REPOSITORIES_PATH } from '../../utils/sidebar-navigation';
 import { SettingsLink } from '../shared/SettingsLink';
 import { Button, IconButton, Menu, MenuItem, MenuLabel, MenuSeparator, cx } from '../ui';
 import { OverviewModuleContent } from './OverviewModuleContent';
@@ -114,7 +115,7 @@ export function OverviewModulePanel({
       onDragOver={onDragOver}
       onDrop={onDrop}
       className={cx(
-        'relative flex min-w-0 flex-col rounded-xl border bg-bg-secondary/55',
+        '@container/module relative flex min-w-0 flex-col rounded-xl border bg-bg-secondary/55',
         WIDTH_SPAN_CLASSES[module.width],
         editing ? 'border-border' : 'border-border-subtle',
       )}
@@ -142,18 +143,22 @@ export function OverviewModulePanel({
         )}
         <h2
           id={headingId}
-          className="min-w-[4.5rem] shrink truncate text-sm font-semibold text-text-primary"
+          title={meta ? `${title} · ${meta}` : title}
+          className="min-w-0 line-clamp-2 break-words text-sm font-semibold text-text-primary"
         >
           {title}
         </h2>
         {meta && !editing && (
-          <span className="min-w-0 shrink-[6] truncate text-xs text-text-tertiary" title={meta}>
+          <span
+            className="hidden min-w-0 shrink-[6] truncate text-xs text-text-tertiary @md/module:inline"
+            title={meta}
+          >
             {meta}
           </span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {definition.timeScoped && !editing && (
-            <span className="hidden whitespace-nowrap text-xs text-text-tertiary @xl:inline">
+            <span className="hidden whitespace-nowrap text-xs text-text-tertiary @2xl/module:inline">
               {timeRangeLabel(timeRange)}
             </span>
           )}
@@ -338,11 +343,14 @@ function PanelBody({
   }
 
   const disconnected = result.state === 'disconnected';
+  const missingSource = result.emptyReason === 'no-sources' && !result.rows.length && !disconnected;
+  const openWorkspaceRoute = (route: string) =>
+    onOpen({ route, ...(scope.kind === 'workspace' ? { workspaceId: scope.workspaceId } : {}) });
   const lastSuccess = formatFreshness(result.lastSuccessAt, now);
 
   return (
     <>
-      {(disconnected || result.message) && (
+      {(disconnected || (result.message && !missingSource)) && (
         <div
           role={disconnected ? 'alert' : 'status'}
           className={cx(
@@ -385,7 +393,20 @@ function PanelBody({
           timeScoped={OVERVIEW_MODULES[module.type].timeScoped}
           timeRange={timeRange}
           isLinks={module.type === 'pinned-links'}
-          hideDetail={Boolean(result.message) && result.emptyReason === 'no-sources'}
+          sourceMessage={result.message}
+          filtered={Boolean(
+            module.config.eventTypes?.length &&
+            module.config.eventTypes.length <
+              (OVERVIEW_MODULES.activity.defaultConfig.eventTypes?.length ?? 0),
+          )}
+          onView={
+            scope.kind === 'workspace' && (missingSource || result.viewAllRoute)
+              ? () =>
+                  openWorkspaceRoute(
+                    missingSource ? WORKSPACE_REPOSITORIES_PATH : result.viewAllRoute!,
+                  )
+              : undefined
+          }
           onConfigure={onConfigure}
         />
       ) : (
@@ -403,8 +424,8 @@ function PanelBody({
 
 const EMPTY_COPY: Partial<Record<OverviewModuleType, { title: string; detail: string }>> = {
   findings: {
-    title: 'No findings to review',
-    detail: 'Unlogged findings from the latest security audits and code reviews appear here.',
+    title: 'No matching findings',
+    detail: 'Security audits and code reviews add findings here.',
   },
   'pull-requests': {
     title: 'No pull requests to show',
@@ -416,7 +437,7 @@ const EMPTY_COPY: Partial<Record<OverviewModuleType, { title: string; detail: st
   },
   ideas: {
     title: 'No open ideas or decisions',
-    detail: 'Workspace notes and decision records in your repositories appear here.',
+    detail: 'Review workspace notes and repository decisions here.',
   },
   repositories: {
     title: 'No repositories yet',
@@ -430,7 +451,9 @@ function EmptyResult({
   timeScoped,
   timeRange,
   isLinks,
-  hideDetail,
+  sourceMessage,
+  onView,
+  filtered,
   onConfigure,
 }: {
   type: OverviewModuleType;
@@ -438,7 +461,9 @@ function EmptyResult({
   timeScoped: boolean;
   timeRange: OverviewTimeRange;
   isLinks: boolean;
-  hideDetail: boolean;
+  sourceMessage?: string;
+  filtered: boolean;
+  onView?: () => void;
   onConfigure: () => void;
 }) {
   if (isLinks) {
@@ -454,23 +479,65 @@ function EmptyResult({
       />
     );
   }
+  const view = (label: string) =>
+    onView && (
+      <Button variant="secondary" size="sm" onClick={onView}>
+        {label}
+      </Button>
+    );
   if (reason === 'no-sources') {
     return (
       <PanelMessage
-        title="Nothing to show here"
-        detail={hideDetail ? undefined : 'No sources are connected for this scope.'}
+        title="No linked remotes"
+        detail={sourceMessage ?? 'Connect a repository with a GitHub or Azure DevOps remote.'}
+        action={view('Open repositories')}
       />
     );
   }
   const copy = EMPTY_COPY[type];
   if (copy && reason !== 'no-recent-activity') {
-    return <PanelMessage title={copy.title} detail={copy.detail} />;
-  }
-  if (reason === 'no-recent-activity' && timeScoped) {
     return (
       <PanelMessage
-        title={`No activity in the ${timeRangeLabel(timeRange).toLowerCase()}`}
-        detail="Widen the time range to see older history."
+        title={copy.title}
+        detail={type === 'repositories' && onView ? undefined : copy.detail}
+        action={type === 'repositories' ? view('Open repositories') : undefined}
+      />
+    );
+  }
+  if (reason === 'no-recent-activity' && timeScoped) {
+    const range = timeRangeLabel(timeRange).toLowerCase();
+    if (type === 'activity') {
+      return (
+        <PanelMessage
+          title={`No matching events in the ${range}`}
+          detail={
+            filtered
+              ? 'Only the event types you selected appear here.'
+              : 'Includes pull requests, chat outcomes, runs, findings and notes.'
+          }
+          action={
+            <Button variant="ghost" size="sm" onClick={onConfigure}>
+              Choose events
+            </Button>
+          }
+        />
+      );
+    }
+    const [noun, label] =
+      type === 'sessions'
+        ? ['chats', 'Open Chat']
+        : type === 'automation-runs'
+          ? ['automation runs', 'Open automations']
+          : ['document updates', 'Open documents'];
+    return (
+      <PanelMessage
+        title={`No ${noun} in the ${range}`}
+        detail={
+          !onView && timeRange !== '90d'
+            ? 'Choose a longer time range to see older results.'
+            : undefined
+        }
+        action={view(label)}
       />
     );
   }

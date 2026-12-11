@@ -18,11 +18,7 @@ export function OverviewView() {
         icon={House}
         eyebrow="All workspaces"
         title={board.editing ? 'Customise Home' : 'Home'}
-        description={
-          board.editing
-            ? overviewLayoutLabel(board)
-            : 'Everything across your workspaces. Open a workspace for its own overview.'
-        }
+        description={board.editing ? overviewLayoutLabel(board) : undefined}
         actions={<OverviewHeaderActions board={board} />}
       />
       <OverviewBoard board={board} />

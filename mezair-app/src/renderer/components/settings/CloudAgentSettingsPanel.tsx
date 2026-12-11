@@ -8,6 +8,7 @@ import type {
   CloudAgentSettingsSnapshot,
 } from '../../../shared/cloud-agent';
 import { settingsPanelDomId } from './settings-route';
+import { GrokCloudPanel } from './GrokCloudPanel';
 
 const PROVIDERS: Array<{ id: AgentProvider; label: string; description: string }> = [
   {
@@ -117,8 +118,8 @@ export function CloudAgentSettingsPanel(): ReactNode {
           Cloud agents
         </h3>
         <p className="mt-1 text-sm text-text-secondary">
-          Choose which providers Mezair Cloud Agents or your own cloud machines may use. Saved
-          sign-in details use your protected credential storage.
+          The provider switches below apply to Mezair Cloud Agents and your own cloud machines.
+          Grok Build Cloud connects separately. Saved sign-in details use protected storage.
         </p>
       </div>
       {PROVIDERS.map(({ id, label, description }) => {
@@ -216,6 +217,13 @@ export function CloudAgentSettingsPanel(): ReactNode {
           </div>
         );
       })}
+      <GrokCloudPanel
+        legacyConnected={
+          snapshot?.providers.some(
+            (provider) => provider.provider === 'cursor' && provider.connected,
+          ) ?? false
+        }
+      />
       {snapshot === null && !error && (
         <p className="text-xs text-text-tertiary">Loading provider access…</p>
       )}

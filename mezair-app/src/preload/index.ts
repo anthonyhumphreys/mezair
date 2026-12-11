@@ -120,6 +120,28 @@ import type {
 } from '../shared/agent-ui-intents.js';
 
 const api: MezairAPI = {
+  grokCloud: {
+    hasKey: () => ipcRenderer.invoke('grok-cloud:has-key'),
+    saveKey: (key) => ipcRenderer.invoke('grok-cloud:save-key', key),
+    clearKey: () => ipcRenderer.invoke('grok-cloud:clear-key'),
+    list: (cursor) => ipcRenderer.invoke('grok-cloud:list', cursor),
+    launch: (repository, task, requestId) =>
+      ipcRenderer.invoke('grok-cloud:launch', repository, task, requestId),
+    runs: (agent) => ipcRenderer.invoke('grok-cloud:runs', agent),
+    send: (agent, prompt, mode) => ipcRenderer.invoke('grok-cloud:send', agent, prompt, mode),
+    cancel: (agent, run) => ipcRenderer.invoke('grok-cloud:cancel', agent, run),
+    watch: (agent, run, watchId) => ipcRenderer.invoke('grok-cloud:watch', agent, run, watchId),
+    unwatch: (watchId) => ipcRenderer.invoke('grok-cloud:unwatch', watchId),
+    onUpdate: (callback) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        value: import('../shared/grok-cloud.js').GrokCloudStreamUpdate,
+      ) => callback(value);
+      ipcRenderer.on('grok-cloud:update', listener);
+      return () => ipcRenderer.removeListener('grok-cloud:update', listener);
+    },
+  },
+
   cloudAgentSettings: {
     get: () => ipcRenderer.invoke('cloud-agent-settings:get'),
     setEnabled: (provider, enabled) =>

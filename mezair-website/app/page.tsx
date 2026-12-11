@@ -143,6 +143,13 @@ export default function HomePage() {
               <p className="cine-fine mt-6">
                 Prefer an API key? Bring your own. Your provider bills you; Mezair adds nothing.
               </p>
+              <p className="cine-fine mt-3">
+                Already running an agent on Grok Build?{" "}
+                <Link href="/docs/desktop/grok-build-cloud" className="cine-link inline-flex min-h-11 items-center">
+                  See the Desktop Cloud preview
+                </Link>
+                .
+              </p>
             </div>
             <div className="home-lit home-picker">
               <div className="shot">

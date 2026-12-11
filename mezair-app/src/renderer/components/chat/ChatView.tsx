@@ -785,6 +785,14 @@ export function ChatView({ userRole }: ChatViewProps) {
             onSelect={handleSwitchPersona}
           />
           <ChatRunTargetSelect run={targetSelect} disabled={busy || !activeWorkspace} />
+          <button
+            type="button"
+            className="h-8 shrink-0 rounded-lg px-2 text-xs text-text-secondary hover:bg-bg-tertiary"
+            onClick={() => navigate('/settings/sync#cloud-agents')}
+            title="Open the separately billed Grok Build Cloud controls in Settings"
+          >
+            Grok Build Cloud
+          </button>
         </>
       ) : undefined,
     [
@@ -796,6 +804,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       personaColour,
       handleSwitchPersona,
       targetSelect,
+      navigate,
       busy,
       activeWorkspace,
     ],

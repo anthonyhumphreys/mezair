@@ -381,9 +381,17 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
       {
         id: 'cloud-agents',
         title: 'Cloud agents',
-        description:
-          'Provider access and connections for Mezair Cloud Agents and your own machines.',
-        keywords: ['cloud', 'agents', 'cursor', 'devin', 'provider', 'connection'],
+        description: 'Access for Mezair workers, your own machines, and Grok Build Cloud.',
+        keywords: [
+          'cloud',
+          'agents',
+          'cursor',
+          'grok',
+          'grok build cloud',
+          'devin',
+          'provider',
+          'connection',
+        ],
       },
     ],
     component: SyncCategory,

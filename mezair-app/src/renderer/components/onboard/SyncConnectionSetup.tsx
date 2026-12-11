@@ -483,6 +483,10 @@ export function SyncConnectionSetup({
     !setup.statusLoading &&
     !setup.isBusy &&
     (hostedOrLocal || setup.authModes.includes('oidc-pkce'));
+  const showSecurity =
+    setup.signedIn &&
+    setup.credentialStorage.isReady &&
+    (!runtime?.sessionExpired || setup.recoveryCodePending);
   const keyReady = security?.hasAccountKey === true;
   const connectionCopy =
     runtime?.connectionState === 'live'
@@ -669,12 +673,15 @@ export function SyncConnectionSetup({
             ) : runtime?.sessionExpired === true ? (
               <div className="space-y-2 border-t border-border pt-3" role="status">
                 <p className="text-sm text-error">
-                  This device’s session expired. Sign in again to resume Sync.
+                  This device’s session expired.{' '}
+                  {setup.recoveryCodePending
+                    ? 'Save your recovery code below before signing in again.'
+                    : 'Sign in again to resume Sync.'}
                 </p>
                 <button
                   type="button"
                   onClick={() => void startSignIn()}
-                  disabled={!canStartSignIn}
+                  disabled={!canStartSignIn || setup.recoveryCodePending}
                   className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-accent-foreground hover:bg-accent/90 disabled:opacity-50"
                 >
                   {setup.busy === 'signing-in' ? 'Waiting for browser sign-in…' : 'Sign in again'}
@@ -833,7 +840,7 @@ export function SyncConnectionSetup({
           </>
         )}
       </section>
-      {setup.signedIn && setup.credentialStorage.isReady && !runtime?.sessionExpired && (
+      {showSecurity && (
         <>
           {securityError && (
             <p
@@ -875,7 +882,7 @@ export function SyncConnectionSetup({
           <AdvancedConnectionSettings setup={setup}>{advancedContent}</AdvancedConnectionSettings>
         </>
       )}
-      {!preview && (!setup.signedIn || runtime?.sessionExpired) && (
+      {!preview && !showSecurity && (!setup.signedIn || runtime?.sessionExpired) && (
         <AdvancedConnectionSettings setup={setup}>{advancedContent}</AdvancedConnectionSettings>
       )}
     </>

@@ -63,5 +63,15 @@ describe('Sync session recovery', () => {
     expect(markup).not.toContain('Device security, recovery, and new-device access');
     expect(markup).toContain('This device’s session expired.');
     expect(markup).toContain('>Sign in again</button>');
+
+    const pending = renderToStaticMarkup(
+      <SyncConnectionSetup
+        setup={{ ...setup, recoveryCodePending: true }}
+        securityCompact={false}
+      />,
+    );
+    expect(pending).toContain('Save your recovery code below');
+    expect(pending).toContain('Device security, recovery, and new-device access');
+    expect(pending).toMatch(/<button[^>]*disabled[^>]*>Sign in again<\/button>/);
   });
 });

@@ -167,12 +167,14 @@ export class LatestMeshAdvertisementPublisher<T> {
   private inFlight: Promise<void> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryMs: number;
+  private lastPublication: { fingerprint: string; at: number } | null = null;
 
   constructor(
     private readonly dependencies: {
       scope: () => string | null;
       build: () => T;
       publish: (payload: T, scope: string) => Promise<unknown>;
+      refreshAfterMs?: number;
       retryMs?: number;
       maxRetryMs?: number;
     },
@@ -201,6 +203,7 @@ export class LatestMeshAdvertisementPublisher<T> {
     this.scope = null;
     this.revision = 0;
     this.publishedRevision = 0;
+    this.lastPublication = null;
     this.retryMs = this.dependencies.retryMs ?? 1_000;
   }
 
@@ -217,8 +220,22 @@ export class LatestMeshAdvertisementPublisher<T> {
         try {
           const payload = this.dependencies.build();
           if (!current()) return;
-          await this.dependencies.publish(payload, scope);
-          if (!current()) return;
+          const fingerprint = JSON.stringify(payload);
+          const last = this.lastPublication;
+          const refreshAfter = this.dependencies.refreshAfterMs ?? 0;
+          const startedAt = Date.now();
+          if (
+            last === null ||
+            last.fingerprint !== fingerprint ||
+            startedAt < last.at ||
+            startedAt - last.at >= refreshAfter
+          ) {
+            // An uncertain response must not suppress a retry or a withdrawal.
+            this.lastPublication = null;
+            await this.dependencies.publish(payload, scope);
+            if (!current()) return;
+            this.lastPublication = { fingerprint, at: startedAt };
+          }
           this.publishedRevision = revision;
           this.retryMs = this.dependencies.retryMs ?? 1_000;
         } catch {

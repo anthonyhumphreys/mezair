@@ -12,6 +12,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import Database from 'better-sqlite3';
 import { createSecretEncryptionLease, decryptSecret, encryptSecret } from './auth.service.js';
 import {
   runWorkOSDeviceFlow,
@@ -109,6 +111,23 @@ export interface CompletePkceLoginInput {
 
 const SESSION_FILE_NAME = 'sync-mesh-session.json';
 const SESSION_FILE_VERSION = 1;
+const SESSION_WRITE_LOCK = 'sync-mesh-session.lock';
+const SESSION_REFRESH_LOCK = 'sync-mesh-refresh.lock';
+const REFRESH_LOCK_WAIT_MS = 12_000;
+const REFRESH_LOCK_RETRY_MS = 100;
+
+/** SQLite's OS-managed lock also releases when the owning process exits. */
+function reserveSessionFile(path: string, timeout: number): () => void {
+  const db = new Database(path, { timeout });
+  try {
+    // This file only coordinates access. Credentials stay in the encrypted session file.
+    db.exec('BEGIN IMMEDIATE');
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return () => db.close();
+}
 
 interface PersistedSyncSession {
   version: number;
@@ -127,6 +146,24 @@ interface PersistedSyncSession {
   displayName?: string;
   accessTokenEncrypted: string;
   refreshTokenEncrypted: string;
+}
+
+type SavedEnrollment = Pick<PersistedSyncSession, 'backendId' | 'enrollmentId'>;
+
+function sameEnrollment(left: SavedEnrollment | null, right: SavedEnrollment | null): boolean {
+  return left?.backendId === right?.backendId && left?.enrollmentId === right?.enrollmentId;
+}
+
+function sameCredential(
+  saved: PersistedSyncSession | null,
+  expected: PersistedSyncSession,
+): saved is PersistedSyncSession {
+  return (
+    saved?.backendId === expected.backendId &&
+    saved.enrollmentId === expected.enrollmentId &&
+    saved.credentialGeneration === expected.credentialGeneration &&
+    saved.refreshTokenEncrypted === expected.refreshTokenEncrypted
+  );
 }
 
 interface PendingPkceLogin {
@@ -364,13 +401,23 @@ export class SyncAuthService {
     if (this.cacheLoaded) {
       return;
     }
-    this.cacheLoaded = true;
     try {
-      if (!existsSync(this.sessionFilePath())) {
-        this.cached = null;
-        return;
-      }
-      const raw = readFileSync(this.sessionFilePath(), 'utf-8');
+      this.cached = this.readSavedSession();
+    } catch {
+      this.cached = null;
+    }
+    this.cacheLoaded = true;
+  }
+
+  private readSavedSession(): PersistedSyncSession | null {
+    let raw: string;
+    try {
+      raw = readFileSync(this.sessionFilePath(), 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    try {
       const parsed = JSON.parse(raw) as Partial<PersistedSyncSession>;
       if (
         parsed.version !== SESSION_FILE_VERSION ||
@@ -382,24 +429,50 @@ export class SyncAuthService {
         typeof parsed.accessTokenEncrypted !== 'string' ||
         typeof parsed.refreshTokenEncrypted !== 'string'
       ) {
-        this.cached = null;
-        return;
+        return null;
       }
       const session = parsed as PersistedSyncSession;
       // Sessions persisted before backend binding existed are unbound.
       session.backendId = typeof session.backendId === 'string' ? session.backendId : null;
-      this.cached = session;
+      return session;
     } catch {
-      this.cached = null;
+      return null;
     }
   }
 
-  private persistSession(
+  private async waitForSessionLock(name: string, waitMs: number): Promise<() => void> {
+    const deadline = performance.now() + waitMs;
+    for (;;) {
+      try {
+        return reserveSessionFile(join(this.userDataDir, name), 0);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'SQLITE_BUSY' || performance.now() >= deadline) {
+          throw error;
+        }
+        await delay(REFRESH_LOCK_RETRY_MS);
+      }
+    }
+  }
+
+  private updateSession<T>(update: () => T): T {
+    mkdirSync(this.userDataDir, { recursive: true });
+    const release = reserveSessionFile(join(this.userDataDir, SESSION_WRITE_LOCK), 1_000);
+    try {
+      return update();
+    } finally {
+      release();
+    }
+  }
+
+  private persistSession(session: DeviceSession, backendId: string | null): void {
+    this.updateSession(() => this.writeSession(session, backendId, encryptSecret));
+  }
+
+  private writeSession(
     session: DeviceSession,
     backendId: string | null,
-    encrypt: (value: string) => Buffer = encryptSecret,
+    encrypt: (value: string) => Buffer,
   ): void {
-    mkdirSync(this.userDataDir, { recursive: true });
     const persisted: PersistedSyncSession = {
       version: SESSION_FILE_VERSION,
       backendId,
@@ -443,7 +516,20 @@ export class SyncAuthService {
     return decrypted ?? null;
   }
 
-  private wipeSession(): void {
+  private wipeSession(expected: SavedEnrollment | null): void {
+    this.updateSession(() => {
+      const saved = this.readSavedSession();
+      if (!sameEnrollment(saved, expected)) {
+        this.cached = saved;
+        this.cacheLoaded = true;
+        this.sessionEpoch += 1;
+        return;
+      }
+      this.clearSession();
+    });
+  }
+
+  private clearSession(): void {
     this.cached = null;
     this.cacheLoaded = true;
     this.sessionEpoch += 1;
@@ -703,59 +789,77 @@ export class SyncAuthService {
   }
 
   /**
-   * Serialized refresh: concurrent callers share one rotation. The rotated
-   * response is persisted only if the session it was issued against is still
-   * the current one — a sign-out or re-enrollment during the flight discards
-   * it instead of writing stale credentials over the new session.
+   * Concurrent callers share one rotation in this process. Other processes
+   * sharing the profile wait for the rotation and adopt the saved credentials.
    */
-  async refreshSession(refreshFn: RefreshFn): Promise<SyncAuthSnapshot> {
+  async refreshSession(
+    refreshFn: RefreshFn,
+    refreshWithinMs = Number.POSITIVE_INFINITY,
+  ): Promise<SyncAuthSnapshot> {
     if (this.refreshInFlight !== null) {
       return this.refreshInFlight;
     }
-    const run = this.doRefresh(refreshFn).finally(() => {
+    const run = this.doRefresh(refreshFn, refreshWithinMs).finally(() => {
       this.refreshInFlight = null;
     });
     this.refreshInFlight = run;
     return run;
   }
 
-  private async doRefresh(refreshFn: RefreshFn): Promise<SyncAuthSnapshot> {
+  private async doRefresh(
+    refreshFn: RefreshFn,
+    refreshWithinMs: number,
+  ): Promise<SyncAuthSnapshot> {
     this.ensureCacheLoaded();
-    const cached = this.cached;
-    if (cached === null) {
+    const requested = this.cached;
+    if (requested === null) {
       return this.getPublicSnapshot();
-    }
-    const refreshToken = this.readRefreshToken();
-    if (refreshToken === null) {
-      throw new Error(
-        'Saved sync credentials are locked or unavailable. Unlock credential storage before reconnecting. The saved session was retained.',
-      );
     }
     const epoch = this.sessionEpoch;
-    const enrollmentId = cached.enrollmentId;
-    const credentialGeneration = cached.credentialGeneration;
-    const backendId = cached.backendId;
-    const encryption = createSecretEncryptionLease();
+    const release = await this.waitForSessionLock(SESSION_REFRESH_LOCK, REFRESH_LOCK_WAIT_MS);
     try {
-      const rotated = await refreshFn({ refreshToken, enrollmentId });
-      if (
-        this.sessionEpoch !== epoch ||
-        this.cached === null ||
-        this.cached.enrollmentId !== enrollmentId ||
-        this.cached.credentialGeneration !== credentialGeneration
-      ) {
+      if (this.sessionEpoch !== epoch) return this.getPublicSnapshot();
+      const saved = (this.cached = this.readSavedSession());
+      if (!sameCredential(saved, requested)) return this.getPublicSnapshot();
+      if (Date.parse(saved.accessExpiresAt) - Date.now() > refreshWithinMs) {
         return this.getPublicSnapshot();
       }
-      this.persistSession(rotated, backendId, (value) => encryption.encrypt(value));
-      return this.getPublicSnapshot();
-    } catch (error) {
-      if (errorCodeOf(error) === 'refresh-reuse-detected') {
-        this.wipeSession();
-        return this.getPublicSnapshot();
+      const refreshToken = this.readRefreshToken();
+      if (refreshToken === null) {
+        throw new Error(
+          'Saved sync credentials are locked or unavailable. Unlock credential storage before reconnecting. The saved session was retained.',
+        );
       }
-      throw error;
+      const encryption = createSecretEncryptionLease();
+      try {
+        let rotated: DeviceSession | null;
+        try {
+          rotated = await refreshFn({ refreshToken, enrollmentId: saved.enrollmentId });
+        } catch (error) {
+          if (errorCodeOf(error) !== 'refresh-reuse-detected') throw error;
+          rotated = null;
+        }
+        // The server already rotated the token. Retain the result while another
+        // process finishes writing, then check that the original still owns the file.
+        const releaseWrite = await this.waitForSessionLock(
+          SESSION_WRITE_LOCK,
+          Number.POSITIVE_INFINITY,
+        );
+        try {
+          if (this.sessionEpoch !== epoch) return this.getPublicSnapshot();
+          this.cached = this.readSavedSession();
+          if (!sameCredential(this.cached, saved)) return this.getPublicSnapshot();
+          if (rotated === null) this.clearSession();
+          else this.writeSession(rotated, saved.backendId, (value) => encryption.encrypt(value));
+        } finally {
+          releaseWrite();
+        }
+        return this.getPublicSnapshot();
+      } finally {
+        encryption.dispose();
+      }
     } finally {
-      encryption.dispose();
+      release();
     }
   }
 
@@ -777,7 +881,7 @@ export class SyncAuthService {
         throw error;
       }
     }
-    this.wipeSession();
+    this.wipeSession(cached);
     return this.getPublicSnapshot();
   }
 
@@ -831,9 +935,10 @@ export class SyncAuthService {
     };
   }
 
-  signOutLocal(): SyncAuthSnapshot {
+  signOutLocal(expected?: SavedEnrollment | null): SyncAuthSnapshot {
+    this.ensureCacheLoaded();
     this.cancelPendingLogin();
-    this.wipeSession();
+    this.wipeSession(expected === undefined ? this.cached : expected);
     return this.getPublicSnapshot();
   }
 

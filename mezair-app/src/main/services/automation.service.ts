@@ -20,7 +20,7 @@ import {
   waitForWorkflowRun,
 } from './workflow.service.js';
 import { isAcpAgentProvider, type AcpAgentProvider } from '../../shared/agent-providers.js';
-import { providerSpawnEnv } from './agent-spawn-env.js';
+import { claudeSpawnEnv, providerSpawnEnv } from './agent-spawn-env.js';
 import { acpProviderLabel, buildAcpPrintInvocation } from './acp-print-cli.js';
 import { cursorRuntimeEnv, resolveCursorRuntime, type CursorRuntime } from './cursor-runtime.js';
 import { spawn } from 'node:child_process';
@@ -685,7 +685,11 @@ async function runAcpPrintAutomation(input: {
   );
   const proc = spawn(executable, args, {
     cwd: input.cwd,
-    env: cursorRuntime ? cursorRuntimeEnv(cursorRuntime.kind) : providerSpawnEnv(),
+    env: cursorRuntime
+      ? cursorRuntimeEnv(cursorRuntime.kind)
+      : input.provider === 'claude'
+        ? claudeSpawnEnv()
+        : providerSpawnEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

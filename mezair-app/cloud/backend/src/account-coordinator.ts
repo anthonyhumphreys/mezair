@@ -1617,7 +1617,12 @@ export class AccountCoordinator extends DurableObject<Env> {
     _wasClean: boolean,
   ): Promise<void> {
     this.deliveries.delete(ws);
-    ws.close(code, reason);
+    // An abnormal close can report a reserved code that cannot go on the wire.
+    if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
+      ws.close(code, reason);
+    } else {
+      ws.close();
+    }
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
@@ -4269,6 +4274,7 @@ export class AccountCoordinator extends DurableObject<Env> {
   private handleDevicePolicyPublish(auth: SpikeAuth, requestId: string, params: unknown): Response {
     const policy = parseDevicePolicyParams(params);
     const now = Date.now();
+    const previous = policy.worker.allowJobs ? this.readWorker(auth.enrollmentId) : null;
     this.ctx.storage.sql.exec(
       `INSERT INTO workers (
          enrollment_id, account_id, policy, incarnation, capabilities,
@@ -4288,6 +4294,20 @@ export class AccountCoordinator extends DurableObject<Env> {
       now,
     );
     this.bumpCounter('policy_publishes', 1);
+    if (
+      previous?.incarnation != null &&
+      previous.account_id === auth.accountId &&
+      previous.revoked_at === null &&
+      isLeaseLive(previous, now)
+    ) {
+      let previouslyAllowed = false;
+      try {
+        previouslyAllowed = parseStoredDevicePolicy(previous.policy).worker.allowJobs;
+      } catch {
+        // A fresh publication can repair a stored policy the worker could not use.
+      }
+      if (!previouslyAllowed) this.announceWorkerAvailable(auth.enrollmentId, previous.incarnation);
+    }
     const result: DevicePolicyPublishResult = {
       published: true,
       publishedAt: new Date(now).toISOString(),
@@ -4509,8 +4529,8 @@ export class AccountCoordinator extends DurableObject<Env> {
   /**
    * Registers or refreshes the caller's worker incarnation. A live lease
    * (heartbeat reconnect) reuses the stored incarnation; first connect or
-   * an expired lease mints a new UUID. Announces `worker.available` to the
-   * account's other sockets.
+   * an expired lease mints a new UUID and announces `worker.available` to
+   * the account's other sockets.
    */
   private async handleWorkerConnect(auth: SpikeAuth, requestId: string): Promise<Response> {
     const { row } = this.requireWorker(auth);
@@ -4537,20 +4557,26 @@ export class AccountCoordinator extends DurableObject<Env> {
       );
     }
     this.bumpCounter('worker_connects', 1);
-    const frame: WorkerAvailableFrame = {
-      type: 'worker.available',
-      version: SOCKET_FRAME_VERSION,
-      id: crypto.randomUUID(),
-      enrollmentId: auth.enrollmentId,
-      incarnation,
-    };
-    this.emitSocketFrame(frame, { excludeEnrollmentId: auth.enrollmentId });
+    if (!live) {
+      this.announceWorkerAvailable(auth.enrollmentId, incarnation);
+    }
     await this.ensureSweepScheduled();
     const result: WorkerConnectResult = {
       workerIncarnation: incarnation,
       leaseExpiresAt: new Date(leaseExpiresAt).toISOString(),
     };
     return rpcSuccessResponse(requestId, result);
+  }
+
+  private announceWorkerAvailable(enrollmentId: string, incarnation: string): void {
+    const frame: WorkerAvailableFrame = {
+      type: 'worker.available',
+      version: SOCKET_FRAME_VERSION,
+      id: crypto.randomUUID(),
+      enrollmentId,
+      incarnation,
+    };
+    this.emitSocketFrame(frame, { excludeEnrollmentId: enrollmentId });
   }
 
   /** The caller's worker record; `available` is derived from lease freshness. */

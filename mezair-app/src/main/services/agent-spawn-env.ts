@@ -1,3 +1,6 @@
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
+
 // Provider CLI spawn environment (SESSION-01 audit, spec §7).
 //
 // Interactive provider processes (codex app-server, cursor-agent acp,
@@ -144,5 +147,12 @@ export function providerSpawnEnv(
 export function claudeSpawnEnv(): Record<string, string> {
   const env = providerSpawnEnv();
   for (const name of PROVIDER_CREDENTIAL_ALLOWLIST) delete env[name];
+  if (process.platform !== 'win32') {
+    const nativeBin = join(homedir(), '.local', 'bin');
+    const searchPath = env.PATH || '/usr/bin:/bin';
+    if (!searchPath.split(delimiter).includes(nativeBin)) {
+      env.PATH = [searchPath, nativeBin].join(delimiter);
+    }
+  }
   return env;
 }

@@ -140,6 +140,30 @@ describe('Mesh interface observation', () => {
 });
 
 describe('latest Mesh advertisement publisher', () => {
+  it('suppresses unchanged advertisements until refresh is due and sends changes immediately', async () => {
+    vi.useFakeTimers();
+    let payload = { routes: ['lan'] };
+    const publish = vi.fn(async (_payload: typeof payload, _scope: string) => undefined);
+    const publisher = new LatestMeshAdvertisementPublisher({
+      scope: () => 'account',
+      build: () => payload,
+      publish,
+      refreshAfterMs: 10_000,
+    });
+    await publisher.request();
+    await vi.advanceTimersByTimeAsync(9_999);
+    await publisher.request();
+    expect(publish).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await publisher.request();
+    expect(publish).toHaveBeenCalledTimes(2);
+    payload = { routes: [] };
+    await publisher.request();
+    expect(publish).toHaveBeenLastCalledWith({ routes: [] }, 'account');
+    expect(publish).toHaveBeenCalledTimes(3);
+    publisher.stop();
+  });
+
   it('serializes concurrent changes and only clears the revision it published', async () => {
     let value = 'first';
     let release: (() => void) | undefined;

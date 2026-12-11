@@ -745,6 +745,12 @@ Account route-change hints contain enrollment IDs only and require the explicit
 `machine.routes-changed/1` socket feature opt-in, since old parsers reject unknown
 frames. Periodic active-client discovery covers missed hints. Repeated failures
 respect dwell/backoff, and background mobile clients cancel network preparation.
+Desktop reuses acknowledged worker policy, live leases and replica summaries
+across socket reconnects within the same enrollment and dataset. Reconnect still
+pulls missed jobs and Sync changes. Lease renewals do not broadcast another
+availability hint. Presence publishes changed routes immediately and refreshes
+unchanged routes before they expire. Reserved WebSocket close codes are never
+echoed by the close callback.
 `MEZAIR_MESH_ROUTE_UPGRADES=false` disables desktop/daemon upgrades;
 `EXPO_PUBLIC_MEZAIR_MESH_ROUTE_UPGRADES=false` does so for a native mobile build.
 Neither switch disables ordinary reconnect or changes authorization.
@@ -925,6 +931,9 @@ existing agent-client session controls; Claude is not an ACP subprocess.
 - Keep authentication in the local CLI. Return only installed/authenticated
   state and model metadata to the renderer. Do not copy OAuth files or export
   Claude credentials to remote workers. Drop unrelated providers' API keys.
+- Include the native macOS and Linux install directory, `~/.local/bin`, in
+  Claude subprocess PATH fallback. Preserve the user's PATH order and launch
+  discovery probes, browser sign-in and the SDK with the resolved executable.
 - Preserve persona instructions, queued follow-ups, approvals, user questions,
   streaming text, tool results, successful file-change evidence and cumulative
   usage accounting. Cancellation is interrupted, provider errors are failed.

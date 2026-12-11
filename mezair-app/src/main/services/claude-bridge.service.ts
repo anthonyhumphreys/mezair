@@ -1,8 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
+import { delimiter, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { ClaudeCliStatus } from '../../shared/types.js';
 import { CLAUDE_MODEL_OPTIONS } from '../../shared/claude-models.js';
 import { claudeSpawnEnv } from './agent-spawn-env.js';
+
+const CLI_PROBE_TIMEOUT_MS = 5000;
 
 let cached: { at: number; status: ClaudeCliStatus } | undefined;
 let catalog: { at: number; models: ClaudeCliStatus['models'] } | undefined;
@@ -65,28 +70,48 @@ async function discoverClaudeModels(executable: string): Promise<ClaudeCliStatus
   }
 }
 
+async function resolveClaudeExecutable(env: Record<string, string>): Promise<string> {
+  if (process.platform === 'win32') {
+    const { stdout } = await promisify(execFile)('where', ['claude'], {
+      env,
+      timeout: CLI_PROBE_TIMEOUT_MS,
+    });
+    const path = stdout.trim().split(/\r?\n/)[0];
+    if (path) return path;
+  } else {
+    for (const directory of env.PATH.split(delimiter)) {
+      const path = resolve(directory, 'claude');
+      try {
+        if (!(await stat(path)).isFile()) continue;
+        await access(path, constants.X_OK);
+        return path;
+      } catch {
+        // Continue past missing, broken or inaccessible entries.
+      }
+    }
+  }
+  throw new Error('Claude Code executable was not found.');
+}
+
 export async function detectClaudeCli(force = false): Promise<ClaudeCliStatus> {
   if (!force && cached && Date.now() - cached.at < 30_000) return cached.status;
   const execFileAsync = promisify(execFile);
   let status: ClaudeCliStatus;
   const env = claudeSpawnEnv();
   try {
-    const [{ stdout: location }, { stdout: version }] = await Promise.all([
-      execFileAsync(process.platform === 'win32' ? 'where' : 'which', ['claude'], {
-        env,
-        timeout: 5000,
-      }),
-      execFileAsync('claude', ['--version'], { env, timeout: 5000 }),
+    const path = await resolveClaudeExecutable(env);
+    const [{ stdout: version }, authenticated] = await Promise.all([
+      execFileAsync(path, ['--version'], { env, timeout: CLI_PROBE_TIMEOUT_MS }),
+      execFileAsync(path, ['auth', 'status'], { env, timeout: CLI_PROBE_TIMEOUT_MS })
+        .then(({ stdout }) => parseClaudeAuthStatus(stdout))
+        .catch((error: unknown) => {
+          const stdout = (error as { stdout?: unknown }).stdout;
+          return typeof stdout === 'string' ? parseClaudeAuthStatus(stdout) : undefined;
+        }),
     ]);
-    const authenticated = await execFileAsync('claude', ['auth', 'status'], { env, timeout: 5000 })
-      .then(({ stdout }) => parseClaudeAuthStatus(stdout))
-      .catch((error: unknown) => {
-        const stdout = (error as { stdout?: unknown }).stdout;
-        return typeof stdout === 'string' ? parseClaudeAuthStatus(stdout) : undefined;
-      });
     status = {
       installed: true,
-      path: location.trim().split(/\r?\n/)[0],
+      path,
       version: version.trim(),
       authenticated,
       models: CLAUDE_MODEL_OPTIONS.map((model) => ({ ...model })),
@@ -115,9 +140,12 @@ export function parseClaudeAuthStatus(output: string): boolean | undefined {
 }
 
 export async function startClaudeAuthLogin(): Promise<{ ok: boolean; error?: string }> {
+  const env = claudeSpawnEnv();
+  const executable = await resolveClaudeExecutable(env).catch(() => '');
+  if (!executable) return { ok: false, error: 'Install Claude Code to use this provider.' };
   return new Promise((resolve) => {
-    const child = spawn('claude', ['auth', 'login'], {
-      env: claudeSpawnEnv(),
+    const child = spawn(executable, ['auth', 'login'], {
+      env,
       detached: true,
       stdio: 'ignore',
     });

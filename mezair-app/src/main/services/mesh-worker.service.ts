@@ -229,8 +229,19 @@ interface WorkerStateRow {
 
 let contextProvider: (() => MeshWorkerContext | null) | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-let connectInFlight: Promise<void> | null = null;
-let policyPublishPending = false;
+interface WorkerRegistration {
+  scope: string;
+  policy: string | null;
+  incarnation: string | null;
+  capabilitiesFor: string | null;
+  replicas: string | null;
+  replicasDirty: boolean;
+  inFlight: Promise<void> | null;
+  policyInFlight: Promise<unknown> | null;
+  replicasInFlight: Promise<void> | null;
+}
+let workerRegistration: WorkerRegistration | null = null;
+let disablingWorker: Promise<void> | null = null;
 
 const DEFAULT_MAX_CONCURRENT_JOBS = 1;
 const WORKER_CAPABILITIES = [
@@ -248,6 +259,26 @@ export function configureMeshWorkerContext(provider: () => MeshWorkerContext | n
 
 function workerContext(): MeshWorkerContext | null {
   return contextProvider?.() ?? null;
+}
+
+function workerRegistrationScope(context: MeshWorkerContext): string {
+  return JSON.stringify([
+    context.apiUrl,
+    context.enrollmentId,
+    context.scope?.backendId,
+    context.scope?.accountId,
+    context.scope?.datasetEpoch,
+  ]);
+}
+
+function isCurrentRegistration(registration: WorkerRegistration): boolean {
+  const context = workerContext();
+  return (
+    registration === workerRegistration &&
+    context !== null &&
+    workerRegistrationScope(context) === registration.scope &&
+    isMeshWorkerEnabled()
+  );
 }
 
 function reviewedRemoteReviewBackendContext(): {
@@ -529,15 +560,12 @@ export function getMeshWorkerStatus(): MeshWorkerStatus {
  * attempt rows keep their journals for inspection.
  */
 export async function setMeshWorkerEnabled(enabled: boolean): Promise<MeshWorkerStatus> {
+  while (disablingWorker !== null) await disablingWorker;
   if (!enabled) {
     stopHeartbeat();
-    try {
-      await meshRpc('device.policy.publish', {
-        worker: { allowJobs: false },
-      } satisfies DevicePolicy);
-    } catch {
-      // Best effort: the lease expires on its own within WORKER_LEASE_MS.
-    }
+    const context = workerContext();
+    const registration = workerRegistration;
+    workerRegistration = null;
     // Opt-out with in-flight work: the attempt leases are now unwinnable
     // (deny policy + dropped incarnation), so fence them off locally rather
     // than leaving them marked running forever.
@@ -551,6 +579,19 @@ export async function setMeshWorkerEnabled(enabled: boolean): Promise<MeshWorker
       lease_expires_at: null,
       connected_at: null,
     });
+    disablingWorker = (async () => {
+      // If an allowing policy was already sent, send the deny after its response.
+      if (context === null) return;
+      if (registration?.scope === workerRegistrationScope(context)) {
+        await registration.policyInFlight?.catch(() => undefined);
+      }
+      await meshRpcWithContext(context, 'device.policy.publish', {
+        worker: { allowJobs: false },
+      } satisfies DevicePolicy).catch(() => undefined);
+    })().finally(() => {
+      disablingWorker = null;
+    });
+    await disablingWorker;
     return getMeshWorkerStatus();
   }
 
@@ -559,8 +600,7 @@ export async function setMeshWorkerEnabled(enabled: boolean): Promise<MeshWorker
   // the 30s tick retries instead of leaving the worker enabled-but-dead.
   armHeartbeat();
   try {
-    await publishWorkerPolicy();
-    await connectWorker();
+    if (await connectWorker()) void publishReplicas().catch(() => undefined);
   } catch (error) {
     writeWorkerState({ last_error: error instanceof Error ? error.message : String(error) });
     if (!(error instanceof BackendRpcError) || !error.retryable) throw error;
@@ -607,10 +647,11 @@ export async function setMeshMaximumPermissionMode(
       }
     }
   }
-  policyPublishPending = true;
   if (isMeshWorkerEnabled()) {
     try {
-      await publishWorkerPolicy();
+      // A registration already in progress may have sent the old policy.
+      await workerRegistration?.inFlight?.catch(() => undefined);
+      await connectWorker();
     } catch (error) {
       writeWorkerState({
         last_error: `Permission mode saved locally; policy publication failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -618,11 +659,6 @@ export async function setMeshMaximumPermissionMode(
     }
   }
   return getMeshWorkerStatus();
-}
-
-async function publishWorkerPolicy(): Promise<void> {
-  await meshRpc('device.policy.publish', buildDevicePolicy());
-  policyPublishPending = false;
 }
 
 function buildCapabilities(): WorkerCapabilities {
@@ -642,59 +678,114 @@ function buildCapabilities(): WorkerCapabilities {
   };
 }
 
-/**
- * Registers or refreshes the worker incarnation, then publishes capabilities
- * on a fresh incarnation. Called on enable, on each heartbeat while the
- * lease is live, and lazily after expiry (a fresh incarnation is minted).
- */
-async function connectWorker(): Promise<void> {
-  // Coalesce concurrent connects (enable path vs sync-ready transition) onto
-  // one flight so an awaited caller can't observe a half-connected state.
-  connectInFlight ??= doConnectWorker().finally(() => {
-    connectInFlight = null;
+/** Coalesce startup, reconnect and heartbeat work for the same enrollment. */
+async function connectWorker(): Promise<WorkerRegistration | null> {
+  const context = workerContext();
+  if (context === null) throw new Error('Mesh worker has no active sync session.');
+  if (!isMeshWorkerEnabled()) return null;
+  const scope = workerRegistrationScope(context);
+  if (workerRegistration?.scope !== scope) {
+    workerRegistration = {
+      scope,
+      policy: null,
+      incarnation: null,
+      capabilitiesFor: null,
+      replicas: null,
+      replicasDirty: true,
+      inFlight: null,
+      policyInFlight: null,
+      replicasInFlight: null,
+    };
+  }
+  const registration = workerRegistration;
+  registration.inFlight ??= refreshWorkerRegistration(context, registration).finally(() => {
+    registration.inFlight = null;
   });
-  await connectInFlight;
+  await registration.inFlight;
+  return isCurrentRegistration(registration) ? registration : null;
 }
 
-async function doConnectWorker(): Promise<void> {
+async function refreshWorkerRegistration(
+  context: MeshWorkerContext,
+  registration: WorkerRegistration,
+): Promise<void> {
   try {
-    const hadIncarnation = readWorkerState().incarnation;
-    const result = await meshRpc<WorkerConnectResult>('worker.connect', {});
-    writeWorkerState({
-      incarnation: result.workerIncarnation,
-      lease_expires_at: result.leaseExpiresAt,
-      connected_at: nowIso(),
-      last_error: null,
-    });
-    if (result.workerIncarnation !== hadIncarnation) {
-      await meshRpc('worker.capabilities.publish', buildCapabilities());
+    const policy = buildDevicePolicy();
+    const policyFingerprint = canonicalJson(policy);
+    if (registration.policy !== policyFingerprint) {
+      registration.policy = null;
+      registration.policyInFlight = meshRpcWithContext(context, 'device.policy.publish', policy);
+      try {
+        await registration.policyInFlight;
+      } finally {
+        registration.policyInFlight = null;
+      }
+      if (!isCurrentRegistration(registration)) return;
+      registration.policy = policyFingerprint;
+    }
+
+    const state = readWorkerState();
+    const leaseExpiry = Date.parse(state.lease_expires_at ?? '');
+    // Renew one heartbeat before the fence expires, with slack for timer drift.
+    const renewBy = Date.now() + LEASE_RENEW_INTERVAL_MS + 2_000;
+    if (
+      registration.incarnation === null ||
+      state.incarnation !== registration.incarnation ||
+      !Number.isFinite(leaseExpiry) ||
+      leaseExpiry <= renewBy
+    ) {
+      const result = await meshRpcWithContext<WorkerConnectResult>(context, 'worker.connect', {});
+      if (!isCurrentRegistration(registration)) return;
+      registration.incarnation = result.workerIncarnation;
+      writeWorkerState({
+        incarnation: result.workerIncarnation,
+        lease_expires_at: result.leaseExpiresAt,
+        connected_at: nowIso(),
+      });
+      if (result.workerIncarnation !== state.incarnation) {
+        for (const attempt of activeAttempts()) {
+          if (attempt.incarnation === result.workerIncarnation) continue;
+          appendJournal(attempt.id, 'incarnation-expired', {
+            previousIncarnation: attempt.incarnation,
+          });
+          updateAttemptState(attempt.id, 'unknown-outcome');
+        }
+      }
+    }
+
+    if (registration.capabilitiesFor !== registration.incarnation) {
+      await meshRpcWithContext(context, 'worker.capabilities.publish', buildCapabilities());
+      if (!isCurrentRegistration(registration)) return;
+      registration.capabilitiesFor = registration.incarnation;
       // ENV-09: a cloud environment links its enrollment to the environment
       // record — this is the self-report that resolves env-targeted jobs.
       // The report must not break the connect: enrollment is already done.
       const binding = environmentBinding();
-      const ctx = workerContext();
-      if (binding !== null && ctx !== null) {
-        await meshRpc('environment.report', {
+      if (binding !== null) {
+        await meshRpcWithContext(context, 'environment.report', {
           environmentId: binding.environmentId,
           provider: binding.provider,
           state: 'enrolled',
-          enrollmentId: ctx.enrollmentId,
+          enrollmentId: context.enrollmentId,
         }).catch(() => undefined);
       }
-      // A fresh incarnation means the backend forgot prior lease state; any
-      // local attempt rows still marked active are stale — mark them for
-      // inspection rather than assuming the backend still honors them.
-      for (const attempt of activeAttempts()) {
-        appendJournal(attempt.id, 'incarnation-expired', {
-          previousIncarnation: attempt.incarnation,
-        });
-        updateAttemptState(attempt.id, 'unknown-outcome');
-      }
+    }
+    if (isCurrentRegistration(registration) && readWorkerState().last_error !== null) {
+      writeWorkerState({ last_error: null });
     }
   } catch (error) {
-    writeWorkerState({
-      last_error: error instanceof Error ? error.message : String(error),
-    });
+    if (!isCurrentRegistration(registration)) return;
+    const reason = error instanceof BackendRpcError ? error.details?.reason : undefined;
+    if (reason === 'worker-policy-required' || reason === 'jobs-not-allowed') {
+      registration.policy = null;
+      registration.incarnation = null;
+      registration.capabilitiesFor = null;
+      registration.replicas = null;
+      registration.replicasDirty = true;
+    } else if (reason === 'worker-not-connected') {
+      registration.incarnation = null;
+    }
+    writeWorkerState({ last_error: error instanceof Error ? error.message : String(error) });
     throw error;
   }
 }
@@ -703,15 +794,15 @@ async function doConnectWorker(): Promise<void> {
 export function meshWorkerOnSyncReady(): void {
   if (!isMeshWorkerEnabled()) return;
   for (const attemptId of activityAppendQueues.keys()) void flushActivityAppend(attemptId);
-  void publishWorkerPolicy()
-    .then(() => connectWorker())
-    .then(() => publishReplicas())
-    .then(() => sweepClaimableJobs())
-    // ENV-03: reclaim environments whose TTL lapsed while this provisioner
-    // was offline; the backend marks `reap-requested`, the worker terminates.
-    .then(() => {
+  void connectWorker()
+    .then(async (registration) => {
+      if (registration === null) return;
+      void publishReplicas().catch(() => undefined);
+      await sweepClaimableJobs(registration);
+      if (!isCurrentRegistration(registration)) return;
+      // Reclaim environments whose TTL lapsed while the provisioner was offline.
       const scope = provisionerScope();
-      return scope === null ? undefined : reapExpiredEnvironments(scope);
+      if (scope !== null) await reapExpiredEnvironments(scope);
     })
     .catch(() => undefined);
   armHeartbeat();
@@ -722,19 +813,25 @@ export function meshWorkerOnSyncReady(): void {
  * queued job already targeted at this enrollment. The socket accelerates;
  * this read is the recovery path.
  */
-async function sweepClaimableJobs(): Promise<void> {
+async function sweepClaimableJobs(registration: WorkerRegistration): Promise<void> {
   const ctx = workerContext();
-  const state = readWorkerState();
-  if (ctx === null || state.incarnation === null) return;
+  if (ctx === null || registration.incarnation === null || !isCurrentRegistration(registration)) {
+    return;
+  }
   let result: JobListResult;
   try {
-    result = await meshRpc<JobListResult>('job.list', { state: 'queued', limit: 20 });
+    result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', { state: 'queued', limit: 20 });
   } catch {
     return;
   }
   for (const job of result.jobs) {
     if (job.targetEnrollmentId !== ctx.enrollmentId) continue;
-    if (activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS) return;
+    if (
+      !isCurrentRegistration(registration) ||
+      activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS
+    ) {
+      return;
+    }
     await handleJobAvailable(job.id).catch(() => undefined);
   }
 }
@@ -742,6 +839,7 @@ async function sweepClaimableJobs(): Promise<void> {
 /** Called when sync is disabled, the session is lost, or the backend changes. */
 export function meshWorkerOnSyncGone(): void {
   stopHeartbeat();
+  workerRegistration = null;
   // enabled stays set — the worker re-arms on the next ready transition.
   writeWorkerState({ incarnation: null, lease_expires_at: null });
   clearActivityAppendQueues();
@@ -772,14 +870,12 @@ async function heartbeat(): Promise<void> {
     stopHeartbeat();
     return;
   }
-  if (policyPublishPending) await publishWorkerPolicy();
-  const state = readWorkerState();
-  const leaseExpiry = state.lease_expires_at !== null ? Date.parse(state.lease_expires_at) : 0;
-  if (state.incarnation === null || leaseExpiry - Date.now() < LEASE_RENEW_INTERVAL_MS) {
-    if (state.incarnation === null) await publishWorkerPolicy();
-    await connectWorker();
-  }
+  const registration = await connectWorker();
+  if (registration === null) return;
   await renewActiveAttempts();
+  if (isCurrentRegistration(registration) && registration.replicasDirty) {
+    await publishReplicas();
+  }
 }
 
 // ---- replicas --------------------------------------------------------------
@@ -791,12 +887,20 @@ async function heartbeat(): Promise<void> {
  * paths and local config never leave the device.
  */
 export async function publishReplicas(): Promise<void> {
-  if (!isMeshWorkerEnabled() || readWorkerState().incarnation === null) return;
+  const registration = workerRegistration;
+  const context = workerContext();
+  if (registration?.incarnation == null || context === null || !isCurrentRegistration(registration)) {
+    return;
+  }
+  if (registration.replicasInFlight !== null) {
+    await registration.replicasInFlight;
+    if (!isCurrentRegistration(registration)) return;
+    return publishReplicas();
+  }
   const db = getDb();
   const rows = db
-    .prepare(`SELECT w.id AS workspace_id, w.definition_state FROM workspaces w`)
+    .prepare(`SELECT id AS workspace_id, definition_state FROM workspaces ORDER BY id`)
     .all() as Array<{ workspace_id: string; definition_state: string }>;
-  const observedAt = nowIso();
   const replicas = rows.flatMap((row) => {
     const definitionRevision = workspaceDefinitionRevision(row.workspace_id);
     if (definitionRevision === null) return [];
@@ -805,12 +909,30 @@ export async function publishReplicas(): Promise<void> {
         workspaceId: row.workspace_id,
         definitionRevision,
         readiness: row.definition_state === 'ready' ? ('ready' as const) : ('not-ready' as const),
-        observedAt,
       },
     ];
   });
-  if (replicas.length === 0) return;
-  await meshRpc('worker.replica.publish', { replicas });
+  const fingerprint = canonicalJson(replicas);
+  if (replicas.length === 0 || registration.replicas === fingerprint) {
+    registration.replicasDirty = false;
+    return;
+  }
+  const observedAt = nowIso();
+  const incarnation = registration.incarnation;
+  registration.replicas = null;
+  registration.replicasDirty = true;
+  registration.replicasInFlight = meshRpcWithContext(context, 'worker.replica.publish', {
+    replicas: replicas.map((replica) => ({ ...replica, observedAt })),
+  })
+    .then(() => {
+      if (!isCurrentRegistration(registration) || registration.incarnation !== incarnation) return;
+      registration.replicas = fingerprint;
+      registration.replicasDirty = false;
+    })
+    .finally(() => {
+      registration.replicasInFlight = null;
+    });
+  await registration.replicasInFlight;
 }
 
 // ---- jobs ------------------------------------------------------------------
@@ -3230,13 +3352,13 @@ export async function reconcileMeshAttemptsOnBoot(): Promise<void> {
 }
 
 export function resetMeshWorkerForTests(): void {
-  policyPublishPending = false;
+  workerRegistration = null;
+  disablingWorker = null;
   for (const waiters of approvalWaiters.values()) {
     for (const wake of waiters) wake();
   }
   approvalWaiters.clear();
   stopHeartbeat();
-  connectInFlight = null;
   contextProvider = null;
   activitySequences.clear();
   clearActivityAppendQueues();

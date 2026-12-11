@@ -11,6 +11,11 @@ vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: vi.fn(),
 }));
+// Keep this policy test independent of installed CLIs and their startup times.
+vi.mock('../cursor-runtime.js', async (original) => {
+  const runtime = await original<typeof import('../cursor-runtime.js')>();
+  return { ...runtime, resolveCursorRuntime: async () => runtime.LEGACY_CURSOR_RUNTIME };
+});
 vi.mock('../../db/database.js', () => ({ getDb: vi.fn() }));
 vi.mock('../workflow.service.js', () => ({
   getWorkflowTemplate: vi.fn(() => ({ id: 'workflow-1' })),

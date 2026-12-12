@@ -70,9 +70,11 @@ vi.mock('../code-review-pr.service.js', () => ({
     url.includes('acme/repo') ? { host: 'github.com', owner: 'acme', repo: 'repo' } : null,
 }));
 vi.mock('../persona.service.js', () => ({ getPersonaById: () => ({ id: 'coder' }) }));
+vi.mock('../background-work.service.js', () => ({ reconcileAutomationDaemon: vi.fn() }));
 vi.mock('../automation-daemon.service.js', () => ({
   isAutomationDaemonMode: () => false,
   installAutomationDaemon: vi.fn(() => ({
+    enabled: state.daemon,
     supported: state.daemon,
     installed: state.daemon,
     loaded: state.daemon,
@@ -94,6 +96,7 @@ import { createChatThread } from '../chat-persistence.service.js';
 import {
   activateFactory,
   draftFactory,
+  controlFactory,
   controlFactoryRun,
   getFactoryRun,
   listFactories,
@@ -312,6 +315,20 @@ describe('factory service reviewed activation and remote projections', () => {
         repinWorkflow: true,
       }),
     ).rejects.toThrow('designated executor');
+  });
+  it('requires background work again when resuming a paused local factory', async () => {
+    const factory = await saved();
+    await activateFactory({
+      factoryId: factory.id,
+      revision: 1,
+      confirmation: factory.confirmation,
+    });
+    await controlFactory({ factoryId: factory.id, action: 'pause' });
+    state.daemon = false;
+    await expect(controlFactory({ factoryId: factory.id, action: 'resume' })).rejects.toThrow(
+      'trusted automation daemon',
+    );
+    expect(new FactoryStore(state.db).getFactory(factory.id)?.status).toBe('paused');
   });
   it('rejects stale review, widened source, and failed daemon preparation', async () => {
     const factory = await saved();

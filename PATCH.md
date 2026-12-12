@@ -599,8 +599,13 @@ with source access.
 
 The pure state machine/store can run without Electron; the shipped runtime binding
 is the existing trusted Electron automation daemon on a supported, awake host.
-Activation must prepare that service successfully and keep it installed while
-factory work needs it; no standalone headless server deployment is claimed.
+Local activation and resume require explicit device-local background consent
+and a running service. Active execution owners, paused organisation executors
+awaiting remote commands, and outstanding run work (including pending controls)
+need the daemon. Historical activation alone grants
+no persistence. Opting out or quitting with background work disabled removes
+the login service without deleting definitions. Ordinary quit preserves consent.
+No standalone headless server deployment is claimed.
 
 Organisation definitions and runs use snapshots with per-recipient X-Wing key wraps. Authorise
 and CAS registry metadata separately from encrypted payload claims; only the

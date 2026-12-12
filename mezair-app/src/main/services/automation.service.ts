@@ -11,7 +11,7 @@ import {
   type AutomationRepairTarget,
 } from './automation-remote-publishing.service.js';
 import { constrainPermissionMode } from '../../../cloud/contract/permissions.js';
-import { previewBuild } from '../../shared/preview-build.js';
+import { reconcileAutomationDaemon } from './background-work.service.js';
 import { app } from 'electron';
 import {
   buildCodexWorkflowArgs,
@@ -42,7 +42,6 @@ import { getDb } from '../db/database.js';
 import {
   appendAutomationRunEvent,
   completeAutomationRun,
-  countEnabledAutomations,
   createAutomationRecord,
   createAutomationRun,
   claimPendingWatchtowerEvent,
@@ -65,12 +64,7 @@ import {
   updateWatchtowerState,
 } from './automation-persistence.service.js';
 import { getNextAutomationRunAt, validateAutomationCron } from './automation-cron.service.js';
-import {
-  getAutomationDaemonStatus,
-  installAutomationDaemon,
-  isAutomationDaemonMode,
-  uninstallAutomationDaemon,
-} from './automation-daemon.service.js';
+import { getAutomationDaemonStatus, isAutomationDaemonMode } from './automation-daemon.service.js';
 import {
   commonParentDir,
   handleCodexServerLine,
@@ -94,11 +88,7 @@ import {
   observeExternalWatchtowerSource,
   watchtowerStateFromObservation,
 } from './watchtower-source.service.js';
-import {
-  countEnabledDojoConfigs,
-  markStaleDojoReportsFailed,
-  processDueDojoReviews,
-} from './dojo.service.js';
+import { markStaleDojoReportsFailed, processDueDojoReviews } from './dojo.service.js';
 
 interface RepoRow {
   id: string;
@@ -1387,23 +1377,4 @@ export function listWorkspaceAutomationTriage(workspaceId: string): AutomationTr
 
 export function getAutomationDaemonRuntimeStatus(): AutomationDaemonStatus {
   return getAutomationDaemonStatus();
-}
-
-export function reconcileAutomationDaemon(): AutomationDaemonStatus {
-  if (previewBuild) return getAutomationDaemonStatus();
-  if (isAutomationDaemonMode()) {
-    return getAutomationDaemonStatus();
-  }
-  if (process.platform !== 'darwin' && process.platform !== 'linux') {
-    return getAutomationDaemonStatus();
-  }
-
-  const factories = getDb()
-    .prepare(
-      "SELECT COUNT(*) AS n FROM factory_definitions WHERE json_extract(record_json,'$.activatedAt') IS NOT NULL",
-    )
-    .get() as { n: number };
-  return countEnabledAutomations() + countEnabledDojoConfigs() + factories.n > 0
-    ? installAutomationDaemon()
-    : uninstallAutomationDaemon();
 }

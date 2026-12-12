@@ -10,12 +10,16 @@ import {
   listRunsForAutomation,
   listWorkspaceAutomations,
   listWorkspaceAutomationTriage,
-  reconcileAutomationDaemon,
   runAutomationNow,
   updateWorkspaceAutomation,
 } from '../services/automation.service.js';
+import { configureBackgroundWork } from '../services/background-work.service.js';
 
-export function registerAutomationHandlers(): void {
+export function registerAutomationHandlers(quitAndStop: () => void): void {
+  ipcMain.handle('automations:set-background-work', (_event, enabled: boolean) =>
+    configureBackgroundWork(enabled),
+  );
+  ipcMain.handle('automations:quit-and-stop', quitAndStop);
   ipcMain.handle('automations:list', (_event, workspaceId: string) => {
     return listWorkspaceAutomations(workspaceId);
   });
@@ -64,9 +68,5 @@ export function registerAutomationHandlers(): void {
 
   ipcMain.handle('automations:daemon-status', () => {
     return getAutomationDaemonRuntimeStatus();
-  });
-
-  ipcMain.handle('automations:reconcile-daemon', () => {
-    return reconcileAutomationDaemon();
   });
 }

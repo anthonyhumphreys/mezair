@@ -47,7 +47,13 @@ import {
   validateWorkflowGraph,
 } from './workflow.service.js';
 import { callLlm, getConfiguredUtilityModel } from './llm.service.js';
-import { installAutomationDaemon, isAutomationDaemonMode } from './automation-daemon.service.js';
+import { backgroundWorkNeeded, reconcileAutomationDaemon } from './background-work.service.js';
+import {
+  installAutomationDaemon,
+  isAutomationDaemonMode,
+  uninstallAutomationDaemon,
+  backgroundWorkEnabled,
+} from './automation-daemon.service.js';
 import { previewBuild } from '../../shared/preview-build.js';
 import type {
   FactoryRunPageRequest,
@@ -348,6 +354,15 @@ export async function saveFactory(input: FactorySaveInput): Promise<FactoryDefin
   });
   return view(factory);
 }
+function requireFactoryDaemon(): void {
+  if (isAutomationDaemonMode()) return;
+  const daemon = installAutomationDaemon();
+  if (!daemon.supported || !daemon.enabled || !daemon.installed || !daemon.loaded)
+    throw new Error(
+      daemon.lastError ?? 'A running trusted automation daemon is required before activation.',
+    );
+}
+
 export async function activateFactory(input: FactoryActivateInput): Promise<FactoryDefinition> {
   const factory = await findFactory(input.factoryId);
   if (!factory) throw new Error('Factory not found.');
@@ -384,13 +399,7 @@ export async function activateFactory(input: FactoryActivateInput): Promise<Fact
     activatedAt: factory.activatedAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-  if (localOwner(factory)) {
-    const daemon = installAutomationDaemon();
-    if (!daemon.supported || !daemon.installed || !daemon.loaded)
-      throw new Error(
-        daemon.lastError ?? 'A running trusted automation daemon is required before activation.',
-      );
-  }
+  if (localOwner(factory)) requireFactoryDaemon();
   if (next.definition.access.kind === 'organization') {
     await access.publishFactorySnapshot(next, undefined, {
       expectedRevision: factory.revision,
@@ -727,6 +736,7 @@ export async function controlFactory(input: FactoryControlInput): Promise<Factor
     return { ...(await view(factory)), commandPending: true };
   }
   if (input.requestId && factory.lastControlRequestId === input.requestId) return view(factory);
+  if (input.action === 'resume') requireFactoryDaemon();
   let next: FactoryDefinition = {
     ...factory,
     lastControlRequestId: input.requestId,
@@ -754,6 +764,9 @@ export async function controlFactory(input: FactoryControlInput): Promise<Factor
     for (const run of store().listRuns(factory.id))
       if (!['completed', 'cancelled', 'taken-over'].includes(run.stage))
         await engine().control({ runId: run.id, action: 'pause' }, actor().id);
+  if (input.action !== 'resume' && !isAutomationDaemonMode()) {
+    reconcileAutomationDaemon();
+  }
   return view(next);
 }
 export async function controlFactoryRun(input: FactoryRunControlInput): Promise<FactoryRun> {
@@ -894,7 +907,14 @@ export function initializeFactoryRuntime(): void {
   if (timer || previewBuild || !isAutomationDaemonMode()) return;
   void tickFactories().catch(console.error);
   timer = setInterval(() => {
-    void tickFactories().catch(console.error);
+    if (ticking) return;
+    // Deferred controls and remote pauses can remove the last reason to stay loaded.
+    // Skip this check on the first tick while activation commits its definition.
+    void tickFactories()
+      .then(() => {
+        if (!backgroundWorkEnabled() || !backgroundWorkNeeded()) uninstallAutomationDaemon();
+      })
+      .catch(console.error);
   }, 30_000);
   timer.unref?.();
 }

@@ -9,7 +9,7 @@ import {
   Loader2,
   Play,
   RadioTower,
-  RefreshCw,
+  Settings,
   Save,
   Trash2,
   Wrench,
@@ -366,15 +366,6 @@ export function AutomationsView() {
     }
   };
 
-  const handleReconcileDaemon = async () => {
-    try {
-      const status = await window.mezair.automations.reconcileDaemon();
-      setDaemonStatus(status);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to reconcile daemon.');
-    }
-  };
-
   const handleSelectTriageItem = async (item: AutomationTriageItem) => {
     if (item.workflowRunId && item.attention !== 'changes') {
       navigate(`/workflows?run=${encodeURIComponent(item.workflowRunId)}`);
@@ -416,26 +407,24 @@ export function AutomationsView() {
         meta={
           daemonStatus ? (
             <span className="rounded-md bg-bg-tertiary px-2 py-0.5 text-xs text-text-tertiary">
-              {daemonStatus.mode === 'daemon'
-                ? 'Daemon active'
-                : daemonStatus.supported
-                  ? daemonStatus.loaded
-                    ? 'Daemon loaded'
-                    : daemonStatus.installed
-                      ? 'Daemon installed'
-                      : 'Daemon unavailable'
-                  : 'Local mode'}
+              {!daemonStatus.supported
+                ? 'Background work unavailable'
+                : !daemonStatus.enabled
+                  ? 'Background work off'
+                  : daemonStatus.loaded
+                    ? 'Background work running'
+                    : 'Background work idle'}
             </span>
           ) : undefined
         }
         actions={
           <>
             <button
-              onClick={handleReconcileDaemon}
+              onClick={() => navigate('/settings/privacy#background-work')}
               className="flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:text-text-primary"
             >
-              <RefreshCw size={14} />
-              Reconcile daemon
+              <Settings size={14} />
+              Background settings
             </button>
             <button
               type="button"

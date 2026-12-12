@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import type { AutomationDaemonStatus } from '../../../../shared/types';
 import { ShieldCheck } from 'lucide-react';
 import { useSettingsContext } from '../SettingsContext';
 import { SettingsPanel } from '../settings-ui';
@@ -8,6 +10,7 @@ export function PrivacyCategory() {
 
   return (
     <>
+      <BackgroundWorkPanel />
       <CredentialStoragePanel />
       <SettingsPanel
         panelId="telemetry"
@@ -62,5 +65,89 @@ export function PrivacyCategory() {
         </p>
       </SettingsPanel>
     </>
+  );
+}
+
+function BackgroundWorkPanel() {
+  const [status, setStatus] = useState<AutomationDaemonStatus>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const refresh = () => {
+      window.mezair.automations
+        .getDaemonStatus()
+        .then(setStatus)
+        .catch((err) => setError(String(err)));
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
+
+  async function change(enabled: boolean) {
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await window.mezair.automations.setBackgroundWork(enabled));
+    } catch (err) {
+      setError(String(err));
+      setStatus(await window.mezair.automations.getDaemonStatus());
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsPanel
+      panelId="background-work"
+      title="Background work"
+      description="Applies to all workspaces on this device. Changes take effect immediately."
+    >
+      <label className="flex items-start gap-3 rounded-lg border border-border bg-bg-primary p-4">
+        <input
+          type="checkbox"
+          disabled={busy || !status?.supported}
+          checked={status?.enabled ?? false}
+          onChange={(event) => void change(event.target.checked)}
+          className="mt-1 h-4 w-4 accent-accent"
+        />
+        <span>
+          <span className="block text-sm font-medium text-text-primary">Allow background work</span>
+          <span className="mt-1 block text-sm leading-relaxed text-text-secondary">
+            Watchtower, scheduled Dojo reviews and active factories can run after you quit. When
+            needed, the service starts at login and restarts automatically. Turning this off stops
+            the service and can interrupt runs. Manual runs remain available.
+          </span>
+        </span>
+      </label>
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <span role="status" className="text-text-secondary">
+          {!status
+            ? 'Checking…'
+            : !status.supported
+              ? (status.lastError ?? 'Unavailable on this device')
+              : status.loaded
+                ? 'Service running'
+                : status.enabled
+                  ? 'Allowed · service idle'
+                  : 'Background work off'}
+        </span>
+        {status?.supported && (
+          <button
+            type="button"
+            disabled={busy}
+            className="rounded-md border border-border px-3 py-1.5 text-text-secondary hover:text-text-primary"
+            onClick={() => void window.mezair.automations.quitAndStop()}
+          >
+            Quit Mezair and turn off background work
+          </button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-error">
+          {error}
+        </p>
+      )}
+    </SettingsPanel>
   );
 }

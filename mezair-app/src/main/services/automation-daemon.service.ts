@@ -9,6 +9,26 @@ import type { AutomationDaemonStatus } from '../../shared/types.js';
 const AUTOMATION_DAEMON_LABEL = 'dev.anthonyhumphreys.mezair.automation-daemon';
 const SYSTEMD_SERVICE_NAME = `${AUTOMATION_DAEMON_LABEL}.service`;
 
+function isolated(): boolean {
+  return Boolean(previewBuild || process.env.MEZAIR_DEV_USER_DATA_PATH?.trim());
+}
+
+// Device-local consent must never be imported or synced with workspace settings.
+function consentPath(): string {
+  return path.join(app.getPath('userData'), 'background-work.enabled');
+}
+
+export function backgroundWorkEnabled(): boolean {
+  return !isolated() && fs.existsSync(consentPath());
+}
+
+export function setBackgroundWorkEnabled(enabled: boolean): void {
+  if (typeof enabled !== 'boolean') throw new TypeError('Expected a background work preference.');
+  if (isolated() || (!isMac() && !isLinux())) throw new Error('Background work is unavailable.');
+  if (enabled) fs.writeFileSync(consentPath(), 'enabled\n');
+  else fs.rmSync(consentPath(), { force: true });
+}
+
 function isMac(): boolean {
   return process.platform === 'darwin';
 }
@@ -101,12 +121,11 @@ function isLaunchAgentLoaded(): boolean {
   }
 }
 
-function unloadLaunchAgent(plistPath: string): void {
-  try {
-    execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore' });
-  } catch {
-    /* best effort */
-  }
+function unloadLaunchAgent(): void {
+  if (!isLaunchAgentLoaded()) return;
+  execFileSync('launchctl', ['bootout', `gui/${process.getuid!()}/${AUTOMATION_DAEMON_LABEL}`], {
+    stdio: 'ignore',
+  });
 }
 
 function loadLaunchAgent(plistPath: string): void {
@@ -141,13 +160,14 @@ export function isAutomationDaemonMode(): boolean {
 }
 
 export function getAutomationDaemonStatus(): AutomationDaemonStatus {
-  if (previewBuild) {
+  if (isolated()) {
     return {
+      enabled: false,
       supported: false,
       installed: false,
       loaded: false,
       mode: 'app',
-      lastError: 'Background daemon controls are disabled in candidate previews.',
+      lastError: 'Background daemon controls are disabled in isolated profiles.',
     };
   }
   const plistPath = getLaunchAgentPath();
@@ -155,6 +175,7 @@ export function getAutomationDaemonStatus(): AutomationDaemonStatus {
   if (isLinux()) {
     const supported = isSystemdAvailable();
     return {
+      enabled: backgroundWorkEnabled(),
       supported,
       installed: fs.existsSync(servicePath),
       loaded: supported && isSystemdServiceLoaded(),
@@ -166,6 +187,7 @@ export function getAutomationDaemonStatus(): AutomationDaemonStatus {
   }
   if (!isMac()) {
     return {
+      enabled: false,
       supported: false,
       installed: false,
       loaded: false,
@@ -174,6 +196,7 @@ export function getAutomationDaemonStatus(): AutomationDaemonStatus {
   }
 
   return {
+    enabled: backgroundWorkEnabled(),
     supported: true,
     installed: fs.existsSync(plistPath),
     loaded: isLaunchAgentLoaded(),
@@ -184,9 +207,11 @@ export function getAutomationDaemonStatus(): AutomationDaemonStatus {
 }
 
 export function installAutomationDaemon(): AutomationDaemonStatus {
-  if (previewBuild) return getAutomationDaemonStatus();
+  const status = getAutomationDaemonStatus();
+  if (!status.enabled)
+    return { ...status, lastError: 'Enable background work in Settings → Privacy first.' };
+  if (!status.supported || (status.installed && status.loaded)) return status;
   if (isLinux()) {
-    if (!isSystemdAvailable()) return getAutomationDaemonStatus();
     const servicePath = getSystemdServicePath();
     fs.mkdirSync(path.dirname(servicePath), { recursive: true });
     fs.writeFileSync(servicePath, systemdUnit(), 'utf8');
@@ -199,26 +224,32 @@ export function installAutomationDaemon(): AutomationDaemonStatus {
   const plistPath = getLaunchAgentPath();
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
   fs.writeFileSync(plistPath, plistXml(), 'utf8');
-  unloadLaunchAgent(plistPath);
+  unloadLaunchAgent();
   loadLaunchAgent(plistPath);
   return getAutomationDaemonStatus();
 }
 
 export function uninstallAutomationDaemon(): AutomationDaemonStatus {
-  if (previewBuild) return getAutomationDaemonStatus();
+  if (isolated()) return getAutomationDaemonStatus();
   if (isLinux()) {
     const servicePath = getSystemdServicePath();
-    runSystemctl(['disable', '--now', SYSTEMD_SERVICE_NAME], true);
-    if (fs.existsSync(servicePath)) fs.rmSync(servicePath, { force: true });
+    const self = isAutomationDaemonMode();
+    if (isSystemdAvailable()) {
+      if (fs.existsSync(servicePath)) runSystemctl(['disable', SYSTEMD_SERVICE_NAME]);
+      if (!self && (fs.existsSync(servicePath) || isSystemdServiceLoaded()))
+        runSystemctl(['stop', SYSTEMD_SERVICE_NAME]);
+    }
+    fs.rmSync(servicePath, { force: true });
+    // Never synchronously wait for our own SIGTERM handler.
+    if (self) runSystemctl(['--no-block', 'stop', SYSTEMD_SERVICE_NAME]);
     runSystemctl(['daemon-reload'], true);
     return getAutomationDaemonStatus();
   }
   if (!isMac()) return getAutomationDaemonStatus();
 
   const plistPath = getLaunchAgentPath();
-  if (fs.existsSync(plistPath)) {
-    unloadLaunchAgent(plistPath);
-    fs.rmSync(plistPath, { force: true });
-  }
+  // Remove the login entry first. Booting out our own legacy daemon may terminate us.
+  fs.rmSync(plistPath, { force: true });
+  unloadLaunchAgent();
   return getAutomationDaemonStatus();
 }

@@ -2631,6 +2631,7 @@ export interface AutomationRunEvent {
 }
 
 export interface AutomationDaemonStatus {
+  enabled: boolean;
   supported: boolean;
   installed: boolean;
   loaded: boolean;

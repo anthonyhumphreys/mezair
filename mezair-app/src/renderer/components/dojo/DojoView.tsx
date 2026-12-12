@@ -212,7 +212,8 @@ function WorkspaceDojo({ workspaceId }: { workspaceId: string }) {
           )}
           <p className="text-xs text-text-tertiary">
             Review now sends conversation samples from the last {config?.lookbackDays ?? 30} days to
-            your configured model. Scheduled reviews are {config?.enabled ? 'on' : 'off'}.
+            your configured model. Schedule is {config?.enabled ? 'on' : 'off'}. Scheduled reviews
+            require background work in Settings → Privacy.
           </p>
           {settingsOpen && draft && (
             <fieldset

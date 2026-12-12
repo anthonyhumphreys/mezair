@@ -555,8 +555,12 @@ const api: MezairAPI = {
       ipcRenderer.invoke('automations:list-run-events', runId) as Promise<AutomationRunEvent[]>,
     getDaemonStatus: () =>
       ipcRenderer.invoke('automations:daemon-status') as Promise<AutomationDaemonStatus>,
-    reconcileDaemon: () =>
-      ipcRenderer.invoke('automations:reconcile-daemon') as Promise<AutomationDaemonStatus>,
+    setBackgroundWork: (enabled: boolean) =>
+      ipcRenderer.invoke(
+        'automations:set-background-work',
+        enabled,
+      ) as Promise<AutomationDaemonStatus>,
+    quitAndStop: () => ipcRenderer.invoke('automations:quit-and-stop') as Promise<void>,
   },
 
   factories: {

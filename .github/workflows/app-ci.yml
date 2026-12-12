@@ -86,6 +86,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Check native header installation with an empty cache
+        run: node scripts/verify-native-headers.mjs
+
       - name: Typecheck desktop processes
         run: |
           pnpm exec tsc --noEmit -p tsconfig.node.json

@@ -1330,3 +1330,21 @@ through a pinned clone, encrypted reply, suspension, new enrollment and vault,
 follow-up and teardown. The local provider, SSH transport and provisioning
 binding are test doubles. Verify network reachability, hosting and entitlement
 separately.
+
+### C20: Desktop native header downloads
+
+Status: active
+Owner project: `mezair-app`
+
+Desktop pins tar 8 for packaging and native builds. Electron rebuild uses
+node-gyp 12 to retain the existing Node 22 development baseline. Its default
+streaming installer uses the old tar interface. The pnpm patch passes an
+iterable to tar 8 and drains the remaining download so the checksum covers
+every byte. Preserve header filtering, path stripping and checksum rejection.
+Never edit the installed copy by hand.
+
+Run `node scripts/verify-native-headers.mjs` on Linux or macOS after a frozen
+install. The test streams a local archive into a fresh cache and verifies both
+a successful install and rejection of a bad checksum. Also build the Electron
+native modules. Remove the patch when the installed rebuild tool supports
+tar 8 on the project's supported Node versions.

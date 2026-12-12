@@ -1282,6 +1282,10 @@ from a worker authenticated through Sync.
   thread. A new cloud environment needs a supported clone source for every
   repository. Refuse a changed workspace definition during provisioning.
   Reuse the submitted revision when local branches advance.
+- A pending device must be able to finish a recovery scan before receiving
+  its account key. Keep domain records encrypted and quarantined until local
+  approval and successful decryption. Defer snapshot publication without
+  consuming the next publication opportunity or minting a substitute key.
 - A new launch must progress without any push traffic. Keep fallback checks
   bounded, stop them on disconnect, and retain the five-minute idle deadline
   for completed, failed and cancelled hosted turns. Late replies cannot revive

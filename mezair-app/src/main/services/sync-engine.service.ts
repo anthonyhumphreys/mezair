@@ -92,6 +92,7 @@ import {
   AccountKeyUnavailableError,
   UnsealError,
   handleCryptoBoundaryEntity,
+  hasAccountKey,
   retryQuarantinedEntities,
   sealAccountBytes,
   sealEntityPayload,
@@ -468,7 +469,9 @@ async function maybePublishPortableSnapshot(
   const key = scopeKey(input.scope);
   const now = Date.now();
   const lastProbe = snapshotProbeAt.get(key) ?? 0;
-  if (now - lastProbe < SNAPSHOT_PROBE_INTERVAL_MS) return;
+  // A pending device cannot publish an image. Leave its first probe due
+  // until a trusted peer or recovery supplies the account key.
+  if (now - lastProbe < SNAPSHOT_PROBE_INTERVAL_MS || !hasAccountKey(input.scope)) return;
   snapshotProbeAt.set(key, now);
   try {
     const { result } = await rpcFn<SyncSnapshotGetResult>(
@@ -1072,7 +1075,10 @@ async function publishSnapshotFromStaging(
   const allowed = (): boolean =>
     (input.guard === undefined || input.guard()) &&
     (input.writeGate === undefined || input.writeGate().allowed);
-  if (!allowed()) return;
+  // A new enrollment can be behind the journal floor before key delivery.
+  // It still needs the full scan to import identities and wrapped keys.
+  // Activate sealed domain rows in quarantine and defer publication only.
+  if (!allowed() || !hasAccountKey(input.scope)) return;
   const { result: snapshot } = await rpcFn<SyncSnapshotGetResult>(
     input.connection,
     'sync.snapshot.get',

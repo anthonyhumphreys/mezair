@@ -76,6 +76,8 @@ import {
 } from '../sync-persistence.service';
 import {
   installAccountKey,
+  hasAccountKey,
+  retryQuarantinedEntities,
   sealAccountBytes,
   sealEntityPayload,
   unsealAccountBytes,
@@ -644,6 +646,27 @@ afterEach(() => {
 });
 
 describe('Sync snapshot publication from an authoritative scan', () => {
+  it('rebuilds a pending device without publishing a snapshot or minting an account key', async () => {
+    const sealed = scanTemplate('encrypted-template', 1, 'Only after approval');
+    active.db.prepare('DELETE FROM sync_keyring').run();
+    const harness = createRpcHarness({
+      scanEntities: [sealed],
+      scanWatermark: 1,
+      snapshotGets: [snapshotGet(), snapshotGet({currentCursor: '1' as SyncCursor})],
+    });
+    updateSyncState(SCOPE, {resetRequired: true});
+    await cycle(harness.rpc);
+    expect(hasAccountKey(SCOPE)).toBe(false);
+    expect(getSyncState(SCOPE)).toMatchObject({resetRequired: false, cursor: '1'});
+    expect(getWorkflowTemplate('encrypted-template')).toBeFalsy();
+    expect(harness.calls.some((call) => call.operation === 'sync.snapshot.begin')).toBe(false);
+    installAccountKey(SCOPE, KEY_VERSION, Buffer.alloc(32, 0x41), 'wrap');
+    retryQuarantinedEntities(SCOPE);
+    expect(getWorkflowTemplate('encrypted-template')?.name).toBe('Only after approval');
+    await cycle(harness.rpc);
+    expect(harness.calls.some((call) => call.operation === 'sync.snapshot.begin')).toBe(true);
+  });
+
   it('publishes the full scanned state plus tombstones and catch-up, excluding sparse local bindings', async () => {
     const staleBound = seedBoundTemplate('Stale local copy');
     const scannedTombstone = seedBoundTemplate('Will be deleted by scan');

@@ -1085,7 +1085,7 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
       save(chat);
     } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
       if (active?.jobId !== undefined) await observeJob(chat, active, active.jobId);
-      else chat.state = stateForJob(job.state);
+      else recordPreparationStop(chat, active, { job, attempts: [] });
       save(chat);
     } else {
       chat.state = 'cancel-requested';
@@ -1160,10 +1160,113 @@ function stateForJob(state: JobSummary['state']): RemoteChatState {
   return 'starting';
 }
 
-async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Promise<void> {
+async function readChatJob(
+  chat: StoredChat,
+  jobId: string,
+  requestJson?: string,
+): Promise<JobGetResult> {
+  const before = assertScope(chat);
   const result = await jobRpc<JobGetResult>('job.get', { jobId }, chat);
-  const { job, attempts } = result;
-  if (job.id !== jobId) throw new Error('Sync returned a different remote chat job.');
+  const { job } = result;
+  const ctx = assertScope(chat);
+  const request = requestJson ? (JSON.parse(requestJson) as JobCreateParams) : undefined;
+  // A handoff may have only a pinned activation job id. Locally submitted
+  // requests also have the hash and original destination for confirmation.
+  if (
+    ctx.enrollmentId !== before.enrollmentId ||
+    job.id !== jobId ||
+    (request?.payloadHash !== undefined &&
+      (job.requestId !== request.requestId ||
+        job.payloadHash !== request.payloadHash ||
+        job.kind !== request.kind ||
+        job.sourceEnrollmentId !== ctx.enrollmentId ||
+        job.targetEnrollmentId !== chat.targetEnrollmentId ||
+        job.requestedTarget?.kind !== 'device' ||
+        job.requestedTarget.enrollmentId !== chat.targetEnrollmentId))
+  )
+    throw new MeshCompatibilityError(
+      'The worker response does not match this chat. Check the selected device and start a new chat.',
+    );
+  return result;
+}
+
+function openAttemptResult(
+  scope: SyncScope,
+  { job, attempts }: JobGetResult,
+): Record<string, unknown> | undefined {
+  const attempt = [...attempts]
+    .reverse()
+    .find(
+      (item) => item.state === job.state && (item.jobId === undefined || item.jobId === job.id),
+    );
+  if (!attempt?.sealedResult) return;
+  const key = taskKeyFor(scope, job.id) ?? taskKeyFor(scope, `req:${job.requestId}`);
+  if (!key) return;
+  const opened = unsealTaskResult(scope, job.id, attempt.id, key, attempt.sealedResult);
+  if (typeof opened === 'object' && opened !== null && !Array.isArray(opened))
+    return opened as Record<string, unknown>;
+}
+
+// Never interpolate worker logs or coordinator text. Paths, prompts and
+// provider diagnostics can be embedded in either, including legacy reports.
+function remoteFailure(scope: SyncScope, result: JobGetResult, preparing = false): string {
+  if (result.job.state === 'unknown-outcome')
+    return 'The worker stopped reporting. Check the remote workspace before repeating this task.';
+  if (result.job.stateReason === 'queue-deadline')
+    return 'No worker picked up the task in time. Reconnect the worker and check that it accepts jobs.';
+  let reason: unknown;
+  try {
+    reason = openAttemptResult(scope, result)?.['error'];
+  } catch {
+    // The failure itself is still known when private detail cannot be opened.
+  }
+  if (typeof reason === 'string') {
+    if (
+      reason.startsWith('mapped-checkout-diverged') ||
+      reason.startsWith('provider-session-checkout-')
+    )
+      return 'The worker checkout changed. Check its mapping and commit before starting a new chat.';
+    if (reason.startsWith('clone failed for ') || reason.startsWith('workspace-not-prepared'))
+      return 'The worker could not open the repository. Check its Git access and push the selected commit.';
+    if (
+      reason.startsWith('definition-not-converged') ||
+      reason.startsWith('workspace not replicated')
+    )
+      return 'The workspace has not finished syncing. Check Sync on both devices and try again.';
+    if (reason.startsWith('bootstrap-approval'))
+      return 'Workspace setup needed approval. Start a new chat when you can review the request.';
+    if (reason.startsWith('bootstrap-'))
+      return 'Workspace setup stopped. Check the bootstrap steps and worker permissions before trying again.';
+    if (reason.startsWith('provider-cli-unavailable') || reason.startsWith('provider-spawn-failed'))
+      return 'The worker could not start the provider CLI. Check its installation on the worker.';
+    if (reason.startsWith('provider-') && reason.includes('grant-'))
+      return 'The worker could not use the selected credential. Check the connection and review credentials in Chat setup.';
+    if (reason === 'provider-turn-failed')
+      return 'The provider stopped before returning an answer. Check its sign-in and usage limits on the worker.';
+  }
+  return preparing
+    ? 'The worker could not prepare this workspace. Check the repository mapping and worker settings.'
+    : 'The remote turn failed. Check worker activity before trying again.';
+}
+
+function recordPreparationStop(
+  chat: StoredChat,
+  active: StoredTurn | undefined,
+  result: JobGetResult,
+): void {
+  chat.state =
+    result.job.state === 'cancelled' || result.job.state === 'completed' ? 'cancelled' : 'failed';
+  chat.error =
+    chat.state === 'failed' ? remoteFailure(assertScope(chat).scope!, result, true) : undefined;
+  if (active) {
+    active.state = chat.state;
+    active.error = chat.error;
+  }
+}
+
+async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Promise<void> {
+  const result = await readChatJob(chat, jobId, turn.requestJson);
+  const { job } = result;
   if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
   if (
     !chat.cancelRequested &&
@@ -1212,27 +1315,29 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
             ? 'cancelled'
             : 'running';
   chat.state = stateForJob(job.state);
+  chat.error = undefined;
   if (job.state === 'completed') {
-    const attempt = attempts.find((item) => item.state === 'completed');
-    if (attempt?.sealedResult !== undefined) {
-      const ctx = context();
-      if (ctx.scope === undefined) throw new Error('remote chat result needs a sync scope');
-      const key = taskKeyFor(ctx.scope, job.id) ?? taskKeyFor(ctx.scope, `req:${job.requestId}`);
-      if (key === null) throw new Error('remote chat task key is unavailable');
-      const opened = unsealTaskResult(ctx.scope, job.id, attempt.id, key, attempt.sealedResult);
-      if (typeof opened === 'object' && opened !== null) {
-        const record = opened as Record<string, unknown>;
-        if (typeof record['assistantOutput'] === 'string')
-          turn.response = record['assistantOutput'];
-        if (record['assistantOutputTruncated'] === true) turn.responseTruncated = true;
-        const resumeHandle = record['resumeHandle'];
-        if (typeof resumeHandle === 'string' && resumeHandle.length > 0)
-          turn.resumeHandle = resumeHandle;
-      }
+    let record: Record<string, unknown> | undefined;
+    try {
+      record = openAttemptResult(assertScope(chat).scope!, result);
+    } catch {
+      // An unauthenticated or expired response must not become a successful
+      // empty turn. Do not silently resend a potentially side-effecting task.
     }
+    if (typeof record?.['assistantOutput'] !== 'string') {
+      chat.state = turn.state = 'failed';
+      chat.error = turn.error =
+        'The worker finished, but this device could not open the encrypted reply. Check Sync and the remote workspace before repeating the task.';
+      return;
+    }
+    turn.response = record['assistantOutput'];
+    if (record['assistantOutputTruncated'] === true) turn.responseTruncated = true;
+    const resumeHandle = record['resumeHandle'];
+    if (typeof resumeHandle === 'string' && resumeHandle.length > 0)
+      turn.resumeHandle = resumeHandle;
   }
   if (job.state === 'failed' || job.state === 'unknown-outcome') {
-    turn.error = job.stateReason ?? 'Remote job failed.';
+    turn.error = remoteFailure(assertScope(chat).scope!, result);
     chat.error = turn.error;
   }
 }
@@ -1277,11 +1382,11 @@ async function reconcileSuspendedHostedChat(chat: StoredChat): Promise<void> {
   }
 
   if (chat.prepareJobId !== undefined) {
-    const { job } = await jobRpc<JobGetResult>('job.get', { jobId: chat.prepareJobId }, chat);
+    const preparation = await readChatJob(chat, chat.prepareJobId, chat.prepareRequestJson);
+    const { job } = preparation;
     if (['completed', 'failed', 'cancelled', 'unknown-outcome'].includes(job.state)) {
       if (job.state === 'failed' || job.state === 'cancelled' || job.state === 'unknown-outcome') {
-        chat.state = job.state === 'cancelled' ? 'cancelled' : 'failed';
-        chat.error = job.stateReason ?? `Workspace preparation ${job.state}.`;
+        recordPreparationStop(chat, active, preparation);
       }
       chat.state = 'paused';
       chat.hostedIdleSince = undefined;
@@ -1424,12 +1529,18 @@ async function tickChat(id: string): Promise<void> {
       active.state = 'cancelled';
       save(chat);
     } else {
-      const { job } = await jobRpc<JobGetResult>('job.get', { jobId: activeJobId }, chat);
+      const result = await readChatJob(
+        chat,
+        activeJobId,
+        active.requestJson ?? chat.prepareRequestJson,
+      );
+      const { job } = result;
       if (job.state === 'cancelled') {
         chat.state = 'cancelled';
         active.state = 'cancelled';
       } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
-        await observeJob(chat, active, activeJobId);
+        if (active.jobId === undefined) recordPreparationStop(chat, active, result);
+        else await observeJob(chat, active, activeJobId);
       } else {
         chat.state = 'cancel-requested';
         if (active.state !== 'completed') active.state = 'running';
@@ -1515,8 +1626,8 @@ async function tickChat(id: string): Promise<void> {
     return;
   }
   if (active.jobId === undefined) {
-    const { job } = await jobRpc<JobGetResult>('job.get', { jobId: chat.prepareJobId }, chat);
-    if (job.id !== chat.prepareJobId) throw new Error('Sync returned a different workspace job.');
+    const preparation = await readChatJob(chat, chat.prepareJobId, chat.prepareRequestJson);
+    const { job } = preparation;
     if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
     if (job.state === 'completed') {
       if (active.requestJson === undefined) {
@@ -1576,8 +1687,7 @@ async function tickChat(id: string): Promise<void> {
       job.state === 'cancelled' ||
       job.state === 'unknown-outcome'
     ) {
-      chat.state = job.state === 'cancelled' ? 'cancelled' : 'failed';
-      chat.error = job.stateReason ?? `Workspace preparation ${job.state}.`;
+      recordPreparationStop(chat, active, preparation);
       save(chat);
     } else {
       chat.state =

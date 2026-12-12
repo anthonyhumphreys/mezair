@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { RepoIndexProvider } from '../../src/renderer/contexts/RepoIndexContext';
+import { sharedPollingCache } from '../../src/renderer/utils/shared-polling-cache';
 import { ChatView } from '../../src/renderer/components/chat/ChatView';
 import type { ChatEntry } from '../../src/renderer/contexts/ChatContext';
 import type { MezairAPI } from '../../src/shared/ipc-api';
@@ -10,6 +11,15 @@ import '../../src/renderer/styles/global.css';
 
 // Each viewport uses a fresh synthetic draft state in the disposable browser profile.
 localStorage.clear();
+let copied = '';
+Object.defineProperty(navigator, 'clipboard', {
+  configurable: true,
+  value: {
+    writeText: async (text: string) => {
+      copied = text;
+    },
+  },
+});
 
 const attachment = {
   id: 'original-attachment',
@@ -33,6 +43,10 @@ let forks = 0;
 let emptyFork = false;
 let checkpointMode = false;
 let remoteBinding = false;
+let reconnected = false;
+const remotePrompt = 'Remote request\n' + 'Review this line.\n'.repeat(44);
+const remoteError = 'The worker could not use the selected credential.';
+const when = '2026-10-12T15:00:00.000Z';
 let finishRestore: (() => void) | undefined;
 const errors: string[] = [];
 const presetSelections: unknown[] = [];
@@ -74,8 +88,60 @@ const api = (parts: string[] = []): unknown =>
         });
       if (parts.join('.') === 'syncRuntime.hasRemoteChatBinding')
         return Promise.resolve(remoteBinding);
+      if (parts.join('.') === 'syncBackend.status')
+        return Promise.resolve({ backendId: 'backend' });
       if (parts.join('.') === 'syncRuntime.status')
-        return Promise.resolve({ backends: [], meshHosts: [], authState: 'signed-out' });
+        return Promise.resolve({
+          backends: [],
+          meshHosts: [],
+          datasetEpoch: 'epoch',
+          auth: {
+            state: reconnected ? 'signed-in' : 'signed-out',
+            accountId: 'account',
+            enrollmentId: 'this-device',
+          },
+        });
+      if (parts.join('.') === 'syncRuntime.listDevices')
+        return Promise.resolve([
+          { enrollmentId: 'worker', displayName: 'Studio', trustState: 'trusted' },
+        ]);
+      if (parts.join('.') === 'cloudAgentSettings.get') return Promise.resolve({ providers: [] });
+      if (parts.join('.') === 'syncRuntime.listRemoteChats')
+        return Promise.resolve([
+          {
+            id: 'remote-thread',
+            workspaceId: 'ws',
+            sourceThreadId: 'source',
+            sourceSessionId: 'synthetic-session',
+            targetEnrollmentId: 'worker',
+            target: 'device',
+            provider: 'codex',
+            state: 'failed',
+            credentialChoice: 'target-local',
+            permissionMode: 'read-only',
+            model: 'gpt-6.1-sol',
+            createdAt: when,
+            updatedAt: when,
+            error: remoteError,
+            turns: [
+              {
+                id: 'remote-a',
+                prompt: remotePrompt,
+                response: 'Remote **answer**.',
+                responseTruncated: true,
+                state: 'completed',
+                createdAt: when,
+              },
+              {
+                id: 'remote-b',
+                prompt: 'Next request',
+                state: 'failed',
+                error: remoteError,
+                createdAt: when,
+              },
+            ],
+          },
+        ]);
       if (method.startsWith('get')) return Promise.resolve(null);
       return Promise.resolve([]);
     },
@@ -711,6 +777,38 @@ Object.assign(window, {
       remoteDraft.value === 'Hold this draft' && previousPayload === payload,
       'A reopened remote thread without Sync must keep drafts editable and block local sends',
     );
+    reconnected = true;
+    await sharedPollingCache.refresh('chat-run-target:sync-scope');
+    await until(() => document.body.innerText.includes('Remote answer.'));
+    const remote = [
+      ...document.querySelectorAll<HTMLElement>('section[aria-label="Chat turn"]'),
+    ].find((node) => node.innerText.includes('Remote answer.'))!;
+    check(remote.querySelector('time')?.dateTime === when, 'Remote requests retain the send time');
+    const expand = remote.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+    check(
+      expand?.textContent?.includes('Show full request'),
+      'Collapse long remote prompts just like local ones',
+    );
+    expand!.click();
+    await frame();
+    check(expand!.getAttribute('aria-expanded') === 'true', 'Remote prompts expand on request');
+    check(remote.innerText.includes('cut short'), 'Keep the response truncation notice');
+    check(
+      !remote.querySelector('[title="Edit and resend"],[title="Regenerate"],[title="Branch"]'),
+      'Remote turns cannot trigger local mutations',
+    );
+    const alerts = [...document.querySelectorAll('[role="alert"]')].filter(
+      (node) => node.textContent === remoteError,
+    );
+    check(alerts.length === 1, 'Announce a remote failure once');
+    const copy = remote.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy"]');
+    check(copy.length === 2, 'Offer Copy on both remote messages');
+    copy[0].click();
+    await frame();
+    check(copied === remotePrompt, 'Copy the full remote request');
+    copy[1].click();
+    await frame();
+    check(copied === 'Remote **answer**.', 'Copy the original Markdown reply');
     return { passed: true, assertions };
   },
 });

@@ -279,7 +279,8 @@ try {
   await eventually(async () => {
     const chat = await a.call('pollChat', { id: chatId });
     if (chat.state !== 'failed') return false;
-    assert.ok(chat.error && !chat.error.includes(failure), 'missing or unsafe failure notice');
+    assert.match(chat.error, /provider stopped before returning an answer/i);
+    assert.ok(!chat.error.includes(failure), 'unsafe failure notice');
     return true;
   }, 'failed provider turn');
   console.log('PASS Provider failure reported without sharing the raw error');

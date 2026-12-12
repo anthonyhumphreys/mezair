@@ -253,6 +253,138 @@ describe('remote chat controller', () => {
     );
   });
 
+  it.each([
+    ['mapped-checkout-diverged: private-path', 'checkout changed'],
+    ['definition-not-converged: private-path', 'finished syncing'],
+    ['bootstrap-digest-mismatch: private-path', 'bootstrap steps'],
+    ['clone failed for private-path', 'Git access'],
+    ['provider-cli-unavailable: private-path', 'provider CLI'],
+    ['provider-credential-grant-not-delivered', 'selected credential'],
+    ['private-provider-error', 'repository mapping'],
+  ])(
+    'explains a sealed worker failure (%s) without publishing worker text',
+    async (reason, notice) => {
+      openedTaskResult = { error: reason };
+      rpcHandler = () => ({
+        job: { id: 'prep-job-1', state: 'failed', stateReason: 'private-backend-reason' },
+        attempts: [{ id: 'attempt', state: 'failed', sealedResult: 'sealed' }],
+      });
+      const { id } = await createRemoteChat(input);
+      await remoteChatTick();
+      const chat = getRemoteChat(id)!;
+      expect(chat.state).toBe('failed');
+      expect(chat.error).toContain(notice);
+      expect(chat.turns[0]).toMatchObject({ state: 'failed', error: chat.error });
+      expect(JSON.stringify(chat)).not.toContain('private-');
+      await remoteChatTick();
+      expect(calls).toHaveLength(1);
+    },
+  );
+
+  it('cancels the waiting prompt when only the checkout finished before cancellation', async () => {
+    const { id } = await createRemoteChat(input);
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' } });
+    expect(await cancelRemoteChat(id)).toMatchObject({
+      state: 'cancelled',
+      turns: [{ state: 'cancelled' }],
+    });
+    await remoteChatTick();
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each(['missing', 'unreadable', 'malformed', 'wrong job'])(
+    'does not silently complete or resend a turn with a %s encrypted reply',
+    async (problem) => {
+      const { unsealTaskResult } = await import('../sync-keyring.service');
+      if (problem === 'unreadable')
+        vi.mocked(unsealTaskResult).mockImplementationOnce(() => {
+          throw new Error('private-integrity-detail');
+        });
+      if (problem === 'malformed') openedTaskResult = { resumeHandle: 'private-handle' };
+      submit = async (params) => ({
+        id: (params as { requestId: string }).requestId.includes('remote-chat-start:')
+          ? 'run-job-1'
+          : 'prep-job-1',
+      });
+      rpcHandler = (_operation, params) => {
+        const id = (params as { jobId: string }).jobId;
+        return {
+          job: { id, state: 'completed', requestId: 'turn' },
+          attempts:
+            id === 'prep-job-1'
+              ? []
+              : [
+                  {
+                    jobId: problem === 'wrong job' ? 'another' : id,
+                    id: 'attempt-a',
+                    state: 'completed',
+                    result: { assistantOutput: 'private-unsealed-fallback' },
+                    ...(problem === 'missing' ? {} : { sealedResult: 'ciphertext' }),
+                  },
+                ],
+        };
+      };
+      const { id } = await createRemoteChat(input);
+      await remoteChatTick();
+      await remoteChatTick();
+      const chat = getRemoteChat(id)!;
+      expect(chat.state).toBe('failed');
+      expect(chat.turns[0].error).toMatch(/encrypted reply/);
+      expect(JSON.stringify(chat)).not.toContain('private-');
+      await remoteChatTick();
+      expect(calls).toHaveLength(2);
+    },
+  );
+
+  it('stops a substituted job before retrying a key or issuing a grant', async () => {
+    const { ensureRemoteCredentialGrant } = await import('../remote-credentials.service');
+    const { ensureTaskKeyDelivery } = await import('../mesh-worker.service');
+    vi.mocked(ensureRemoteCredentialGrant).mockClear();
+    vi.mocked(ensureTaskKeyDelivery).mockClear();
+    const original = prepareStart;
+    prepareStart = async (params) => ({
+      ...((await original(params)) as object),
+      payloadHash: 'expected',
+      kind: 'start-session',
+    });
+    submit = async (params) => ({
+      id: (params as { requestId: string }).requestId.includes('remote-chat-start:')
+        ? 'run-job-1'
+        : 'prep-job-1',
+    });
+    rpcHandler = (_operation, params) => {
+      const id = (params as { jobId: string }).jobId;
+      if (id === 'prep-job-1') return { job: { id, state: 'completed' }, attempts: [] };
+      return {
+        job: {
+          id,
+          state: 'running',
+          kind: 'start-session',
+          keyDelivery: 'pending',
+          sourceEnrollmentId: context.enrollmentId,
+          requestedTarget: { kind: 'device', enrollmentId: input.targetEnrollmentId },
+          targetEnrollmentId: input.targetEnrollmentId,
+          requestId: (calls.at(-1) as { requestId: string }).requestId,
+          payloadHash: 'substituted',
+        },
+        attempts: [],
+      };
+    };
+    const { id } = await createRemoteChat({
+      ...input,
+      provider: 'codex',
+      credentialChoice: 'openai-api-key',
+    });
+    await remoteChatTick();
+    await remoteChatTick();
+    expect(getRemoteChat(id)).toMatchObject({
+      state: 'failed',
+      error: expect.stringContaining('does not match'),
+    });
+    expect(ensureTaskKeyDelivery).not.toHaveBeenCalled();
+    expect(ensureRemoteCredentialGrant).not.toHaveBeenCalled();
+  });
+
   it('leaves no worker, job or thread binding when a workspace cannot be prepared', async () => {
     db.prepare(
       `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a','A',datetime('now'),datetime('now'))`,

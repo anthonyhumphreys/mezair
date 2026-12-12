@@ -50,16 +50,22 @@ own maximum. A lower maximum applies even when the source asks for full access.
 Provider-specific access restrictions still apply; unsupported modes fail
 explicitly instead of being broadened.
 
-The remote-chat panel shows turn state, activity, approval details and the
-finished response. Approve or deny exact actions there, or stop the current
+The chat transcript shows turn state, activity, approval details and the
+finished response. Copy a request or a reply just as in a local chat.
+A long request expands in place. Approve or deny exact actions there, or stop the current
 run. A follow-up runs on the same device and checkout using its verified native
 provider session handle. Follow-ups are accepted after the current turn
 completes; mid-turn steering and interactive provider questions are not implemented.
 If a provider asks a question during a turn, the attempt fails explicitly so
 you can respond in a new task. Assistant responses are
 bounded to 32,000 characters and a 36,000-byte JSON string budget. Unicode or
-escaped text can reach the byte limit first. Task prompts, credentials and results travel in
-the existing encrypted task envelopes, not plaintext activity frames.
+escaped text can reach the byte limit first. Task prompts and results travel
+in authenticated task envelopes. Credentials use a separate attempt-bound
+grant. A worker must advertise `sealed-results-only/v1` before it can run
+private jobs. Keep prompts, replies, provider handles and raw errors out of
+activity and reports. If an encrypted reply is missing or cannot be opened,
+check the remote workspace before repeating the task. A completed operation
+can have side effects even when the reply is unavailable.
 
 The controller stores each exact sealed job request before submission and
 replays it after reconnecting. Its records are bound to the originating
@@ -68,7 +74,7 @@ turn or silently restarting a conversation.
 
 **Move session** prepares the destination before stopping the source. After
 quiescing it captures a checkpoint, transfers ownership and activates a remote
-chat. The source panel exposes the resulting run and follow-up controls.
+chat. The source transcript shows the resulting run and follow-up controls.
 Cross-device continuation uses the checkpoint summary inside the encrypted task
 envelope. Same-device follow-ups use native resume. If the first activation fails
 after ownership transfers, **Retry on destination** starts a fresh provider turn
@@ -140,35 +146,24 @@ approval, cancellation, follow-up and source restart during handoff. Record
 the candidate commit and results in
 [ANV-11](https://linear.app/mezair-stack/issue/ANV-11/run-hosted-sync-staging-acceptance-for-pr-91).
 
-## Verification on 3 October 2026
+## Verification
 
-- Desktop suite: 1,892 passed, 12 skipped; Node and renderer TypeScript, ESLint,
-  Electron build and daemon build passed.
-- Backend suite: 440 passed; backend TypeScript passed. Private encrypted job
-  inputs allow 512 KiB for workspace/checkpoint context, while public inputs
-  remain 32 KiB and encrypted results remain 64 KiB.
-- Generic Linux arm64 and Cloudflare Linux amd64 worker images built with the
-  final daemon. Container checks passed fresh vault setup, restart, missing-key
-  refusal, key permissions, Codex 0.154.0, host-cache account reads with optional account IDs, device-code schema support
-  and optional API-provider configuration without ChatGPT account auth. Cursor
-  2026.09.10-fd3934a and Devin 3000.11.3 passed version and ACP help checks
-  from fresh homes with networking disabled. No real provider
-  credentials were used and no inference task ran.
-- Regression coverage includes scoped handoff recovery, preserving destination
-  edits after failed activation, native follow-ups, exact preparation pins,
-  deferred submission/cancellation, late API-key grants and fresh task-scoped
-  workspace installation without the account sync key, host-cache grant binding,
-  refreshed-cache preservation, different-user rejection, and explicit headless
-  fallback for new chats and handoff, provider opt-in/disable checks, cancelled
-  and expired Cursor connections, locked credential storage, provider-specific
-  grant binding, Devin private cache reuse, and fresh-worker LLMGateway auth
-  and billing-mode configuration.
-
-Live host-cache authentication and refresh, fallback account sign-in, two-device operation, cloud execution/teardown, private
-repository access and interactive UI acceptance remain pending in ANV-11.
-The staging backend deployment still requires the correctly scoped Cloudflare
-D1 deployment token. These local checks do not clear those gates.
-
+- Run `pnpm verify:mesh-devices` with Node-native dependencies. The test
+  starts isolated device profiles against a loopback Worker. It checks
+  enrollment, wrong-code denial, recovery before approval, selective Sync,
+  worker opt-in, an encrypted credential, two read-only turns, failure,
+  opt-out and revocation. A local provider double checks the actual prompt
+  and grant. HTTP and live frames are scanned for the fixture's private values.
+- Run `pnpm build:daemon` and `pnpm verify:daemon-device-auth` for daemon
+  startup and device authorization against the local identity fixture.
+- Check `pnpm staging:status --ref main` after a protected staging deployment.
+  Compare the workflow commit and public descriptor. Account sign-in, two
+  physical devices, a real managed worker, private repository access and
+  teardown still need independent acceptance.
+- Check provider-operated sessions separately. A successful launch and
+  follow-up in Codex Cloud establish no access to another provider or to a
+  Mezair-managed worker. A Devin quota rejection and a Claude queue receipt
+  are distinct from a completed answer.
 
 ## Grok Build Cloud provider-hosted runs
 
@@ -178,4 +173,7 @@ In Desktop, use **Grok Build Cloud** beside the chat run picker, or go to **Sett
 2. Select an existing agent and use **Refresh runs** or **Watch run output**. Stopping a watch leaves the remote run going. Refresh to get the final snapshot after expired stream history. Use **Send follow-up** after a turn finishes, or **Steer run (may queue)** to send a message during a live run. Follow-ups and steering can trigger provider usage and repository changes. Refresh before trying again when delivery is uncertain; Mezair does not retry writes automatically.
 3. To start a new run, supply a GitHub HTTPS URL already connected in Grok Build, review the task, then use **Confirm Grok Build launch**. Mezair asks the provider not to open a PR or push to the current branch; Grok Build can still push its new branch. **Stop this run…** requires confirmation and does not undo changes that already happened.
 
-This initial path is Desktop-only. Existing local, trusted-device, and Mezair-hosted Codex/Cursor CLI flows are unchanged. OpenAI-hosted Codex Cloud, Companion and team approval routing are not implemented by this path. Grok Build's API is in beta and some accounts may not have steering. Keep provider approvals and team policy in Grok Build.
+Grok Build Cloud uses its own Desktop integration. OpenAI-hosted Codex Cloud
+uses the separate Codex tab in Provider cloud sessions. Keep provider
+approvals and team policy with the provider. Companion and shared approval
+routing are outside this preview. Some Grok Build accounts lack steering.

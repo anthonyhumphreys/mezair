@@ -1300,6 +1300,12 @@ from a worker authenticated through Sync.
   activity and account-wide artifacts. Reject unencrypted artifact uploads.
   The coordinator discards duplicate free text on new reports and omits it
   when reading legacy attempts. This does not erase historical storage.
+- Match each preparation and chat response to its saved job and payload
+  before issuing credentials. Keep error messages actionable using known
+  outcomes and authenticated failure codes only. Never replay an unreadable
+  completed reply or treat a finished preparation as a completed turn.
+  Show each failure once. Remote messages retain the local transcript copy
+  and expansion controls without local branch, rewind or resend actions.
 - A new launch must progress without any push traffic. Keep fallback checks
   bounded, stop them on disconnect, and retain the five-minute idle deadline
   for completed, failed and cancelled hosted turns. Late replies cannot revive

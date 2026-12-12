@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
-import { MarkdownRenderer } from './MarkdownRenderer';
 import { AssistantMessage, TurnWorkMessage, UserMessage } from './ChatMessage';
 import type { ComposedChatTurn } from './chat-turns';
 import { QuestionIntentSurface } from './AgentUIIntentSurface';
@@ -84,6 +83,7 @@ export function RemoteThreadTranscript({
           <section key={`local:${turn.key}`} className="space-y-4" aria-label="Earlier chat turn">
             {turn.user && (
               <UserMessage
+                disclosureId={`prior:${record.id}:${turn.key}`}
                 content={turn.user.content}
                 attachments={turn.user.attachments}
                 onEdit={() => onReuseMessage(turn.user!.sourceIndex, turn.user!.content)}
@@ -111,18 +111,17 @@ export function RemoteThreadTranscript({
         ))}
         {record.turns.map((turn) => (
           <section key={turn.id} className="space-y-4" aria-label="Chat turn">
-            <div>
-              <p className="mb-1 text-xs font-medium text-text-secondary">You</p>
-              <p className="whitespace-pre-wrap text-sm leading-relaxed text-text-primary">
-                {turn.prompt}
-              </p>
-            </div>
+            <UserMessage
+              content={turn.prompt}
+              timestamp={turn.createdAt}
+              disclosureId={`remote:${record.id}:${turn.id}`}
+            />
             {turn.response && (
               <div>
-                <p className="mb-1 text-xs font-medium text-text-secondary">
-                  {agentProviderLabel(record.provider)}
-                </p>
-                <MarkdownRenderer content={turn.response} />
+                <AssistantMessage
+                  content={turn.response}
+                  label={agentProviderLabel(record.provider) ?? 'Assistant'}
+                />
                 {turn.responseTruncated === true && (
                   <p className="mt-2 flex items-start gap-1.5 text-xs text-warning" role="status">
                     <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -131,8 +130,13 @@ export function RemoteThreadTranscript({
                 )}
               </div>
             )}
+            {turn.state === 'completed' && !turn.response?.trim() && (
+              <p className="text-sm text-text-secondary">
+                The worker finished without a text reply.
+              </p>
+            )}
             {turn.error && (
-              <p className="text-sm text-error" role="alert">
+              <p className="break-words text-sm text-error" role="alert">
                 {turn.error}
               </p>
             )}
@@ -212,7 +216,7 @@ export function RemoteThreadTranscript({
             </div>
           </div>
         ))}
-        {record.error && (
+        {record.error && record.turns.at(-1)?.error !== record.error && (
           <p role="alert" className="text-sm text-error">
             {record.error}
           </p>

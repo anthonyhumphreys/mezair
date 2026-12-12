@@ -16,9 +16,6 @@ async function checkMessageActions(cdp, sessionId) {
       .find((button) => button.textContent.trim() === 'Advance queued follow-up').click();
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   })()`;
-  await evaluate(`Object.defineProperty(navigator, 'clipboard', {
-    value: { writeText: async () => {} },
-  })`);
   await evaluate(advance);
   await evaluate(advance);
 

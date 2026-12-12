@@ -26,12 +26,19 @@ Choose one primary provider for new Chat threads and app-level AI work, then ena
 - [Claude Code](/docs/desktop/claude-code) installation and sign-in status, CLI model discovery, and selectable models including the CLI default
 - Grok Build CLI status and the locally reported model catalog
 - OpenAI API credentials and model selection
-- Azure AI Foundry configuration through the Codex provider configuration
+- Azure AI Foundry endpoint, deployment name and API key. Use the OpenAI v1
+  base URL for your resource, such as `https://YOUR_RESOURCE.openai.azure.com/openai/v1`.
+  Enter a new key when switching resources.
 - optional local helper routing through Apple Foundation Models, Ollama, or LM Studio
 
-For existing runs managed by Grok Build, see the [Grok Build Cloud preview](/docs/desktop/grok-build-cloud). It has a separate connection under **Sync & Mesh → Cloud agents** and does not change your local CLI or Mezair worker settings.
+Opening Desktop checks setup without sending a model test prompt.
+Run a connection test when you want a live check. It can consume provider
+usage. A successful test leaves repository permissions unchanged.
 
-Connection tests report configuration or authentication failures. A successful test does not grant the model broader repository permissions than the selected Chat mode.
+For a separate task billed by the provider, open **Chat setup → [Provider cloud sessions](/docs/desktop/provider-cloud-sessions)**.
+[Grok Build Cloud](/docs/desktop/grok-build-cloud) also has a separate key under
+**Sync & Mesh → Cloud agents**. Enabling a chat provider does not grant a
+worker permission to use its credentials.
 
 ## Skills, MCPs, and agent instructions
 
@@ -69,7 +76,8 @@ subscription charge.
 Choose Local or Sync separately for each workspace. New workspaces start Local.
 Sync carries workspace definitions, templates, custom agents and selected
 settings. Repository files, provider credentials, machine paths and chat
-transcripts stay on their machines.
+transcripts are excluded from workspace Sync. A remote task can have a
+separate credential grant and sends its own prompt to the chosen worker.
 
 Once signed in, you can manage devices, follow remote jobs, enable the worker
 on this machine and export your data. Account security and deployment limits

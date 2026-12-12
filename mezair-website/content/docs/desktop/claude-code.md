@@ -90,8 +90,10 @@ repository changes before keeping the work.
 
 ## Current limits
 
-- Claude Code execution and login stay on the local Desktop. Browser execution,
-  cloud execution and remote credential delivery do not support this provider.
+- Claude Code chat and workflows run locally. You cannot send this login to
+  a Mesh or hosted Mezair worker. For an existing Claude web session, use
+  [Provider cloud sessions](/docs/desktop/provider-cloud-sessions) to queue a
+  separate message. Check the answer on the web.
 - Strict read-only sessions, read-only side questions and temporary chats are
   unavailable for Claude Code. Plan mode does not provide the same isolation.
 - Native goal controls and mid-turn Guide are unavailable; use Queue for follow-ups.

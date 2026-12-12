@@ -12,14 +12,35 @@ order: 200
 
 Open **Settings → Sync & Mesh** to connect your machines, choose which
 workspace settings sync, run remote jobs and move sessions between devices.
-Synced content is encrypted before it leaves your device. Jobs run on your
-own machines, where provider credentials stay. For the technical details,
-see the [Sync & Mesh docs](/docs/sync/overview).
+Synced content is encrypted before it leaves your device. A computer can
+sync without accepting remote jobs. You choose which devices can run them.
 
 Everything here is optional. New workspaces default to Local. Sync & Mesh,
 including LAN-first Mesh routing, is in beta.
 
 ![Sync and Mesh status for this device: connected to a self-hosted Cloudflare backend, Sync on with the live connection up, and this device allowed to run Mesh jobs.](/screens/mesh-status.webp "Settings → Sync & Mesh on a connected device.")
+
+## Connect two computers
+
+1. On the first computer, choose your backend and sign in. Save the **Sync
+   recovery code** somewhere safe. This code restores encrypted account
+   access if you lose your trusted devices. The local vault passphrase
+   unlocks secrets on just one computer.
+2. Keep that computer online. On the second, sign in to the same backend
+   and account. For manual verification, compare the codes on both screens
+   before approving. If no trusted computer is available, enter your saved
+   recovery code in the app.
+3. Choose **Review local items** when prompted and decide what to connect.
+   Leave workspaces that belong on one computer set to **Local**.
+4. To run a task on the second computer, enable **Allow this device to run
+   Mesh jobs** there. Check its provider login, repository mapping and access
+   limit. Keep the computer awake. In a new chat on the first computer,
+   choose it under **Run on**. The destination can restrict the requested
+   permissions further.
+
+For a task on Codex Cloud, Devin Cloud, Claude Code on the web or Grok Build
+Cloud, use [Provider cloud sessions](/docs/desktop/provider-cloud-sessions).
+Those services have their own account permissions and billing.
 
 ## Account backend modes
 
@@ -45,8 +66,10 @@ Authentication, account security and deployment limits still apply.
 Choose Local or Sync for each workspace; Sync never turns on just because a
 backend is configured or a remote job is prepared. Sync carries workspace
 definitions, workflow templates, custom agents, and selected settings.
-Repository files, provider credentials, machine paths, and chat transcripts
-stay on their machines.
+It excludes repository files, provider credentials, machine paths and chat
+transcripts. Sending a remote job separately shares a task with the worker.
+The worker needs access to the checkout and provider. Review the destination
+and any credential grant before sending.
 
 ### Live host routes
 
@@ -71,8 +94,9 @@ this is not offline operation. Details:
 
 ## Signing in and enrollment
 
-Set `MEZAIR_HOSTED_BACKEND_URL` for the hosted tile, then sign in from the
-panel and enroll this device. Hosted website sign-in uses a WorkOS session;
+Choose an available backend in the panel. Desktop builds with hosted access
+include the hosted endpoint. For your own build you can set
+`MEZAIR_HOSTED_BACKEND_URL`. Hosted website sign-in uses a WorkOS session;
 desktop sign-in uses the backend's advertised OIDC/PKCE flow with the public
 desktop client id and callback `http://127.0.0.1:<ephemeral-port>/callback`.
 These are separate credentials and channels. New hosted accounts use
@@ -149,11 +173,20 @@ state and signs every enrolled device out. Formats and lifecycle:
 
 ## What the backend can see
 
-Synced payloads are sealed on your device before they leave; the backend
-stores and replicates ciphertext and sees only the metadata replication
-needs: entity ids and types, revisions, sizes, timestamps, session and job
-records, and the device roster. The full envelope, key-wrapping, and
-share-link story: [Encryption](/docs/sync/encryption).
+Workspace Sync stores encrypted content. The backend can see operational
+metadata such as entity IDs, types, revisions, sizes, timestamps, job status
+and the device roster. The worker and the provider you choose can read what
+they need to execute your task. See [Encryption](/docs/sync/encryption).
+
+**Update both ends before running private jobs.** Desktop 0.8.3 requires a
+worker that supports encrypted-only results. Older workers could send a
+plain-text copy of a reply or error in the job report alongside the encrypted
+result. Upgrade the worker or daemon as well as the sending Desktop. If you
+run your own backend, update it too. Upgrading leaves historical records
+unchanged.
+
+If Desktop cannot open a completed reply, inspect the remote checkout
+before repeating the task. It may already have changed files.
 
 For the architecture, contract, and threat model behind the panel, start with
 the [Sync & Mesh overview](/docs/sync/overview). Current rollout state:

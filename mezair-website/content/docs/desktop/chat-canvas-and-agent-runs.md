@@ -32,7 +32,7 @@ New chats use your primary provider. Mezair can drive:
   CLI you have installed. When both are present, new chats use the legacy CLI.
 - **Devin**, through the Devin CLI
 
-Those are chat runtimes. For an agent already managed by Grok Build, see the separate [Grok Build Cloud preview](/docs/desktop/grok-build-cloud).
+Use **Run on** to choose this computer or a [trusted Mesh device](/docs/desktop/sync-and-mesh) for a supported chat. To start or continue a task on a provider's own service, open **Chat setup → [Provider cloud sessions](/docs/desktop/provider-cloud-sessions)**. You can review the text before sending and bring an answer back as a draft.
 
 The model list follows the provider you pick. Reasoning effort is a setting on the run, not something hidden in the prompt. Whether a provider works depends on it being installed and signed in on your machine, not only on your Mezair settings.
 
@@ -40,7 +40,7 @@ Claude Code's model picker uses the CLI's available models. **Use CLI default**
 (`auto`) preserves your existing configuration, including Haiku if that is your
 CLI default. You can choose another listed model or enter a custom model ID.
 Claude Code offers Queue for follow-ups and uses its own permission modes;
-strict read-only sessions, temporary chats and cloud execution are unavailable.
+strict read-only sessions, temporary chats and execution on a Mezair worker are unavailable.
 
 Optional local models only handle short helper prompts. Apple Foundation Models, Ollama and LM Studio don't replace the agent for repository tools, commands, approvals or long turns.
 

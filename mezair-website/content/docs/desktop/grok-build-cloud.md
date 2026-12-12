@@ -16,7 +16,7 @@ These steps apply only to Desktop builds that include the **Grok Build Cloud** p
 
 ## Connect
 
-1. In a regular Desktop chat, choose **Grok Build Cloud** beside **Run on**. Your draft and chat history stay in the thread. You can also open **Settings → Sync & Mesh → Cloud agents → Grok Build Cloud**.
+1. In a regular Desktop chat, open **Chat setup → Provider cloud sessions → Grok Build Cloud**. Earlier builds put **Grok Build Cloud** beside **Run on**. Your draft and chat history stay in the thread. You can also open **Settings → Sync & Mesh → Cloud agents → Grok Build Cloud**.
 2. If you already connected **Cursor SDK** in Desktop, try **Load Grok Build agents**. If that connection lacks permission, create a personal Grok Build API key with **Run agents** access and save it in **Grok Build Cloud key (Run agents)**. A separate Cloud key doesn't replace the legacy worker credential.
 3. Select **Load Grok Build agents**, then choose an agent and check its latest run. To start a new one, follow the launch steps below.
 
@@ -53,7 +53,7 @@ If the connection drops while sending, refresh in Mezair or check the Grok Build
 - Launch from Desktop currently requires a connected GitHub repository. Use Grok Build to start runs on other supported source hosts.
 - This is not an ordinary Mezair chat thread or a Companion, Mesh, or team-approval surface. Review approval prompts, repository access and usage in Grok Build.
 - Access and steering depend on your Grok Build account.
-- Codex on a Mezair worker is not OpenAI-hosted Codex Cloud. This preview connects to Grok Build only; it does not connect to Codex Cloud, Claude Code Cloud or other providers’ hosted sessions.
+- The Grok Build key only authorizes Grok Build. For Codex, Claude or Devin, use the [other provider connections](/docs/desktop/provider-cloud-sessions).
 
 ## Related reading
 

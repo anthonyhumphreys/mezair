@@ -60,7 +60,7 @@ The optional Cloud Workbench keeps the same split. Its access token is encrypted
 
 ## Newer tools
 
-- [Grok Build Cloud preview](/docs/desktop/grok-build-cloud) explains how preview builds can watch and steer an existing Grok Build cloud run without starting a Mezair worker.
+- [Provider cloud sessions](/docs/desktop/provider-cloud-sessions) let you work with Codex, Devin, Claude or Grok Build from chat. Each uses its own account and permissions.
 - [Workflows](/docs/desktop/workflow-graphs) run teams of specialist agents across providers, with limits on delegation and a person making the key decisions.
 - [User-definable software factories](/docs/desktop/software-factories), in beta, take labelled GitHub issues to verified, confirmed merges. You choose human-approved or standing automatic merge when you activate one.
 - [Change review](/docs/desktop/change-review) ties sign-off to a replayed version of the change, a versioned set of criteria and the evidence captured.

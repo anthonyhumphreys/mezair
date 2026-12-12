@@ -20,6 +20,8 @@ import {
   deviceVerificationCode,
   enableSync,
   enrollWithEnrollmentCode,
+  listCloudEnvironments,
+  getManagedEnvironmentLimits,
   getDeviceSecurityStatus,
   getMeshJob,
   getRuntimeStatus,
@@ -34,6 +36,7 @@ import {
 import { updateSettings } from '../../src/main/services/settings.service';
 import {
   createRemoteChat,
+  endRemoteChat,
   getRemoteChat,
   sendRemoteChat,
   remoteChatTick,
@@ -78,7 +81,9 @@ const createSocket: WebSocketFactory = (url, protocols, options) => {
 function addCheckout(): string {
   const id = randomUUID();
   getDb()
-    .prepare("INSERT INTO repos (id, name, path) VALUES (?, 'fixture', ?)")
+    .prepare(
+      "INSERT INTO repos (id, name, path, remote_url) VALUES (?, 'fixture', ?, 'ssh://fixture.invalid/fixture.git')",
+    )
     .run(id, join(data, 'checkout'));
   return id;
 }
@@ -186,6 +191,46 @@ async function run(command: string, args: Record<string, string>) {
         answers: chat.turns.map((turn) => turn.response),
       };
     }
+    case 'hosted': {
+      const workspace = listWorkspaces().find((entry) => entry.name === args.shared)!;
+      const sourceThreadId = randomUUID();
+      getDb()
+        .prepare(
+          `INSERT INTO chat_threads (id,workspace_id,persona_id,title) VALUES (?,?,'codex','Disposable thread')`,
+        )
+        .run(sourceThreadId, workspace.id);
+      updateSettings({ openaiApiKey: args.key });
+      const chat = await createRemoteChat({
+        workspaceId: workspace.id,
+        sourceThreadId,
+        target: 'mezair-hosted-cloud',
+        permissionMode: 'read-only',
+        provider: 'codex',
+        model: 'local-fixture',
+        credentialChoice: 'openai-api-key',
+        prompt: args.prompt,
+        requestId: randomUUID(),
+      });
+      return { id: chat.id, environmentId: chat.environmentId };
+    }
+    case 'idle':
+      // Advance only the disposable chat's idle timestamp. The suspension
+      // request, capacity accounting and worker checkpoint follow normal code.
+      getDb()
+        .prepare(
+          `UPDATE remote_chats SET record_json=json_set(record_json,'$.hostedIdleSince',?) WHERE id=?`,
+        )
+        .run(new Date(Date.now() - 301000).toISOString(), args.id);
+      await remoteChatTick();
+      return getRemoteChat(args.id)?.state;
+    case 'end':
+      return (await endRemoteChat(args.id)).state;
+    case 'environments':
+      return (await listCloudEnvironments(true)).environments.map(
+        ({ environmentId, state, enrollmentId }) => ({ environmentId, state, enrollmentId }),
+      );
+    case 'slots':
+      return (await getManagedEnvironmentLimits()).availableSlots;
     case 'workspaces':
       return listWorkspaces().map((entry) => entry.name);
     case 'worker':

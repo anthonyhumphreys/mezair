@@ -148,8 +148,10 @@ export interface RunSyncCycleInput {
   /**
    * Onboarding-only publication: may push this enrollment's device-identity
    * record, while pulls remain available. It never runs scans or snapshots.
+   * An execution worker only publishes its identity. It never pulls the
+   * account journal, even during recovery or after a rejected push.
    */
-  writeMode?: 'device-identity-only';
+  writeMode?: 'device-identity-only' | 'ephemeral-identity';
 }
 
 export interface SyncEngineSnapshot {
@@ -386,13 +388,18 @@ async function executeOneCycle(input: RunSyncCycleInput): Promise<void> {
   }
 
   const rpcFn = input.rpc ?? defaultRpc;
-  const metadataOnly = input.writeMode === 'device-identity-only';
+  const metadataOnly = input.writeMode !== undefined;
   const writesAllowed = (): boolean =>
     metadataOnly || input.writeGate === undefined || input.writeGate().allowed;
   try {
     // Fence before any durable write: a superseded cycle must not even mark
     // outbox rows dispatched under the dead scope.
     assertCurrent(input);
+    if (input.writeMode === 'ephemeral-identity') {
+      await pushCycle(input, rpcFn);
+      backoffUntil.delete(key);
+      return;
+    }
     if (writesAllowed()) {
       try {
         await pushCycle(input, rpcFn);
@@ -607,10 +614,10 @@ async function pushCycle(input: RunSyncCycleInput, rpcFn: SyncEngineRpc): Promis
     seal: (sealInput) => sealWirePayload(input.scope, sealInput),
     shouldDispatch: (entityType, entityId) =>
       (entityType !== SYNC_ENTITY_WORKSPACE_DEFINITION || !isWorkspaceSyncPaused(entityId)) &&
-      (input.writeMode !== 'device-identity-only' ||
+      (input.writeMode === undefined ||
         (entityType === CRYPTO_ENTITY_DEVICE_IDENTITY && entityId === input.enrollmentId)),
     onlyEntity:
-      input.writeMode === 'device-identity-only'
+      input.writeMode !== undefined
         ? { entityType: CRYPTO_ENTITY_DEVICE_IDENTITY, entityId: input.enrollmentId }
         : undefined,
   });

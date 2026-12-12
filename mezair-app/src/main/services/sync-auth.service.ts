@@ -140,6 +140,8 @@ interface PersistedSyncSession {
   backendId: string | null;
   accountId: string;
   enrollmentId: string;
+  /** Preserve the server-issued restriction across daemon restarts. */
+  enrollmentClass?: 'ephemeral';
   datasetEpoch: string;
   credentialGeneration: number;
   accessExpiresAt: string;
@@ -478,6 +480,7 @@ export class SyncAuthService {
       backendId,
       accountId: session.accountId,
       enrollmentId: session.enrollmentId,
+      ...(session.enrollmentClass === 'ephemeral' ? { enrollmentClass: 'ephemeral' as const } : {}),
       datasetEpoch: session.datasetEpoch,
       credentialGeneration: session.credentialGeneration,
       accessExpiresAt: session.accessExpiresAt,
@@ -850,7 +853,14 @@ export class SyncAuthService {
           this.cached = this.readSavedSession();
           if (!sameCredential(this.cached, saved)) return this.getPublicSnapshot();
           if (rotated === null) this.clearSession();
-          else this.writeSession(rotated, saved.backendId, (value) => encryption.encrypt(value));
+          else
+            this.writeSession(
+              saved.enrollmentClass === 'ephemeral'
+                ? { ...rotated, enrollmentClass: 'ephemeral' }
+                : rotated,
+              saved.backendId,
+              (value) => encryption.encrypt(value),
+            );
         } finally {
           releaseWrite();
         }
@@ -922,6 +932,7 @@ export class SyncAuthService {
   getSessionScopeFields(): {
     accountId: string;
     enrollmentId: string;
+    enrollmentClass?: 'ephemeral';
     datasetEpoch: string;
     backendId: string | null;
   } | null {
@@ -930,6 +941,9 @@ export class SyncAuthService {
     return {
       accountId: this.cached.accountId,
       enrollmentId: this.cached.enrollmentId,
+      ...(this.cached.enrollmentClass === 'ephemeral'
+        ? { enrollmentClass: 'ephemeral' as const }
+        : {}),
       datasetEpoch: this.cached.datasetEpoch,
       backendId: this.cached.backendId,
     };

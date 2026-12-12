@@ -83,10 +83,13 @@ session:
   into the code at issuance and can never widen to a device session;
 - has a bounded lifetime (`enrollment_expires_at`; issuance clamps
   `sessionTtlSeconds` to backend bounds);
-- runs under a restricted operation allowlist (`EPHEMERAL_ALLOWED_OPERATIONS`
-  in `contract/operations.ts`): worker/job-claim/attempt/event/artifact/
-  approval-read/environment/credential-pull ops only — no `job.create`,
-  no code issuance, no `device.*`/`account.*` administration;
+- uses `sync.push` only to create its own recipient identity. The coordinator
+  rejects other writes, pulls, scans and snapshot reads. The worker skips
+  account recovery, peer discovery and desktop scheduling across restarts
+  and token refreshes.
+- uses the worker and execution operations listed in `EPHEMERAL_ALLOWED_OPERATIONS`
+  in `contract/operations.ts`. It cannot create jobs, issue enrollment codes
+  or administer devices or accounts.
 - is pinned on the account object's `enrollments` row at first sight, so
   a dropped class header cannot downgrade it;
 - may carry an `environment_id` binding (code issuance → session →
@@ -115,7 +118,7 @@ and it is still a contract, not a per-provider fork:
    ```json
    {
      "kind": "mezair.mesh-environment",
-     "schemaVersion": "0.1",
+     "schemaVersion": "0.2",
      "environmentId": "env_…",
      "provider": "vercel-sandbox",
      "backendUrl": "https://sync.mezair.example",
@@ -133,10 +136,10 @@ and it is still a contract, not a per-provider fork:
    parses the payload, scrubs `MEZAIR_BOOTSTRAP_JSON` from its own
    environment, writes `MEZAIR_ENVIRONMENT_ID` /
    `MEZAIR_ENVIRONMENT_PROVIDER` for the daemon, redeems
-   `mezair-daemon enroll-environment --api-url $backendUrl --code $enrollmentCode --worker`, and runs
-   `mezair-daemon run --worker` with the companion server disabled. The
-   enrollment code is consume-once so the payload is spent within seconds of
-   enrollment.
+   `mezair-daemon enroll-environment --api-url $backendUrl --code $enrollmentCode --worker`
+   and waits for the enrollment process to exit. It then starts
+   `mezair-daemon run` and the TTL watchdog. The saved configuration enables
+   the worker and disables the companion server. The code is single-use.
 
 3. On boot the worker publishes `device.policy { worker.allowJobs: true }`
    and `worker.connect`, advertises the `ephemeral-env` capability plus
@@ -282,7 +285,7 @@ never consumed.
 - `boot.mjs` — reads `MEZAIR_BOOTSTRAP_JSON` (or a provider-delivered
   payload file), validates `kind:'mezair.mesh-environment'`, exports
   `MEZAIR_ENVIRONMENT_ID`/`MEZAIR_ENVIRONMENT_PROVIDER`, scrubs the
-  bootstrap var, enrolls, and execs `mezair-daemon run --worker`.
+  bootstrap variable, enrolls and supervises `mezair-daemon run`.
 
 The image intentionally disables the companion server — an ephemeral
 environment exists to run jobs, not to serve UI.

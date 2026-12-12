@@ -219,9 +219,9 @@ export function requiredActorRole(operation: OperationName): ActorRole {
 /**
  * ENV-01: the operation allowlist for `ephemeral` (cloud environment)
  * enrollments. An environment is a job *executor*, never a job *source* or
- * trust administrator: it may sync (to receive keyring wraps and sealed
- * artifacts), publish its policy/capabilities, claim and report attempts,
- * observe its own jobs, manage its own environment record, and pull the
+ * trust administrator. It publishes only its own identity through sync.push,
+ * publishes policy and capabilities, claims and reports attempts,
+ * observes its own jobs, manages its own environment record, and pulls the
  * credential grants addressed to it. Everything else — creating jobs,
  * minting codes, deciding approvals, managing devices, account ops,
  * sharing — is denied at both the Worker route and the account object.
@@ -230,12 +230,6 @@ export const EPHEMERAL_ALLOWED_OPERATIONS: ReadonlySet<OperationName> = new Set(
   'session.describe',
   'device.policy.publish',
   'sync.push',
-  'sync.pull',
-  'sync.scan.begin',
-  'sync.scan.page',
-  'sync.scan.finish',
-  'sync.snapshot.get',
-  'sync.snapshot.chunk.get',
   'worker.connect',
   'worker.describe',
   'worker.capabilities.publish',

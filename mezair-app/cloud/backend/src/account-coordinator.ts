@@ -2409,6 +2409,19 @@ export class AccountCoordinator extends DurableObject<Env> {
 
   private async handlePush(auth: SpikeAuth, requestId: string, params: unknown): Promise<Response> {
     const push = parseSpikePushParams(params);
+    // Temporary workers publish their own task recipient key. They cannot
+    // write account data, keyring changes, or another enrollment's identity.
+    if (
+      this.effectiveEnrollmentClass(auth) === 'ephemeral' &&
+      push.changes.some(
+        (change) =>
+          change.entityType !== CRYPTO_ENTITY_DEVICE_IDENTITY ||
+          change.entityId !== auth.enrollmentId ||
+          change.operation !== 'create',
+      )
+    ) {
+      return rpcErrorResponse(requestId, 'forbidden', { reason: 'worker-identity-only' });
+    }
     // The account may delete shared data during a fair-use restriction so it
     // can reduce retained use. Do not consume receipts or enrollment sequence
     // numbers for blocked writes; the local outbox can retry when the notice

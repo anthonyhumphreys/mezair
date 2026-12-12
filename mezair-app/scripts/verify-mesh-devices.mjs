@@ -1,17 +1,19 @@
 #!/usr/bin/env node
-// Exercise the packaged services in two processes against a disposable Worker.
+// Exercise two devices and the hosted worker entrypoint against a disposable Worker.
 // No shared profile, spike auth, paid provider, or real account is involved.
 import assert from 'node:assert/strict';
-import { execFileSync, fork } from 'node:child_process';
+import { execFileSync, fork, spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, copyFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { daemonBundleOptions } from './daemon-bundle-options.mjs';
 import { build } from 'esbuild';
+import Database from 'better-sqlite3';
+import { pruneSourceCredentials } from '../cloud/images/mezair-worker/snapshot-lifecycle.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const wrangler = createRequire(join(root, 'cloud/backend/node_modules/wrangler/package.json'));
@@ -47,7 +49,7 @@ function git(...args) {
   });
 }
 
-async function device(name) {
+async function issueCode() {
   const { origin } = await worker.ready;
   const response = await fetch(origin + '/v1/enrollment-codes', {
     method: 'POST',
@@ -55,32 +57,49 @@ async function device(name) {
     body: JSON.stringify({ accountId }),
   });
   assert.equal(response.status, 200, 'issue enrollment code');
-  const { code } = await response.json();
+  return (await response.json()).code;
+}
+
+async function device(name, bootstrap) {
+  const { origin } = await worker.ready;
+  const code = bootstrap ? null : await issueCode();
   const home = join(scratch, name);
   await mkdir(home, { mode: 0o700 });
-  git('clone', '--local', '--no-hardlinks', 'seed', join(home, 'checkout'));
-  git('-C', join(home, 'checkout'), 'remote', 'remove', 'origin');
+  if (!bootstrap) {
+    git('clone', '--local', '--no-hardlinks', 'seed', join(home, 'checkout'));
+    git('-C', join(home, 'checkout'), 'remote', 'remove', 'origin');
+  }
   const bin = join(home, 'bin');
   await mkdir(bin);
   await symlink(process.execPath, join(bin, 'node'));
   await copyFile(join(root, 'scripts/fixtures/mesh-test-provider.mjs'), join(bin, 'codex.mjs'));
   await chmod(join(bin, 'codex.mjs'), 0o700);
   await symlink('codex.mjs', join(bin, 'codex'));
+  // Git itself negotiates a real clone of the pinned revision. Only the SSH
+  // transport is replaced. This program cannot contact a network endpoint.
+  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nexec /usr/bin/git upload-pack "$HOME/../seed"\n', {
+    mode: 0o700,
+  });
+  const env = {
+    HOME: home,
+    TMPDIR: home,
+    PATH: bin + ':/usr/bin:/bin',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_ALLOW_PROTOCOL: 'ssh',
+    GIT_SSH_VARIANT: 'ssh',
+    MEZAIR_CLOUD_AGENTS_ENABLED: 'true',
+    AZURE_OPENAI_API_KEY: 'synthetic-ambient-azure',
+    OPENAI_API_KEY: 'synthetic-ambient-openai',
+    SSH_AUTH_SOCK: join(home, 'unrelated-socket'),
+    MEZAIR_DATA_DIR: home,
+    MEZAIR_FIXTURE_ORIGIN: origin,
+  };
+  if (bootstrap) return startTemporaryWorker(home, env, bootstrap);
   const child = fork(bundle, [], {
     cwd: home,
     execArgv: [],
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-    env: {
-      HOME: home,
-      TMPDIR: home,
-      PATH: bin + ':/usr/bin:/bin',
-      GIT_CONFIG_NOSYSTEM: '1',
-      AZURE_OPENAI_API_KEY: 'synthetic-ambient-azure',
-      OPENAI_API_KEY: 'synthetic-ambient-openai',
-      SSH_AUTH_SOCK: join(home, 'unrelated-socket'),
-      MEZAIR_DATA_DIR: home,
-      MEZAIR_FIXTURE_ORIGIN: origin,
-    },
+    env,
   });
   clients.push(child);
   function call(command, args = {}) {
@@ -115,6 +134,91 @@ async function device(name) {
   return { call, id };
 }
 
+let temporary;
+async function startTemporaryWorker(home, env, bootstrap) {
+  // Run the image entrypoint and standalone daemon. Enrollment must exit
+  // cleanly before the second process can use its persisted scoped session.
+  const child = spawn(process.execPath, [join(scratch, 'boot.mjs')], {
+    cwd: home,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...env,
+      MEZAIR_VAULT_KEY_FILE: join(scratch, 'worker-vault', 'worker.key'),
+      MEZAIR_BOOTSTRAP_JSON: JSON.stringify({
+        ...bootstrap,
+        backendUrl: env.MEZAIR_FIXTURE_ORIGIN,
+      }),
+    },
+  });
+  // A signal may stop the entrypoint before the daemon releases the
+  // inherited output pipes. Wait for both before touching its snapshot.
+  temporary = { child, closed: new Promise((resolve) => child.once('close', resolve)) };
+  let startupError;
+  child.once('error', (error) => {
+    startupError = error;
+  });
+  let started = false;
+  let output = '';
+  function collect(chunk) {
+    output = (output + chunk.toString()).slice(-8192);
+    if (output.includes('[mezair-daemon] running')) started = true;
+  }
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  try {
+    await eventually(() => {
+      if (startupError) throw startupError;
+      if (child.exitCode !== null || child.signalCode !== null)
+        assert.fail('Worker exited before startup');
+      return started;
+    }, 'worker image startup');
+  } catch (error) {
+    console.error(output.replaceAll(bootstrap.enrollmentCode, '[redacted]'));
+    throw error;
+  }
+  return {
+    async checkpoint() {
+      await stopTemporaryWorker();
+      pruneSourceCredentials(home);
+      await rm(join(scratch, 'worker-vault'), { recursive: true, force: true });
+    },
+    async resume(next) {
+      return startTemporaryWorker(home, env, next);
+    },
+    checkIsolation() {
+      const db = new Database(join(home, 'mezair.db'), { readonly: true, fileMustExist: true });
+      try {
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sync_keyring').get().n, 0);
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM repo_index_jobs').get().n, 0);
+        assert.equal(
+          db
+            .prepare(
+              'SELECT COUNT(*) AS n FROM workspace_repo_definitions WHERE mapped_repo_id IS NOT NULL',
+            )
+            .get().n,
+          1,
+        );
+      } finally {
+        db.close();
+      }
+    },
+  };
+}
+
+async function stopTemporaryWorker() {
+  if (!temporary) return;
+  const { child, closed } = temporary;
+  temporary = undefined;
+  if (!child.pid) return;
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+  await closed;
+}
+
 async function eventually(check, description) {
   const deadline = Date.now() + 20000;
   do {
@@ -130,6 +234,16 @@ try {
     absWorkingDir: root,
     entryPoints: ['scripts/fixtures/mesh-device.ts'],
     outfile: bundle,
+    logLevel: 'silent',
+  });
+  for (const file of ['boot.mjs', 'snapshot-lifecycle.mjs']) {
+    await copyFile(join(root, 'cloud/images/mezair-worker', file), join(scratch, file));
+  }
+  await build({
+    ...daemonBundleOptions,
+    absWorkingDir: root,
+    entryPoints: ['src/daemon/main.ts'],
+    outfile: join(scratch, 'mezair-daemon.mjs'),
     logLevel: 'silent',
   });
   const backend = await build({
@@ -155,6 +269,10 @@ try {
     },
   });
   const observed = [];
+  const staged = [];
+  const suspended = [];
+  const resumed = [];
+  const terminated = [];
   const uploads = [];
   worker = new Miniflare(
     convertV4MiniflareOptions({
@@ -169,11 +287,33 @@ try {
         MACHINE_ENDPOINTS: { className: 'MachineEndpointCoordinator', useSQLite: true },
       },
       r2Buckets: ['ARTIFACTS'],
-      bindings: { ENROLLMENT_ADMIN_TOKEN: admin },
+      bindings: { ENROLLMENT_ADMIN_TOKEN: admin, MEZAIR_CLOUD_AGENTS_ENABLED: 'true' },
       outboundService() {
         throw new Error('Unexpected Worker egress');
       },
       serviceBindings: {
+        async MANAGED_PROVISIONER(request) {
+          const path = new URL(request.url).pathname;
+          if (request.method === 'POST' && path === '/v1/environments') {
+            const { bootstrap } = await request.json();
+            staged.push(bootstrap);
+            return Response.json({ providerRef: bootstrap.environmentId });
+          }
+          if (request.method === 'POST' && path.endsWith('/suspend')) {
+            suspended.push(path.split('/').at(-2));
+            return Response.json({ ok: true });
+          }
+          if (request.method === 'POST' && path.endsWith('/boot')) {
+            const { bootstrap } = await request.json();
+            resumed.push(bootstrap);
+            return Response.json({ ok: true });
+          }
+          if (request.method === 'DELETE' && path.startsWith('/v1/environments/')) {
+            terminated.push(path.split('/').at(-1));
+            return Response.json({ ok: true });
+          }
+          throw new Error('Unexpected provisioner operation');
+        },
         async OBSERVE(request) {
           if (request.method === 'PUT') uploads.push(await request.text());
           else observed.push(await request.text());
@@ -288,7 +428,92 @@ try {
   assert.equal((await b.call('worker')).connected, false);
   assert.equal((await b.call('worker')).enabled, false);
   console.log('PASS Explicit worker opt-in, sealed diagnostic on the right device, opt-out');
+  const slots = await a.call('slots');
+  assert.ok(slots > 0, 'no test-only managed capacity');
+  const hosted = await a.call('hosted', { shared, key, prompt: prompts[0] });
+  await eventually(() => staged.length === 1, 'managed environment request');
+  const [bootstrap] = staged;
+  assert.equal(bootstrap.environmentId, hosted.environmentId);
+  assert.ok(bootstrap.enrollmentCode?.startsWith('mezair-ec-'));
+  assert.ok(!JSON.stringify(bootstrap).includes('mezair-pair-'));
+  assert.equal(await a.call('slots'), slots - 1);
+  const c = await device('temporary-worker', bootstrap);
+  async function waitForEnrollment(previous) {
+    let enrollmentId;
+    await eventually(async () => {
+      enrollmentId = (await a.call('environments')).find(
+        (row) => row.environmentId === hosted.environmentId,
+      )?.enrollmentId;
+      return enrollmentId && enrollmentId !== previous;
+    }, 'fresh worker enrollment linked to the environment');
+    return enrollmentId;
+  }
+  const current = await waitForEnrollment();
+  await eventually(async () => {
+    await a.call('sync');
+    const chat = await a.call('pollChat', { id: hosted.id });
+    if (chat.error || ['failed', 'ended', 'cancelled'].includes(chat.state))
+      assert.fail('Hosted chat ' + chat.state + ' ' + (chat.error ?? ''));
+    if (chat.state !== 'completed') return false;
+    assert.equal(chat.target, current);
+    assert.deepEqual(chat.answers, [answers[0]]);
+    return true;
+  }, 'managed worker turn');
+  c.checkIsolation();
+  console.log(
+    'PASS Worker image entrypoint, fresh daemon, pinned checkout and encrypted hosted turn',
+  );
+  await a.call('idle', { id: hosted.id });
+  await eventually(
+    async () => (await a.call('pollChat', { id: hosted.id })).state === 'paused',
+    'hosted idle checkpoint',
+  );
+  assert.deepEqual(suspended, [hosted.environmentId]);
+  await c.checkpoint();
+  assert.equal(await a.call('slots'), slots);
+  await a.call('followUp', { id: hosted.id, prompt: prompts[1] });
+  await eventually(() => resumed.length === 1, 'managed resume request');
+  assert.equal(resumed[0].environmentId, hosted.environmentId);
+  assert.equal(resumed[0].resumeFromSnapshot, true);
+  assert.ok(
+    resumed[0].enrollmentCode !== bootstrap.enrollmentCode,
+    'must mint a new temporary code',
+  );
+  const restored = await c.resume(resumed[0]);
+  const renewed = await waitForEnrollment(current);
+  await eventually(async () => {
+    await a.call('sync');
+    const chat = await a.call('pollChat', { id: hosted.id });
+    if (chat.error || ['failed', 'ended', 'cancelled'].includes(chat.state))
+      assert.fail('Resumed chat ' + chat.state + ' ' + (chat.error ?? ''));
+    if (chat.state !== 'completed') return false;
+    assert.equal(chat.target, renewed);
+    assert.deepEqual(chat.answers, answers);
+    return true;
+  }, 'hosted follow-up after checkpoint');
+  restored.checkIsolation();
+  assert.equal(resumed.length, 1);
+  console.log(
+    'PASS Idle suspension, fresh worker identity and vault, encrypted follow-up in the same hosted session',
+  );
+  assert.equal(await a.call('end', { id: hosted.id }), 'ended');
+  await eventually(() => terminated.includes(hosted.environmentId), 'managed worker teardown');
+  await eventually(async () => (await a.call('slots')) === slots, 'managed slot release');
+  assert.equal(staged.length, 1);
+  await stopTemporaryWorker();
+  console.log(
+    'PASS Local managed provisioner, pinned clone, task-only worker, encrypted reply, teardown and slot release',
+  );
   const operations = observed.map((body) => JSON.parse(body));
+  const published = operations
+    .filter((entry) => entry.operation === 'sync.push')
+    .flatMap((entry) => entry.params.changes);
+  for (const enrollment of [current, renewed]) {
+    assert.ok(
+      published.some((change) => change.entityId === enrollment && change.operation === 'create'),
+      'missing temporary task recipient identity',
+    );
+  }
   const reports = operations.filter((entry) => entry.operation === 'attempt.report');
   assert.ok(reports.length >= 5, 'did not observe all diagnostic, preparation and chat reports');
   assert.ok(
@@ -340,6 +565,7 @@ try {
   await assert.rejects(b.call('job', { id }), /revoked|session|enroll|sign in|unauth|forbidden/i);
   console.log('PASS Revocation blocks further job reads');
 } finally {
+  await stopTemporaryWorker();
   await Promise.all(
     clients.map(async (child) => {
       if (child.exitCode !== null || child.signalCode !== null) return;

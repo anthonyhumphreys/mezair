@@ -593,6 +593,24 @@ describe('installDeviceSession', () => {
 });
 
 describe('backend binding and session fencing', () => {
+  it('persists the execution-only class through restart and refresh even when the replacement omits it', async () => {
+    await service.enrollWithCode(
+      'HELLO',
+      async (params) => ({
+        ...(await fake.enroll(params)),
+        enrollmentClass: 'ephemeral',
+      }),
+      'backend-1',
+    );
+    const restarted = createSyncAuthService({ userDataDir });
+    expect(restarted.getSessionScopeFields()?.enrollmentClass).toBe('ephemeral');
+    await restarted.refreshSession(fake.refresh);
+    expect(createSyncAuthService({ userDataDir }).getSessionScopeFields()?.enrollmentClass).toBe(
+      'ephemeral',
+    );
+    expect(readSessionFile(userDataDir)['credentialGeneration']).toBe(2);
+  });
+
   it('binds the session to the backend it was enrolled against', async () => {
     await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
     expect(service.getSessionScopeFields()).toEqual({

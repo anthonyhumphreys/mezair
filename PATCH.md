@@ -1306,6 +1306,12 @@ from a worker authenticated through Sync.
   completed reply or treat a finished preparation as a completed turn.
   Show each failure once. Remote messages retain the local transcript copy
   and expansion controls without local branch, rewind or resend actions.
+- Persist the server-issued temporary enrollment class through restarts and
+  refresh. An executor publishes only its own device identity to Sync. Deny
+  account pulls, snapshot reads, scans and unrelated writes on the server.
+  Skip peer discovery, account recovery and desktop scheduling on the worker.
+  The image enrollment process must exit before the supervised daemon starts
+  accepting work under its time limit.
 - A new launch must progress without any push traffic. Keep fallback checks
   bounded, stop them on disconnect, and retain the five-minute idle deadline
   for completed, failed and cancelled hosted turns. Late replies cannot revive
@@ -1319,4 +1325,8 @@ tests. Start the built daemon in a disposable profile and run
 `pnpm verify:mesh-devices` for mutual device verification, selective encrypted
 Sync, explicit worker consent, a sealed credential, two read-only turns,
 provider failure and revocation. Inspect HTTP bodies and live frames for the
-fixture's private values. The provider is a local test double. This local test cannot establish physical network reachability or hosted entitlement.
+fixture's private values. Exercise the image entrypoint and standalone daemon
+through a pinned clone, encrypted reply, suspension, new enrollment and vault,
+follow-up and teardown. The local provider, SSH transport and provisioning
+binding are test doubles. Verify network reachability, hosting and entitlement
+separately.

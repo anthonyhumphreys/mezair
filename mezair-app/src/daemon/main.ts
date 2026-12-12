@@ -237,11 +237,15 @@ async function cmdEnrollEnvironment(args: readonly string[]): Promise<void> {
     allowLoopbackHttp: apiUrl.protocol === 'http:',
   });
   pinBackend({ baseUrl: conn.baseUrl, descriptor: conn.descriptor });
-  await enrollEphemeralEnvironment(command.enrollmentCode);
-  enableSync();
-  writeConfig({ worker: true, companion: false });
-  await setMeshWorkerOptIn(true);
-  console.log('[mezair-daemon] ephemeral environment enrolled; mesh worker enabled.');
+  // The image waits for this process to exit before starting the daemon
+  // and its TTL. Opening a socket or claiming work here can strand both.
+  try {
+    await enrollEphemeralEnvironment(command.enrollmentCode);
+    writeConfig({ worker: true, companion: false });
+    console.log('[mezair-daemon] temporary environment enrolled for worker startup.');
+  } finally {
+    stopSyncRuntimeForOneShot();
+  }
 }
 
 /**

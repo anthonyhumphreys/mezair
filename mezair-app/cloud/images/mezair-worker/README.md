@@ -127,6 +127,9 @@ credentials are not automatically transferred.
 - The command is a bootstrap route, not an authorization flag: the backend binds
   the single-use code to an ephemeral environment, and the daemon rejects a
   response unless its enrolled class is `ephemeral`.
+- Enrollment saves the temporary session and exits before the worker opens a
+  socket or claims a job. The worker publishes its own recipient identity.
+  It requires no account key, journal pull or snapshot download.
 - Runs `mezair-daemon run` with `MEZAIR_ENVIRONMENT_ID` and
   `MEZAIR_ENVIRONMENT_PROVIDER` set, advertising `ephemeral-env` and reporting
   environment enrollment on connect.
@@ -134,6 +137,15 @@ credentials are not automatically transferred.
   exits 0.
 - On Cloudflare container replacement, the provisioner obtains a fresh
   single-use enrollment code for the replacement attempt.
+
+## Local acceptance
+
+From `mezair-app` with Node-native dependencies, run `pnpm verify:mesh-devices`.
+This exercises `boot.mjs` and the standalone daemon against a disposable
+backend. It checks a pinned clone, sealed replies, idle suspension, resume
+with a fresh identity and vault, and slot release. The provisioning binding,
+SSH transport and provider are local test doubles. Test the built image and
+network access on the target platform separately.
 
 ## Per-provider notes
 

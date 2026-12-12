@@ -154,6 +154,12 @@ the candidate commit and results in
   worker opt-in, an encrypted credential, two read-only turns, failure,
   opt-out and revocation. A local provider double checks the actual prompt
   and grant. HTTP and live frames are scanned for the fixture's private values.
+- The same check sends a hosted chat through the local managed binding and
+  actual worker image entrypoint. The standalone daemon clones a pinned
+  repository over a local SSH substitute. Verify the worker receives no
+  account key, skips indexing, returns a sealed reply, suspends after
+  simulated inactivity and resumes the same thread with a fresh enrollment
+  and vault. Ending the chat releases the slot.
 - Run `pnpm build:daemon` and `pnpm verify:daemon-device-auth` for daemon
   startup and device authorization against the local identity fixture.
 - Check `pnpm staging:status --ref main` after a protected staging deployment.

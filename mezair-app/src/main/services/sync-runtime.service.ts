@@ -940,6 +940,11 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   }
   if (isSyncEnabled()) {
     ensureCurrentEnrollment();
+    if (isExecutionWorker()) {
+      initializeSyncCrypto();
+      void resumeExecutionWorker();
+      return;
+    }
     meshHostPool.start();
     connectLiveChannel();
     armFallbackPoll();
@@ -961,8 +966,22 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   }
 }
 
+function isExecutionWorker(): boolean {
+  return auth?.getSessionScopeFields()?.enrollmentClass === 'ephemeral';
+}
+
+// This is an executor, never an account administrator. Do not start peer
+// discovery, dashboard control, device recovery, or source-side scheduling.
+function resumeExecutionWorker(): Promise<void> {
+  stopKeyringOnboardingPoll();
+  connectLiveChannel();
+  armFallbackPoll();
+  meshWorkerOnSyncReady();
+  return requestSync().catch(() => undefined);
+}
+
 function getMeshHostRuntimeContext(): MeshHostRuntimeContext | null {
-  if (meshNetworkBlocked) return null;
+  if (meshNetworkBlocked || isExecutionWorker()) return null;
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
   const token = auth?.getAccessToken() ?? null;
@@ -2150,6 +2169,7 @@ function resumeSyncAfterEnrollment(): void {
 
 /** Resume an already-enabled account without touching enrollment or key state. */
 function resumeEnabledSyncRuntime(): Promise<void> {
+  if (isExecutionWorker()) return resumeExecutionWorker();
   stopKeyringOnboardingPoll();
   startMeshNetworkMonitoring();
   meshHostPool?.start();
@@ -4585,6 +4605,11 @@ export function enableSync(): SyncRuntimeStatus {
     datasetEpoch: fields.datasetEpoch,
   };
   ensureCurrentEnrollment();
+  if (isExecutionWorker()) {
+    initializeSyncCrypto();
+    void resumeExecutionWorker();
+    return getRuntimeStatus();
+  }
   bindLocalEntities(scope);
   // Enrollment can complete while the backend is still paused. In that case
   // the post-enrollment bootstrap ran before `currentScope()` existed, so
@@ -5117,6 +5142,7 @@ export async function requestSync(): Promise<void> {
       !active.identityReviewRequired &&
       sessionFields !== null &&
       sessionFields.backendId === scope.backendId &&
+      sessionFields.enrollmentId === fields.enrollmentId &&
       activeToken === token &&
       active.id === scope.backendId &&
       sessionFields.accountId === scope.accountId &&
@@ -5124,6 +5150,21 @@ export async function requestSync(): Promise<void> {
     );
   };
   try {
+    if (fields.enrollmentClass === 'ephemeral') {
+      // Never ask for the account roster, recovery key, or security settings
+      // with a temporary enrollment. The sealed task supplies the workspace.
+      await runSyncCycle({
+        scope,
+        enrollmentId: fields.enrollmentId,
+        connection: { apiUrl: paths.apiUrl, limits: backend.descriptor.limits },
+        accessToken: token,
+        rpc: cycleRpc,
+        guard,
+        writeMode: 'ephemeral-identity',
+      });
+      if (guard()) lastError = null;
+      return;
+    }
     const fence = { scope, enrollmentId: fields.enrollmentId, generation };
     let ownIdentityBound = false;
     try {
@@ -5235,6 +5276,7 @@ export function onSystemResume(): void {
 }
 
 function startKeyringOnboardingPoll(): void {
+  if (isExecutionWorker()) return;
   if (isSyncEnabled()) {
     stopKeyringOnboardingPoll();
     return;
@@ -5403,6 +5445,11 @@ function connectLiveChannel(): void {
         liveState = 'live';
         reconnectAttempt = 0;
         armFallbackPoll();
+        if (isExecutionWorker()) {
+          meshWorkerOnSyncReady();
+          void requestSync().catch(() => undefined);
+          break;
+        }
         meshHostPool?.start();
         startMeshNetworkMonitoring();
         // Discovery already ran for this reconnect. Only a changed interface
@@ -5421,6 +5468,7 @@ function connectLiveChannel(): void {
         void requestSync().catch(() => undefined);
         break;
       case 'sync.invalidate':
+        if (isExecutionWorker()) break;
         void meshHostPool?.refresh().catch(() => undefined);
         void requestSync().catch(() => undefined);
         break;

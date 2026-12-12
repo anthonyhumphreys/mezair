@@ -26,7 +26,8 @@ import type {
   WorkerConnectResult,
 } from '../../contract/workers';
 import type { AccountCoordinator } from '../src/account-coordinator';
-import { expectSuccess, postRpc, spikeBearer, uniqueIds } from './helpers';
+import { CRYPTO_ENTITY_DEVICE_IDENTITY } from '../../contract/sealed';
+import { expectSuccess, hashedChange, postRpc, spikeBearer, uniqueIds } from './helpers';
 
 function accountStub(accountId: string) {
   return env.ACCOUNT.get(env.ACCOUNT.idFromName(accountId));
@@ -442,6 +443,37 @@ describe('environment lifecycle', () => {
 });
 
 describe('ephemeral enrollment restrictions', () => {
+  it('denies account reads and rejects a non-identity batch before consuming a sequence', async () => {
+    const fx = fixture('private-executor');
+    await envConnect(fx);
+    for (const operation of [
+      'sync.pull',
+      'sync.scan.begin',
+      'sync.scan.page',
+      'sync.scan.finish',
+      'sync.snapshot.get',
+      'sync.snapshot.chunk.get',
+    ]) {
+      const denied = await stubRpc(fx.accountId, fx.envAuth, operation, {});
+      expect(denied.status, operation).toBe(403);
+    }
+    for (const change of [
+      { entityType: 'workspace', entityId: 'unrelated' },
+      { entityType: CRYPTO_ENTITY_DEVICE_IDENTITY, entityId: fx.provisionerEnrollmentId },
+      {
+        entityType: CRYPTO_ENTITY_DEVICE_IDENTITY,
+        entityId: fx.envEnrollmentId,
+        operation: 'delete' as const,
+      },
+    ]) {
+      const denied = await stubRpc(fx.accountId, fx.envAuth, 'sync.push', {
+        changes: [await hashedChange({ enrollmentSequence: 1, ...change })],
+      });
+      expect(denied.status).toBe(403);
+      expect(denied.body).toMatchObject({ error: { details: { reason: 'worker-identity-only' } } });
+    }
+  });
+
   it('ephemeral sessions cannot create jobs or list devices', async () => {
     const fx = fixture('restrict');
     await envConnect(fx);

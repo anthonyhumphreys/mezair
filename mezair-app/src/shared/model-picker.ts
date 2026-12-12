@@ -1,5 +1,5 @@
 import { isAgentProvider } from './agent-providers.js';
-import { CODEX_REASONING_EFFORTS } from './codex-models.js';
+import { isReasoningEffort } from './codex-models.js';
 import type { AgentProvider, ReasoningEffort } from './types.js';
 
 export interface ModelPickerPreset {
@@ -55,8 +55,8 @@ export function normaliseModelPickerPreferences(value: unknown): ModelPickerPref
       label: preset.label.trim().slice(0, 32),
       provider: preset.provider,
       model: preset.model.trim(),
-      ...(CODEX_REASONING_EFFORTS.includes(preset.reasoningEffort as ReasoningEffort)
-        ? { reasoningEffort: preset.reasoningEffort as ReasoningEffort }
+      ...(isReasoningEffort(preset.reasoningEffort)
+        ? { reasoningEffort: preset.reasoningEffort }
         : {}),
     });
     if (presets.length === MAX_MODEL_PICKER_PRESETS) break;

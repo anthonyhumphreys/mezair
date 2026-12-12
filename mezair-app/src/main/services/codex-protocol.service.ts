@@ -1,6 +1,7 @@
 import type { DojoTokenUsage } from '../../shared/dojo-types.js';
 import type { AgentProcess } from './agent-process.js';
 import { randomUUID } from 'node:crypto';
+import { isReasoningEffort } from '../../shared/codex-models.js';
 import { parseEditorFileLocation } from '../../shared/editor-file-link.js';
 import { markdownLink, markdownLinkLabel, parseWebLink } from '../../shared/markdown-link.js';
 import type {
@@ -1384,19 +1385,7 @@ function parseSubagentActivityKind(value: unknown): CodexSubagentActivityKind | 
 }
 
 function parseReasoningEffort(value: unknown): ReasoningEffort | undefined {
-  switch (value) {
-    case 'none':
-    case 'minimal':
-    case 'low':
-    case 'medium':
-    case 'high':
-    case 'xhigh':
-    case 'max':
-    case 'ultra':
-      return value;
-    default:
-      return undefined;
-  }
+  return isReasoningEffort(value) ? value : undefined;
 }
 
 function parseUserInputQuestions(value: unknown): CodexUserInputQuestion[] {

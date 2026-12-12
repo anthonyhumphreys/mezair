@@ -5,6 +5,7 @@ import type {
   DevinCliStatus,
   LlmGatewayStatus,
 } from '../../../shared/types';
+import { resolveModelReasoningEffort } from '../../../shared/codex-models';
 import { buildChatModelOptions } from '../chat-model-options';
 
 describe('buildChatModelOptions', () => {
@@ -76,6 +77,7 @@ describe('buildChatModelOptions', () => {
       defaultReasoningEffort: 'medium',
     });
     expect(options[0].supportedReasoningEfforts).toContain('ultra');
+    expect(options[0].supportedReasoningEfforts).not.toContain('persistent');
   });
 
   it.each([
@@ -265,6 +267,41 @@ describe('buildChatModelOptions', () => {
         id: 'auto',
         label: 'Auto (Devin default)',
       }),
+    );
+  });
+
+  it('scopes reasoning to the provider when model IDs overlap', () => {
+    const model = { id: 'shared', displayName: 'Shared', serviceTiers: [] };
+    const options = buildChatModelOptions(
+      ['codex', 'llmgateway'],
+      'llmgateway',
+      model.id,
+      {
+        installed: true,
+        configuredForFoundry: false,
+        models: [{ ...model, supportedReasoningEfforts: ['medium', 'persistent'] }],
+      },
+      null,
+      {
+        connected: true,
+        credentialStatus: 'valid',
+        billingMode: 'devpass',
+        models: [
+          { ...model, supportedReasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high' },
+          { ...model, id: 'gpt-5.6-sol', supportedReasoningEfforts: [] },
+        ],
+      },
+    );
+    const codex = options.find((entry) => entry.provider === 'codex');
+    const gateway = options.find(
+      (entry) => entry.provider === 'llmgateway' && entry.id === model.id,
+    );
+    expect(codex?.supportedReasoningEfforts).toEqual(['medium', 'persistent']);
+    expect(resolveModelReasoningEffort(codex, 'persistent')).toBe('persistent');
+    expect(gateway?.supportedReasoningEfforts).toEqual(['low', 'high']);
+    expect(resolveModelReasoningEffort(gateway, 'persistent')).toBe('high');
+    expect(options.find((entry) => entry.id === 'gpt-5.6-sol')?.supportedReasoningEfforts).toEqual(
+      [],
     );
   });
 

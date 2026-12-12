@@ -7,7 +7,6 @@ export interface CodexModelOption {
   label: string;
   tier: CodexModelTier;
   description: string;
-  recommended: boolean;
   preview?: boolean;
   supportedReasoningEfforts: ReasoningEffort[];
   defaultReasoningEffort: ReasoningEffort;
@@ -16,7 +15,7 @@ export interface CodexModelOption {
 export const DEFAULT_CODEX_MODEL = 'gpt-5.6-sol';
 export const DEFAULT_CODEX_REASONING_EFFORT: ReasoningEffort = 'medium';
 
-export const CODEX_REASONING_EFFORTS: ReasoningEffort[] = [
+export const REASONING_EFFORTS = [
   'none',
   'minimal',
   'low',
@@ -25,7 +24,32 @@ export const CODEX_REASONING_EFFORTS: ReasoningEffort[] = [
   'xhigh',
   'max',
   'ultra',
-];
+  'persistent',
+] as const;
+
+// Persistent requires an explicit capability from the selected model's catalog.
+export const CODEX_REASONING_EFFORTS: ReasoningEffort[] = REASONING_EFFORTS.filter(
+  (effort) => effort !== 'persistent',
+);
+
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return REASONING_EFFORTS.some((effort) => effort === value);
+}
+
+export function modelReasoningOptions(
+  supported: unknown[],
+  preferred?: unknown,
+): Pick<CodexModelOption, 'defaultReasoningEffort' | 'supportedReasoningEfforts'> {
+  const efforts = [...new Set(supported.filter(isReasoningEffort))];
+  const fallback = efforts.includes(DEFAULT_CODEX_REASONING_EFFORT)
+    ? DEFAULT_CODEX_REASONING_EFFORT
+    : (efforts[0] ?? DEFAULT_CODEX_REASONING_EFFORT);
+  return {
+    supportedReasoningEfforts: efforts,
+    defaultReasoningEffort:
+      isReasoningEffort(preferred) && efforts.includes(preferred) ? preferred : fallback,
+  };
+}
 
 export const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
   {
@@ -33,7 +57,6 @@ export const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
     label: '5.6 Sol',
     tier: 'power',
     description: 'Flagship model for complex coding, computer use, research, and security work.',
-    recommended: true,
     supportedReasoningEfforts: CODEX_REASONING_EFFORTS,
     defaultReasoningEffort: 'medium',
   },
@@ -42,7 +65,6 @@ export const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
     label: '5.6 Terra',
     tier: 'balanced',
     description: 'Everyday Codex work with strong reasoning and lower cost than Sol.',
-    recommended: true,
     supportedReasoningEfforts: CODEX_REASONING_EFFORTS,
     defaultReasoningEffort: 'medium',
   },
@@ -51,7 +73,6 @@ export const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
     label: '5.6 Luna',
     tier: 'fast',
     description: 'Fast, lower-cost model for lighter coding and high-volume tasks.',
-    recommended: true,
     supportedReasoningEfforts: CODEX_REASONING_EFFORTS,
     defaultReasoningEffort: 'low',
   },
@@ -60,7 +81,6 @@ export const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
     label: '5.5',
     tier: 'previous',
     description: 'Previous frontier model for coding, research, and computer-use workflows.',
-    recommended: false,
     supportedReasoningEfforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
     defaultReasoningEffort: 'medium',
   },
@@ -69,7 +89,6 @@ export const CODEX_MODEL_OPTIONS: CodexModelOption[] = [
     label: '5.3 Codex Spark',
     tier: 'preview',
     description: 'Text-only preview model for near-instant coding iteration.',
-    recommended: false,
     preview: true,
     supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
     defaultReasoningEffort: 'low',
@@ -85,12 +104,11 @@ export function getCodexModelReasoningOptions(
   detectedModels?: CodexDetectedModel[],
 ): Pick<CodexModelOption, 'defaultReasoningEffort' | 'supportedReasoningEfforts'> {
   const detectedModel = detectedModels?.find((model) => model.id === modelId && !model.hidden);
-  if (detectedModel?.supportedReasoningEfforts.length) {
-    return {
-      defaultReasoningEffort:
-        detectedModel.defaultReasoningEffort ?? DEFAULT_CODEX_REASONING_EFFORT,
-      supportedReasoningEfforts: detectedModel.supportedReasoningEfforts,
-    };
+  if (detectedModel) {
+    return modelReasoningOptions(
+      detectedModel.supportedReasoningEfforts,
+      detectedModel.defaultReasoningEffort,
+    );
   }
 
   const documentedModel = getCodexModelOption(modelId);
@@ -107,11 +125,19 @@ export function resolveCodexReasoningEffort(
   effort: string | null | undefined,
   detectedModels?: CodexDetectedModel[],
 ): ReasoningEffort {
-  const options = getCodexModelReasoningOptions(modelId, detectedModels);
-  const normalised = normaliseReasoningEffort(effort, options.defaultReasoningEffort);
-  return options.supportedReasoningEfforts.includes(normalised)
-    ? normalised
-    : options.defaultReasoningEffort;
+  return resolveModelReasoningEffort(
+    getCodexModelReasoningOptions(modelId, detectedModels),
+    effort,
+  );
+}
+
+export function resolveModelReasoningEffort(
+  model: Pick<CodexModelOption, 'defaultReasoningEffort' | 'supportedReasoningEfforts'> | undefined,
+  effort: string | null | undefined,
+): ReasoningEffort {
+  return isReasoningEffort(effort) && model?.supportedReasoningEfforts.includes(effort)
+    ? effort
+    : (model?.defaultReasoningEffort ?? DEFAULT_CODEX_REASONING_EFFORT);
 }
 
 export function normaliseCodexModel(modelId: string | null | undefined): string {
@@ -123,7 +149,5 @@ export function normaliseReasoningEffort(
   effort: string | null | undefined,
   fallback: ReasoningEffort = DEFAULT_CODEX_REASONING_EFFORT,
 ): ReasoningEffort {
-  return CODEX_REASONING_EFFORTS.includes(effort as ReasoningEffort)
-    ? (effort as ReasoningEffort)
-    : fallback;
+  return isReasoningEffort(effort) ? effort : fallback;
 }

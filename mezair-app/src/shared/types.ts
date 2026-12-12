@@ -661,8 +661,7 @@ export interface ChatAttachmentInput {
 }
 
 /** Reasoning effort levels supported by Codex (`model_reasoning_effort` / app-server `effort`). */
-export type ReasoningEffort =
-  'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type ReasoningEffort = (typeof import('./codex-models.js').REASONING_EFFORTS)[number];
 
 export type WorkflowExecutionStrategy = 'focused' | 'adaptive' | 'parallel' | 'review-team';
 export type AgentProvider =

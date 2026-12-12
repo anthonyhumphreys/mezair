@@ -40,6 +40,7 @@ import type {
   CodexMode,
   ReasoningEffort,
 } from '../../../shared/types';
+import { CODEX_REASONING_EFFORTS, REASONING_EFFORTS } from '../../../shared/codex-models';
 import { ProviderCloudDialog } from './ProviderCloudDialog';
 import { VoiceInputButton } from './VoiceInputButton';
 import { ContextMeter, type ChatContextUsage } from './ContextMeter';
@@ -2582,16 +2583,17 @@ function scopeLabel(scope: CodexRegisteredSkill['scope']): string {
 
 const RUN_SETTINGS_MENU_ID = 'chat-run-settings-menu';
 
-const REASONING_EFFORT_OPTIONS: { level: ReasoningEffort; description: string }[] = [
-  { level: 'none', description: 'Fastest; no extended reasoning' },
-  { level: 'minimal', description: 'Very light reasoning for trivial tasks' },
-  { level: 'low', description: 'Light reasoning, quick responses' },
-  { level: 'medium', description: 'Balanced default for everyday work' },
-  { level: 'high', description: 'Deeper reasoning for complex tasks' },
-  { level: 'xhigh', description: 'Extra high reasoning for difficult tradeoffs' },
-  { level: 'max', description: 'Maximum single-agent depth for hard problems' },
-  { level: 'ultra', description: 'Subagent-backed effort for splittable work' },
-];
+const REASONING_DESCRIPTIONS: Record<ReasoningEffort, string> = {
+  none: 'Fastest; no extended reasoning',
+  minimal: 'Very light reasoning for trivial tasks',
+  low: 'Light reasoning, quick responses',
+  medium: 'Balanced default for everyday work',
+  high: 'Deeper reasoning for complex tasks',
+  xhigh: 'Extra high reasoning for difficult tradeoffs',
+  max: 'Maximum single-agent depth for hard problems',
+  ultra: 'Subagent-backed effort for splittable work',
+  persistent: 'Keep working on long-running tasks',
+};
 
 function formatReasoningLabel(level: ReasoningEffort): string {
   if (level === 'xhigh') return 'Extra high';
@@ -2601,9 +2603,9 @@ function formatReasoningLabel(level: ReasoningEffort): string {
 /** Cursor encodes effort in its model ids: `gpt-5-high` or `gpt-5.6-sol[reasoning=medium]`. */
 export function getCursorModelReasoningEffort(model: string): ReasoningEffort | undefined {
   const bracketed = /\[reasoning=([a-z]+)\]$/.exec(model)?.[1];
-  return REASONING_EFFORT_OPTIONS.find((option) =>
-    bracketed ? option.level === bracketed : model.endsWith(`-${option.level}`),
-  )?.level;
+  return REASONING_EFFORTS.find((level) =>
+    bracketed ? level === bracketed : model.endsWith(`-${level}`),
+  );
 }
 
 /**
@@ -2725,7 +2727,7 @@ export function getRunSettingsDetail({
   model,
   modelProvider,
   reasoningLevel,
-  reasoningOptions = REASONING_EFFORT_OPTIONS.map((option) => option.level),
+  reasoningOptions = CODEX_REASONING_EFFORTS,
   collaborationMode,
   fastMode,
   fastModeAvailable,
@@ -2850,7 +2852,7 @@ function RunSettingsFields({
   executionStrategy,
   onExecutionStrategyChange,
   reasoningLevel,
-  reasoningOptions = REASONING_EFFORT_OPTIONS.map((option) => option.level),
+  reasoningOptions = CODEX_REASONING_EFFORTS,
   onReasoningChange,
   collaborationMode,
   onCollaborationModeChange,
@@ -2859,9 +2861,6 @@ function RunSettingsFields({
   onFastModeChange,
 }: RunSettingsProps) {
   const reasoningLabelId = useId();
-  const availableOptions = REASONING_EFFORT_OPTIONS.filter((option) =>
-    reasoningOptions.includes(option.level),
-  );
   const acpReasoning = isAcpAgentProvider(modelProvider)
     ? getAcpReasoningSummary(modelProvider, model)
     : null;
@@ -2914,15 +2913,15 @@ function RunSettingsFields({
         </div>
       ) : (
         onReasoningChange &&
-        availableOptions.length > 0 && (
+        reasoningOptions.length > 0 && (
           <OptionList
             label="Reasoning"
             value={reasoningLevel}
             onChange={onReasoningChange}
-            options={availableOptions.map((option) => ({
-              id: option.level,
-              label: formatReasoningLabel(option.level),
-              description: option.description,
+            options={reasoningOptions.map((effort) => ({
+              id: effort,
+              label: formatReasoningLabel(effort),
+              description: REASONING_DESCRIPTIONS[effort],
             }))}
           />
         )
@@ -3000,7 +2999,7 @@ function RunSettingsDropdown({ compact, ...props }: RunSettingsProps & { compact
     props.model,
     props.modelProvider,
     props.reasoningLevel,
-    props.reasoningOptions ?? REASONING_EFFORT_OPTIONS.map((option) => option.level),
+    props.reasoningOptions ?? CODEX_REASONING_EFFORTS,
   );
   const label = [
     props.collaborationMode === 'plan' ? 'Plan' : 'Build',

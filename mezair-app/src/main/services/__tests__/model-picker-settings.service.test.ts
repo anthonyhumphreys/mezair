@@ -38,6 +38,32 @@ describe('persisted Antigravity settings', () => {
 });
 
 describe('persisted model picker preferences', () => {
+  it('preserves Persistent in the active selection and saved presets', () => {
+    const model = 'gpt-6.3-astra';
+    updateSettings({
+      llmProvider: 'codex',
+      openaiModel: model,
+      reasoningLevel: 'persistent',
+      modelPicker: {
+        style: 'dropdown',
+        presets: [
+          {
+            id: 'long',
+            label: 'Long task',
+            provider: 'codex',
+            model,
+            reasoningEffort: 'persistent',
+          },
+        ],
+      },
+    });
+    expect(getSettings()).toMatchObject({
+      openaiModel: model,
+      reasoningLevel: 'persistent',
+      modelPicker: { presets: [{ reasoningEffort: 'persistent' }] },
+    });
+  });
+
   it('round-trips cross-provider presets without changing the current model', () => {
     const preferences: ModelPickerPreferences = {
       style: 'slider',

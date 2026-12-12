@@ -10,7 +10,7 @@ import {
   cancelRemoteChat,
 } from '../services/remote-chat.service.js';
 import { isPermissionMode } from '../../../cloud/contract/permissions.js';
-import type { ReasoningEffort } from '../../shared/types.js';
+import { isReasoningEffort } from '../../shared/codex-models.js';
 import { setMeshMaximumPermissionMode } from '../services/mesh-worker.service.js';
 import { ipcMain } from 'electron';
 import { cancelHostedSyncSignIn, connectHostedSync } from '../services/sync-setup.service.js';
@@ -103,19 +103,6 @@ function expectedChatScope(payload: Record<string, unknown>) {
     datasetEpoch: requiredText(scope, 'datasetEpoch'),
     enrollmentId: requiredText(scope, 'enrollmentId'),
   };
-}
-
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return (
-    value === 'none' ||
-    value === 'minimal' ||
-    value === 'low' ||
-    value === 'medium' ||
-    value === 'high' ||
-    value === 'xhigh' ||
-    value === 'max' ||
-    value === 'ultra'
-  );
 }
 
 export function registerSyncRuntimeHandlers(): void {

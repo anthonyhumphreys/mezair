@@ -8,7 +8,7 @@ import type {
   WorkflowTemplateInput,
   WorkflowTeamStrategy,
 } from './types';
-import { DEFAULT_CODEX_MODEL } from './codex-models';
+import { DEFAULT_CODEX_MODEL, isReasoningEffort } from './codex-models';
 
 export const TEAM_STRATEGIES: Array<{
   id: WorkflowTeamStrategy;
@@ -80,11 +80,7 @@ export function validateOrchestration(value?: WorkflowOrchestration): void {
       throw new Error('Every specialist needs a name, persona, and model.');
     if (!WORKER_AGENT_PROVIDERS.includes(profile.provider))
       throw new Error('Unknown specialist provider.');
-    if (
-      !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(
-        profile.reasoningEffort,
-      )
-    )
+    if (!isReasoningEffort(profile.reasoningEffort))
       throw new Error('Unknown specialist reasoning level.');
     if (
       !Array.isArray(profile.capabilities) ||

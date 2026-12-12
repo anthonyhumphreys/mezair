@@ -57,7 +57,7 @@ import type {
 import {
   CODEX_REASONING_EFFORTS,
   DEFAULT_CODEX_MODEL,
-  resolveCodexReasoningEffort,
+  resolveModelReasoningEffort,
 } from '../../shared/codex-models';
 import { useWorkspace, repoIsMapped } from './WorkspaceContext';
 import { loadDesignModePreference } from '../utils/design-mode';
@@ -1251,8 +1251,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const applySelection = async (selection?: CodexSelectionChangedDetail) => {
       const requestId = ++modelSelectionRequestRef.current;
       const settings = await window.mezair.settings.get();
+      // Settings broadcasts the draft selection before its autosave completes.
+      const provider = selection?.provider ?? settings.llmProvider;
       const enabledProviders = [
-        ...new Set<AgentProvider>([settings.llmProvider, ...(settings.enabledLlmProviders ?? [])]),
+        ...new Set<AgentProvider>([provider, ...(settings.enabledLlmProviders ?? [])]),
       ];
       const [codexStatus, cursorStatus, devinStatus, llmGatewayStatus, claudeStatus] =
         await Promise.all([
@@ -1273,7 +1275,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             : Promise.resolve(null),
         ]);
       if (requestId !== modelSelectionRequestRef.current) return;
-      const provider = settings.llmProvider;
       const model =
         provider === 'agy'
           ? 'auto'
@@ -1294,10 +1295,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const reasoning = selectedOption?.supportedReasoningEfforts ?? [];
       const effort = isAcpAgentProvider(provider)
         ? (selection?.reasoningEffort ?? settings.reasoningLevel)
-        : resolveCodexReasoningEffort(
-            model,
+        : resolveModelReasoningEffort(
+            selectedOption,
             selection?.reasoningEffort ?? settings.reasoningLevel,
-            provider === 'llmgateway' ? llmGatewayStatus?.models : codexStatus?.models,
           );
       const currentSession = sessionRef.current;
       if (currentSession?.provider && currentSession.provider !== provider) {
@@ -1334,9 +1334,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const candidateReasoning = requestedReasoning ?? reasoningLevelRef.current;
       const nextReasoning = isAcpAgentProvider(nextProvider)
         ? reasoningLevelRef.current
-        : option?.supportedReasoningEfforts.includes(candidateReasoning)
-          ? candidateReasoning
-          : (option?.defaultReasoningEffort ?? 'medium');
+        : resolveModelReasoningEffort(option, candidateReasoning);
       if (activeWorkspace)
         bindThreadAccessProvider(activeWorkspace.id, activeThreadId, modelProvider);
       if (nextProvider !== modelProvider && activeThreadId) {
@@ -1349,7 +1347,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setModelState(nextModel);
       setModelProvider(nextProvider);
       if (!isAcpAgentProvider(nextProvider)) {
-        setReasoningOptions(option?.supportedReasoningEfforts ?? CODEX_REASONING_EFFORTS);
+        setReasoningOptions(option?.supportedReasoningEfforts ?? []);
         setReasoningLevel(nextReasoning);
       } else {
         setReasoningOptions([]);

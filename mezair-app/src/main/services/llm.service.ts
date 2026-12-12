@@ -506,14 +506,13 @@ async function callLlmUnqueued(
           max_completion_tokens: maxTokens,
           ...(options?.textOnly ? {} : { temperature }),
         };
-        // Direct OpenAI API calls use the standard reasoning efforts. Codex-only max/ultra
+        // Direct OpenAI API calls use the standard reasoning efforts. Codex-only efforts
         // travel through the Codex app-server path instead.
         if (
           !options?.textOnly &&
           effectiveModel.startsWith('gpt-5') &&
           settings.reasoningLevel &&
-          settings.reasoningLevel !== 'max' &&
-          settings.reasoningLevel !== 'ultra'
+          ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(settings.reasoningLevel)
         ) {
           body.reasoning_effort = settings.reasoningLevel;
         }

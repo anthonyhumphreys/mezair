@@ -365,6 +365,18 @@ describe('utility request budgets', () => {
     vi.clearAllMocks();
     resetLlmClient();
   });
+  it('keeps Persistent out of direct API calls', async () => {
+    mocks.getSettings.mockReturnValue({
+      llmProvider: 'openai',
+      openaiApiKey: 'test',
+      openaiModel: 'gpt-5.6-sol',
+      reasoningLevel: 'persistent',
+    });
+    mocks.completionCreate.mockResolvedValue({ choices: [{ message: { content: 'summary' } }] });
+    await callLlm('Summarise', 1000, 0.2, 0, { provider: 'openai' });
+    expect(mocks.completionCreate.mock.calls.at(-1)?.[0]).not.toHaveProperty('reasoning_effort');
+  });
+
   it('uses an explicit background reasoning budget rather than the chat budget', async () => {
     mocks.getSettings.mockReturnValue({
       llmProvider: 'openai',

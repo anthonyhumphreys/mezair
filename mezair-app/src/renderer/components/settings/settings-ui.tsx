@@ -320,6 +320,8 @@ export function ReasoningButton({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={cx(
         'min-w-0 flex-1 rounded-lg border p-3 text-left transition-colors sm:min-w-[9rem]',

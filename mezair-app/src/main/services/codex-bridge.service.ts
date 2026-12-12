@@ -3,8 +3,8 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { CodexCliStatus, CodexDetectedModel, ReasoningEffort } from '../../shared/types.js';
-import { normaliseReasoningEffort } from '../../shared/codex-models.js';
+import type { CodexCliStatus, CodexDetectedModel } from '../../shared/types.js';
+import { modelReasoningOptions } from '../../shared/codex-models.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -76,30 +76,28 @@ async function listCodexModels(): Promise<CodexDetectedModel[] | undefined> {
   }
 }
 
-function normaliseDebugModel(value: unknown): CodexDetectedModel | null {
+export function normaliseDebugModel(value: unknown): CodexDetectedModel | null {
   if (!value || typeof value !== 'object') return null;
   const model = value as Record<string, unknown>;
   const id = readString(model.slug) ?? readString(model.id) ?? readString(model.model);
   if (!id) return null;
 
-  const supportedReasoningEfforts = Array.isArray(model.supported_reasoning_levels)
-    ? model.supported_reasoning_levels
-        .map((item) =>
-          item && typeof item === 'object'
-            ? normaliseReasoningEffort(readString((item as Record<string, unknown>).effort))
-            : null,
-        )
-        .filter((effort): effort is ReasoningEffort => Boolean(effort))
+  const levels = Array.isArray(model.supported_reasoning_levels)
+    ? model.supported_reasoning_levels.map((item) =>
+        item && typeof item === 'object' ? readString(item.effort) : readString(item),
+      )
     : [];
+  const { supportedReasoningEfforts, defaultReasoningEffort } = modelReasoningOptions(
+    levels,
+    readString(model.default_reasoning_level),
+  );
 
   return {
     id,
     displayName: readString(model.display_name) ?? readString(model.displayName) ?? id,
     description: readString(model.description),
     hidden: model.visibility === 'hidden' || model.hidden === true,
-    defaultReasoningEffort: readString(model.default_reasoning_level)
-      ? normaliseReasoningEffort(readString(model.default_reasoning_level))
-      : undefined,
+    defaultReasoningEffort: supportedReasoningEfforts.length ? defaultReasoningEffort : undefined,
     supportedReasoningEfforts,
     serviceTiers: Array.isArray(model.service_tiers)
       ? model.service_tiers

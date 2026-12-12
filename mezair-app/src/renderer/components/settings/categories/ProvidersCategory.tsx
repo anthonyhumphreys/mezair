@@ -15,13 +15,7 @@ import type {
   LlmGatewayStatus,
   ReasoningEffort,
 } from '../../../../shared/types';
-import {
-  CODEX_MODEL_OPTIONS,
-  CODEX_REASONING_EFFORTS,
-  DEFAULT_CODEX_MODEL,
-  resolveCodexReasoningEffort,
-  type CodexModelOption,
-} from '../../../../shared/codex-models';
+import { DEFAULT_CODEX_MODEL, resolveModelReasoningEffort } from '../../../../shared/codex-models';
 import { AzureCliSetup } from '../../shared/AzureCliSetup';
 import { SettingsLink } from '../../shared/SettingsLink';
 import { azureEndpoint } from '../../../../shared/azure-endpoint';
@@ -53,8 +47,6 @@ import {
   TestButton,
   type TestStatus,
 } from '../settings-ui';
-
-type CodexModelPickerOption = CodexModelOption & { source: 'docs' | 'cli' };
 
 const AGENT_PROVIDER_OPTIONS: Array<{
   id: AgentProvider;
@@ -103,27 +95,6 @@ const AGENT_PROVIDER_OPTIONS: Array<{
   },
 ];
 
-function buildCodexModelOptions(status: CodexCliStatus | null): CodexModelPickerOption[] {
-  const detected = status?.models
-    ?.filter((model) => !model.hidden)
-    .map<CodexModelPickerOption>((model) => ({
-      id: model.id,
-      label: model.displayName ?? model.id,
-      tier: 'preview',
-      description: model.description ?? 'Detected from the local Codex CLI model catalog.',
-      defaultReasoningEffort: model.defaultReasoningEffort ?? 'medium',
-      supportedReasoningEfforts: model.supportedReasoningEfforts,
-      recommended: model.id === DEFAULT_CODEX_MODEL,
-      source: 'cli',
-    }));
-
-  if (detected?.length) {
-    return detected;
-  }
-
-  return CODEX_MODEL_OPTIONS.map((model) => ({ ...model, source: 'docs' }));
-}
-
 function formatReasoningLabel(effort: ReasoningEffort): string {
   if (effort === 'xhigh') return 'Extra High';
   return effort.charAt(0).toUpperCase() + effort.slice(1);
@@ -147,6 +118,8 @@ function describeReasoningEffort(effort: ReasoningEffort): string {
       return 'Deep single task';
     case 'ultra':
       return 'Subagent work';
+    case 'persistent':
+      return 'Long-running tasks';
   }
 }
 
@@ -319,60 +292,64 @@ export function ProvidersCategory() {
     if (agyEnabled) void refreshAgyStatus();
   }, [agyEnabled, refreshAgyStatus]);
 
-  const codexModelOptions = buildCodexModelOptions(codexStatus);
   const selectedModelId =
     settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL);
-  const selectedModel = codexModelOptions.find((model) => model.id === selectedModelId);
+  const modelOptions = buildChatModelOptions(
+    enabledProviders,
+    provider,
+    selectedModelId,
+    codexStatus,
+    cursorStatus,
+    llmGatewayStatus,
+    devinStatus,
+    claudeStatus,
+  );
+  const providerModels = modelOptions.filter((model) => model.provider === provider);
+  const selectedModel = providerModels.find((model) => model.id === selectedModelId);
   const selectedLlmGatewayModel = llmGatewayStatus?.models.find(
     (model) => model.id === selectedModelId,
   );
-  const reasoningOptions = selectedModel?.supportedReasoningEfforts?.length
-    ? selectedModel.supportedReasoningEfforts
-    : selectedLlmGatewayModel?.supportedReasoningEfforts.length
-      ? selectedLlmGatewayModel.supportedReasoningEfforts
-      : CODEX_REASONING_EFFORTS;
-  const selectedReasoningEffort = resolveCodexReasoningEffort(
-    selectedModelId,
+  const reasoningOptions = selectedModel?.supportedReasoningEfforts ?? [];
+  const selectedReasoningEffort = resolveModelReasoningEffort(
+    selectedModel,
     settings.reasoningLevel,
-    provider === 'llmgateway' ? llmGatewayStatus?.models : codexStatus?.models,
   );
   const assistProvider = settings.threadAssistProvider ?? 'off';
   const assistAgentProvider = AGENT_PROVIDER_OPTIONS.some((option) => option.id === assistProvider)
     ? (assistProvider as AgentProvider)
     : null;
+  const modelsFor = (agent: AgentProvider, model: string | null) =>
+    buildProviderModelOptions(
+      agent,
+      model,
+      codexStatus,
+      cursorStatus,
+      llmGatewayStatus,
+      devinStatus,
+      claudeStatus,
+    );
   const assistModelOptions = assistAgentProvider
-    ? buildProviderModelOptions(
-        assistAgentProvider,
-        settings.threadAssistModel || null,
-        codexStatus,
-        cursorStatus,
-        llmGatewayStatus,
-        devinStatus,
-        claudeStatus,
-      )
+    ? modelsFor(assistAgentProvider, settings.threadAssistModel || null)
     : [];
 
   const announceSelection = (patch: Partial<AppSettings>) => {
     const merged = { ...settings, ...patch };
-    const model = merged.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL);
+    const nextProvider = merged.llmProvider ?? provider;
+    const model = merged.openaiModel ?? (nextProvider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL);
     if (!model) return;
     dispatchCodexSelectionChanged({
+      provider: nextProvider,
       model,
-      reasoningEffort: resolveCodexReasoningEffort(
-        model,
-        merged.reasoningLevel,
-        merged.llmProvider === 'llmgateway' ? llmGatewayStatus?.models : codexStatus?.models,
-      ),
+      reasoningEffort: merged.reasoningLevel,
     });
   };
 
-  const updateCodexModel = (modelId: string) => {
-    const reasoningEffort = resolveCodexReasoningEffort(
-      modelId,
-      settings.reasoningLevel,
-      provider === 'llmgateway' ? llmGatewayStatus?.models : codexStatus?.models,
-    );
-    const patch: Partial<AppSettings> = { openaiModel: modelId, reasoningLevel: reasoningEffort };
+  const updateModel = (modelId: string) => {
+    const model = providerModels.find((option) => option.id === modelId);
+    const patch: Partial<AppSettings> = { openaiModel: modelId };
+    if (model?.supportedReasoningEfforts.length) {
+      patch.reasoningLevel = resolveModelReasoningEffort(model, settings.reasoningLevel);
+    }
     draft.updateMany(patch);
     announceSelection(patch);
   };
@@ -388,6 +365,12 @@ export function ProvidersCategory() {
       cursor: cursorStatus?.models.map((model) => model.id) ?? [],
       devin: devinStatus?.models.map((model) => model.id) ?? [],
     });
+    const nextModel = modelsFor(nextProvider, next.openaiModel ?? null).find(
+      (option) => option.id === next.openaiModel,
+    );
+    if (nextModel?.supportedReasoningEfforts.length) {
+      next.reasoningLevel = resolveModelReasoningEffort(nextModel, settings.reasoningLevel);
+    }
     draft.updateMany(next);
     announceSelection(next);
   };
@@ -853,13 +836,11 @@ export function ProvidersCategory() {
               className="w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent"
             />
             <datalist id="settings-claude-models">
-              {buildProviderModelOptions('claude', null, null, null, null, null, claudeStatus).map(
-                (model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}
-                  </option>
-                ),
-              )}
+              {modelsFor('claude', null).map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.label}
+                </option>
+              ))}
             </datalist>
             <p className="text-xs text-text-tertiary">
               Choose a model or enter a Claude model ID. Auto uses your CLI configuration. Model
@@ -923,16 +904,16 @@ export function ProvidersCategory() {
           </div>
         )}
 
-        {(provider === 'codex' || provider === 'openai') && (
+        {(provider === 'codex' || provider === 'openai' || provider === 'azure') && (
           <div className="space-y-4 rounded-md border border-border bg-bg-primary p-4">
             <div className="space-y-1">
               <label className="block text-sm text-text-secondary">Codex Model</label>
               <select
                 value={selectedModelId}
-                onChange={(event) => updateCodexModel(event.target.value)}
+                onChange={(event) => updateModel(event.target.value)}
                 className="w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent"
               >
-                {codexModelOptions.map((model) => (
+                {providerModels.map((model) => (
                   <option key={model.id} value={model.id}>
                     {model.label} - {model.id}
                   </option>
@@ -1026,58 +1007,32 @@ export function ProvidersCategory() {
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
-              {codexModelOptions.map((model) => (
+              {providerModels.map((model) => (
                 <button
                   key={model.id}
                   type="button"
-                  onClick={() => updateCodexModel(model.id)}
+                  onClick={() => updateModel(model.id)}
                   className={`rounded-lg border p-3 text-left transition-colors ${
                     selectedModelId === model.id
                       ? 'border-accent bg-accent/10'
                       : 'border-border bg-bg-secondary hover:bg-bg-tertiary'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`text-sm font-medium ${
-                        selectedModelId === model.id ? 'text-accent' : 'text-text-primary'
-                      }`}
-                    >
-                      {model.label}
-                    </span>
-                    {model.recommended && (
-                      <span className="rounded-full bg-success/10 px-2 py-0.5 text-eyebrow uppercase text-success">
-                        Recommended
-                      </span>
-                    )}
-                  </div>
+                  <span
+                    className={`text-sm font-medium ${
+                      selectedModelId === model.id ? 'text-accent' : 'text-text-primary'
+                    }`}
+                  >
+                    {model.label}
+                  </span>
                   <p className="mt-1 text-xs text-text-tertiary">{model.description}</p>
-                  {model.source === 'cli' && (
+                  {codexStatus?.models?.some((item) => !item.hidden && item.id === model.id) && (
                     <p className="mt-2 text-eyebrow uppercase text-text-tertiary">
                       Detected from Codex CLI
                     </p>
                   )}
                 </button>
               ))}
-            </div>
-
-            <div className="space-y-1">
-              <label className="block text-sm text-text-secondary">Reasoning Effort</label>
-              <div className="grid gap-2 sm:grid-cols-4">
-                {reasoningOptions.map((effort) => (
-                  <ReasoningButton
-                    key={effort}
-                    label={formatReasoningLabel(effort)}
-                    description={describeReasoningEffort(effort)}
-                    active={selectedReasoningEffort === effort}
-                    onClick={() => updateReasoning(effort)}
-                  />
-                ))}
-              </div>
-              <p className="text-xs text-text-tertiary">
-                Max gives one task more depth. Ultra uses subagents for work that can split into
-                meaningful parts.
-              </p>
             </div>
           </div>
         )}
@@ -1088,7 +1043,7 @@ export function ProvidersCategory() {
               <label className="block text-sm text-text-secondary">LLMGateway model</label>
               <select
                 value={selectedModelId}
-                onChange={(event) => updateCodexModel(event.target.value)}
+                onChange={(event) => updateModel(event.target.value)}
                 className="w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent"
               >
                 {!selectedModelId && (
@@ -1132,20 +1087,29 @@ export function ProvidersCategory() {
                 </div>
               )}
             </div>
-            <div className="space-y-1">
-              <label className="block text-sm text-text-secondary">Reasoning effort</label>
-              <div className="grid gap-2 sm:grid-cols-4">
-                {reasoningOptions.map((effort) => (
-                  <ReasoningButton
-                    key={effort}
-                    label={formatReasoningLabel(effort)}
-                    description={describeReasoningEffort(effort)}
-                    active={selectedReasoningEffort === effort}
-                    onClick={() => updateReasoning(effort)}
-                  />
-                ))}
-              </div>
+          </div>
+        )}
+
+        {reasoningOptions.length > 0 && (
+          <div className="space-y-1">
+            <label className="block text-sm text-text-secondary">Reasoning Effort</label>
+            <div className="grid gap-2 sm:grid-cols-4">
+              {reasoningOptions.map((effort) => (
+                <ReasoningButton
+                  key={effort}
+                  label={formatReasoningLabel(effort)}
+                  description={describeReasoningEffort(effort)}
+                  active={selectedReasoningEffort === effort}
+                  onClick={() => updateReasoning(effort)}
+                />
+              ))}
             </div>
+            {reasoningOptions.includes('max') && reasoningOptions.includes('ultra') && (
+              <p className="text-xs text-text-tertiary">
+                Max gives one task more depth. Ultra uses subagents for work that can split into
+                meaningful parts.
+              </p>
+            )}
           </div>
         )}
       </SettingsPanel>
@@ -1159,16 +1123,7 @@ export function ProvidersCategory() {
       >
         <ModelPickerPreferencesEditor
           preferences={settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES}
-          options={buildChatModelOptions(
-            enabledProviders,
-            provider,
-            selectedModelId,
-            codexStatus,
-            cursorStatus,
-            llmGatewayStatus,
-            devinStatus,
-            claudeStatus,
-          )}
+          options={modelOptions}
           provider={provider}
           model={selectedModelId}
           onChange={(preferences) => draft.update('modelPicker', preferences)}

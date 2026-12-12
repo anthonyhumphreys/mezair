@@ -1,5 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { readTomlAgentsMaxThreads, updateTomlAgentsMaxThreads } from '../codex-bridge.service';
+import {
+  normaliseDebugModel,
+  readTomlAgentsMaxThreads,
+  updateTomlAgentsMaxThreads,
+} from '../codex-bridge.service';
+
+describe('Codex model catalog', () => {
+  it('keeps Persistent distinct from Medium and ignores duplicate or unknown levels', () => {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+    expect(
+      normaliseDebugModel({
+        slug: 'gpt-6.3-astra',
+        default_reasoning_level: 'persistent',
+        supported_reasoning_levels: [...levels, 'future', 'medium'].map((effort) => ({ effort })),
+      }),
+    ).toMatchObject({
+      supportedReasoningEfforts: levels,
+      defaultReasoningEffort: 'persistent',
+    });
+  });
+
+  it('uses a supported default even if the CLI default is unknown', () => {
+    expect(
+      normaliseDebugModel({
+        slug: 'custom',
+        default_reasoning_level: 'future',
+        supported_reasoning_levels: [{ effort: 'high' }, {}, null],
+      }),
+    ).toMatchObject({ supportedReasoningEfforts: ['high'], defaultReasoningEffort: 'high' });
+  });
+});
 
 describe('Codex agent configuration', () => {
   it('reads max_threads only from the agents section', () => {

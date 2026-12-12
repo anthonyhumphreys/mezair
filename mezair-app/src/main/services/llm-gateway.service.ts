@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { shell } from 'electron';
+import { modelReasoningOptions } from '../../shared/codex-models.js';
 import type {
   LlmGatewayBillingMode,
   LlmGatewayModel,
@@ -19,20 +20,9 @@ const MODELS_DEV_URL = 'https://models.dev/api.json';
 const LLM_GATEWAY_KEY_URL = `${LLM_GATEWAY_API_URL}/key`;
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const MODEL_CACHE_TTL_MS = 15 * 60 * 1000;
-const REASONING_EFFORTS = new Set<ReasoningEffort>([
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-  'ultra',
-]);
 
 let modelCache:
-  | { billingMode: LlmGatewayBillingMode; models: LlmGatewayModel[]; expiresAt: number }
-  | undefined;
+  { billingMode: LlmGatewayBillingMode; models: LlmGatewayModel[]; expiresAt: number } | undefined;
 let loginGeneration = 0;
 let activeLogin:
   | {
@@ -76,14 +66,6 @@ function orgForMode(mode: LlmGatewayBillingMode): 'devpass' | 'default' {
   return mode === 'devpass' ? 'devpass' : 'default';
 }
 
-function supportedReasoningEfforts(model: ModelsDevModel): ReasoningEffort[] {
-  if (!model.reasoning) return [];
-  const explicit = (model.reasoning_options ?? [])
-    .flatMap((option) => (option.type === 'effort' ? (option.values ?? []) : []))
-    .filter((value): value is ReasoningEffort => REASONING_EFFORTS.has(value as ReasoningEffort));
-  return explicit;
-}
-
 export function parseLlmGatewayModels(
   catalog: Record<string, unknown>,
   billingMode: LlmGatewayBillingMode,
@@ -94,15 +76,21 @@ export function parseLlmGatewayModels(
   return Object.entries(provider.models)
     .filter(([, model]) => model.tool_call === true)
     .map(([catalogId, model]) => {
-      const reasoningEfforts = supportedReasoningEfforts(model);
+      const { supportedReasoningEfforts, defaultReasoningEffort } = modelReasoningOptions(
+        model.reasoning
+          ? (model.reasoning_options ?? []).flatMap((option) =>
+              option.type === 'effort' ? (option.values ?? []) : [],
+            )
+          : [],
+      );
       return {
         id: model.id ?? catalogId,
         displayName: model.name ?? model.id ?? catalogId,
         description: model.description,
-        supportedReasoningEfforts: reasoningEfforts,
-        defaultReasoningEffort: reasoningEfforts.includes('medium')
-          ? 'medium'
-          : reasoningEfforts[0],
+        supportedReasoningEfforts,
+        defaultReasoningEffort: supportedReasoningEfforts.length
+          ? defaultReasoningEffort
+          : undefined,
         serviceTiers: [],
         contextWindow: model.limit?.context,
         maxOutputTokens: model.limit?.output,

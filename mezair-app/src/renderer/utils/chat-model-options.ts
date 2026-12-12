@@ -1,4 +1,8 @@
-import { CODEX_MODEL_OPTIONS, CODEX_REASONING_EFFORTS } from '../../shared/codex-models';
+import {
+  CODEX_MODEL_OPTIONS,
+  CODEX_REASONING_EFFORTS,
+  modelReasoningOptions,
+} from '../../shared/codex-models';
 import { CLAUDE_MODEL_OPTIONS } from '../../shared/claude-models';
 import { isAcpAgentProvider } from '../../shared/agent-providers';
 import type {
@@ -85,8 +89,7 @@ export function buildProviderModelOptions(
         (provider === 'llmgateway'
           ? 'Available through the LLMGateway model catalog.'
           : 'Detected from the local Codex CLI model catalog.'),
-      supportedReasoningEfforts: model.supportedReasoningEfforts,
-      defaultReasoningEffort: model.defaultReasoningEffort ?? 'medium',
+      ...modelReasoningOptions(model.supportedReasoningEfforts, model.defaultReasoningEffort),
       serviceTiers: model.serviceTiers,
     }));
   const acpModels =

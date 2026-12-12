@@ -602,8 +602,9 @@ is the existing trusted Electron automation daemon on a supported, awake host.
 Local activation and resume require explicit device-local background consent
 and a running service. Active execution owners, paused organisation executors
 awaiting remote commands, and outstanding run work (including pending controls)
-need the daemon. Historical activation alone grants
-no persistence. Opting out or quitting with background work disabled removes
+need the daemon. While an organisation activation is being published, a local
+intent keeps the service available without admitting new work. Abandoned
+intents expire after ten minutes. Historical activation alone grants no persistence. Opting out or quitting with background work disabled removes
 the login service without deleting definitions. Ordinary quit preserves consent.
 No standalone headless server deployment is claimed.
 

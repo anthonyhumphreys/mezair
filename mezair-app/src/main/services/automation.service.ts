@@ -11,7 +11,7 @@ import {
   type AutomationRepairTarget,
 } from './automation-remote-publishing.service.js';
 import { constrainPermissionMode } from '../../../cloud/contract/permissions.js';
-import { reconcileAutomationDaemon } from './background-work.service.js';
+import { reconcileAfterSave } from './background-work.service.js';
 import { app } from 'electron';
 import {
   buildCodexWorkflowArgs,
@@ -1256,7 +1256,7 @@ export function createWorkspaceAutomation(
       ? getNextAutomationRunAt(input.scheduleCron, input.timezone)
       : null;
   const automation = createAutomationRecord(workspaceId, input, nextRunAt);
-  void reconcileAutomationDaemon();
+  reconcileAfterSave();
   return automation;
 }
 
@@ -1270,13 +1270,13 @@ export function updateWorkspaceAutomation(
       ? getNextAutomationRunAt(input.scheduleCron, input.timezone)
       : null;
   const automation = updateAutomationRecord(automationId, input, nextRunAt);
-  void reconcileAutomationDaemon();
+  reconcileAfterSave();
   return automation;
 }
 
 export function deleteWorkspaceAutomation(automationId: string): void {
   deleteAutomationRecord(automationId);
-  void reconcileAutomationDaemon();
+  reconcileAfterSave();
 }
 
 export function runAutomationNow(automationId: string): AutomationRun {

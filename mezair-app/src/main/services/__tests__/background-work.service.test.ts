@@ -1,3 +1,4 @@
+import { dialog } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { SCHEMA_SQL } from '../../db/schema.js';
@@ -5,12 +6,14 @@ import {
   backgroundWorkNeeded,
   configureBackgroundWork,
   reconcileAutomationDaemon,
+  reconcileAfterSave,
 } from '../background-work.service.js';
 import {
   installAutomationDaemon,
   uninstallAutomationDaemon,
 } from '../automation-daemon.service.js';
 
+vi.mock('electron', () => ({ dialog: { showErrorBox: vi.fn() } }));
 const state = vi.hoisted(() => ({ enabled: false, loaded: false, schedules: 0, dojo: 0 }));
 const db = new Database(':memory:');
 db.exec(SCHEMA_SQL);
@@ -46,10 +49,35 @@ vi.mock('../automation-daemon.service.js', () => {
 beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(state, { enabled: false, loaded: false, schedules: 0, dojo: 0 });
-  db.exec('DELETE FROM factory_runs; DELETE FROM factory_definitions');
+  db.exec(
+    'DELETE FROM factory_commands; DELETE FROM factory_runs; DELETE FROM factory_definitions',
+  );
 });
 
 describe('device background work', () => {
+  it('keeps a pending publication alive without granting permanent demand after a crash', () => {
+    db.prepare("INSERT INTO factory_definitions VALUES ('a','w',?,'now')").run(
+      JSON.stringify({ status: 'draft' }),
+    );
+    db.exec(
+      "INSERT INTO factory_commands VALUES ('local:test','a','local-activation',NULL,datetime('now','-2 minutes'))",
+    );
+    expect(backgroundWorkNeeded()).toBe(true);
+    db.exec("UPDATE factory_commands SET updated_at=datetime('now','-1 day')");
+    expect(backgroundWorkNeeded()).toBe(false);
+  });
+  it('reports a service error separately after saving a schedule', () => {
+    state.enabled = true;
+    state.dojo = 1;
+    vi.mocked(installAutomationDaemon).mockImplementationOnce(() => {
+      throw new Error('start failed');
+    });
+    expect(reconcileAfterSave).not.toThrow();
+    expect(dialog.showErrorBox).toHaveBeenCalledWith(
+      expect.stringContaining('Changes saved'),
+      expect.stringContaining('start failed'),
+    );
+  });
   it.each(['schedules', 'dojo'] as const)(
     'requires consent despite enabled %s and removes legacy jobs',
     async (kind) => {

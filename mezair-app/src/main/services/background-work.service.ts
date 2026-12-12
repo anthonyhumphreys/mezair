@@ -1,3 +1,4 @@
+import { dialog } from 'electron';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AutomationDaemonStatus } from '../../shared/types.js';
 import { FACTORY_TERMINAL_STAGES } from '../../shared/factories.js';
@@ -25,6 +26,11 @@ export function backgroundWorkNeeded(): boolean {
         WHERE json_extract(f.record_json, '$.executionOwner') IS NOT 0
           AND (
             json_extract(f.record_json, '$.status') = 'active'
+            OR EXISTS (
+              SELECT 1 FROM factory_commands AS c
+              WHERE c.factory_id = f.id AND c.status = 'local-activation'
+                AND julianday(c.updated_at) > julianday('now', '-10 minutes')
+            )
             OR (json_extract(f.record_json, '$.status') = 'paused'
               AND json_extract(f.record_json, '$.definition.access.kind') = 'organization'
               AND json_extract(f.record_json, '$.activatedAt') IS NOT NULL)
@@ -55,6 +61,16 @@ export function reconcileAutomationDaemon(): AutomationDaemonStatus {
     return result;
   }
   return status.loaded || status.installed ? uninstallAutomationDaemon() : status;
+}
+
+// Config and run-control writes have already committed. Report a service failure
+// separately so callers still receive the saved state and don't repeat the write.
+export function reconcileAfterSave(): void {
+  try {
+    reconcileAutomationDaemon();
+  } catch (error) {
+    dialog.showErrorBox('Changes saved, but background work could not be updated', String(error));
+  }
 }
 
 export async function configureBackgroundWork(enabled: boolean): Promise<AutomationDaemonStatus> {

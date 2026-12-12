@@ -1294,6 +1294,11 @@ from a worker authenticated through Sync.
   job, target and declared readers. Pin the first resolved worker on late
   placement. A received key or a status response alone grants no authority
   to redistribute it. Respect local revocations and cancellation.
+- Job notifications may arrive before the source receives job creation
+  confirmation. Wait for the wrapped key on the original attempt with bounded
+  backoff. Recheck the enrollment, lease, fence and cancellation after a delay
+  before accepting credentials or running the job. Never submit a second job
+  or use partial inputs to recover from this ordering.
 - Require `sealed-results-only/v1` on sensitive jobs at submission, placement
   and claim. Reports carry the outcome and a task-key-encrypted envelope.
   Keep replies, handles, errors and raw provider events out of public reports,

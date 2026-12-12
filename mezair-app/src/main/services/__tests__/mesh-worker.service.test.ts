@@ -151,6 +151,8 @@ import {
   ensureDeviceIdentity,
   setDeviceTrust,
   unsealTaskKeyWrap,
+  sealTaskKeyWrap,
+  sealTaskInputs,
   unsealTaskInputs,
   storeTaskKey,
   unsealTaskResult,
@@ -632,6 +634,82 @@ describe('job claim + diagnostic execution', () => {
     await setMeshWorkerEnabled(true);
     rpcCalls.length = 0;
   });
+
+  it.each(['available', 'cancelled', 'rejected', 'opt-out', 'new session', 'wrong job', 'expired'])(
+    'waits on the original claim when the task key is delayed (%s)',
+    async (scenario) => {
+      const job = makeJob('delayed');
+      const attempt = makeAttempt(job.id);
+      const taskKey = Buffer.alloc(32, 19);
+      const identity = ensureDeviceIdentity(SCOPE, CTX.enrollmentId);
+      const wrap = sealTaskKeyWrap({
+        scope: SCOPE,
+        jobId: scenario === 'wrong job' ? 'some-other-job' : job.id,
+        targetEnrollmentId: CTX.enrollmentId,
+        recipientPubB64: identity.pub,
+        taskKey,
+      });
+      const sealedInputs = sealTaskInputs(SCOPE, job.requestId, taskKey, { message: 'private' });
+      let pulls = 0;
+      rpcHandler = async (operation, params) => {
+        if (operation === 'job.claim') {
+          if (scenario === 'expired') attempt.leaseExpiresAt = new Date(0).toISOString();
+          return { job, attempt, manifest: job.inputManifest, sealedInputs, fence: attempt.fence };
+        }
+        if (operation === 'taskkey.pull') {
+          if (++pulls === 1) return { wraps: [] };
+          if (scenario === 'opt-out') await setMeshWorkerEnabled(false);
+          if (scenario === 'new session')
+            configureMeshWorkerContext(() => ({ ...CTX, enrollmentId: 'another-device' }));
+          return { wraps: [wrap] };
+        }
+        if (operation === 'attempt.renew') {
+          expect(params).toEqual({
+            renewals: [
+              {
+                attemptId: attempt.id,
+                incarnation: attempt.workerIncarnation,
+                fence: attempt.fence,
+              },
+            ],
+          });
+          return {
+            results: [
+              {
+                attemptId: attempt.id,
+                status: scenario === 'rejected' ? 'rejected' : 'renewed',
+                cancelRequested: scenario === 'cancelled',
+              },
+            ],
+          };
+        }
+        if (operation === 'attempt.report') return { status: 'applied' };
+        return {};
+      };
+      await handleJobAvailable(job.id);
+      expect(rpcCalls.filter((call) => call.operation === 'job.claim')).toHaveLength(1);
+      expect(pulls).toBe(scenario === 'expired' ? 0 : 2);
+      const ops = rpcCalls.map((call) => call.operation);
+      if (scenario === 'available') {
+        expect(ops.indexOf('attempt.renew')).toBeGreaterThan(ops.lastIndexOf('taskkey.pull'));
+        expect(ops.indexOf('credential.pull')).toBeGreaterThan(ops.indexOf('attempt.renew'));
+        const reports = rpcCalls.filter((call) => call.operation === 'attempt.report');
+        expect(reports).toHaveLength(1);
+        expect(reports[0].params).toMatchObject({
+          outcome: 'completed',
+          sealedResult: expect.anything(),
+        });
+        expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKey);
+      } else {
+        expect(ops).not.toContain('credential.pull');
+        expect(ops).not.toContain('attempt.report');
+        expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+        expect(db.prepare('SELECT state FROM mesh_attempts WHERE id = ?').get(attempt.id)).toEqual({
+          state: 'unknown-outcome',
+        });
+      }
+    },
+  );
 
   it('journals before work, runs the diagnostic, and reports completed', async () => {
     rpcHandler = (op) => {

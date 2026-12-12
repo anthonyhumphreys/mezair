@@ -269,6 +269,8 @@ try {
     },
   });
   const observed = [];
+  let delayChatKey = false;
+  const earlyPulls = new Map();
   const staged = [];
   const suspended = [];
   const resumed = [];
@@ -316,7 +318,24 @@ try {
         },
         async OBSERVE(request) {
           if (request.method === 'PUT') uploads.push(await request.text());
-          else observed.push(await request.text());
+          else {
+            const body = await request.text();
+            observed.push(body);
+            if (delayChatKey) {
+              const { operation, params } = JSON.parse(body);
+              if (operation === 'taskkey.pull')
+                earlyPulls.set(params.jobId, (earlyPulls.get(params.jobId) ?? 0) + 1);
+              // A target can claim the job before the source has received
+              // job.create and uploaded its key. Hold back every copy.
+              if (operation === 'taskkey.deliver') {
+                // The second pull proves the first one returned empty.
+                await eventually(
+                  () => earlyPulls.get(params.jobId) >= 2,
+                  'the same claim to retry after an empty key response',
+                );
+              }
+            }
+          }
           return new Response(null, { status: 204 });
         },
       },
@@ -392,7 +411,10 @@ try {
   assert.equal(job.attempts, 1);
   assert.equal(job.sealed, true);
   await b.call('map', { shared });
+  delayChatKey = true;
   const chatId = await a.call('chat', { shared, peer: b.id, key, prompt: prompts[0] });
+  delayChatKey = false;
+  assert.ok(earlyPulls.size > 0, 'did not exercise claim before key delivery');
   for (const [index, prompt] of prompts.entries()) {
     if (index) assert.equal(await a.call('followUp', { id: chatId, prompt }), chatId);
     await eventually(
@@ -411,6 +433,13 @@ try {
       'encrypted chat turn ' + (index + 1),
     );
   }
+  const claims = observed
+    .map((body) => JSON.parse(body))
+    .filter((entry) => entry.operation === 'job.claim');
+  for (const jobId of earlyPulls.keys()) {
+    assert.equal(claims.filter((entry) => entry.params.jobId === jobId).length, 1);
+  }
+  console.log('PASS Claim before task-key delivery, retry without a second claim');
   console.log(
     'PASS Mapped checkout, sealed worker credential, read-only chat and same-thread resume with local provider double',
   );

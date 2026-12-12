@@ -153,7 +153,9 @@ the candidate commit and results in
   enrollment, wrong-code denial, recovery before approval, selective Sync,
   worker opt-in, an encrypted credential, two read-only turns, failure,
   opt-out and revocation. A local provider double checks the actual prompt
-  and grant. HTTP and live frames are scanned for the fixture's private values.
+  and grant. For the first turn, the fixture withholds the task key until
+  the worker retries the pull. The turn must finish on the original claim.
+  HTTP and live frames are scanned for the fixture's private values.
 - The same check sends a hosted chat through the local managed binding and
   actual worker image entrypoint. The standalone daemon clones a pinned
   repository over a local SSH substitute. Verify the worker receives no

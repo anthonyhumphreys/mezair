@@ -1184,8 +1184,8 @@ async function pullCredentialGrants(attempt: ExecutionAttempt): Promise<void> {
       appendJournal(attempt.id, 'credential-grants-applied', { count: applied });
     }
   } catch (error) {
-    // A pull failure leaves the attempt running without grants — provider
-    // ambient credentials may still carry it. Not fatal, but journal it.
+    // The selected provider grant may arrive later. A missing grant never
+    // authorizes use of an ambient credential.
     appendJournal(attempt.id, 'credential-grant-pull-failed', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -1193,32 +1193,78 @@ async function pullCredentialGrants(attempt: ExecutionAttempt): Promise<void> {
 }
 
 /**
- * Pulls this device's task-key wrap for a job and returns the TCK. The
- * source seals one wrap per recipient; the backend only stores opaque
- * envelopes. Returns null when no wrap exists for us yet — the caller
- * fails closed rather than executing without the sealed inputs.
+ * job.available can reach the worker before job.create returns to the
+ * sender. Wait for the wrapped key on this claim. Never resubmit the job
+ * or fetch a key in a different session to recover from that ordering.
  */
 async function pullTaskKey(attempt: ExecutionAttempt): Promise<Buffer | null> {
   const ctx = workerContext();
-  if (ctx === null || ctx.scope === undefined) return null;
+  if (!ctx?.scope) return null;
+  const registration = workerRegistration;
+  if (!registration || registration.scope !== workerRegistrationScope(ctx)) return null;
+  const deadline = Math.min(Date.now() + 60_000, Date.parse(attempt.leaseExpiresAt));
+  const claim = getDb().prepare(
+    `SELECT 1 FROM mesh_attempts WHERE id = ? AND job_id = ? AND fence = ?
+     AND incarnation = ? AND enrollment_id = ? AND state = 'running' AND cancel_requested = 0`,
+  );
+  const current = () =>
+    Date.now() < deadline &&
+    isCurrentRegistration(registration) &&
+    registration.incarnation === attempt.workerIncarnation &&
+    claim.get(
+      attempt.id,
+      attempt.jobId,
+      attempt.fence,
+      attempt.workerIncarnation,
+      ctx.enrollmentId,
+    ) !== undefined;
+  if (!current()) return null;
   const cached = taskKeyFor(ctx.scope, attempt.jobId);
   if (cached !== null) return cached;
-  let wraps: TaskKeyWrapPayload[];
-  try {
-    const result = await meshRpc<TaskKeyPullResult>('taskkey.pull', { jobId: attempt.jobId });
-    wraps = result.wraps;
-  } catch {
-    return null;
-  }
-  for (const wrap of wraps) {
-    if (wrap.targetEnrollmentId !== ctx.enrollmentId) continue;
-    const key = unsealTaskKeyWrap(ctx.scope, ctx.enrollmentId, wrap);
-    if (key === null) {
-      appendJournal(attempt.id, 'task-key-wrap-rejected', { reason: 'unseal-failed' });
-      continue;
+
+  for (let retry = 0; current(); retry++) {
+    let wrap: TaskKeyWrapPayload | undefined;
+    try {
+      const { wraps } = await meshRpc<TaskKeyPullResult>('taskkey.pull', {
+        jobId: attempt.jobId,
+      });
+      if (!current()) return null;
+      wrap = wraps.find(
+        (item) => item.jobId === attempt.jobId && item.targetEnrollmentId === ctx.enrollmentId,
+      );
+      if (wraps.length && !wrap) return null;
+    } catch (error) {
+      if (!(error instanceof BackendRpcError) || !error.retryable) return null;
     }
-    storeTaskKey(ctx.scope, attempt.jobId, key);
-    return key;
+    if (wrap) {
+      if (retry > 0) {
+        // Ownership or cancellation may have changed while waiting. Confirm
+        // the same fence before opening the key or invoking any tools.
+        const renewal = await meshRpc<AttemptRenewResult>('attempt.renew', {
+          renewals: [
+            {
+              attemptId: attempt.id,
+              incarnation: attempt.workerIncarnation,
+              fence: attempt.fence,
+            },
+          ],
+        }).catch(() => null);
+        const lease = renewal?.results.find((item) => item.attemptId === attempt.id);
+        if (!current() || lease?.status !== 'renewed' || lease.cancelRequested !== false)
+          return null;
+      }
+      const key = unsealTaskKeyWrap(ctx.scope, ctx.enrollmentId, wrap);
+      if (key === null) {
+        appendJournal(attempt.id, 'task-key-wrap-rejected', { reason: 'unseal-failed' });
+        return null;
+      }
+      storeTaskKey(ctx.scope, attempt.jobId, key);
+      return key;
+    }
+    if (!retry) appendJournal(attempt.id, 'awaiting-key-delivery');
+    const delay = Math.min(100 * 2 ** retry, 2_000, deadline - Date.now());
+    if (delay <= 0) return null;
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
   return null;
 }
@@ -1241,7 +1287,7 @@ async function resolveJobInputs(
   if (ctx === null || ctx.scope === undefined) return null;
   const taskKey = await pullTaskKey(attempt);
   if (taskKey === null) {
-    appendJournal(attempt.id, 'awaiting-key-delivery', { jobId: job.id });
+    appendJournal(attempt.id, 'key-delivery-unavailable');
     return null;
   }
   try {
@@ -1283,20 +1329,18 @@ async function runAttempt(attempt: ExecutionAttempt, job: MeshJob): Promise<void
     }
     updateAttemptState(attemptId, 'running');
     appendJournal(attemptId, 'running');
-    // ENV-06: sealed grants addressed to this claim are pulled now that the
-    // fence is known; the executor injects them into provider spawns.
-    await pullCredentialGrants(attempt);
     // Task-scoped inputs: the coordinator's manifest only carries public
     // routing keys; prompts/execution context arrive in `sealedInputs`
     // under a per-job key wrapped to this enrollment.
     const inputs = await resolveJobInputs(job, attempt, undefined);
     if (inputs === null) {
-      // No report — a failed outcome would end the job. The attempt's
-      // backend lease expires and the job is re-offered once key delivery
-      // lands; locally the row stops renewing so the lease can die.
+      // Without the task key we cannot authenticate a terminal report.
+      // Stop renewing this claim. Never start work from partial inputs.
       updateAttemptState(attemptId, 'unknown-outcome');
       return;
     }
+    // Pull credentials only once the claimed task can be opened.
+    await pullCredentialGrants(attempt);
     const effectiveJob: MeshJob = {
       ...job,
       inputManifest: { ...job.inputManifest, inputs },

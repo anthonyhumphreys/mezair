@@ -1,11 +1,21 @@
 // One actual Desktop service stack per child, with the daemon Electron shim.
 // The parent supplies only disposable data and a loopback Worker.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { initDatabase } from '../../src/main/db/database';
+import { createRequire } from 'node:module';
+import { setTimeout as wait } from 'node:timers/promises';
+import { updateSyncState } from '../../src/main/services/sync-persistence.service';
+import { SyncEngineError } from '../../src/main/services/sync-engine.service';
+import { join } from 'node:path';
+import { getDb, initDatabase } from '../../src/main/db/database';
 import { configureSecretVault } from '../../src/main/services/auth.service';
-import { discover } from '../../src/main/services/sync-backend-client.service';
+import {
+  type BackendWebSocketLike,
+  type WebSocketFactory,
+  discover,
+} from '../../src/main/services/sync-backend-client.service';
 import { pinBackend } from '../../src/main/services/sync-backend.service';
 import {
+  activeSyncScope,
   approveDeviceTrust,
   deviceVerificationCode,
   enableSync,
@@ -21,7 +31,19 @@ import {
   setupDeviceRecovery,
   stopSyncRuntimeForOneShot,
 } from '../../src/main/services/sync-runtime.service';
-import { createWorkspace, listWorkspaces } from '../../src/main/services/workspace.service';
+import { updateSettings } from '../../src/main/services/settings.service';
+import {
+  createRemoteChat,
+  getRemoteChat,
+  sendRemoteChat,
+  remoteChatTick,
+} from '../../src/main/services/remote-chat.service';
+import {
+  createWorkspace,
+  listWorkspaces,
+  listWorkspaceRepoDefinitions,
+  mapWorkspaceRepoToCheckout,
+} from '../../src/main/services/workspace.service';
 import { getMeshWorkerStatus, submitSealedJob } from '../../src/main/services/mesh-worker.service';
 
 const data = process.env.MEZAIR_DATA_DIR!;
@@ -36,6 +58,45 @@ globalThis.fetch = (input, init) => {
   return nativeFetch(input, { ...init, redirect: 'error' });
 };
 
+const frames: string[] = [];
+const createSocket: WebSocketFactory = (url, protocols, options) => {
+  if (new URL(url).origin !== origin.replace('http:', 'ws:')) throw new Error('Unexpected socket');
+  const { WebSocket } = createRequire(import.meta.url)('ws') as {
+    WebSocket: new (...args: Parameters<WebSocketFactory>) => BackendWebSocketLike;
+  };
+  const socket = new WebSocket(url, protocols, options);
+  return {
+    on: (event, listen) => socket.on(event, listen),
+    close: (code, reason) => socket.close(code, reason),
+    send: (raw) => {
+      frames.push(raw);
+      socket.send(raw);
+    },
+  };
+};
+
+function addCheckout(): string {
+  const id = randomUUID();
+  getDb()
+    .prepare("INSERT INTO repos (id, name, path) VALUES (?, 'fixture', ?)")
+    .run(id, join(data, 'checkout'));
+  return id;
+}
+
+// Startup also kicks a sync cycle. Respect a concurrent cycle's bounded
+// retry window without repeating any enrollment, approval or submission.
+async function synchronize(): Promise<void> {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await requestSync();
+    } catch (error) {
+      if (!(error instanceof SyncEngineError) || error.code !== 'backoff' || retry >= 2)
+        throw error;
+      await wait(Math.min(2500, error.retryAfterMs ?? 1000) + 10);
+    }
+  }
+}
+
 async function run(command: string, args: Record<string, string>) {
   switch (command) {
     case 'enroll': {
@@ -44,7 +105,7 @@ async function run(command: string, args: Record<string, string>) {
         mode: 'passphrase',
         passphrase: randomBytes(32).toString('hex'),
       });
-      initSyncRuntime(data);
+      initSyncRuntime(data, { createSocket });
       const { baseUrl, descriptor } = await discover(origin, { allowLoopbackHttp: true });
       pinBackend({ baseUrl, descriptor });
       const session = await enrollWithEnrollmentCode(args.code);
@@ -54,10 +115,15 @@ async function run(command: string, args: Record<string, string>) {
       return (await setupDeviceRecovery('require-approval')).recoveryCode;
     case 'enable':
       enableSync();
-      return requestSync();
+      return synchronize();
+    case 'rescan':
+      updateSyncState(activeSyncScope()!, { resetRequired: true });
+      return synchronize();
     case 'sync':
-      await requestSync();
+      await synchronize();
       return getRuntimeStatus().lastError;
+    case 'frames':
+      return frames;
     case 'security': {
       const { trustState, hasAccountKey, configured } = await getDeviceSecurityStatus();
       return { trustState, hasAccountKey, configured };
@@ -67,10 +133,58 @@ async function run(command: string, args: Record<string, string>) {
     case 'approve':
       return approveDeviceTrust(args.peer, args.code);
     case 'create': {
-      const workspace = createWorkspace({ name: args.shared, syncSelected: true });
+      const workspace = createWorkspace({
+        name: args.shared,
+        syncSelected: true,
+        repoIds: [addCheckout()],
+      });
       onWorkspaceSyncSelectionChanged(workspace.id, true);
       createWorkspace({ name: args.local, syncSelected: false });
-      return requestSync();
+      return synchronize();
+    }
+    case 'map': {
+      const workspace = listWorkspaces().find((entry) => entry.name === args.shared)!;
+      const [definition] = listWorkspaceRepoDefinitions(workspace.id);
+      if (!definition || definition.mappedRepoId) throw new Error('Expected a portable repository');
+      const repoId = addCheckout();
+      mapWorkspaceRepoToCheckout(workspace.id, definition.portableId, repoId, 'mesh-worker');
+      if (getDb().prepare('SELECT 1 FROM repo_index_jobs WHERE repo_id = ?').get(repoId))
+        throw new Error('The worker scheduled unrelated background indexing');
+      return;
+    }
+    case 'chat': {
+      const workspace = listWorkspaces().find((entry) => entry.name === args.shared)!;
+      updateSettings({ openaiApiKey: args.key });
+      const chat = await createRemoteChat({
+        workspaceId: workspace.id,
+        target: 'device',
+        targetEnrollmentId: args.peer,
+        permissionMode: 'read-only',
+        provider: 'codex',
+        model: 'local-fixture',
+        credentialChoice: 'openai-api-key',
+        prompt: args.prompt,
+        requestId: randomUUID(),
+      });
+      return chat.id;
+    }
+    case 'followUp': {
+      const chat = await sendRemoteChat({
+        sessionId: args.id,
+        requestId: randomUUID(),
+        prompt: args.prompt,
+      });
+      return chat.id;
+    }
+    case 'pollChat': {
+      await remoteChatTick();
+      const chat = getRemoteChat(args.id)!;
+      return {
+        state: chat.state,
+        error: chat.error,
+        target: chat.targetEnrollmentId,
+        answers: chat.turns.map((turn) => turn.response),
+      };
     }
     case 'workspaces':
       return listWorkspaces().map((entry) => entry.name);

@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 125;
+export const SCHEMA_VERSION = 126;
 
 export const CHECKPOINT_CLEANUP_TRIGGER_SQL = `
 DROP TRIGGER IF EXISTS queue_chat_checkpoint_cleanup;
@@ -1765,6 +1765,7 @@ CREATE TABLE IF NOT EXISTS mesh_task_keys (
   account_id TEXT NOT NULL,
   job_id TEXT NOT NULL,
   key_wrapped BLOB NOT NULL,
+  delivery_json TEXT,
   created_at TEXT NOT NULL,
   PRIMARY KEY (backend_id, account_id, job_id)
 );
@@ -4310,6 +4311,7 @@ CREATE TABLE IF NOT EXISTS ag_ui_connections (
 ALTER TABLE chat_threads ADD COLUMN ag_ui_connection_id TEXT;
 ALTER TABLE chat_threads ADD COLUMN ag_ui_state_json TEXT;
 `,
+  126: `ALTER TABLE mesh_task_keys ADD COLUMN delivery_json TEXT;`,
 };
 
 // Development builds could stamp v68 or v69 without the sync table migration.

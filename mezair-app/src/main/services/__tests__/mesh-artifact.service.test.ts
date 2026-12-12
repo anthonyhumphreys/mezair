@@ -19,6 +19,11 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
   };
 });
 
+const ciphertext = Buffer.from('test-ciphertext');
+vi.mock('../sync-keyring.service.js', () => ({
+  sealAccountBytes: () => ({ keyVersion: 3, bytes: ciphertext }),
+}));
+
 const fetchMock = vi.fn();
 vi.stubGlobal('fetch', fetchMock);
 
@@ -32,7 +37,11 @@ import {
 } from '../mesh-artifact.service';
 import { BackendRpcError } from '../sync-backend-client.service';
 
-const CTX = { apiUrl: 'https://backend.test/', accessToken: 'tok' };
+const CTX = {
+  apiUrl: 'https://backend.test/',
+  accessToken: 'tok',
+  scope: { backendId: 'fixture', accountId: 'account', datasetEpoch: '1' },
+};
 
 beforeEach(() => {
   rpcCalls.length = 0;
@@ -47,9 +56,22 @@ afterEach(() => {
 });
 
 describe('artifact upload', () => {
-  it('reserves, PUTs bytes to the upload path, then finalizes', async () => {
+  it('refuses to upload when there is no key scope', async () => {
+    configureMeshArtifactContext(() => ({ apiUrl: CTX.apiUrl, accessToken: CTX.accessToken }));
+    await expect(
+      uploadAttemptArtifact({
+        attemptId: 'att-1',
+        bytes: Buffer.from('secret'),
+        mediaType: 'application/json',
+      }),
+    ).rejects.toThrow(/sync scope/);
+    expect(rpcCalls).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reserves, PUTs ciphertext to the upload path, then finalizes', async () => {
     const bytes = new TextEncoder().encode('checkpoint-bytes');
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const sha256 = createHash('sha256').update(ciphertext).digest('hex');
     rpcHandler = (op, _params) => {
       if (op === 'artifact.reserve') {
         return { artifactId: 'art-1', uploadPath: 'v1/artifacts/art-1', expiresAt: 't' };
@@ -59,7 +81,7 @@ describe('artifact upload', () => {
           manifest: {
             id: 'art-1',
             attemptId: 'att-1',
-            byteLength: bytes.byteLength,
+            byteLength: ciphertext.byteLength,
             sha256,
             mediaType: 'application/json',
             retentionDays: 30,
@@ -80,11 +102,18 @@ describe('artifact upload', () => {
     expect(manifest.state).toBe('published');
     expect(rpcCalls.map((c) => c.operation)).toEqual(['artifact.reserve', 'artifact.finalize']);
     const reserve = rpcCalls[0].params as { byteLength: number; sha256: string };
-    expect(reserve.byteLength).toBe(bytes.byteLength);
+    for (const call of rpcCalls)
+      expect(call.params).toMatchObject({
+        sealed: true,
+        keyVersion: 3,
+        plaintextBytes: bytes.byteLength,
+        byteLength: ciphertext.byteLength,
+      });
     expect(reserve.sha256).toBe(sha256);
     const [url, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
     expect(url.toString()).toBe('https://backend.test/v1/artifacts/art-1');
     expect(init.method).toBe('PUT');
+    expect(await (init.body as Blob).text()).toBe(ciphertext.toString());
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok');
   });
 

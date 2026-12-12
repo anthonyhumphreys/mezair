@@ -67,6 +67,28 @@ export interface RequestedTarget {
   requirements?: CapabilityRequirements;
 }
 
+// A compatible worker keeps free text and session handles out of public
+// reports and live activity. Pin this at submission and recheck at claim.
+export const SEALED_RESULTS_CAPABILITY = 'sealed-results-only/v1';
+export const JOB_REQUIREMENTS_FEATURE = 'mesh-job-capability-requirements/1';
+
+export function needsSealedResults(kind: string): boolean {
+  return kind !== 'diagnostic' && kind !== 'provision-environment';
+}
+
+export function requireSealedResults(kind: string, target: RequestedTarget): RequestedTarget {
+  if (!needsSealedResults(kind)) return target;
+  const capabilities = target.requirements?.capabilities ?? [];
+  if (capabilities.includes(SEALED_RESULTS_CAPABILITY)) return target;
+  return {
+    ...target,
+    requirements: {
+      ...target.requirements,
+      capabilities: [...capabilities, SEALED_RESULTS_CAPABILITY],
+    },
+  };
+}
+
 /** Immutable input manifest pinned at job creation. */
 export interface ExecutionManifest {
   workspaceDefinitionRevision: string;
@@ -114,9 +136,8 @@ export interface ExecutionAttempt {
   leaseExpiresAt: string;
   state: AttemptState;
   /**
-   * The attempt's terminal outcome record (FLOW-01+: a code-task /
-   * workflow-node attempt carries its AttemptResultManifest here).
-   * Absent while the attempt is non-terminal.
+   * Compatibility field for unsealed diagnostics only. Workflow manifests
+   * and provider results travel inside the encrypted result envelope.
    */
   result?: unknown;
   /**
@@ -340,10 +361,8 @@ export interface AttemptReportParams {
   fence: number;
   outcome: 'completed' | 'failed';
   /**
-   * Provider-neutral final outcome record — bounded, coordinator-safe
-   * metadata only (commits, branches, artifact ids, exit codes).
-   * Free-text detail (verification commands, logs, diagnostics) belongs
-   * in `sealedResult`.
+   * Unsealed diagnostic compatibility only. Workers must omit this for
+   * execution jobs and for any task with private inputs or results.
    */
   result?: unknown;
   /**
@@ -351,7 +370,7 @@ export interface AttemptReportParams {
    * target and declared result recipients, opaque to the coordinator.
    */
   sealedResult?: SealedTaskPayload;
-  /** Coarse reason string; free text is bounded and sanitized by the worker. */
+  /** Legacy reports only. Ignored by the coordinator. Seal failures in sealedResult. */
   error?: string;
 }
 

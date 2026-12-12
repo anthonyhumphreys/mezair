@@ -67,7 +67,9 @@ import type {
 } from '../../../cloud/contract/handoff.js';
 import { isSealedCheckpoint } from '../../../cloud/contract/handoff.js';
 import { resolveBackendPaths } from '../../../cloud/contract/discovery.js';
+import { authorizeTaskKeyDelivery, storeSourceTaskKey } from './mesh-task-delivery.js';
 import {
+  deviceTrustState,
   listDeviceIdentities,
   mintTaskKey,
   sealTaskInputs,
@@ -131,6 +133,10 @@ import type {
 } from '../../../cloud/contract/jobs.js';
 import {
   EVENT_APPEND_MAX_BYTES,
+  SEALED_RESULTS_CAPABILITY,
+  JOB_REQUIREMENTS_FEATURE,
+  needsSealedResults,
+  requireSealedResults,
   EVENT_APPEND_MAX_EVENTS,
   type EventAppendParams,
   type EventAppendResult,
@@ -165,6 +171,7 @@ export type { MeshWorkerStatus } from '../../shared/sync-runtime.js';
 import type { MeshWorkerStatus } from '../../shared/sync-runtime.js';
 
 interface MeshWorkerContext {
+  backendFeatures: readonly string[];
   apiUrl: string;
   backendUrl?: string;
   accessToken: string;
@@ -251,6 +258,7 @@ const WORKER_CAPABILITIES = [
   'start-session',
   'code-task',
   'workflow-node',
+  SEALED_RESULTS_CAPABILITY,
   REMOTE_REVIEW_CANDIDATE_CAPABILITY,
 ];
 
@@ -1295,22 +1303,22 @@ async function runAttempt(attempt: ExecutionAttempt, job: MeshJob): Promise<void
     };
     const result = await executor(effectiveJob, attempt);
     const cancelled = isCancelRequested(attemptId);
-    // MESH-03: persist attempt evidence as a private R2 artifact while the
-    // attempt is still active — reserve rejects terminal attempts, so this
-    // must happen before reportAttempt. Best-effort: the outcome report is
-    // authoritative and must not be held up by an artifact failure.
-    try {
-      const evidence = new TextEncoder().encode(JSON.stringify(result, null, 2));
-      const manifest = await uploadAttemptArtifact({
-        attemptId,
-        bytes: evidence,
-        mediaType: 'application/json',
-      });
-      appendJournal(attemptId, 'artifact-uploaded', { artifactId: manifest.id });
-    } catch (artifactError) {
-      appendJournal(attemptId, 'artifact-upload-failed', {
-        error: artifactError instanceof Error ? artifactError.message : String(artifactError),
-      });
+    // A chat result belongs to the task key recipients only. Do not also
+    // publish a copy under the broader account key. Explicit workflow bundles
+    // are uploaded separately. The diagnostic contains only fixed counters.
+    if (job.kind === 'diagnostic') {
+      try {
+        const manifest = await uploadAttemptArtifact({
+          attemptId,
+          bytes: new TextEncoder().encode(JSON.stringify(result)),
+          mediaType: 'application/json',
+        });
+        appendJournal(attemptId, 'artifact-uploaded', { artifactId: manifest.id });
+      } catch (artifactError) {
+        appendJournal(attemptId, 'artifact-upload-failed', {
+          error: artifactError instanceof Error ? artifactError.message : String(artifactError),
+        });
+      }
     }
     updateAttemptState(attemptId, cancelled ? 'cancelled' : 'completed', {
       resultJson: JSON.stringify(result),
@@ -1911,11 +1919,14 @@ async function executePrepareWorkspace(
 
   if (toClone.length > 0) {
     emitActivity(attempt, `prepare: cloning ${toClone.length} repositories`);
-    const clone = await startWorkspaceClone({
-      workspaceId,
-      destinationRoot: checkoutRoot,
-      repos: toClone.map((repo) => ({ portableId: repo.portableId, commit: repo.commit })),
-    });
+    const clone = await startWorkspaceClone(
+      {
+        workspaceId,
+        destinationRoot: checkoutRoot,
+        repos: toClone.map((repo) => ({ portableId: repo.portableId, commit: repo.commit })),
+      },
+      'mesh-worker',
+    );
     for (const repo of clone.repos) {
       if (repo.stage !== 'mapping-published') {
         throw new Error(`clone failed for ${repo.portableId}: ${repo.reason ?? repo.stage}`);
@@ -3251,32 +3262,6 @@ async function gitHead(cwd: string): Promise<string | null> {
   }
 }
 
-/**
- * Coordinator-visible copy of an attempt result: verification commands and
- * other free-text detail ride the sealed result envelope, so the public
- * copy carries only bounded metadata.
- */
-function publicResultSummary(result: Record<string, unknown>): Record<string, unknown> {
-  const redactVerification = (value: unknown): unknown => {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
-    const record = value as Record<string, unknown>;
-    const out: Record<string, unknown> = { ...record };
-    if (Array.isArray(record['verification'])) {
-      out['verification'] = (record['verification'] as ResultManifestVerification[]).map((v) => ({
-        ...v,
-        command: '[task-sealed]',
-      }));
-    }
-    for (const [key, nested] of Object.entries(record)) {
-      if (typeof nested === 'object' && nested !== null && !Array.isArray(nested)) {
-        out[key] = redactVerification(nested);
-      }
-    }
-    return out;
-  };
-  return redactVerification(result) as Record<string, unknown>;
-}
-
 async function reportAttempt(
   attemptId: string,
   outcome: 'completed' | 'failed',
@@ -3285,8 +3270,11 @@ async function reportAttempt(
 ): Promise<void> {
   const db = getDb();
   const row = db
-    .prepare('SELECT job_id, incarnation, fence FROM mesh_attempts WHERE id = ?')
-    .get(attemptId) as { job_id: string; incarnation: string; fence: number } | undefined;
+    .prepare(
+      'SELECT job_id, incarnation, fence, sealed_inputs_json IS NOT NULL AS sealed FROM mesh_attempts WHERE id = ?',
+    )
+    .get(attemptId) as
+    { job_id: string; incarnation: string; fence: number; sealed: number } | undefined;
   if (!row) return;
   const ctx = workerContext();
   await flushActivityAppend(attemptId);
@@ -3296,7 +3284,14 @@ async function reportAttempt(
     taskKey !== null && job !== undefined && ctx?.scope !== undefined
       ? sealTaskResult(ctx.scope, job.id, attemptId, taskKey, result)
       : undefined;
-  const publicResult = sealedResult === undefined ? result : publicResultSummary(result);
+  // An allowlist of zero free-text fields. Provider messages, paths,
+  // session handles and diagnostics stay inside the authenticated envelope,
+  // even on failure and when a key becomes unavailable during a turn.
+  if ((row.sealed || job?.sealedInputs) && !sealedResult) {
+    appendJournal(attemptId, 'result-key-unavailable');
+    updateAttemptState(attemptId, 'failed');
+    outcome = 'failed';
+  }
   try {
     // Local policy cancellation must also reach the coordinator before a clean
     // stop is reported, otherwise it would be mistaken for successful completion.
@@ -3307,11 +3302,7 @@ async function reportAttempt(
       incarnation: row.incarnation,
       fence: row.fence,
       outcome,
-      result: publicResult,
       ...(sealedResult === undefined ? {} : { sealedResult }),
-      ...(outcome === 'failed' && typeof result['error'] === 'string'
-        ? { error: result['error'] }
-        : {}),
     });
     ctx?.publishAttemptLifecycle?.({
       attemptId,
@@ -3340,8 +3331,8 @@ async function reportAttempt(
 /**
  * Boot-time reconciliation: attempts still marked active were interrupted by
  * a crash/quit. The incarnation lease is certainly dead, so fences are stale —
- * mark them `unknown-outcome` locally and best-effort report the retained
- * result so the backend keeps it for forensics.
+ * mark them `unknown-outcome` locally and best-effort report the failure.
+ * Private evidence stays on the worker.
  */
 export async function reconcileMeshAttemptsOnBoot(): Promise<void> {
   for (const attempt of activeAttempts()) {
@@ -3353,7 +3344,6 @@ export async function reconcileMeshAttemptsOnBoot(): Promise<void> {
         incarnation: attempt.incarnation,
         fence: attempt.fence,
         outcome: 'failed',
-        result: { error: 'interrupted; recovered on boot' },
       }).catch(() => undefined);
     }
   }
@@ -3397,16 +3387,6 @@ export function requestApprovalForTests(
 // may request work. The diagnostic kind is the MESH-02 pipeline proof; richer
 // kinds (prepare-workspace, start-session, workflow-node) land with SESSION-02+.
 
-/**
- * Local TCK store key used before the backend job id exists. The dispatch
- * path persists its job.create request before submitting; keying the TCK
- * by request id means a crash between seal and create can still deliver
- * (and re-derive) the key.
- */
-function taskKeyStoreId(requestId: string): string {
-  return `req:${requestId}`;
-}
-
 interface SealedJobRequest {
   requestId: string;
   kind: JobCreateParams['kind'];
@@ -3414,9 +3394,8 @@ interface SealedJobRequest {
   manifest: ExecutionManifest;
   /**
    * Sensitive inputs sealed under a fresh task content key (TCK). With a
-   * sync scope these travel in `sealedInputs`; without one (self-hosted /
-   * account-less backend) they fall back to plaintext manifest inputs —
-   * the coordinator is the user's own in that mode.
+   * sync scope these travel in `sealedInputs`. Without a scope, requests
+   * that carry private inputs are rejected before submission.
    */
   privateInputs?: Record<string, unknown>;
   /** Additional enrollments authorised to receive the TCK. */
@@ -3433,20 +3412,19 @@ interface SealedJobRequest {
 async function deliverTaskKeys(
   scope: SyncScope,
   job: JobSummary,
-  rpcContext?: MeshWorkerContext,
+  ctx: MeshWorkerContext,
+  submitted?: JobCreateParams,
 ): Promise<void> {
-  const ctx = rpcContext ?? workerContext();
-  const taskKey = taskKeyFor(scope, job.id) ?? taskKeyFor(scope, taskKeyStoreId(job.requestId));
-  if (taskKey === null) return;
-  storeTaskKey(scope, job.id, taskKey);
+  const current = workerContext();
+  if (!current || workerRegistrationScope(current) !== workerRegistrationScope(ctx)) return;
+  const delivery = authorizeTaskKeyDelivery(scope, ctx.enrollmentId, job, submitted);
+  if (!delivery || !['queued', 'running', 'awaiting-approval'].includes(job.state)) return;
+  const { recipients, taskKey } = delivery;
   const pubs = new Map(listDeviceIdentities(scope).map((d) => [d.enrollmentId, d.pub]));
-  const recipients = new Set<string>(job.resultRecipients ?? []);
-  if (job.targetEnrollmentId !== undefined) recipients.add(job.targetEnrollmentId);
-  if (ctx !== null) recipients.delete(ctx.enrollmentId);
   const wraps: TaskKeyWrapPayload[] = [];
   for (const enrollmentId of recipients) {
     const pub = pubs.get(enrollmentId);
-    if (pub === undefined) continue;
+    if (pub === undefined || deviceTrustState(scope, enrollmentId) === 'revoked') continue;
     wraps.push(
       sealTaskKeyWrap({
         scope,
@@ -3458,14 +3436,10 @@ async function deliverTaskKeys(
     );
   }
   if (wraps.length === 0) return;
-  if (ctx === null) {
-    await meshRpc<TaskKeyDeliverResult>('taskkey.deliver', { jobId: job.id, wraps });
-  } else {
-    await meshRpcWithContext<TaskKeyDeliverResult>(ctx, 'taskkey.deliver', {
-      jobId: job.id,
-      wraps,
-    });
-  }
+  await meshRpcWithContext<TaskKeyDeliverResult>(ctx, 'taskkey.deliver', {
+    jobId: job.id,
+    wraps,
+  });
 }
 
 /**
@@ -3476,7 +3450,18 @@ async function deliverTaskKeys(
 export async function ensureTaskKeyDelivery(job: JobSummary): Promise<void> {
   const ctx = workerContext();
   if (ctx?.scope === undefined || job.keyDelivery !== 'pending') return;
-  await deliverTaskKeys(ctx.scope, job).catch(() => undefined);
+  assertJobCompatibility(job);
+  await deliverTaskKeys(ctx.scope, job, ctx).catch(() => undefined);
+}
+
+export class MeshCompatibilityError extends Error {}
+
+export function assertPrivateJobSupport(): void {
+  if (!workerContext()?.backendFeatures.includes(JOB_REQUIREMENTS_FEATURE)) {
+    throw new MeshCompatibilityError(
+      'Update the Sync backend and reconnect before sending a private job. It needs to check worker support for encrypted results.',
+    );
+  }
 }
 
 /**
@@ -3490,7 +3475,8 @@ export function prepareSealedJob(
   request: SealedJobRequest,
   remoteReviewBackend?: RemoteReviewBackendBinding,
 ): JobCreateParams {
-  const scope = workerContext()?.scope;
+  const ctx = workerContext();
+  const scope = ctx?.scope;
   const privateInputs = request.privateInputs ?? {};
   const manifest = request.manifest;
   const rawRemoteReviewCandidates = privateInputs['remoteReviewCandidates'];
@@ -3521,6 +3507,8 @@ export function prepareSealedJob(
       }
     }
   }
+  if (needsSealedResults(request.kind)) assertPrivateJobSupport();
+  const requestedTarget = requireSealedResults(request.kind, request.requestedTarget);
   let sealedInputs: SealedTaskPayload | undefined;
   let taskKey: Buffer | undefined;
   if (Object.keys(privateInputs).length > 0) {
@@ -3544,7 +3532,7 @@ export function prepareSealedJob(
     .update(
       canonicalJson({
         kind: request.kind,
-        requestedTarget: request.requestedTarget,
+        requestedTarget,
         inputManifest: manifest,
         ...(sealedInputs === undefined ? {} : { sealedInputs }),
         ...(request.resultRecipients === undefined
@@ -3558,7 +3546,7 @@ export function prepareSealedJob(
     requestId: request.requestId,
     payloadHash,
     kind: request.kind,
-    requestedTarget: request.requestedTarget,
+    requestedTarget,
     inputManifest: manifest,
     ...(sealedInputs === undefined ? {} : { sealedInputs }),
     ...(request.resultRecipients === undefined
@@ -3582,10 +3570,27 @@ export function prepareSealedJob(
   ) {
     throw new Error('remote-review-candidate-rpc-body-too-large');
   }
-  if (scope !== undefined && taskKey !== undefined) {
-    storeTaskKey(scope, taskKeyStoreId(request.requestId), taskKey);
+  if (ctx && scope !== undefined && taskKey !== undefined) {
+    storeSourceTaskKey(scope, ctx.enrollmentId, params, taskKey);
   }
   return params;
+}
+
+export function assertJobCompatibility(
+  job: Pick<JobCreateParams, 'kind' | 'requestedTarget'>,
+): void {
+  if (!needsSealedResults(job.kind)) return;
+  assertPrivateJobSupport();
+  if (
+    !job.requestedTarget.requirements?.capabilities.includes(SEALED_RESULTS_CAPABILITY) &&
+    !workerContext()?.backendFeatures.includes(SEALED_RESULTS_CAPABILITY)
+  ) {
+    // Only replay a pre-upgrade request unchanged when the coordinator
+    // enforces this requirement for older requests too.
+    throw new MeshCompatibilityError(
+      'Reconnect to an updated Sync backend to resume this pending job safely.',
+    );
+  }
 }
 
 /** Sends a prepared `job.create` and delivers TCK wraps. */
@@ -3604,13 +3609,26 @@ export async function submitPreparedJob(
     }
     validatedContext = await validateRemoteReviewBackendBinding(remoteReviewBackend);
   }
-  const result =
-    validatedContext === undefined
-      ? await meshRpc<{ job: JobSummary }>('job.create', params)
-      : await meshRpcWithContext<{ job: JobSummary }>(validatedContext, 'job.create', params);
-  const scope = validatedContext?.scope ?? workerContext()?.scope;
-  if (scope !== undefined) {
-    await deliverTaskKeys(scope, result.job, validatedContext).catch(() => undefined);
+  assertJobCompatibility(params);
+  const ctx = validatedContext ?? workerContext();
+  if (!ctx) throw new Error('Mesh worker has no active sync session.');
+  let result: { job: JobSummary };
+  try {
+    result = await meshRpcWithContext<{ job: JobSummary }>(ctx, 'job.create', params);
+  } catch (error) {
+    if (
+      error instanceof BackendRpcError &&
+      error.details?.reason === 'target-requirements-not-satisfied' &&
+      needsSealedResults(params.kind)
+    ) {
+      throw new MeshCompatibilityError(
+        'Update the destination worker and reconnect it. It must support encrypted results and the requested capabilities.',
+      );
+    }
+    throw error;
+  }
+  if (ctx.scope !== undefined) {
+    await deliverTaskKeys(ctx.scope, result.job, ctx, params).catch(() => undefined);
   }
   return result.job;
 }
@@ -4229,6 +4247,7 @@ export async function decideMeshApproval(
 export async function getMeshJob(jobId: string): Promise<JobSummary | null> {
   const result = await meshRpc<JobGetResult>('job.get', { jobId });
   if (result.job !== null) {
+    if (result.job.id !== jobId) throw new Error('Unexpected job returned by Sync.');
     // Late-bound targets and newly replicated identities retry delivery on
     // every source-side observation.
     void ensureTaskKeyDelivery(result.job).catch(() => undefined);

@@ -2,10 +2,10 @@
 // Exercise the packaged services in two processes against a disposable Worker.
 // No shared profile, spike auth, paid provider, or real account is involved.
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { execFileSync, fork } from 'node:child_process';
+import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,11 +21,31 @@ const accountId = randomUUID();
 const shared = 'shared-' + randomUUID();
 const local = 'private-' + randomUUID();
 const canary = 'task-' + randomUUID();
+const key = 'synthetic-' + randomUUID();
+const prompts = ['first-' + randomUUID(), 'next-' + randomUUID()];
+const answers = prompts.map((prompt, i) =>
+  createHmac('sha256', key)
+    .update((i ? 'thread/resume:' : 'thread/start:') + prompt)
+    .digest('hex'),
+);
 const clients = [];
 await mkdir(join(root, 'dist-daemon'), { recursive: true });
 const scratch = await mkdtemp(join(root, 'dist-daemon/mesh-test-'));
 const bundle = join(scratch, 'device.mjs');
 let worker;
+
+function git(...args) {
+  execFileSync('git', args, {
+    cwd: scratch,
+    stdio: 'pipe',
+    env: {
+      HOME: scratch,
+      PATH: '/usr/bin:/bin',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_TERMINAL_PROMPT: '0',
+    },
+  });
+}
 
 async function device(name) {
   const { origin } = await worker.ready;
@@ -38,6 +58,14 @@ async function device(name) {
   const { code } = await response.json();
   const home = join(scratch, name);
   await mkdir(home, { mode: 0o700 });
+  git('clone', '--local', '--no-hardlinks', 'seed', join(home, 'checkout'));
+  git('-C', join(home, 'checkout'), 'remote', 'remove', 'origin');
+  const bin = join(home, 'bin');
+  await mkdir(bin);
+  await symlink(process.execPath, join(bin, 'node'));
+  await copyFile(join(root, 'scripts/fixtures/mesh-test-provider.mjs'), join(bin, 'codex.mjs'));
+  await chmod(join(bin, 'codex.mjs'), 0o700);
+  await symlink('codex.mjs', join(bin, 'codex'));
   const child = fork(bundle, [], {
     cwd: home,
     execArgv: [],
@@ -45,7 +73,11 @@ async function device(name) {
     env: {
       HOME: home,
       TMPDIR: home,
-      PATH: '/usr/bin:/bin',
+      PATH: bin + ':/usr/bin:/bin',
+      GIT_CONFIG_NOSYSTEM: '1',
+      AZURE_OPENAI_API_KEY: 'synthetic-ambient-azure',
+      OPENAI_API_KEY: 'synthetic-ambient-openai',
+      SSH_AUTH_SOCK: join(home, 'unrelated-socket'),
       MEZAIR_DATA_DIR: home,
       MEZAIR_FIXTURE_ORIGIN: origin,
     },
@@ -116,13 +148,14 @@ try {
         export default {
           ...handler,
           async fetch(request, env, ctx) {
-            if (request.method === 'POST') await env.OBSERVE.fetch(request.clone());
+            if (request.method === 'POST' || request.method === 'PUT') await env.OBSERVE.fetch(request.clone());
             return handler.fetch(request, env, ctx);
           }
         };`,
     },
   });
   const observed = [];
+  const uploads = [];
   worker = new Miniflare(
     convertV4MiniflareOptions({
       host: '127.0.0.1',
@@ -142,11 +175,25 @@ try {
       },
       serviceBindings: {
         async OBSERVE(request) {
-          observed.push(await request.text());
+          if (request.method === 'PUT') uploads.push(await request.text());
+          else observed.push(await request.text());
           return new Response(null, { status: 204 });
         },
       },
     }),
+  );
+  git('init', '-b', 'main', 'seed');
+  git(
+    '-C',
+    'seed',
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@invalid.test',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'Initial revision',
   );
   const a = await device('sender');
   const recovery = await a.call('setup');
@@ -157,7 +204,8 @@ try {
   const b = await device('receiver');
   assert.notEqual(a.id, b.id);
   await b.call('enable');
-  await b.call('sync');
+  // Rebuild from a compacted journal while this device still lacks account keys.
+  await b.call('rescan');
   await a.call('sync');
   const locked = await b.call('security');
   assert.equal(locked.hasAccountKey, false);
@@ -203,21 +251,90 @@ try {
   assert.equal(job.target, b.id);
   assert.equal(job.attempts, 1);
   assert.equal(job.sealed, true);
+  await b.call('map', { shared });
+  const chatId = await a.call('chat', { shared, peer: b.id, key, prompt: prompts[0] });
+  for (const [index, prompt] of prompts.entries()) {
+    if (index) assert.equal(await a.call('followUp', { id: chatId, prompt }), chatId);
+    await eventually(
+      async () => {
+        const chat = await a.call('pollChat', { id: chatId });
+        if (
+          chat.error ||
+          ['failed', 'cancelled', 'ended', 'awaiting-approval'].includes(chat.state)
+        )
+          assert.fail('Chat ' + chat.state + ' ' + (chat.error ?? ''));
+        if (chat.state !== 'completed') return false;
+        assert.equal(chat.target, b.id);
+        assert.deepEqual(chat.answers, answers.slice(0, index + 1));
+        return true;
+      },
+      'encrypted chat turn ' + (index + 1),
+    );
+  }
+  console.log(
+    'PASS Mapped checkout, sealed worker credential, read-only chat and same-thread resume with local provider double',
+  );
+  const failure = 'fail-' + randomUUID();
+  await a.call('followUp', { id: chatId, prompt: failure });
+  await eventually(async () => {
+    const chat = await a.call('pollChat', { id: chatId });
+    if (chat.state !== 'failed') return false;
+    assert.ok(chat.error && !chat.error.includes(failure), 'missing or unsafe failure notice');
+    return true;
+  }, 'failed provider turn');
+  console.log('PASS Provider failure reported without sharing the raw error');
   await b.call('optOut');
   assert.equal((await b.call('worker')).connected, false);
   assert.equal((await b.call('worker')).enabled, false);
   console.log('PASS Explicit worker opt-in, sealed diagnostic on the right device, opt-out');
+  const operations = observed.map((body) => JSON.parse(body));
+  const reports = operations.filter((entry) => entry.operation === 'attempt.report');
+  assert.ok(reports.length >= 5, 'did not observe all diagnostic, preparation and chat reports');
   assert.ok(
-    observed.some((body) => body.includes('sealedInputs')),
-    'did not observe Mesh input',
+    reports.some(({ params }) => params.outcome === 'failed'),
+    'no failure report observed',
   );
-  for (const secret of [shared, local, canary, recovery]) {
+  for (const { params } of reports) {
+    assert.ok(params.sealedResult, 'missing encrypted result');
+    assert.ok(!('result' in params) && !('error' in params), 'plaintext report field');
+  }
+  assert.ok(
+    operations.filter((entry) => entry.operation === 'credential.deliver').length >= 2,
+    'missing claim-bound credential delivery',
+  );
+  assert.ok(uploads.length > 0, 'did not observe diagnostic artifact upload');
+  for (const entry of operations.filter((entry) => entry.operation === 'artifact.reserve')) {
+    assert.equal(entry.params.sealed, true);
+  }
+  const frames = [...(await a.call('frames')), ...(await b.call('frames'))];
+  assert.ok(
+    frames.some((frame) => frame.includes('session: provider reported an error')),
+    'missing live error status',
+  );
+  const sent = [...observed, ...uploads, ...frames];
+  for (const [field, secret] of Object.entries({
+    shared,
+    local,
+    canary,
+    recovery,
+    key,
+    failure,
+    providerError: 'private-provider-error-',
+    prompt: prompts[0],
+    followUp: prompts[1],
+    reply: answers[0],
+    continuation: answers[1],
+    thread: 'synthetic-th',
+    path: scratch,
+  })) {
     assert.ok(
-      !observed.some((body) => body.includes(secret)),
-      'private text appeared in a Worker request',
+      secret && !sent.some((body) => body.includes(secret)),
+      'private field in a Worker request: ' + field,
     );
   }
-  console.log('PASS No plaintext workspace names, private input or recovery code in Worker POSTs');
+  console.log(
+    'PASS No plaintext workspace names, paths, recovery code, credentials, prompts, replies or provider handles in HTTP bodies or live frames',
+  );
   await a.call('revoke', { peer: b.id });
   await assert.rejects(b.call('job', { id }), /revoked|session|enroll|sign in|unauth|forbidden/i);
   console.log('PASS Revocation blocks further job reads');

@@ -581,7 +581,7 @@ async function runDesktopAdapterTurn(
     const resumeHandle = session.providerThreadId ?? null;
     if (!resumeHandle) throw new Error('provider-session-missing-resume-handle');
     hooks.onThreadStarted(resumeHandle);
-    hooks.emitActivity(`session: thread ${resumeHandle.slice(0, 12)}… started`);
+    hooks.emitActivity('session: thread started');
     await sendMessage(session.id, spec.prompt, [], {
       model: spec.model,
       reasoningEffort: spec.reasoningEffort,
@@ -887,7 +887,7 @@ export async function runRemoteSessionTurn(
       assistantOutput = appendBounded(assistantOutput, event.text);
     }
     if (event.type === 'error') {
-      hooks.emitActivity(`session: provider error — ${event.errorMessage}`);
+      hooks.emitActivity('session: provider reported an error');
     }
   };
 
@@ -1036,7 +1036,7 @@ export async function runRemoteSessionTurn(
     ]);
     if (state.threadId === null) throw new Error('thread-ready-timeout: no thread id');
     hooks.onThreadStarted(state.threadId);
-    hooks.emitActivity(`session: thread ${state.threadId.slice(0, 12)}… started`);
+    hooks.emitActivity('session: thread started');
 
     sendCodexJsonRpc(proc, 'turn/start', {
       threadId: state.threadId,

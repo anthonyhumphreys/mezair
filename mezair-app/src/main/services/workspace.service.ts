@@ -553,6 +553,7 @@ export function mapWorkspaceRepoToCheckout(
   workspaceId: string,
   portableId: string,
   repoId: string,
+  origin: 'desktop' | 'mesh-worker' = 'desktop',
 ): void {
   const db = getDb();
   const repo = db.prepare('SELECT id FROM repos WHERE id = ?').get(repoId) as
@@ -577,8 +578,9 @@ export function mapWorkspaceRepoToCheckout(
   });
   txn();
 
-  // A mapped checkout joins the workspace — index it like any other connect.
-  enqueueIndexJobs(repoId, { reason: 'connect' });
+  // A worker may prepare an approved checkout without granting a second,
+  // unrelated model access to the repository through desktop enrichment.
+  if (origin === 'desktop') enqueueIndexJobs(repoId, { reason: 'connect' });
 }
 
 /**

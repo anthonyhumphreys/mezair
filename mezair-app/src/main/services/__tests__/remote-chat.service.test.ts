@@ -63,6 +63,10 @@ vi.mock('../sync-backend-client.service.js', () => ({
 }));
 vi.mock('../mesh-worker.service.js', () => ({
   RemoteWorkspaceChangedError: class extends Error {},
+  MeshCompatibilityError: class extends Error {},
+  assertJobCompatibility: vi.fn(),
+  assertPrivateJobSupport: vi.fn(),
+  ensureTaskKeyDelivery: vi.fn(),
   pinRemoteWorkspace: () => pinWorkspace(),
   preparePrepareWorkspaceJob: (input: unknown) => prepare(input),
   prepareStartSessionJob: (input: unknown) => prepareStart(input),
@@ -220,6 +224,34 @@ describe('remote chat controller', () => {
       expect(calls).toHaveLength(0);
     },
   );
+
+  it('stops a denied worker launch without replaying the request or granting credentials', async () => {
+    const { MeshCompatibilityError } = await import('../mesh-worker.service');
+    submit = async () => {
+      throw new MeshCompatibilityError('Update the destination worker');
+    };
+    const chat = await createRemoteChat(input);
+    expect(chat).toMatchObject({
+      state: 'failed',
+      turns: [{ state: 'failed', error: 'Update the destination worker' }],
+    });
+    await remoteChatTick();
+    expect(calls).toHaveLength(1);
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it('retries pending task keys when a worker identity arrives after submission', async () => {
+    const { ensureTaskKeyDelivery } = await import('../mesh-worker.service');
+    rpcHandler = () => ({
+      job: { id: 'prep-job-1', state: 'queued', keyDelivery: 'pending' },
+      attempts: [],
+    });
+    await createRemoteChat(input);
+    await remoteChatTick();
+    expect(ensureTaskKeyDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'prep-job-1' }),
+    );
+  });
 
   it('leaves no worker, job or thread binding when a workspace cannot be prepared', async () => {
     db.prepare(

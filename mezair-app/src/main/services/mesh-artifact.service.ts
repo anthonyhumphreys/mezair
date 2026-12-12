@@ -27,7 +27,7 @@ import type {
 interface MeshArtifactContext {
   apiUrl: string;
   accessToken: string;
-  /** Sync scope for E2E sealing; absent contexts upload/download plaintext. */
+  /** Required for every upload. Older unsealed downloads remain readable. */
   scope?: SyncScope;
 }
 
@@ -71,13 +71,15 @@ export async function uploadAttemptArtifact(input: {
   if (ctx === null) {
     throw new Error('Mesh artifacts have no active sync session.');
   }
-  // E2E: when the session carries a sync scope, the uploaded bytes are
-  // ADK-sealed ciphertext — the manifest records the seal so the backend
-  // stores bytes it cannot read, and download unseals after checksum.
+  if (ctx.scope === undefined) throw new Error('Artifact upload requires a sync scope.');
   const aad = artifactSealAssociatedData({ mediaType: input.mediaType });
-  const sealed =
-    ctx.scope !== undefined ? sealAccountBytes(ctx.scope, aad, Buffer.from(input.bytes)) : null;
-  const wireBytes: Uint8Array = sealed !== null ? new Uint8Array(sealed.bytes) : input.bytes;
+  const sealed = sealAccountBytes(ctx.scope, aad, Buffer.from(input.bytes));
+  const wireBytes = new Uint8Array(sealed.bytes);
+  const sealMetadata = {
+    sealed: true,
+    keyVersion: sealed.keyVersion,
+    plaintextBytes: input.bytes.byteLength,
+  };
   const sha256 = createHash('sha256').update(wireBytes).digest('hex');
   const reservation = await artifactRpc<ArtifactReserveResult>('artifact.reserve', {
     attemptId: input.attemptId,
@@ -85,9 +87,7 @@ export async function uploadAttemptArtifact(input: {
     sha256,
     mediaType: input.mediaType,
     ...(input.retentionDays !== undefined ? { retentionDays: input.retentionDays } : {}),
-    ...(sealed !== null
-      ? { sealed: true, keyVersion: sealed.keyVersion, plaintextBytes: input.bytes.byteLength }
-      : {}),
+    ...sealMetadata,
   });
   const response = await fetch(new URL(reservation.uploadPath, ctx.apiUrl), {
     method: 'PUT',
@@ -104,9 +104,7 @@ export async function uploadAttemptArtifact(input: {
     artifactId: reservation.artifactId,
     byteLength: wireBytes.byteLength,
     sha256,
-    ...(sealed !== null
-      ? { sealed: true, keyVersion: sealed.keyVersion, plaintextBytes: input.bytes.byteLength }
-      : {}),
+    ...sealMetadata,
   });
   return finalized.manifest;
 }

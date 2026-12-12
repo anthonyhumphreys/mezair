@@ -578,7 +578,7 @@ describe('fresh database schema', () => {
         ).map((column) => column.name),
       );
 
-      expect(SCHEMA_VERSION).toBe(125);
+      expect(SCHEMA_VERSION).toBe(126);
       for (const column of [
         'local_llm_mode',
         'local_llm_provider',
@@ -589,6 +589,25 @@ describe('fresh database schema', () => {
       }
       expect(cloudColumns.has('endpoint')).toBe(true);
       expect(cloudColumns.has('token')).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('preserves previously wrapped task keys without authorizing a new delivery on upgrade', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec(`CREATE TABLE mesh_task_keys (
+        backend_id TEXT NOT NULL, account_id TEXT NOT NULL, job_id TEXT NOT NULL,
+        key_wrapped BLOB NOT NULL, created_at TEXT NOT NULL,
+        PRIMARY KEY (backend_id, account_id, job_id)
+      );
+      INSERT INTO mesh_task_keys VALUES ('backend', 'account', 'req:old', X'010203', 'yesterday');`);
+      applyMigration(db, MIGRATIONS[126]);
+      expect(db.prepare('SELECT key_wrapped, delivery_json FROM mesh_task_keys').get()).toEqual({
+        key_wrapped: Buffer.from([1, 2, 3]),
+        delivery_json: null,
+      });
     } finally {
       db.close();
     }

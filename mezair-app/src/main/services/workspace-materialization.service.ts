@@ -300,8 +300,7 @@ function isDefinitionSynced(workspaceId: string): boolean {
 
 function readOp(opId: string): OpRow | undefined {
   return getDb().prepare('SELECT * FROM workspace_materialization_ops WHERE id = ?').get(opId) as
-    | OpRow
-    | undefined;
+    OpRow | undefined;
 }
 
 function readStages(opId: string): StageRow[] {
@@ -639,6 +638,7 @@ function buildPinnedRepos(
  */
 export async function startWorkspaceClone(
   input: WorkspaceCloneRequest,
+  origin: 'desktop' | 'mesh-worker' = 'desktop',
 ): Promise<WorkspaceCloneResult> {
   if (typeof input.workspaceId !== 'string' || input.workspaceId === '') {
     throw new Error('workspaceId is required');
@@ -655,6 +655,9 @@ export async function startWorkspaceClone(
   );
 
   const requestPayload = {
+    // Persist the initiator so recovering a worker clone after a crash
+    // cannot enqueue local enrichment. Keep existing desktop keys stable.
+    ...(origin === 'mesh-worker' ? { origin } : {}),
     destinationRoot,
     repos: pinned.map((p) => ({
       portableId: p.portableId,
@@ -1224,7 +1227,15 @@ async function stepPublishMapping(
     repo_id: info.id,
     evidence: { publishedRepoId: info.id, publishedPath: realDestination },
   });
-  mapWorkspaceRepoToCheckout(workspaceId, stage.portable_id, info.id);
+  const op = readOp(opId);
+  if (!op) throw new Error('Missing clone journal');
+  const request = JSON.parse(op.request_json) as { origin?: string };
+  mapWorkspaceRepoToCheckout(
+    workspaceId,
+    stage.portable_id,
+    info.id,
+    request.origin === 'mesh-worker' ? 'mesh-worker' : 'desktop',
+  );
   updateStage(opId, stage.portable_id, { stage: 'mapping-published' });
   destinationLocks.delete(destination.toLowerCase());
 }
@@ -1408,8 +1419,7 @@ export async function removeWorkspaceCheckout(
 
   const db = getDb();
   const repo = db.prepare('SELECT id, path FROM repos WHERE id = ?').get(def.mapped_repo_id) as
-    | { id: string; path: string }
-    | undefined;
+    { id: string; path: string } | undefined;
   if (!repo) {
     // Mapping points at a repos row that no longer exists — detach only.
     db.prepare(

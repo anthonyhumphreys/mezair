@@ -598,6 +598,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
     )
       return null;
     return {
+      backendFeatures: backend.descriptor.features ?? [],
       apiUrl: apiUrlFor(backend),
       backendUrl: backend.baseUrl,
       accessToken: token,

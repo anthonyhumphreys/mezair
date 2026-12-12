@@ -15,6 +15,13 @@ export const daemonBundleOptions = {
   },
   external: ['better-sqlite3', 'node-pty', '@cursor/sdk'],
   banner: {
-    js: "import { createRequire as __daemonCreateRequire } from 'node:module'; const require = __daemonCreateRequire(import.meta.url);",
+    // Bundled CommonJS code (including TypeScript during indexing) also reads
+    // its module path when started from the standalone ESM daemon.
+    js: `import { createRequire as __daemonCreateRequire } from 'node:module';
+import { fileURLToPath as __daemonFileURLToPath } from 'node:url';
+import { dirname as __daemonDirname } from 'node:path';
+const require = __daemonCreateRequire(import.meta.url);
+const __filename = __daemonFileURLToPath(import.meta.url);
+const __dirname = __daemonDirname(__filename);`,
   },
 };

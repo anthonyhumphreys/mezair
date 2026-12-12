@@ -81,7 +81,7 @@ async function publishCapabilities(auth: string, overrides?: Partial<WorkerCapab
         os: 'macos',
         arch: 'arm64',
         memoryMb: 32768,
-        capabilities: ['git', 'node22'],
+        capabilities: ['git', 'node22', 'sealed-results-only/v1'],
         ...overrides,
       },
       auth,
@@ -159,6 +159,72 @@ async function openSocket(authorization: string): Promise<WebSocket> {
 }
 
 describe('job lifecycle', () => {
+  it.each(['start-session', 'prepare-workspace', 'code-task', 'workflow-node'] as const)(
+    'keeps %s private when a legacy worker sends plaintext alongside ciphertext',
+    async (kind) => {
+      const f = fixture('legacy-' + kind);
+      await publishPolicy(f.workerAuth);
+      const worker = await connectWorker(f.workerAuth);
+      await publishCapabilities(f.workerAuth);
+      const { job } = await createJob(f.sourceAuth, {
+        kind,
+        requestedTarget: deviceTarget(f.workerEnrollmentId),
+      });
+      const claim = expectSuccess<JobClaimResult>(
+        await postRpc('job.claim', { jobId: job.id }, f.workerAuth),
+      );
+      const params = {
+        attemptId: claim.attempt.id,
+        incarnation: worker.workerIncarnation,
+        fence: claim.fence,
+        outcome: 'failed',
+        sealedResult: SEALED_INPUTS,
+        error: 'private-error',
+        result: {
+          assistantOutput: 'private-answer',
+          resumeHandle: 'private-thread',
+          nested: [{ futureField: 'private-extra' }],
+        },
+      };
+      const applied = expectSuccess<AttemptReportResult>(
+        await postRpc('attempt.report', params, f.workerAuth),
+      );
+      expect(applied.status).toBe('applied');
+      expect(applied.attempt).not.toHaveProperty('result');
+      expect(applied.attempt.sealedResult).toEqual(SEALED_INPUTS);
+      const late = expectSuccess<AttemptReportResult>(
+        await postRpc(
+          'attempt.report',
+          {
+            ...params,
+            sealedResult: undefined,
+          },
+          f.workerAuth,
+        ),
+      );
+      expect(late.status).toBe('late-result-retained');
+      await runInDurableObject(accountStub(f.accountId), (_instance: AccountCoordinator, state) => {
+        const row = state.storage.sql
+          .exec<{ result: string | null; error: string | null; late_result: string | null }>(
+            'SELECT result, error, late_result FROM attempts WHERE attempt_id = ?',
+            claim.attempt.id,
+          )
+          .one();
+        expect(row.result).toBeNull();
+        expect(row.error).toBeNull();
+        expect(row.late_result).not.toContain('private-');
+        state.storage.sql.exec(
+          'UPDATE attempts SET result = ? WHERE attempt_id = ?',
+          JSON.stringify(params.result),
+          claim.attempt.id,
+        );
+      });
+      const read = await getJob(f.sourceAuth, job.id);
+      expect(read.attempts[0]).not.toHaveProperty('result');
+      expect(read.attempts[0]?.sealedResult).toEqual(SEALED_INPUTS);
+    },
+  );
+
   it('runs create→claim→renew→report to completion across two enrollments', async () => {
     const f = fixture('happy');
     await publishPolicy(f.workerAuth);
@@ -420,6 +486,31 @@ describe('claim gating', () => {
     if (isRpcError(denied.body)) {
       expect(denied.body.error.details?.['reason']).toBe('target-not-eligible');
     }
+  });
+
+  it('protects legacy senders at placement and after a downgrade before claim', async () => {
+    const f = fixture('private-results');
+    await publishPolicy(f.workerAuth);
+    await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth, { capabilities: ['start-session'] });
+    const params = createParams({
+      kind: 'start-session',
+      requestedTarget: deviceTarget(f.workerEnrollmentId),
+    });
+    const denied = await postRpc('job.create', params, f.sourceAuth);
+    expect(denied.status).toBe(409);
+    expect(denied.body).toMatchObject({
+      error: { details: { reason: 'target-requirements-not-satisfied' } },
+    });
+    await publishCapabilities(f.workerAuth);
+    const { job } = await createJob(f.sourceAuth, params);
+    await publishCapabilities(f.workerAuth, { capabilities: ['start-session'] });
+    const claim = await postRpc('job.claim', { jobId: job.id }, f.workerAuth);
+    expect(claim.status).toBe(409);
+    expect(claim.body).toMatchObject({
+      error: { details: { reason: 'target-requirements-not-satisfied' } },
+    });
+    expect((await getJob(f.sourceAuth, job.id)).attempts).toHaveLength(0);
   });
 
   it('rejects an explicit target that lacks declared capabilities at creation', async () => {
@@ -702,7 +793,8 @@ describe('fence semantics', () => {
     const stored = await attemptRow(f.accountId, claimed.attempt.id);
     expect(stored?.state).toBe('claimed');
     expect(stored?.late_result).not.toBeNull();
-    expect(stored?.late_result).toContain('late evidence');
+    expect(stored?.late_result).not.toContain('late evidence');
+    expect(stored?.late_result).toContain('completed');
 
     // The fence-matched report still applies afterwards.
     const reported = expectSuccess<AttemptReportResult>(
@@ -897,7 +989,12 @@ describe('partition and stale completion', () => {
 
     const stored = await attemptRow(f.accountId, claimed.attempt.id);
     expect(stored?.state).toBe('unknown-outcome');
-    expect(stored?.late_result).toContain('during partition');
+    expect(stored?.late_result).not.toContain('during partition');
+    expect(JSON.parse(stored!.late_result!)).toMatchObject({
+      outcome: 'completed',
+      result: null,
+      reportedAt: expect.any(String),
+    });
   });
 });
 
@@ -1092,6 +1189,7 @@ describe('auto placement workspace readiness (PLACE-01)', () => {
     const f = fixture('ready-none');
     await publishPolicy(f.workerAuth);
     await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth);
     const created = await createJob(f.sourceAuth, {
       kind: 'code-task',
       inputManifest: workspaceManifest(),
@@ -1139,6 +1237,7 @@ describe('auto placement workspace readiness (PLACE-01)', () => {
     const f = fixture('ready-match');
     await publishPolicy(f.workerAuth);
     await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth);
     await publishReplicas(f.workerAuth, [
       { workspaceId: 'ws-1', definitionRevision: 'wsdef-rev-1', readiness: 'ready' },
     ]);
@@ -1155,6 +1254,7 @@ describe('auto placement workspace readiness (PLACE-01)', () => {
     const f = fixture('ready-stale');
     await publishPolicy(f.workerAuth);
     await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth);
     // Ready at rev-0 does not satisfy a job pinned at rev-1.
     await publishReplicas(f.workerAuth, [
       { workspaceId: 'ws-1', definitionRevision: 'wsdef-rev-0', readiness: 'ready' },
@@ -1171,6 +1271,7 @@ describe('auto placement workspace readiness (PLACE-01)', () => {
     const f = fixture('ready-free');
     await publishPolicy(f.workerAuth);
     await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth);
     const prep = await createJob(f.sourceAuth, {
       kind: 'prepare-workspace',
       inputManifest: workspaceManifest(),
@@ -1185,6 +1286,7 @@ describe('auto placement workspace readiness (PLACE-01)', () => {
     const f = fixture('ready-explicit');
     await publishPolicy(f.workerAuth);
     await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth);
     const created = await createJob(f.sourceAuth, {
       kind: 'code-task',
       inputManifest: workspaceManifest(),

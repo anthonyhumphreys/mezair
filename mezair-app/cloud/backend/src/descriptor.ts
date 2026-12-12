@@ -1,3 +1,4 @@
+import { JOB_REQUIREMENTS_FEATURE, SEALED_RESULTS_CAPABILITY } from '../../contract/jobs';
 import type { BackendDescriptor } from '../../contract/discovery';
 import { DEFAULT_LIMITS, DESCRIPTOR_VERSION, PROTOCOL } from '../../contract/version';
 import { isWorkosAuthKitIssuer } from './oidc';
@@ -49,7 +50,8 @@ export function buildDescriptor(env?: DescriptorEnvironment): BackendDescriptor 
     protocols: [PROTOCOL],
     features: [
       'browser-workspace/1',
-      'mesh-job-capability-requirements/1',
+      JOB_REQUIREMENTS_FEATURE,
+      SEALED_RESULTS_CAPABILITY,
       ...(env?.HOSTED_DB !== undefined && workosConfigured ? ['organization-factories/1'] : []),
       ...(env?.HOSTED_DB !== undefined && workosConfigured ? [SKILL_RECOMMENDATIONS_FEATURE] : []),
       ...(env !== undefined && workosConfigured && shareAudiencesAvailable(env)

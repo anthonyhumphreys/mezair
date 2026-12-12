@@ -32,6 +32,10 @@ import {
   pinRemoteWorkspace,
   type RemoteWorkspacePin,
   RemoteWorkspaceChangedError,
+  assertPrivateJobSupport,
+  assertJobCompatibility,
+  ensureTaskKeyDelivery,
+  MeshCompatibilityError,
   preparePrepareWorkspaceJob,
   prepareStartSessionJob,
   submitPreparedJob,
@@ -547,6 +551,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
   const localOnly = localOnlyProvider(input.provider);
   if (localOnly) throw new Error(`${localOnly} supports local Desktop chat only.`);
   const ctx = context(input.expectedScope);
+  assertPrivateJobSupport();
   if (input.target === 'mezair-hosted-cloud') {
     assertMezairCloudAgentsEnabled();
     return createHostedRemoteChat(input, ctx);
@@ -684,6 +689,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
       if (latest.cancelRequested) return await cancelRemoteChat(latest.id);
       chat = latest;
     } catch (error) {
+      if (error instanceof MeshCompatibilityError) throw error;
       // Leave the same request replayable; a lost response must never mint
       // another remote preparation or turn.
       const latest = readStored(chat.id) ?? chat;
@@ -694,11 +700,8 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
     }
   } catch (error) {
     const latest = readStored(chat.id) ?? chat;
-    if (!latest.cancelRequested) {
-      latest.state = 'failed';
-      latest.error = error instanceof Error ? error.message : String(error);
-    }
-    save(latest);
+    if (!latest.cancelRequested)
+      failActiveTurn(latest, error instanceof Error ? error.message : String(error));
     chat = latest;
   }
   return publicRecord(chat);
@@ -1160,7 +1163,10 @@ function stateForJob(state: JobSummary['state']): RemoteChatState {
 async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Promise<void> {
   const result = await jobRpc<JobGetResult>('job.get', { jobId }, chat);
   const { job, attempts } = result;
+  if (job.id !== jobId) throw new Error('Sync returned a different remote chat job.');
+  if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
   if (
+    !chat.cancelRequested &&
     job.state === 'running' &&
     chat.credentialChoice !== undefined &&
     chat.credentialChoice !== 'target-local'
@@ -1170,6 +1176,15 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
       !hostedTargetMatches(chat, await hostedEnvironment(chat))
     )
       throw new Error('The hosted environment no longer matches this remote chat.');
+    assertJobCompatibility(job);
+    const current = readStored(chat.id);
+    if (
+      !current ||
+      current.cancelRequested ||
+      current.state === 'ended' ||
+      current.activeTurnId !== turn.id
+    )
+      return;
     const credential = await ensureRemoteCredentialGrant({
       choice: chat.credentialChoice,
       cloudTarget: chat.cloudTarget,
@@ -1501,6 +1516,8 @@ async function tickChat(id: string): Promise<void> {
   }
   if (active.jobId === undefined) {
     const { job } = await jobRpc<JobGetResult>('job.get', { jobId: chat.prepareJobId }, chat);
+    if (job.id !== chat.prepareJobId) throw new Error('Sync returned a different workspace job.');
+    if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
     if (job.state === 'completed') {
       if (active.requestJson === undefined) {
         const prepared = JSON.parse(chat.prepareRequestJson ?? '') as JobCreateParams;
@@ -1704,10 +1721,13 @@ export function remoteChatTick(): Promise<void> {
           chat.state !== 'paused' &&
           chat.activeTurnId === (JSON.parse(row.record_json) as StoredChat).activeTurnId
         ) {
-          if (chat.cancelRequested && error instanceof RemoteWorkspaceChangedError) continue;
           chat.error = error instanceof Error ? error.message : String(error);
-          if (error instanceof RemoteWorkspaceChangedError) {
-            // This snapshot will never become the submitted revision by retrying.
+          if (
+            error instanceof RemoteWorkspaceChangedError ||
+            error instanceof MeshCompatibilityError
+          ) {
+            // A stale revision or incompatible worker cannot be repaired by resubmission.
+            if (chat.cancelRequested) continue;
             failActiveTurn(chat, chat.error);
             continue;
           }

@@ -38,7 +38,7 @@ One envelope family covers all three scopes: AES-256-GCM content seals, X25519 +
 
 - Sync: entity types/ids/revisions/sizes, device roster, pairing/keyring ciphertext, rotation records.
 - Mesh: job metadata (kind, states, fences, placement, deadlines, attempts), the **public allowlist** of `manifest.inputs`, sealed-input ciphertext, task-key wrap envelopes, credential-grant envelopes, artifact manifests + sealed bytes, environment lifecycle rows, dashboard request metadata (browser pubkey fingerprint, scopes, expiry — the grant itself is a sealed envelope).
-- Never: ADK bytes or wraps it can open, pairing secrets (with A fixed, no `mezair-pair` payload ever transits backend storage), task plaintext, sealed results, dashboard snapshot plaintext.
+- Never: ADK bytes or wraps it can open, pairing secrets (with A fixed, no `mezair-pair` payload ever transits backend storage), task plaintext, decrypted results, dashboard snapshot plaintext.
 
 Account-key deliveries authenticate the sender with a static X25519-derived
 MAC and require a pinned, locally verified sender identity. Pairing receipts
@@ -53,9 +53,32 @@ Fields the backend legitimately reads or that are pure routing metadata stay pub
 
 `workspaceId` (opaque id — needed for the ready-replica placement check), `environmentId`, `provider`, `ttlSeconds`, `imageRef`, `networkPolicy`, `resources`, `connectionId`, `displayName` (provisioning routing/validation).
 
-Everything else — `prompt`, `verification`, `personaId`, `reasoningEffort`, `sandbox`, `cliMinVersion`, `turnTimeoutMs`, `handoffId`, `dispatchId`, `runId`, `nodeId`, `refPolicy`, `resultTransfer`, any free text — moves into `sealedInputs`. The worker merges public + unsealed inputs at execution; validators read the merged view. `payloadHash` covers `{kind, requestedTarget, inputManifest, sealedInputs}` so retries replay identically.
+Everything else — `prompt`, `verification`, `personaId`, `reasoningEffort`, `sandbox`, `cliMinVersion`, `turnTimeoutMs`, `handoffId`, `dispatchId`, `runId`, `nodeId`, `refPolicy`, `resultTransfer`, any free text — moves into `sealedInputs`. The worker merges public + unsealed inputs at execution; validators read the merged view. `payloadHash` covers `{kind, requestedTarget, inputManifest, sealedInputs, resultRecipients}` so retries replay identically.
 
-Result direction: the attempt's rich result manifest, verification detail, and error text are sealed under the TCK into the evidence artifact (`keyKind: 'task'`); the public `attempt.report` result carries only commits, branches, artifact ids, exit codes, and a bounded error string.
+## Execution results and worker compatibility
+
+The sender adds `sealed-results-only/v1` to the requirements for workspace
+preparation, sessions, code tasks and workflow nodes before hashing the request.
+The coordinator checks the selected worker at placement and again at claim.
+Old desktop requests keep their original hash. An upgraded coordinator enforces
+the same minimum for those requests. Upgrade the coordinator and workers
+before enabling these flows.
+
+The worker sends the outcome and a `sealedResult` under the task key, bound to
+the job and attempt. Replies, session handles, errors and verification details
+stay inside that envelope. Activity uses progress labels. Do not create a second
+copy of the transcript in account-wide artifacts. Explicit bundles still use
+the encrypted artifact path. The coordinator omits legacy free text on reads
+and discards it on new reports, including late completions. This does not
+remove earlier copies from existing rows or backups.
+
+The local source stores the authorized recipients alongside the wrapped request
+key. Only a matching create acknowledgement can bind a job ID. Pending
+observations may complete late placement once. They cannot switch a resolved
+worker, add readers, or forward a key held by a recipient. Revoked devices are
+excluded. A pre-upgrade key with no delivery record can still decrypt its
+results. New delivery requires replaying the saved source request.
+
 
 ## 5. Task key lifecycle
 

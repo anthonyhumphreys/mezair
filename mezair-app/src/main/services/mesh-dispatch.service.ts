@@ -351,6 +351,7 @@ export async function refreshDispatch(dispatchId: string): Promise<NodeDispatchR
   }
 
   const { job, attempts } = await dispatchRpc<JobGetResult>('job.get', { jobId: bound.jobId });
+  if (job.id !== bound.jobId) throw new Error('Unexpected job returned by Sync.');
   void ensureTaskKeyDelivery(job).catch(() => undefined);
   const effectiveState = job.keyDelivery === 'pending' ? 'awaiting-key-delivery' : job.state;
   writeDispatchState(dispatchId, effectiveState);

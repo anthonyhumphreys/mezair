@@ -140,6 +140,7 @@ import {
   type JobCreateResult,
   type JobGetResult,
   type JobKind,
+  requireSealedResults,
   type JobListResult,
   type JobState,
   type JobSummary,
@@ -4899,7 +4900,9 @@ export class AccountCoordinator extends DurableObject<Env> {
     create: Pick<JobCreateParams, 'kind' | 'requestedTarget' | 'inputManifest'>,
     now: number,
   ): { targetEnrollmentId: string | null; explanation: string } {
-    const requested = create.requestedTarget;
+    // Older senders did not declare the result-privacy requirement. Enforce
+    // it on placement too, without changing their persisted request hash.
+    const requested = requireSealedResults(create.kind, create.requestedTarget);
     if (requested.kind === 'device') {
       const enrollmentId = requested.enrollmentId as string;
       const row = this.readWorker(enrollmentId);
@@ -5093,7 +5096,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     const out: JobGetResult = {
       job: await this.jobSummaryWithArchivedInputs(result.job),
       attempts: await Promise.all(
-        result.attempts.map((row) => this.attemptViewWithArchivedResult(row)),
+        result.attempts.map((row) => this.attemptViewWithArchivedResult(row, result.job)),
       ),
     };
     return rpcSuccessResponse(requestId, out);
@@ -5228,7 +5231,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       if (
         !capabilitiesSatisfy(
           parseStoredCapabilities(worker.capabilities),
-          requestedTarget.requirements,
+          requireSealedResults(job.kind, requestedTarget).requirements,
           worker.incarnation,
         )
       ) {
@@ -5298,7 +5301,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       this.bumpCounter('job_claims', 1);
       const out: JobClaimResult = {
         job: this.jobSummary(this.readJobRequired(jobId)),
-        attempt: this.attemptView(this.readAttemptRequired(attemptId)),
+        attempt: this.attemptView(this.readAttemptRequired(attemptId), job),
         fence,
         manifest: JSON.parse(job.input_manifest) as ExecutionManifest,
         // Echoed so the claimant can unseal after taskkey.pull without a
@@ -5424,6 +5427,13 @@ export class AccountCoordinator extends DurableObject<Env> {
         throw new RpcFailure('forbidden', { reason: 'not-attempt-owner' });
       }
       const job = this.readJobRequired(attempt.job_id);
+      // Older workers sometimes sent private content alongside a sealed
+      // result. Never persist that copy, including on a stale fence. The
+      // lifecycle outcome and encrypted envelope are independently sufficient.
+      const publicResult =
+        mayExposeDiagnosticResult(job, attempt) && report.sealedResultJson === null
+          ? report.resultJson
+          : null;
       const stale =
         attempt.worker_incarnation !== report.incarnation ||
         attempt.fence !== report.fence ||
@@ -5434,8 +5444,7 @@ export class AccountCoordinator extends DurableObject<Env> {
           'UPDATE attempts SET late_result = ?, updated_at = ? WHERE attempt_id = ?',
           JSON.stringify({
             outcome: report.outcome,
-            result: report.resultJson === null ? null : (JSON.parse(report.resultJson) as unknown),
-            error: report.error ?? null,
+            result: publicResult === null ? null : (JSON.parse(publicResult) as unknown),
             reportedAt: new Date(now).toISOString(),
           }),
           now,
@@ -5444,7 +5453,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         const out: AttemptReportResult = {
           status: 'late-result-retained',
           job: this.jobSummary(job),
-          attempt: this.attemptView(this.readAttemptRequired(attempt.attempt_id)),
+          attempt: this.attemptView(this.readAttemptRequired(attempt.attempt_id), job),
         };
         return { result: out, requeueTarget: null as string | null };
       }
@@ -5453,9 +5462,9 @@ export class AccountCoordinator extends DurableObject<Env> {
            sealed_result_retention_until = ?
          WHERE attempt_id = ?`,
         report.outcome,
-        report.resultJson,
+        publicResult,
         report.sealedResultJson,
-        report.error ?? null,
+        null,
         now,
         report.sealedResultJson === null ? null : now + RETENTION_MS,
         attempt.attempt_id,
@@ -5506,7 +5515,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       const out: AttemptReportResult = {
         status: 'applied',
         job: this.jobSummary(this.readJobRequired(job.job_id)),
-        attempt: this.attemptView(this.readAttemptRequired(attempt.attempt_id)),
+        attempt: this.attemptView(this.readAttemptRequired(attempt.attempt_id), job),
       };
       return { result: out, requeueTarget };
     });
@@ -5909,7 +5918,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     return targets.every((target) => covered.has(target)) ? 'delivered' : 'pending';
   }
 
-  private attemptView(row: AttemptRow): ExecutionAttempt {
+  private attemptView(row: AttemptRow, job: JobRow): ExecutionAttempt {
     if (!isAttemptState(row.state)) {
       throw new RpcFailure('unavailable', { reason: 'corrupt-attempt-state' });
     }
@@ -5920,7 +5929,10 @@ export class AccountCoordinator extends DurableObject<Env> {
       fence: row.fence,
       leaseExpiresAt: new Date(row.lease_expires_at).toISOString(),
       state: row.state,
-      ...(row.result === null ? {} : { result: JSON.parse(row.result) as unknown }),
+      // Also cover legacy rows, even after their ciphertext moved to R2 or expired.
+      ...(row.result !== null && mayExposeDiagnosticResult(job, row)
+        ? { result: JSON.parse(row.result) as unknown }
+        : {}),
       ...(row.sealed_result === null
         ? {}
         : { sealedResult: JSON.parse(row.sealed_result) as SealedTaskPayload }),
@@ -5933,8 +5945,11 @@ export class AccountCoordinator extends DurableObject<Env> {
     };
   }
 
-  private async attemptViewWithArchivedResult(row: AttemptRow): Promise<ExecutionAttempt> {
-    const view = this.attemptView(row);
+  private async attemptViewWithArchivedResult(
+    row: AttemptRow,
+    job: JobRow,
+  ): Promise<ExecutionAttempt> {
+    const view = this.attemptView(row, job);
     if (
       row.sealed_result_r2_key === null ||
       row.sealed_result_sha256 === null ||
@@ -8591,8 +8606,8 @@ export class AccountCoordinator extends DurableObject<Env> {
     const worker = this.readWorker(enrollmentId);
     const capabilities = worker === null ? null : parseStoredCapabilities(worker.capabilities);
     const pending = this.ctx.storage.sql
-      .exec<{ job_id: string; requested_target: string }>(
-        `SELECT job_id, requested_target FROM jobs
+      .exec<{ job_id: string; requested_target: string; kind: string }>(
+        `SELECT job_id, requested_target, kind FROM jobs
          WHERE state = 'queued' AND target_enrollment_id IS NULL
            AND json_extract(requested_target, '$.kind') = 'environment'
            AND json_extract(requested_target, '$.environmentId') = ?`,
@@ -8604,7 +8619,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       if (
         !capabilitiesSatisfy(
           capabilities,
-          requestedTarget.requirements,
+          requireSealedResults(job.kind, requestedTarget).requirements,
           worker?.incarnation ?? undefined,
         )
       ) {
@@ -13702,6 +13717,18 @@ function parseAttemptRenewParams(params: unknown): AttemptRenewParams {
   return { renewals };
 }
 
+function mayExposeDiagnosticResult(job: JobRow, attempt: AttemptRow): boolean {
+  return (
+    job.kind === 'diagnostic' &&
+    job.sealed_inputs === null &&
+    job.sealed_inputs_sha256 === null &&
+    job.sealed_inputs_retention_until === null &&
+    attempt.sealed_result === null &&
+    attempt.sealed_result_sha256 === null &&
+    attempt.sealed_result_retention_until === null
+  );
+}
+
 interface ParsedAttemptReport {
   attemptId: string;
   incarnation: string;
@@ -13711,7 +13738,6 @@ interface ParsedAttemptReport {
   resultJson: string | null;
   /** Pre-serialized sealed-result envelope JSON; null when absent. */
   sealedResultJson: string | null;
-  error: string | undefined;
 }
 
 function parseAttemptReportParams(params: unknown): ParsedAttemptReport {
@@ -13769,7 +13795,7 @@ function parseAttemptReportParams(params: unknown): ParsedAttemptReport {
   ) {
     throw new RpcFailure('malformed-request', { reason: 'error' });
   }
-  return { attemptId, incarnation, fence, outcome, resultJson, sealedResultJson, error };
+  return { attemptId, incarnation, fence, outcome, resultJson, sealedResultJson };
 }
 
 // ---- MESH-03 param/storage parsing + socket helpers ---------------------------

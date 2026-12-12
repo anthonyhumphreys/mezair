@@ -1286,6 +1286,20 @@ from a worker authenticated through Sync.
   its account key. Keep domain records encrypted and quarantined until local
   approval and successful decryption. Defer snapshot publication without
   consuming the next publication opportunity or minting a substitute key.
+- Worker clone and recovery may map a checkout for an approved task. Do
+  not implicitly send repository content to the desktop enrichment provider.
+  Normal desktop connections retain their indexing behavior.
+- Authorize task-key delivery from the locally saved request, tied to its
+  backend, account, dataset epoch, source enrollment, request, payload hash,
+  job, target and declared readers. Pin the first resolved worker on late
+  placement. A received key or a status response alone grants no authority
+  to redistribute it. Respect local revocations and cancellation.
+- Require `sealed-results-only/v1` on sensitive jobs at submission, placement
+  and claim. Reports carry the outcome and a task-key-encrypted envelope.
+  Keep replies, handles, errors and raw provider events out of public reports,
+  activity and account-wide artifacts. Reject unencrypted artifact uploads.
+  The coordinator discards duplicate free text on new reports and omits it
+  when reading legacy attempts. This does not erase historical storage.
 - A new launch must progress without any push traffic. Keep fallback checks
   bounded, stop them on disconnect, and retain the five-minute idle deadline
   for completed, failed and cancelled hosted turns. Late replies cannot revive
@@ -1297,5 +1311,6 @@ from a worker authenticated through Sync.
 Verify the remote chat, credential and launch suites and backend environment
 tests. Start the built daemon in a disposable profile and run
 `pnpm verify:mesh-devices` for mutual device verification, selective encrypted
-Sync, explicit worker consent, sealed job delivery and revocation. This local
-test cannot establish physical network reachability or hosted entitlement.
+Sync, explicit worker consent, a sealed credential, two read-only turns,
+provider failure and revocation. Inspect HTTP bodies and live frames for the
+fixture's private values. The provider is a local test double. This local test cannot establish physical network reachability or hosted entitlement.

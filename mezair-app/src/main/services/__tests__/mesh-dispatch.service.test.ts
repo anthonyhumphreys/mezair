@@ -70,7 +70,11 @@ const SCOPE: SyncScope = { backendId: 'backend-1', accountId: 'account-1', datas
 const CTX = { apiUrl: 'https://backend.test/v1', accessToken: 'tok', enrollmentId: 'enr-1' };
 // The worker context carries the sync scope — sealed job inputs mint a
 // TCK under it and the dispatch stores the sealed request for replay.
-const WORKER_CTX = { ...CTX, scope: SCOPE };
+const WORKER_CTX = {
+  ...CTX,
+  scope: SCOPE,
+  backendFeatures: ['mesh-job-capability-requirements/1', 'sealed-results-only/v1'],
+};
 
 function git(dir: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd: dir }).toString().trim();
@@ -210,7 +214,7 @@ describe('dispatchWorkflowNode', () => {
       const create = rpcCalls.find((c) => c.operation === 'job.create');
       expect((create!.params as { requestedTarget: unknown }).requestedTarget).toEqual({
         kind: 'auto',
-        requirements: { capabilities: ['gpu'], memoryMb: 65536 },
+        requirements: { capabilities: ['gpu', 'sealed-results-only/v1'], memoryMb: 65536 },
       });
     } finally {
       cleanup(parentRepo, sourceRepo);

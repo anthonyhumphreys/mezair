@@ -8,7 +8,12 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
 import { DEFAULT_LIMITS, DESCRIPTOR_VERSION, PROTOCOL } from '../../../../cloud/contract/version';
-import type { ExecutionAttempt, MeshJob } from '../../../../cloud/contract/jobs';
+import type {
+  ExecutionAttempt,
+  MeshJob,
+  JobSummary,
+  RequestedTarget,
+} from '../../../../cloud/contract/jobs';
 import type { AgentProvider } from '../../../shared/types';
 import { REMOTE_REVIEW_CAPABILITY_REQUIREMENTS_FEATURE } from '../../../shared/remote-review-candidate';
 
@@ -136,16 +141,21 @@ import {
   assertRemoteReviewBackendBinding,
   captureRemoteReviewBackendBinding,
   prepareSealedJob,
+  ensureTaskKeyDelivery,
   submitPreparedJob,
   workflowNodeJobRequest,
 } from '../mesh-worker.service';
 import { BackendRpcError } from '../sync-backend-client.service';
 import {
   taskKeyFor,
+  ensureDeviceIdentity,
+  setDeviceTrust,
+  unsealTaskKeyWrap,
   unsealTaskInputs,
   storeTaskKey,
   unsealTaskResult,
 } from '../sync-keyring.service';
+import type { TaskKeyWrapPayload } from '../../../../cloud/contract/sealed';
 import { workspaceDefinitionRevision } from '../sync-entity-domain';
 import { unsealCredentialGrant } from '../sync-keyring.service';
 import { probeSessionCli, runRemoteSessionTurn } from '../mesh-session.service';
@@ -154,6 +164,7 @@ import { captureRemoteReviewCandidate } from '../remote-review-candidate.service
 
 const SCOPE = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' } as const;
 const CTX = {
+  backendFeatures: [REMOTE_REVIEW_CAPABILITY_REQUIREMENTS_FEATURE],
   apiUrl: 'https://backend.test/v1',
   backendUrl: 'https://backend.test/',
   accessToken: 'tok',
@@ -238,6 +249,142 @@ beforeEach(() => {
   resetRemoteReviewBackendFixture();
 });
 
+describe('source task-key delivery', () => {
+  beforeEach(() => {
+    db.exec('DELETE FROM sync_device_keys; DELETE FROM sync_device_trust;');
+    for (const id of ['target', 'reader', 'unexpected']) ensureDeviceIdentity(SCOPE, id);
+  });
+
+  function request(target: RequestedTarget = { kind: 'device', enrollmentId: 'target' }) {
+    const base = makeJob('delivery', 'start-session');
+    const params = prepareSealedJob({
+      requestId: base.requestId,
+      kind: base.kind,
+      requestedTarget: target,
+      manifest: base.inputManifest,
+      privateInputs: { prompt: 'local-only-test-prompt' },
+      resultRecipients: ['reader'],
+    });
+    const job: JobSummary = {
+      ...base,
+      ...params,
+      sourceEnrollmentId: CTX.enrollmentId,
+      targetEnrollmentId: target.enrollmentId,
+      placementExplanation: null,
+      state: 'queued',
+      keyDelivery: 'pending',
+    };
+    rpcHandler = (op) => (op === 'job.create' ? { job } : {});
+    return { params, job };
+  }
+
+  function delivered() {
+    return rpcCalls
+      .filter((call) => call.operation === 'taskkey.deliver')
+      .flatMap((call) => (call.params as { wraps: TaskKeyWrapPayload[] }).wraps);
+  }
+
+  it('binds a local request before sending, preserves read access and refuses changes on observation', async () => {
+    const { params, job } = request();
+    await ensureTaskKeyDelivery(job);
+    expect(delivered()).toHaveLength(0);
+    await submitPreparedJob(params);
+    const key = taskKeyFor(SCOPE, 'req:' + job.requestId);
+    expect(key).not.toBeNull();
+    expect(taskKeyFor(SCOPE, job.id)).toEqual(key);
+    expect(
+      delivered()
+        .map((wrap) => wrap.targetEnrollmentId)
+        .sort(),
+    ).toEqual(['reader', 'target']);
+    for (const wrap of delivered())
+      expect(unsealTaskKeyWrap(SCOPE, wrap.targetEnrollmentId, wrap)).toEqual(key);
+    expect(
+      JSON.stringify(db.prepare('SELECT delivery_json FROM mesh_task_keys').all()),
+    ).not.toContain('local-only-test-prompt');
+    rpcCalls.length = 0;
+    const replacements: Partial<JobSummary>[] = [
+      { id: 'different' },
+      { id: 'req:' + job.requestId },
+      { requestId: 'different' },
+      { payloadHash: 'different' },
+      { kind: 'diagnostic' },
+      { sourceEnrollmentId: 'unexpected' },
+      { targetEnrollmentId: 'unexpected' },
+      { resultRecipients: ['reader', 'unexpected'] },
+      {
+        requestedTarget: { ...job.requestedTarget, enrollmentId: 'unexpected' },
+        targetEnrollmentId: 'unexpected',
+      },
+      { state: 'cancel-requested' },
+      { state: 'cancelled' },
+      { state: 'failed' },
+      { state: 'completed' },
+    ];
+    for (const replacement of replacements) await ensureTaskKeyDelivery({ ...job, ...replacement });
+    configureMeshWorkerContext(() => ({ ...CTX, scope: { ...SCOPE, datasetEpoch: '2' } }));
+    await ensureTaskKeyDelivery(job);
+    configureMeshWorkerContext(() => ({ ...CTX, enrollmentId: 'unexpected' }));
+    await ensureTaskKeyDelivery({ ...job, sourceEnrollmentId: 'unexpected' });
+    expect(delivered()).toHaveLength(0);
+    configureMeshWorkerContext(() => CTX);
+    setDeviceTrust(SCOPE, 'reader', 'revoked');
+    await ensureTaskKeyDelivery(job);
+    expect(delivered().map((wrap) => wrap.targetEnrollmentId)).toEqual(['target']);
+  });
+
+  it.each([
+    { kind: 'auto' },
+    { kind: 'environment', environmentId: 'worker-env' },
+  ] as RequestedTarget[])(
+    'pins a late $kind target even before its identity arrives',
+    async (target) => {
+      const { params, job } = request(target);
+      await submitPreparedJob(params);
+      expect(delivered().map((wrap) => wrap.targetEnrollmentId)).toEqual(['reader']);
+      await ensureTaskKeyDelivery({ ...job, targetEnrollmentId: 'late' });
+      rpcCalls.length = 0;
+      await ensureTaskKeyDelivery({ ...job, targetEnrollmentId: 'unexpected' });
+      expect(delivered()).toHaveLength(0);
+      ensureDeviceIdentity(SCOPE, 'late');
+      await ensureTaskKeyDelivery({ ...job, targetEnrollmentId: 'late' });
+      expect(
+        delivered()
+          .map((wrap) => wrap.targetEnrollmentId)
+          .sort(),
+      ).toEqual(['late', 'reader']);
+    },
+  );
+
+  it('rejects a changed create reply or an account switch before acknowledgement', async () => {
+    const { params, job } = request();
+    rpcHandler = () => ({ job: { ...job, resultRecipients: ['unexpected'] } });
+    await submitPreparedJob(params);
+    await ensureTaskKeyDelivery(job);
+    rpcHandler = () => {
+      configureMeshWorkerContext(() => ({ ...CTX, scope: { ...SCOPE, accountId: 'different' } }));
+      return { job };
+    };
+    await submitPreparedJob(params);
+    expect(delivered()).toHaveLength(0);
+    expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+  });
+
+  it('requires a local replay for legacy rows and never forwards a received job key', async () => {
+    const { params, job } = request();
+    db.exec('UPDATE mesh_task_keys SET delivery_json = NULL');
+    await ensureTaskKeyDelivery(job);
+    expect(delivered()).toHaveLength(0);
+    await submitPreparedJob(params);
+    expect(delivered()).toHaveLength(2);
+    rpcCalls.length = 0;
+    db.prepare('DELETE FROM mesh_task_keys WHERE job_id = ?').run('req:' + job.requestId);
+    expect(taskKeyFor(SCOPE, job.id)).not.toBeNull();
+    await ensureTaskKeyDelivery(job);
+    expect(delivered()).toHaveLength(0);
+  });
+});
+
 describe('node permission ceiling', () => {
   it('defaults to approval and persists independently of worker opt-in', async () => {
     expect(getMeshWorkerStatus().maxPermissionMode).toBe('on-request');
@@ -300,6 +447,7 @@ describe('mesh worker opt-in', () => {
     expect(policy.worker.allowJobs).toBe(true);
     const advertised = rpcCalls[2].params as { capabilities: string[] };
     expect(advertised.capabilities).toContain('remote-review-candidate/v1');
+    expect(advertised.capabilities).toContain('sealed-results-only/v1');
   });
 
   it('keeps a retryable failed opt-in enabled and reconnects on heartbeat', async () => {
@@ -841,7 +989,11 @@ describe('createPrepareWorkspaceJob (SESSION-02)', () => {
         };
       };
       expect(params.kind).toBe('prepare-workspace');
-      expect(params.requestedTarget).toEqual({ kind: 'device', enrollmentId: 'enr-9' });
+      expect(params.requestedTarget).toEqual({
+        kind: 'device',
+        enrollmentId: 'enr-9',
+        requirements: { capabilities: ['sealed-results-only/v1'] },
+      });
       // The revision pin is the canonical payload content digest — both
       // sides recompute it; `updated_at` is a local clock and can't pin.
       expect(params.inputManifest.workspaceDefinitionRevision).toMatch(/^[0-9a-f]{64}$/);
@@ -2499,6 +2651,11 @@ describe('code-task executor (FLOW-01)', () => {
         'remote-review-candidate/v1',
       ]);
       const prepared = prepareSealedJob(request, backendBinding);
+      expect(prepared.requestedTarget.requirements?.capabilities).toEqual([
+        'workflow-node',
+        'remote-review-candidate/v1',
+        'sealed-results-only/v1',
+      ]);
       expect(Buffer.byteLength(JSON.stringify(prepared.sealedInputs), 'utf8')).toBeLessThanOrEqual(
         512 * 1024,
       );

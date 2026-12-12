@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enqueueIndexJobs } from '../repo-index-queue.service';
 import { SCHEMA_SQL } from '../../db/schema';
 import { SYNC_ENTITY_WORKSPACE_DEFINITION } from '../../../shared/sync-mesh';
 
@@ -205,6 +206,7 @@ function markWorkspaceSynced(workspaceId: string): void {
 }
 
 beforeEach(() => {
+  vi.mocked(enqueueIndexJobs).mockClear();
   for (const table of [
     'workspace_materialization_repo_stages',
     'workspace_materialization_ops',
@@ -268,6 +270,37 @@ describe('startWorkspaceClone', () => {
     };
     expect(row.path).toBe(repo.destination);
     expect(row.remote_url).toBe(remote);
+    expect(enqueueIndexJobs).toHaveBeenCalledWith(repoId, { reason: 'connect' });
+  });
+
+  it('publishes a worker checkout without granting a background model access, including recovery', async () => {
+    const { remote, sha } = makeRemote();
+    const workspaceId = makeWorkspace();
+    const portableId = addDefinition(workspaceId, {
+      name: 'worker',
+      remoteUrl: remote,
+      defaultBranch: 'main',
+    });
+    const destinationRoot = tmpdirOf('mezair-ws02-worker-');
+    const result = await startWorkspaceClone(
+      { workspaceId, destinationRoot, repos: [{ portableId, commit: sha }] },
+      'mesh-worker',
+    );
+    expect(result.status).toBe('completed');
+    expect(enqueueIndexJobs).not.toHaveBeenCalled();
+    const row = db
+      .prepare('SELECT request_json FROM workspace_materialization_ops WHERE id = ?')
+      .get(result.opId) as { request_json: string };
+    expect(JSON.parse(row.request_json)).toMatchObject({ origin: 'mesh-worker' });
+    db.prepare("UPDATE workspace_materialization_ops SET state='running' WHERE id=?").run(
+      result.opId,
+    );
+    db.prepare(
+      "UPDATE workspace_materialization_repo_stages SET stage='commit-recorded' WHERE op_id=?",
+    ).run(result.opId);
+    await recoverWorkspaceMaterializations();
+    expect(stageRow(result.opId, portableId).stage).toBe('mapping-published');
+    expect(enqueueIndexJobs).not.toHaveBeenCalled();
   });
 
   it('checks out a pinned commit detached from the branch', async () => {

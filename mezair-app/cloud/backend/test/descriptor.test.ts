@@ -27,6 +27,7 @@ describe('backend discovery descriptor', () => {
 
   it('advertises worker capability requirement enforcement for Mesh jobs', () => {
     expect(buildDescriptor().features).toContain('mesh-job-capability-requirements/1');
+    expect(buildDescriptor().features).toContain('sealed-results-only/v1');
   });
 
   it('advertises WorkOS device authorization only for the fixed AuthKit issuer', () => {

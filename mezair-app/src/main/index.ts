@@ -88,10 +88,15 @@ import {
   shutdownAutomationRuntime,
 } from './services/automation.service.js';
 import {
-  initializeFactoryRuntime,
-  shutdownFactoryRuntime,
-} from './services/factory.service.js';
-import { isAutomationDaemonMode } from './services/automation-daemon.service.js';
+  configureBackgroundWork,
+  reconcileAutomationDaemon,
+} from './services/background-work.service.js';
+import { initializeFactoryRuntime, shutdownFactoryRuntime } from './services/factory.service.js';
+import {
+  backgroundWorkEnabled,
+  uninstallAutomationDaemon,
+  isAutomationDaemonMode,
+} from './services/automation-daemon.service.js';
 import { LEGACY_PROTOCOL, PRIMARY_PROTOCOL } from '../shared/app-identity.js';
 import { configureUserDataPath } from './utils/app-paths.js';
 import {
@@ -395,18 +400,36 @@ if (!gotSingleInstanceLock) {
 }
 
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
+  if (daemonMode && !backgroundWorkEnabled()) {
+    // Legacy login jobs must retire before starting sync, schedulers or factory work.
+    try {
+      uninstallAutomationDaemon();
+    } finally {
+      app.exit(0);
+    }
+    return;
+  }
+  if (!daemonMode) {
+    try {
+      reconcileAutomationDaemon();
+    } catch (error) {
+      dialog.showErrorBox('Could not apply background settings', String(error));
+    }
+  }
   // Startup reads the saved session. macOS safeStorage needs Electron ready first.
   initSyncRuntime(app.getPath('userData'), {
     devSpikeEnabled: !app.isPackaged && process.env.MEZAIR_ENABLE_SYNC_SPIKE === '1',
   });
   app.setAppUserModelId(brand.appId);
-  if (process.platform === 'darwin' && app.dock) {
+  if (!daemonMode && process.platform === 'darwin' && app.dock) {
     app.dock.setIcon(getAppIconPath());
   }
   initializeAutomationRuntime();
   initializeFactoryRuntime();
 
   if (daemonMode) {
+    process.once('SIGTERM', () => app.quit());
     app.dock?.hide();
     return;
   }
@@ -418,7 +441,15 @@ app.whenReady().then(() => {
     host: process.env.MEZAIR_POSTHOG_HOST,
   });
 
-  initializeStatusBar(brand);
+  const quitAndStop = async () => {
+    try {
+      await configureBackgroundWork(false);
+      app.quit();
+    } catch (error) {
+      dialog.showErrorBox('Could not stop background work', String(error));
+    }
+  };
+  initializeStatusBar(brand, previewBuild || isolatedDevProfileActive ? undefined : quitAndStop);
   if (!previewBuild) initializeAppUpdater();
 
   registerSettingsHandlers();
@@ -458,7 +489,7 @@ app.whenReady().then(() => {
   registerTerminalHandlers();
   registerGovernanceHandlers();
   registerDbInsightsHandlers();
-  registerAutomationHandlers();
+  registerAutomationHandlers(quitAndStop);
   registerFactoryHandlers();
   registerDojoHandlers();
   registerWorkflowHandlers();
@@ -546,7 +577,8 @@ app.on('will-quit', (event) => {
     event.preventDefault();
     void shutdownUsageStatistics().finally(() => {
       usageStatisticsStopped = true;
-      app.quit();
+      // Electron ignores a reentrant quit while dispatching the cancelled will-quit.
+      setImmediate(() => app.quit());
     });
     return;
   }

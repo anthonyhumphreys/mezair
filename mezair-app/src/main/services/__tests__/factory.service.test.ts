@@ -70,9 +70,11 @@ vi.mock('../code-review-pr.service.js', () => ({
     url.includes('acme/repo') ? { host: 'github.com', owner: 'acme', repo: 'repo' } : null,
 }));
 vi.mock('../persona.service.js', () => ({ getPersonaById: () => ({ id: 'coder' }) }));
+vi.mock('../background-work.service.js', () => ({ reconcileAfterSave: vi.fn() }));
 vi.mock('../automation-daemon.service.js', () => ({
   isAutomationDaemonMode: () => false,
   installAutomationDaemon: vi.fn(() => ({
+    enabled: state.daemon,
     supported: state.daemon,
     installed: state.daemon,
     loaded: state.daemon,
@@ -87,6 +89,8 @@ vi.mock('../chat-persistence.service.js', () => ({
   getChatThread: vi.fn(),
   saveChatEntry: vi.fn(),
 }));
+import { reconcileAfterSave } from '../background-work.service.js';
+import { installAutomationDaemon } from '../automation-daemon.service.js';
 import * as access from '../factory-access.service.js';
 import { callLlm } from '../llm.service.js';
 import { getWorkflowTemplate, listWorkflowTemplates } from '../workflow.service.js';
@@ -94,6 +98,7 @@ import { createChatThread } from '../chat-persistence.service.js';
 import {
   activateFactory,
   draftFactory,
+  controlFactory,
   controlFactoryRun,
   getFactoryRun,
   listFactories,
@@ -312,6 +317,63 @@ describe('factory service reviewed activation and remote projections', () => {
         repinWorkflow: true,
       }),
     ).rejects.toThrow('designated executor');
+  });
+  it('respects opt-out during organisation publication without losing the activation result', async () => {
+    const factory = await saved();
+    factory.definition.access = remoteFactory().definition.access;
+    const store = new FactoryStore(state.db);
+    store.updateFactory(factory);
+    const intent = state.db.prepare(
+      "SELECT 1 FROM factory_commands WHERE status='local-activation'",
+    );
+    vi.mocked(access.publishFactorySnapshot).mockImplementationOnce(async (snapshot) => {
+      expect(intent.get()).toBeDefined();
+      expect(store.getFactory(factory.id)?.status).toBe('draft');
+      state.daemon = false;
+      state.remote.set(snapshot.id, snapshot);
+    });
+    await activateFactory({
+      factoryId: factory.id,
+      revision: 1,
+      confirmation: factory.confirmation,
+    });
+    expect(installAutomationDaemon).toHaveBeenCalledOnce();
+    expect(reconcileAfterSave).toHaveBeenCalledOnce();
+    expect(intent.get()).toBeUndefined();
+    expect(store.getFactory(factory.id)?.status).toBe('active');
+  });
+  it('reconciles background work when another lease leaves a cancellation pending', async () => {
+    const factory = await saved();
+    const run = {
+      id: 'leased',
+      factoryId: factory.id,
+      snapshot: factory,
+      stage: 'paused',
+      version: 1,
+    };
+    state.db
+      .prepare(
+        `INSERT INTO factory_runs(id,factory_id,issue_key,stage,record_json,updated_at,lease_owner,lease_until)
+      VALUES ('leased',?,'issue','paused',?,'now','other','9999-01-01')`,
+      )
+      .run(factory.id, JSON.stringify(run));
+    const updated = await controlFactoryRun({ runId: 'leased', action: 'cancel' });
+    expect(updated.pendingControl).toBe('cancel');
+    expect(reconcileAfterSave).toHaveBeenCalledOnce();
+  });
+  it('requires background work again when resuming a paused local factory', async () => {
+    const factory = await saved();
+    await activateFactory({
+      factoryId: factory.id,
+      revision: 1,
+      confirmation: factory.confirmation,
+    });
+    await controlFactory({ factoryId: factory.id, action: 'pause' });
+    state.daemon = false;
+    await expect(controlFactory({ factoryId: factory.id, action: 'resume' })).rejects.toThrow(
+      'trusted automation daemon',
+    );
+    expect(new FactoryStore(state.db).getFactory(factory.id)?.status).toBe('paused');
   });
   it('rejects stale review, widened source, and failed daemon preparation', async () => {
     const factory = await saved();

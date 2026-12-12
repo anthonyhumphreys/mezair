@@ -14,7 +14,7 @@ import {
   runDojoReview,
   updateDojoConfig,
 } from '../services/dojo.service.js';
-import { reconcileAutomationDaemon } from '../services/automation.service.js';
+import { reconcileAfterSave } from '../services/background-work.service.js';
 
 export function registerDojoHandlers(): void {
   ipcMain.handle(
@@ -45,7 +45,7 @@ export function registerDojoHandlers(): void {
 
   ipcMain.handle('dojo:update-config', (_event, workspaceId: string, input: DojoConfigInput) => {
     const config = updateDojoConfig(workspaceId, input);
-    setImmediate(() => reconcileAutomationDaemon());
+    reconcileAfterSave();
     return config;
   });
 

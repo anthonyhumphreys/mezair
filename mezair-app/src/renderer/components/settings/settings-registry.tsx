@@ -434,9 +434,24 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
   {
     id: 'privacy',
     label: 'Privacy',
-    description: 'Credential storage and optional crash reporting.',
+    description: 'Background work, credential storage and optional reporting.',
     icon: ShieldCheck,
     panels: [
+      {
+        id: 'background-work',
+        title: 'Background work',
+        description: 'Run scheduled work and factories after quitting Mezair.',
+        keywords: [
+          'daemon',
+          'login',
+          'quit',
+          'watchtower',
+          'automations',
+          'dojo',
+          'factory',
+          'restart',
+        ],
+      },
       {
         id: 'credential-storage',
         title: 'Credential storage',

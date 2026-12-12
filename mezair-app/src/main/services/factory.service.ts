@@ -47,7 +47,13 @@ import {
   validateWorkflowGraph,
 } from './workflow.service.js';
 import { callLlm, getConfiguredUtilityModel } from './llm.service.js';
-import { installAutomationDaemon, isAutomationDaemonMode } from './automation-daemon.service.js';
+import { backgroundWorkNeeded, reconcileAfterSave } from './background-work.service.js';
+import {
+  installAutomationDaemon,
+  isAutomationDaemonMode,
+  uninstallAutomationDaemon,
+  backgroundWorkEnabled,
+} from './automation-daemon.service.js';
 import { previewBuild } from '../../shared/preview-build.js';
 import type {
   FactoryRunPageRequest,
@@ -348,6 +354,57 @@ export async function saveFactory(input: FactorySaveInput): Promise<FactoryDefin
   });
   return view(factory);
 }
+function requireFactoryDaemon(): void {
+  if (isAutomationDaemonMode()) return;
+  const daemon = installAutomationDaemon();
+  if (!daemon.supported || !daemon.enabled || !daemon.installed || !daemon.loaded)
+    throw new Error(
+      daemon.lastError ?? 'A running trusted automation daemon is required before activation.',
+    );
+}
+
+// Publish can span several daemon ticks. Keep the pending activation visible to
+// the other process without making the draft executable. Abandoned intents expire.
+async function commitFactoryStatus(
+  factory: FactoryDefinition,
+  next: FactoryDefinition,
+): Promise<FactoryDefinition> {
+  const local = localOwner(factory);
+  const starting = local && next.status === 'active' && !isAutomationDaemonMode();
+  const commandId =
+    starting && next.definition.access.kind === 'organization'
+      ? `local:${randomUUID()}`
+      : undefined;
+  if (commandId) {
+    getDb()
+      .prepare(
+        `INSERT INTO factory_commands(command_id,factory_id,status,updated_at)
+      VALUES(?,?,'local-activation',?)`,
+      )
+      .run(commandId, factory.id, new Date().toISOString());
+  }
+  try {
+    if (starting) requireFactoryDaemon();
+    if (next.definition.access.kind === 'organization') {
+      await access.publishFactorySnapshot(next, undefined, {
+        expectedRevision: factory.revision,
+        expectedRegistryVersion: factory.registryVersion,
+      });
+      const authoritative = await access.getRemoteFactory(factory.id);
+      if (!authoritative) throw new Error('The updated organisation state could not be observed.');
+      next = authoritative;
+    }
+    if (local && localOwner(factory)) {
+      store().updateFactory(next);
+      if (commandId && next.status === 'active') reconcileAfterSave();
+    }
+    return next;
+  } finally {
+    if (commandId)
+      getDb().prepare('DELETE FROM factory_commands WHERE command_id=?').run(commandId);
+  }
+}
+
 export async function activateFactory(input: FactoryActivateInput): Promise<FactoryDefinition> {
   const factory = await findFactory(input.factoryId);
   if (!factory) throw new Error('Factory not found.');
@@ -377,31 +434,13 @@ export async function activateFactory(input: FactoryActivateInput): Promise<Fact
           ]),
     );
   if (conflict) throw new Error('Another active factory already watches this exact trigger.');
-  const next = {
+  const next = await commitFactoryStatus(factory, {
     ...factory,
     status: 'active' as const,
     activeRevision: factory.revision,
     activatedAt: factory.activatedAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-  };
-  if (localOwner(factory)) {
-    const daemon = installAutomationDaemon();
-    if (!daemon.supported || !daemon.installed || !daemon.loaded)
-      throw new Error(
-        daemon.lastError ?? 'A running trusted automation daemon is required before activation.',
-      );
-  }
-  if (next.definition.access.kind === 'organization') {
-    await access.publishFactorySnapshot(next, undefined, {
-      expectedRevision: factory.revision,
-      expectedRegistryVersion: factory.registryVersion,
-    });
-    const authoritative = await access.getRemoteFactory(factory.id);
-    if (!authoritative)
-      throw new Error('The activated organisation revision could not be observed.');
-    Object.assign(next, authoritative);
-  }
-  if (localOwner(factory)) store().updateFactory(next);
+  });
   store().audit(next.id, actor().id, 'activate', {
     revision: next.revision,
     merge: next.definition.merge,
@@ -727,7 +766,7 @@ export async function controlFactory(input: FactoryControlInput): Promise<Factor
     return { ...(await view(factory)), commandPending: true };
   }
   if (input.requestId && factory.lastControlRequestId === input.requestId) return view(factory);
-  let next: FactoryDefinition = {
+  const next = await commitFactoryStatus(factory, {
     ...factory,
     lastControlRequestId: input.requestId,
     status:
@@ -737,23 +776,15 @@ export async function controlFactory(input: FactoryControlInput): Promise<Factor
           ? ('paused' as const)
           : ('inactive' as const),
     updatedAt: new Date().toISOString(),
-  };
+  });
   store().audit(factory.id, actor().id, input.action, {});
-  if (factory.definition.access.kind === 'organization')
-    await access.publishFactorySnapshot(next, undefined, {
-      expectedRevision: factory.revision,
-      expectedRegistryVersion: factory.registryVersion,
-    });
-  if (factory.definition.access.kind === 'organization') {
-    const authoritative = await access.getRemoteFactory(factory.id);
-    if (!authoritative) throw new Error('The updated organisation state could not be observed.');
-    next = authoritative;
-  }
-  store().updateFactory(next);
   if (input.action !== 'resume')
     for (const run of store().listRuns(factory.id))
       if (!['completed', 'cancelled', 'taken-over'].includes(run.stage))
         await engine().control({ runId: run.id, action: 'pause' }, actor().id);
+  if (input.action !== 'resume' && !isAutomationDaemonMode()) {
+    reconcileAfterSave();
+  }
   return view(next);
 }
 export async function controlFactoryRun(input: FactoryRunControlInput): Promise<FactoryRun> {
@@ -781,7 +812,9 @@ export async function controlFactoryRun(input: FactoryRunControlInput): Promise<
     }
     return { ...run, commandPending: true };
   }
-  return runView(await engine().control({ ...input, requestId: undefined }, actor().id), factory);
+  const updated = await engine().control({ ...input, requestId: undefined }, actor().id);
+  if (updated.pendingControl) reconcileAfterSave();
+  return runView(updated, factory);
 }
 async function reconcileOrganizationState(): Promise<void> {
   for (const local of store().listFactories()) {
@@ -894,7 +927,14 @@ export function initializeFactoryRuntime(): void {
   if (timer || previewBuild || !isAutomationDaemonMode()) return;
   void tickFactories().catch(console.error);
   timer = setInterval(() => {
-    void tickFactories().catch(console.error);
+    if (ticking) return;
+    // Deferred controls and remote pauses can remove the last reason to stay loaded.
+    // Skip this check on the first tick while activation commits its definition.
+    void tickFactories()
+      .then(() => {
+        if (!backgroundWorkEnabled() || !backgroundWorkNeeded()) uninstallAutomationDaemon();
+      })
+      .catch(console.error);
   }, 30_000);
   timer.unref?.();
 }

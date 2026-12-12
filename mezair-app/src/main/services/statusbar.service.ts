@@ -23,13 +23,18 @@ import { onCompanionEvent } from './companion-events.service.js';
 import { getSettings } from './settings.service.js';
 import { getWorkspace } from './workspace.service.js';
 
+let quitAndStop: (() => void) | undefined;
 let tray: Tray | null = null;
 let unsubscribeCompanionEvents: (() => void) | null = null;
 let statusBrand: Pick<Brand, 'appName' | 'id'> = { appName: 'Mezair', id: 'mezair' };
 
-export function initializeStatusBar(brand: Pick<Brand, 'appName' | 'id'>): void {
+export function initializeStatusBar(
+  brand: Pick<Brand, 'appName' | 'id'>,
+  onQuitAndStop?: () => void,
+): void {
   if (process.platform !== 'darwin' || tray) return;
   statusBrand = brand;
+  quitAndStop = onQuitAndStop;
 
   const image = nativeImage.createFromPath(getStatusIconPath()).resize({ width: 18, height: 18 });
   image.setTemplateImage(true);
@@ -92,6 +97,9 @@ async function rebuildStatusBarMenu(): Promise<void> {
     { type: 'separator' },
     ...sessionItems(sessions),
     { type: 'separator' },
+    ...(quitAndStop
+      ? [{ label: `Quit ${statusBrand.appName} and stop background work`, click: quitAndStop }]
+      : []),
     {
       label: `Quit ${statusBrand.appName}`,
       role: 'quit',

@@ -685,7 +685,8 @@ export interface MezairAPI {
     getRun: (runId: string) => Promise<AutomationRun | null>;
     listRunEvents: (runId: string) => Promise<AutomationRunEvent[]>;
     getDaemonStatus: () => Promise<AutomationDaemonStatus>;
-    reconcileDaemon: () => Promise<AutomationDaemonStatus>;
+    setBackgroundWork: (enabled: boolean) => Promise<AutomationDaemonStatus>;
+    quitAndStop: () => Promise<void>;
   };
 
   factories: {

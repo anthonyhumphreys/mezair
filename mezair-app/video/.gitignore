@@ -2,3 +2,10 @@ node_modules/
 out/
 dist/
 .remotion/
+/public/drop.wav
+/public/overdrive.wav
+/public/relay.wav
+/public/seat.wav
+/public/pulse-*.wav
+/public/blackout.wav
+/public/once.wav

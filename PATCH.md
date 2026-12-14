@@ -1135,6 +1135,9 @@ delivered. Replay accepted prompts at their delivery boundary even when only
 the final receipt is present. Scope provider notifications to the owning
 thread, ACP session, and active Codex turn before changing the transcript or
 advancing the queue.
+When reopening paginated chat, overlay live assistant text on matching rows.
+Keep cached replies from older pages out of the latest turn and restore them
+in place when earlier history is loaded.
 Bind confirmation to the complete current tree, including submodules, and check
 it again after saving undo. A changed preview requires a fresh confirmation for
 rewind, undo and edit/resend. Persist the exact validated execution checkout;

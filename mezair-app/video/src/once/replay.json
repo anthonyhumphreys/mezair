@@ -1,0 +1,8 @@
+{
+  "amount": 8400,
+  "before": 2,
+  "after": 1,
+  "trials": 1000,
+  "retries": 2000,
+  "duplicates": 0
+}

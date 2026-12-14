@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ChatThread, Persona } from '../../../shared/types';
 import {
   chatMessagesToEntries,
+  mergeLiveAssistantSegments,
   resolveCompletedAssistantEntries,
   findPersonaForThread,
   planIntentToSnapshot,
@@ -11,6 +12,9 @@ import {
   upsertThreadForChatList,
   updateFollowUpEntry,
 } from '../ChatContext';
+
+import { composeChatTurns } from '../../components/chat/chat-turns';
+import { mergeHydratedHistory } from '../../utils/merge-hydrated-history';
 
 const personas: Persona[] = [
   {
@@ -40,6 +44,59 @@ describe('findPersonaForThread', () => {
 
   it('does not substitute another persona for an unavailable owner', () => {
     expect(findPersonaForThread({ personaId: 'reviewer' }, personas)).toBeUndefined();
+  });
+});
+
+describe('mergeLiveAssistantSegments', () => {
+  const before = { threadId: 'thread', timestamp: '3', rowId: 3, snapshotRowId: 5 };
+  const outline = {
+    id: 'outline',
+    content: 'Original outline',
+    createdAt: '2',
+    phase: 'final',
+  } as const;
+  const latest = { id: 'answer', content: 'Latest cut', createdAt: '5', phase: 'final' } as const;
+  const page = chatMessagesToEntries([
+    {
+      id: 'work',
+      role: 'system',
+      content: '',
+      timestamp: '3',
+      event: { type: 'thinking', text: 'Checking' },
+    },
+    { id: 'request', role: 'user', content: 'Another variation', timestamp: '4' },
+    { id: latest.id, role: 'assistant', content: latest.content, timestamp: '5' },
+  ]);
+
+  it('keeps cached replies outside the page out of the latest turn, including after loading earlier messages', () => {
+    const current = mergeLiveAssistantSegments(page, [outline, latest], before);
+    expect(composeChatTurns(current).at(-1)?.answer?.content).toBe(latest.content);
+    const earlier = chatMessagesToEntries([
+      { id: 'first', role: 'user', content: 'Plan it', timestamp: '1' },
+      { id: outline.id, role: 'assistant', content: outline.content, timestamp: '2' },
+    ]);
+    const full = mergeHydratedHistory([...earlier, ...page], page, current);
+    expect(composeChatTurns(full).map((turn) => [turn.user?.id, turn.answer?.id])).toEqual([
+      ['first', 'outline'],
+      ['request', 'answer'],
+    ]);
+  });
+
+  it('updates a matching boundary row in place and appends fresh streaming text', () => {
+    const cursor = { ...before, timestamp: latest.createdAt };
+    const current = mergeLiveAssistantSegments(
+      page.slice(-1),
+      [
+        { ...outline, createdAt: cursor.timestamp },
+        { ...latest, content: 'Updated' },
+        { id: 'stream', content: 'Streaming', createdAt: '6' },
+      ],
+      cursor,
+    );
+    expect(current).toMatchObject([
+      { id: 'answer', content: 'Updated' },
+      { id: 'stream', content: 'Streaming' },
+    ]);
   });
 });
 

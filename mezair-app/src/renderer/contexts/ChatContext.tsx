@@ -732,39 +732,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       );
       // Include resolutions received while the reads were pending, then hydrate once.
       const resolutions = historyResolutionsRef.current?.messages;
-      const nextEntries = chatMessagesToEntries(
+      const baseline = chatMessagesToEntries(
         resolutions?.size ? [...page.messages, ...resolutions.values()] : page.messages,
       );
       historyPageRef.current = {
         threadId,
         messages: page.messages,
-        entries: [...nextEntries],
+        entries: baseline,
         cursor: page.before,
       };
       setHistoryCursor(page.before);
       setHistoryLoadingEarlier(false);
       const liveSession = liveSessionsByThreadIdRef.current[thread.id];
       const liveOutput = liveSession ? liveOutputBySessionIdRef.current[liveSession.id] : null;
-      for (const segment of liveOutput?.segments ?? []) {
-        if (!segment.content.trim()) continue;
-        const existingLiveEntryIndex = nextEntries.findIndex(
-          (entry) => entry.kind === 'assistant' && entry.id === segment.id,
-        );
-        const liveEntry: ChatEntry = {
-          kind: 'assistant',
-          content: segment.content,
-          id: segment.id,
-          itemId: segment.itemId,
-          phase: segment.phase,
-        };
-        if (existingLiveEntryIndex >= 0) {
-          nextEntries[existingLiveEntryIndex] = liveEntry;
-        } else {
-          nextEntries.push(liveEntry);
-        }
-      }
-
-      setEntries(nextEntries);
+      setEntries(mergeLiveAssistantSegments(baseline, liveOutput?.segments ?? [], page.before));
       setHistoryReady(true);
       setActiveArtifacts(artifacts);
       setAgentUIIntents(intents);
@@ -3196,23 +3177,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         console.error('[Chat] Failed to hydrate the side-question history:', err);
       }
-      const sideEntries = chatMessagesToEntries(sideHistory);
       const liveOutput = liveOutputBySessionIdRef.current[sideSession.id];
-      for (const segment of liveOutput?.segments ?? []) {
-        if (!segment.content.trim()) continue;
-        const existingSegment = sideEntries.findIndex(
-          (entry) => entry.kind === 'assistant' && entry.id === segment.id,
-        );
-        const liveEntry: ChatEntry = {
-          kind: 'assistant',
-          content: segment.content,
-          id: segment.id,
-          itemId: segment.itemId,
-          phase: segment.phase,
-        };
-        if (existingSegment < 0) sideEntries.push(liveEntry);
-        else sideEntries[existingSegment] = liveEntry;
-      }
+      const sideEntries = mergeLiveAssistantSegments(
+        chatMessagesToEntries(sideHistory),
+        liveOutput?.segments ?? [],
+        null,
+      );
 
       const statusAfterHydration = await window.mezair.chat
         .getSessionStatus(sideSession.id)
@@ -4826,6 +4796,40 @@ function appendLiveStreamEntry(
       ? { kind, content, itemId: metadata?.itemId, phase: metadata?.phase }
       : { kind, content },
   ];
+}
+
+export function mergeLiveAssistantSegments(
+  baseline: ChatEntry[],
+  segments: LiveAssistantSegment[],
+  before: ChatHistoryCursor | null,
+): ChatEntry[] {
+  if (!segments.length) return baseline;
+  const entries = [...baseline];
+  const positions = new Map<string, number>();
+  entries.forEach((entry, index) => {
+    if (entry.kind === 'assistant' && entry.id) positions.set(entry.id, index);
+  });
+  for (const segment of segments) {
+    if (!segment.content.trim()) continue;
+    const index = positions.get(segment.id);
+    // The session cache spans every page. An absent row at or before the
+    // oldest loaded timestamp can belong to an earlier page, including ties.
+    if (index === undefined && before && segment.createdAt <= before.timestamp) continue;
+    const existing = index === undefined ? undefined : entries[index];
+    const liveEntry: ChatEntry = {
+      ...(existing?.kind === 'assistant' ? existing : {}),
+      kind: 'assistant',
+      content: segment.content,
+      id: segment.id,
+      itemId: segment.itemId,
+      phase: segment.phase,
+    };
+    if (index === undefined) {
+      positions.set(segment.id, entries.length);
+      entries.push(liveEntry);
+    } else entries[index] = liveEntry;
+  }
+  return entries;
 }
 
 function appendLiveAssistantSegment(

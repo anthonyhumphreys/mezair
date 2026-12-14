@@ -1,3 +1,6 @@
+import { ChatSettingsPicker, type ChatSettings } from '@/components/chat-settings';
+import { parseMarkdownBlocks } from '@/lib/chat-markdown';
+import { getCodexModelOption, resolveCodexReasoningEffort } from '../../src/shared/codex-models';
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { Image } from 'expo-image';
 import {
@@ -16,6 +19,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   RefreshControl,
+  ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
@@ -28,7 +32,6 @@ import {
   Panel,
   bodyStyle,
   companionColors,
-  monoStyle,
   screenStyle,
   subtleStyle,
   titleStyle,
@@ -44,12 +47,10 @@ import { threadHref } from '@/lib/routes';
 import type {
   ChatAttachment,
   ChatAttachmentInput,
-  ChatCollaborationMode,
   ChatFileMentionSearchResult,
   ChatMessage,
   CodexRegisteredSkill,
   MobileCompanionFileMentionReference,
-  ReasoningEffort,
 } from '../../src/shared/types';
 
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
@@ -66,23 +67,27 @@ interface OptimisticMessage {
   content: string;
   timestamp: string;
   state: 'sending' | 'failed';
-  input: {
+  input: ChatSettings & {
     message: string;
     attachments: ChatAttachmentInput[];
     fileMentions?: MobileCompanionFileMentionReference[];
-    collaborationMode: ChatCollaborationMode;
-    reasoningEffort: ReasoningEffort;
   };
 }
 
 type TimelineMessage =
+  | { kind: 'outcome'; message: ChatMessage }
   | { kind: 'persisted'; message: ChatMessage }
   | { kind: 'activity'; id: string; messages: ChatMessage[] }
   | { kind: 'optimistic'; message: OptimisticMessage };
 
 export default function ChatThreadScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<{ 'thread-inbox': undefined }>>('/');
-  const { threadId } = useLocalSearchParams<{ threadId: string }>();
+  const { threadId, model, mode, effort } = useLocalSearchParams<{
+    threadId: string;
+    model?: string;
+    mode?: string;
+    effort?: string;
+  }>();
   const {
     threads,
     loadedThread,
@@ -102,8 +107,11 @@ export default function ChatThreadScreen() {
   const nearBottomRef = useRef(true);
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [mode, setMode] = useState<ChatCollaborationMode>('default');
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
+  const [settings, setSettings] = useState<ChatSettings>(() => ({
+    model: getCodexModelOption(model)?.id,
+    collaborationMode: mode === 'plan' ? 'plan' : 'default',
+    reasoningEffort: resolveCodexReasoningEffort(model, effort),
+  }));
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [pickingAttachment, setPickingAttachment] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -188,7 +196,8 @@ export default function ChatThreadScreen() {
           repoIds: thread.repoIds ?? [],
         });
         if (!result) throw new Error('Mezair could not start this run.');
-        if (result.thread.id !== thread.id) router.replace(threadHref(result.thread.id));
+        if (result.thread.id !== thread.id)
+          router.replace(threadHref(result.thread.id, optimistic.input));
       }
       setOptimisticMessages((current) => current.filter((message) => message.id !== optimistic.id));
     } catch {
@@ -223,8 +232,7 @@ export default function ChatThreadScreen() {
         message,
         attachments: attachmentInputs,
         ...(fileMentions && fileMentions.length > 0 ? { fileMentions } : {}),
-        collaborationMode: mode,
-        reasoningEffort,
+        ...settings,
       },
     };
     setSubmitting(true);
@@ -238,17 +246,9 @@ export default function ChatThreadScreen() {
   };
 
   const openComposerMenu = () => {
-    Alert.alert('Chat options', 'Add context or tune this run.', [
+    Alert.alert('Attachments', 'Add context to your message.', [
       { text: 'Add file', onPress: () => void pickFiles() },
       { text: 'Add photo', onPress: () => void pickPhotos() },
-      {
-        text: mode === 'plan' ? 'Switch to Build' : 'Switch to Plan',
-        onPress: () => setMode((current) => (current === 'plan' ? 'default' : 'plan')),
-      },
-      {
-        text: `Reasoning: ${reasoningEffort}`,
-        onPress: () => setReasoningEffort(nextReasoningEffort(reasoningEffort)),
-      },
       { text: 'Cancel', style: 'cancel' },
     ]);
   };
@@ -444,6 +444,17 @@ export default function ChatThreadScreen() {
             />
           }
           renderItem={({ item }) => {
+            if (item.kind === 'outcome') {
+              const failed = item.message.event?.turnOutcome === 'failed';
+              return (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={failed ? errorTextStyle : subtleStyle}
+                >
+                  {failed ? 'Run failed' : 'Run interrupted'}
+                </Text>
+              );
+            }
             if (item.kind === 'activity') {
               return <ChatActivityGroup messages={item.messages} />;
             }
@@ -537,54 +548,56 @@ export default function ChatThreadScreen() {
             </View>
           )}
           <View style={composerShellStyle}>
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Chat options"
-              activeOpacity={0.72}
-              onPress={openComposerMenu}
-              disabled={pickingAttachment || attachments.length >= MAX_ATTACHMENT_COUNT}
-              style={[composerIconButtonStyle, pickingAttachment && disabledToolButtonStyle]}
-            >
-              <MaterialIcons name="add" size={22} color={companionColors.ink} />
-            </TouchableOpacity>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <TextInput
-                accessibilityLabel="Message"
-                value={draft}
-                onChangeText={setDraft}
-                placeholder={thread?.activeSessionId ? 'Message Mezair…' : 'Start a run…'}
-                placeholderTextColor={companionColors.faint}
-                multiline
-                style={composerInputStyle}
-              />
-              <Text style={composerContextStyle}>
-                {mode === 'plan' ? 'Plan' : 'Build'} · {reasoningEffort}
-              </Text>
-            </View>
-            {thread?.activeSessionId && (
+            <TextInput
+              accessibilityLabel="Message"
+              value={draft}
+              onChangeText={setDraft}
+              placeholder={thread?.activeSessionId ? 'Message Mezair…' : 'Start a run…'}
+              placeholderTextColor={companionColors.faint}
+              multiline
+              style={composerInputStyle}
+            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               <TouchableOpacity
                 accessibilityRole="button"
-                accessibilityLabel="Stop run"
+                accessibilityLabel="Add attachment"
                 activeOpacity={0.72}
-                onPress={() => void interrupt(thread.activeSessionId!)}
-                style={composerIconButtonStyle}
+                onPress={openComposerMenu}
+                disabled={pickingAttachment || attachments.length >= MAX_ATTACHMENT_COUNT}
+                style={[composerIconButtonStyle, pickingAttachment && disabledToolButtonStyle]}
               >
-                <MaterialIcons name="stop" size={20} color={companionColors.red} />
+                <MaterialIcons name="add" size={22} color={companionColors.ink} />
               </TouchableOpacity>
-            )}
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel={thread?.activeSessionId ? 'Send message' : 'Launch run'}
-              accessibilityState={{
-                disabled: submitting || (!draft.trim() && attachments.length === 0),
-              }}
-              activeOpacity={0.72}
-              onPress={() => void submit()}
-              disabled={submitting || (!draft.trim() && attachments.length === 0)}
-              style={[sendIconButtonStyle, submitting && disabledToolButtonStyle]}
-            >
-              <MaterialIcons name="arrow-upward" size={20} color={companionColors.onDark} />
-            </TouchableOpacity>
+              <ChatSettingsPicker value={settings} onChange={setSettings} />
+              <View style={{ flex: 1 }} />
+              {thread?.activeSessionId && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Stop run"
+                  activeOpacity={0.72}
+                  onPress={() => void interrupt(thread.activeSessionId!)}
+                  style={composerIconButtonStyle}
+                >
+                  <MaterialIcons name="stop" size={20} color={companionColors.red} />
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={thread?.activeSessionId ? 'Send message' : 'Launch run'}
+                accessibilityState={{
+                  disabled: submitting || (!draft.trim() && attachments.length === 0),
+                }}
+                activeOpacity={0.72}
+                onPress={() => void submit()}
+                disabled={submitting || (!draft.trim() && attachments.length === 0)}
+                style={[
+                  sendIconButtonStyle,
+                  (submitting || (!draft.trim() && !attachments.length)) && disabledToolButtonStyle,
+                ]}
+              >
+                <MaterialIcons name="arrow-upward" size={22} color={companionColors.dark} />
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </KeyboardAvoidingView>
@@ -609,19 +622,14 @@ function MessageBubble({
   connection: CompanionConnection | null;
 }) {
   const user = message.role === 'user';
-  const hasMetadata = Boolean(message.repoContext || message.citations?.length);
+  const hasMetadata = Boolean(message.citations?.length);
 
   return (
     <View style={[messageBubbleStyle, user && userBubbleStyle]}>
       <View style={messageHeaderStyle}>
-        <Text style={[messageRoleStyle, user && userRoleStyle]}>{user ? 'you' : message.role}</Text>
+        <Text style={[messageRoleStyle, user && userRoleStyle]}>{user ? 'You' : 'Mezair'}</Text>
         <Text style={messageTimeStyle}>{relativeTime(message.timestamp)}</Text>
       </View>
-      {message.repoContext && (
-        <Text selectable numberOfLines={2} style={monoStyle}>
-          {message.repoContext}
-        </Text>
-      )}
       <MarkdownBody content={message.content} />
       {message.attachments?.length ? (
         <MessageAttachmentGrid attachments={message.attachments} connection={connection} />
@@ -664,10 +672,75 @@ function OptimisticBubble({
 }
 
 function MarkdownBody({ content }: { content: string }) {
-  const blocks = parseMarkdownBlocks(content);
+  const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
   return (
     <View style={{ gap: 8 }}>
       {blocks.map((block, index) => {
+        if (block.kind === 'rule')
+          return (
+            <View
+              key={index}
+              style={{ height: 1, backgroundColor: companionColors.border, marginVertical: 6 }}
+            />
+          );
+        if (block.kind === 'quote')
+          return (
+            <View
+              key={index}
+              style={{
+                borderLeftWidth: 3,
+                borderColor: companionColors.blue,
+                paddingLeft: 12,
+                paddingVertical: 4,
+              }}
+            >
+              <Text selectable style={[messageTextStyle, { color: companionColors.muted }]}>
+                {renderInlineMarkdown(block.content)}
+              </Text>
+            </View>
+          );
+        if (block.kind === 'table')
+          return (
+            <ScrollView
+              key={index}
+              horizontal
+              nestedScrollEnabled
+              style={{ borderWidth: 1, borderColor: companionColors.border, borderRadius: 12 }}
+            >
+              <View>
+                {[block.headers, ...block.rows].map((row, r) => (
+                  <View
+                    key={r}
+                    style={{
+                      flexDirection: 'row',
+                      backgroundColor:
+                        r === 0 ? companionColors.surfaceMuted : companionColors.surface,
+                      borderTopWidth: r ? 1 : 0,
+                      borderColor: companionColors.borderSubtle,
+                    }}
+                  >
+                    {row.map((cell, c) => (
+                      <Text
+                        key={c}
+                        selectable
+                        accessibilityRole={r === 0 ? 'header' : undefined}
+                        style={{
+                          width: c === 0 || c === row.length - 1 ? 172 : 120,
+                          padding: 10,
+                          fontSize: 14,
+                          lineHeight: 20,
+                          fontWeight: r === 0 ? '700' : '400',
+                          color: companionColors.ink,
+                        }}
+                      >
+                        {renderInlineMarkdown(cell)}
+                      </Text>
+                    ))}
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          );
         if (block.kind === 'code') {
           return (
             <View key={`${index}:${block.content.slice(0, 12)}`} style={codeBlockStyle}>
@@ -688,7 +761,7 @@ function MarkdownBody({ content }: { content: string }) {
         if (block.kind === 'list') {
           return (
             <View key={`${index}:${block.content}`} style={markdownListRowStyle}>
-              <Text style={markdownBulletStyle}>•</Text>
+              <Text style={markdownBulletStyle}>{block.marker}</Text>
               <Text selectable style={[messageTextStyle, { flex: 1 }]}>
                 {renderInlineMarkdown(block.content)}
               </Text>
@@ -703,54 +776,6 @@ function MarkdownBody({ content }: { content: string }) {
       })}
     </View>
   );
-}
-
-type MarkdownBlock = {
-  kind: 'paragraph' | 'heading' | 'list' | 'code';
-  content: string;
-  language?: string;
-};
-
-function parseMarkdownBlocks(content: string): MarkdownBlock[] {
-  const blocks: MarkdownBlock[] = [];
-  const lines = content.split('\n');
-  let paragraph: string[] = [];
-  let code: string[] | null = null;
-  let language = '';
-  const flushParagraph = () => {
-    if (paragraph.length > 0) blocks.push({ kind: 'paragraph', content: paragraph.join('\n') });
-    paragraph = [];
-  };
-  for (const line of lines) {
-    if (line.startsWith('```')) {
-      if (code) {
-        blocks.push({ kind: 'code', content: code.join('\n'), language });
-        code = null;
-        language = '';
-      } else {
-        flushParagraph();
-        code = [];
-        language = line.slice(3).trim();
-      }
-      continue;
-    }
-    if (code) {
-      code.push(line);
-      continue;
-    }
-    const heading = line.match(/^#{1,3}\s+(.+)/);
-    const list = line.match(/^\s*[-*]\s+(.+)/);
-    if (heading || list || !line.trim()) {
-      flushParagraph();
-      if (heading) blocks.push({ kind: 'heading', content: heading[1] });
-      if (list) blocks.push({ kind: 'list', content: list[1] });
-      continue;
-    }
-    paragraph.push(line);
-  }
-  flushParagraph();
-  if (code) blocks.push({ kind: 'code', content: code.join('\n'), language });
-  return blocks;
 }
 
 function renderInlineMarkdown(content: string) {
@@ -879,6 +904,13 @@ function buildTimelineMessages(
       continue;
     }
 
+    if (message.event?.type === 'turn_outcome') {
+      if (message.event.turnOutcome === 'failed' || message.event.turnOutcome === 'interrupted') {
+        timeline.push({ kind: 'outcome', message });
+      }
+      continue;
+    }
+    if (!message.event && message.content.trim() === 'turn_outcome') continue;
     const previous = timeline[timeline.length - 1];
     if (previous?.kind === 'activity') {
       previous.messages.push(message);
@@ -973,26 +1005,16 @@ function formatBytes(bytes: number): string {
   return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
 }
 
-function nextReasoningEffort(value: ReasoningEffort): ReasoningEffort {
-  if (value === 'low') return 'medium';
-  if (value === 'medium') return 'high';
-  return 'low';
-}
-
 const threadContentStyle = { padding: 16, paddingBottom: 18, flexGrow: 1 };
-const messageBubbleStyle = {
-  maxWidth: '94%' as const,
-  alignSelf: 'flex-start' as const,
-  backgroundColor: companionColors.surface,
-  borderColor: companionColors.borderSubtle,
-  borderWidth: 1,
-  borderRadius: 8,
-  padding: 12,
-  gap: 8,
-};
+const messageBubbleStyle = { gap: 10, paddingVertical: 6 };
 const userBubbleStyle = {
   alignSelf: 'flex-end' as const,
+  maxWidth: '92%' as const,
+  padding: 14,
+  borderRadius: 18,
+  borderBottomRightRadius: 5,
   backgroundColor: companionColors.cyanSoft,
+  borderWidth: 1,
   borderColor: companionColors.cyanBorder,
 };
 const failedBubbleStyle = { borderColor: companionColors.redBorder };
@@ -1013,12 +1035,13 @@ const messageTimeStyle = {
   fontSize: 12,
   fontVariant: ['tabular-nums'],
 } satisfies TextStyle;
-const messageTextStyle = { color: companionColors.ink, lineHeight: 20, fontSize: 15 };
+const messageTextStyle = { color: companionColors.ink, lineHeight: 23, fontSize: 16 };
 const markdownHeadingStyle = {
   color: companionColors.ink,
-  fontSize: 17,
-  lineHeight: 22,
-  fontWeight: '900' as const,
+  fontSize: 19,
+  lineHeight: 25,
+  marginTop: 6,
+  fontWeight: '700' as const,
 };
 const markdownListRowStyle = {
   flexDirection: 'row' as const,
@@ -1168,7 +1191,7 @@ const suggestionHintStyle = {
 const composerInputStyle = {
   minHeight: 44,
   maxHeight: 112,
-  paddingHorizontal: 4,
+  paddingHorizontal: 12,
   paddingTop: 10,
   paddingBottom: 2,
   color: companionColors.ink,
@@ -1176,9 +1199,6 @@ const composerInputStyle = {
   textAlignVertical: 'center' as const,
 };
 const composerShellStyle = {
-  flexDirection: 'row' as const,
-  alignItems: 'flex-end' as const,
-  gap: 6,
   borderWidth: 1,
   borderColor: companionColors.border,
   borderRadius: 22,
@@ -1187,27 +1207,13 @@ const composerShellStyle = {
   backgroundColor: companionColors.surfaceMuted,
 };
 const composerIconButtonStyle = {
-  width: 38,
-  height: 38,
+  width: 44,
+  height: 44,
   alignItems: 'center' as const,
   justifyContent: 'center' as const,
-  borderRadius: 19,
+  borderRadius: 22,
 };
-const sendIconButtonStyle = {
-  width: 38,
-  height: 38,
-  alignItems: 'center' as const,
-  justifyContent: 'center' as const,
-  borderRadius: 19,
-  backgroundColor: companionColors.dark,
-};
-const composerContextStyle = {
-  paddingHorizontal: 4,
-  paddingBottom: 5,
-  color: companionColors.subtle,
-  fontSize: 11,
-  textTransform: 'capitalize' as const,
-};
+const sendIconButtonStyle = { ...composerIconButtonStyle, backgroundColor: companionColors.accent };
 const disabledToolButtonStyle = { opacity: 0.5 };
 const approvalNoticeStyle = {
   minHeight: 44,

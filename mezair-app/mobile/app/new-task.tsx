@@ -1,4 +1,4 @@
-import { MaterialIcons } from '@react-native-vector-icons/material-icons';
+import { ChatSettingsPicker, type ChatSettings } from '@/components/chat-settings';
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -6,15 +6,14 @@ import { ActionButton, companionColors, inputStyle, screenStyle } from '@/compon
 import { WorkspaceBar } from '@/components/workspace-bar';
 import { useCompanion } from '@/contexts/companion-context';
 import { threadHref } from '@/lib/routes';
-import type { ChatCollaborationMode, ReasoningEffort } from '../../src/shared/types';
-
 export default function NewTaskScreen() {
   const { overview, startWorkflow, error } = useCompanion();
   const [draft, setDraft] = useState('');
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
-  const [mode, setMode] = useState<ChatCollaborationMode>('plan');
-  const [reasoning, setReasoning] = useState<ReasoningEffort>('medium');
-  const [advanced, setAdvanced] = useState(false);
+  const [settings, setSettings] = useState<ChatSettings>({
+    collaborationMode: 'plan',
+    reasoningEffort: 'medium',
+  });
   const [submitting, setSubmitting] = useState(false);
   const workspace = overview?.activeWorkspace;
   const repos = useMemo(() => workspace?.repos ?? [], [workspace]);
@@ -30,12 +29,11 @@ export default function NewTaskScreen() {
         message,
         workspaceId: workspace.id,
         repoIds: effectiveRepoIds,
-        collaborationMode: mode,
-        reasoningEffort: reasoning,
+        ...settings,
       });
       if (!result) return;
       setDraft('');
-      router.replace(threadHref(result.thread.id));
+      router.replace(threadHref(result.thread.id, settings));
     } finally {
       setSubmitting(false);
     }
@@ -114,43 +112,7 @@ export default function NewTaskScreen() {
           </View>
         </View>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: advanced }}
-          onPress={() => setAdvanced((value) => !value)}
-          style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8 }}
-        >
-          <MaterialIcons
-            name={advanced ? 'expand-less' : 'expand-more'}
-            size={22}
-            color={companionColors.subtle}
-          />
-          <Text style={{ color: companionColors.muted, fontWeight: '700' }}>Advanced options</Text>
-        </Pressable>
-
-        {advanced && (
-          <View style={{ gap: 14 }}>
-            <ChoiceRow
-              label="Mode"
-              values={[
-                ['Plan first', 'plan'],
-                ['Execute', 'default'],
-              ]}
-              selected={mode}
-              onSelect={(value) => setMode(value as ChatCollaborationMode)}
-            />
-            <ChoiceRow
-              label="Reasoning"
-              values={[
-                ['Low', 'low'],
-                ['Medium', 'medium'],
-                ['High', 'high'],
-              ]}
-              selected={reasoning}
-              onSelect={(value) => setReasoning(value as ReasoningEffort)}
-            />
-          </View>
-        )}
+        <ChatSettingsPicker value={settings} onChange={setSettings} />
 
         {error && (
           <Text
@@ -169,55 +131,6 @@ export default function NewTaskScreen() {
         />
       </ScrollView>
     </KeyboardAvoidingView>
-  );
-}
-
-function ChoiceRow({
-  label,
-  values,
-  selected,
-  onSelect,
-}: {
-  label: string;
-  values: [string, string][];
-  selected: string;
-  onSelect: (value: string) => void;
-}) {
-  return (
-    <View style={{ gap: 8 }}>
-      <Text style={labelStyle}>{label}</Text>
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        {values.map(([title, value]) => (
-          <Pressable
-            key={value}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: selected === value }}
-            onPress={() => onSelect(value)}
-            style={{
-              minHeight: 44,
-              flex: 1,
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: 11,
-              backgroundColor:
-                selected === value ? companionColors.accentSoft : companionColors.surface,
-              borderWidth: 1,
-              borderColor:
-                selected === value ? companionColors.accent : companionColors.borderSubtle,
-            }}
-          >
-            <Text
-              style={{
-                color: selected === value ? companionColors.accentInk : companionColors.muted,
-                fontWeight: '700',
-              }}
-            >
-              {title}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
   );
 }
 

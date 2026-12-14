@@ -6,15 +6,48 @@
     "studio": "remotion studio",
     "render": "remotion render MezairSizzle out/mezair-sizzle.mp4",
     "render:splash": "remotion render MezairLogoSplash out/mezair-logo-splash.mp4",
-    "render:gif": "remotion render MezairSizzle out/mezair-sizzle.gif"
+    "render:gif": "remotion render MezairSizzle out/mezair-sizzle.gif",
+    "score": "node --experimental-strip-types scripts/drop.mjs",
+    "render:drop": "npm run score && node --experimental-strip-types scripts/render-drop.mjs",
+    "prestudio": "npm run score && npm run score:overdrive && npm run score:relay && npm run score:seat && npm run score:pulse && npm run score:blackout",
+    "kit": "node --experimental-strip-types scripts/drop.mjs --kit",
+    "test:drop": "npm run score && npm run kit && node --experimental-strip-types --test scripts/drop.test.mjs",
+    "score:overdrive": "node --experimental-strip-types scripts/overdrive.mjs",
+    "render:overdrive": "npm run score:overdrive && node --experimental-strip-types scripts/render-drop.mjs --overdrive",
+    "test:overdrive": "npm run score:overdrive && node --experimental-strip-types --test scripts/overdrive.test.mjs",
+    "score:relay": "node --experimental-strip-types scripts/overdrive.mjs --relay",
+    "render:relay": "npm run score:relay && node --experimental-strip-types scripts/render-drop.mjs --relay",
+    "test:relay": "npm run score:relay && node --experimental-strip-types --test scripts/relay.test.mjs",
+    "score:seat": "node --experimental-strip-types scripts/overdrive.mjs --seat",
+    "render:seat": "python3 scripts/seat-race.py && npm run score:seat && node --experimental-strip-types scripts/render-drop.mjs --seat",
+    "test:seat": "python3 scripts/seat-race.py && npm run score:seat && node --experimental-strip-types --test scripts/seat.test.mjs",
+    "score:pulse": "node --experimental-strip-types scripts/pulse.mjs score",
+    "render:pulse": "node --experimental-strip-types scripts/pulse.mjs render",
+    "test:pulse": "npm run score:pulse && node --experimental-strip-types --test scripts/pulse.test.mjs",
+    "proof:pulse": "node --experimental-strip-types scripts/pulse-proof.mjs",
+    "reel:pulse": "node --experimental-strip-types scripts/pulse-reel.mjs",
+    "score:blackout": "node --experimental-strip-types scripts/overdrive.mjs --blackout",
+    "proof:blackout": "node --experimental-strip-types scripts/blackout-proof.mjs",
+    "render:blackout": "node scripts/blackout-replay.mjs --write && npm run score:blackout && node --experimental-strip-types scripts/render-drop.mjs --blackout",
+    "test:blackout": "npm run score:blackout && node --experimental-strip-types --test scripts/blackout.test.mjs",
+    "score:once": "python3 scripts/once-score.py",
+    "proof:once": "node --experimental-strip-types scripts/blackout-proof.mjs --once",
+    "test:once": "python3 scripts/once-replay.py && npm run score:once && node --experimental-strip-types --test scripts/once.test.mjs",
+    "render:once": "npm run test:once && node --experimental-strip-types scripts/render-drop.mjs --once && python3 scripts/once-finish.py"
   },
   "dependencies": {
+    "@react-three/fiber": "^9.8.2",
+    "@remotion/bundler": "4.0.507",
     "@remotion/cli": "4.0.507",
     "@remotion/google-fonts": "4.0.507",
+    "@remotion/media": "4.0.507",
+    "@remotion/renderer": "4.0.507",
+    "@remotion/three": "4.0.507",
     "@remotion/transitions": "4.0.507",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "remotion": "4.0.507"
+    "remotion": "4.0.507",
+    "three": "^0.187.0"
   },
   "overrides": {
     "ws": "8.23.2",
@@ -27,6 +60,7 @@
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.187.0",
     "typescript": "^5.9.0"
   }
 }

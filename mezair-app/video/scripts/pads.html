@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Mezair • Drop on Approval</title>
+<style>
+ *{box-sizing:border-box}
+ body{background:radial-gradient(ellipse at bottom,#24150d,#060607 80%);color:white;font-family:system-ui;margin:0;min-height:100svh;display:grid;place-items:center}
+ main{width:min(92vw,78svh,760px)}
+ header{display:flex;align-items:baseline;justify-content:space-between;gap:20px}
+ h1{font-size:clamp(22px,4vw,36px);letter-spacing:-.06em}
+ span{color:#ff893e;font:600 13px monospace}
+ section{aspect-ratio:1;display:grid;grid-template-columns:repeat(4,1fr);gap:1.3%;padding:2%;background:#090909;border:2px solid #838285;border-radius:4%}
+ button{touch-action:manipulation;user-select:none;cursor:pointer;min-width:0;padding:9%;aspect-ratio:1;border:1px solid #656469;border-radius:11%;background:linear-gradient(135deg,#434247,#1c1b20);color:white;display:flex;flex-direction:column;justify-content:space-between;align-items:center;font:600 clamp(10px,1.8vw,16px) monospace;box-shadow:inset 0 -4px 2px #08080a}
+ b{align-self:stretch;text-align:left;color:#dbd8d5}
+ b:after{content:'';background:#ff893e;float:right;width:17%;height:4px;border-radius:4px}
+ button.hit{background:#ff953e;color:#25130c;box-shadow:0 0 26px #f85c1666;transform:translateY(3px)}
+ button.hit b{color:inherit}
+ svg{width:85%;height:38%}
+</style>
+<main><header><h1>Drop on Approval</h1><span>MEZAIR</span></header><section aria-label="Drum pads"></section></main>
+<script>
+const samples=/*SAMPLES*/;
+const keys='1234QWERASDFZXCV';
+const context=new AudioContext();
+const pads=samples.map(({name,audio},i)=>{
+ const decoded=context.decodeAudioData(Uint8Array.from(atob(audio),c=>c.charCodeAt(0)).buffer);
+ const button=document.createElement('button');
+ const lines=Array.from({length:41},(_,j)=>{
+ const h=2+Math.abs(Math.sin(j*.38+i)*Math.cos(j*(i+1)*.07))*42*Math.sin(Math.PI*j/41);
+ return '<path stroke="currentColor" d="M'+(j*3+2)+' '+(24-h/2)+'v'+h+'"/>';
+ });
+ button.innerHTML='<b>'+keys[i]+'</b><svg viewBox="0 0 124 48">'+lines.join('')+'</svg>'+name;
+ let off;
+ async function fire(){
+ await context.resume();
+ const sound=context.createBufferSource();
+ sound.buffer=await decoded;sound.connect(context.destination);sound.start();
+ button.classList.add('hit');clearTimeout(off);
+ off=setTimeout(()=>button.classList.remove('hit'),140);
+ }
+ button.onpointerdown=fire;
+ button.onclick=e=>{if(!e.detail)fire()};
+ document.querySelector('section').append(button);
+ return fire;
+});
+window.onkeydown=e=>{
+ if(!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey)pads[keys.indexOf(e.key.toUpperCase())]?.();
+};
+</script>
+</html>

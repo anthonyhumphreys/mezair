@@ -4,6 +4,34 @@ import { localOnlyProvider, remoteLaunchError } from '../../../../shared/remote-
 import { ChatRunTargetSelect } from '../ChatRunTargetSelect';
 
 describe('remote launch boundaries', () => {
+  it('keeps a trusted device selectable when Mesh connectivity is unknown', () => {
+    const html = renderToStaticMarkup(
+      <ChatRunTargetSelect
+        disabled={false}
+        run={{
+          localOnly: null,
+          hostedAgentsEnabled: false,
+          target: 'target',
+          hosted: false,
+          devices: [
+            {
+              enrollmentId: 'target',
+              displayName: 'omarchy',
+              installationId: 'installation',
+              createdAt: '2026-01-01T00:00:00Z',
+              revoked: false,
+              self: false,
+            },
+          ],
+          meshHosts: [],
+          busy: false,
+          setTarget: vi.fn(),
+          record: undefined,
+        }}
+      />,
+    );
+    expect(html).toMatch(/<option(?![^>]*disabled)[^>]*selected[^>]*>omarchy · status unknown/);
+  });
   it.each(['claude', 'agy'] as const)('keeps %s on this device', (provider) => {
     const html = renderToStaticMarkup(
       <ChatRunTargetSelect

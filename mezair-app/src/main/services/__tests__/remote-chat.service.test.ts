@@ -1,3 +1,4 @@
+import { BackendRpcError } from '../sync-backend-client.service.js';
 import { randomUUID } from 'node:crypto';
 import { sealMeshMachineFrame } from '../mesh-host-client.service';
 import type { JobGetResult } from '../../../../cloud/contract/jobs';
@@ -57,7 +58,8 @@ let credentialAvailabilityError: Error | null = null;
 let targetTrustState: 'trusted' | 'pending' | 'revoked' | null = 'trusted';
 
 vi.mock('../../db/database.js', () => ({ getDb: () => db }));
-vi.mock('../sync-backend-client.service.js', () => ({
+vi.mock('../sync-backend-client.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../sync-backend-client.service.js')>()),
   rpc: async (_connection: unknown, operation: string, params: unknown) => {
     if (operation === 'device.list') return { result: resolveDevice(), serverTime: '' };
     rpcCalls.push({ operation, params });
@@ -228,6 +230,74 @@ describe('remote chat controller', () => {
       expect(calls).toHaveLength(0);
     },
   );
+
+  it.each([
+    ['forbidden', 'target-not-eligible', 'Allow this device to run Mesh jobs'],
+    ['forbidden', 'device-limit-exceeded', 'device limit'],
+    ['forbidden', 'unknown-reason', 'backend refused'],
+    ['conflict', 'target-not-live', 'offline'],
+  ])(
+    'stops a refused preparation (%s, %s) without replay on tick or Stop',
+    async (code, reason, hint) => {
+      submit = async () => {
+        throw new BackendRpcError({
+          code,
+          retryable: false,
+          details: { reason, message: 'private detail' },
+        });
+      };
+      const chat = await createRemoteChat(input);
+      expect(chat).toMatchObject({
+        state: 'failed',
+        turns: [{ state: 'failed', error: expect.stringContaining(hint) }],
+      });
+      expect(chat.error).not.toContain('private detail');
+      await remoteChatTick();
+      expect(await cancelRemoteChat(chat.id)).toEqual(chat);
+      expect(calls).toHaveLength(1);
+      expect(rpcCalls).toHaveLength(0);
+    },
+  );
+
+  it('stops if placement is denied after successful preparation', async () => {
+    const chat = await createRemoteChat(input);
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    submit = async () => {
+      throw new BackendRpcError({
+        code: 'forbidden',
+        retryable: false,
+        details: { reason: 'source-not-allowed' },
+      });
+    };
+    await remoteChatTick();
+    await remoteChatTick();
+    expect(getRemoteChat(chat.id)).toMatchObject({
+      state: 'failed',
+      turns: [{ state: 'failed', error: expect.stringContaining('worker policy') }],
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('handles a denied replay during Stop without claiming a job was cancelled', async () => {
+    submit = async () => {
+      throw new Error('lost reply');
+    };
+    const chat = await createRemoteChat(input);
+    submit = async () => {
+      throw new BackendRpcError({
+        code: 'forbidden',
+        retryable: false,
+        details: { reason: 'target-not-eligible' },
+      });
+    };
+    expect(await cancelRemoteChat(chat.id)).toMatchObject({
+      state: 'failed',
+      error: expect.stringContaining('enable the worker'),
+    });
+    await remoteChatTick();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+  });
 
   it('stops a denied worker launch without replaying the request or granting credentials', async () => {
     const { MeshCompatibilityError } = await import('../mesh-worker.service');

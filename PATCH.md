@@ -1299,7 +1299,12 @@ from a worker authenticated through Sync.
   repository. Refuse a changed workspace definition during provisioning.
   Reuse the submitted revision when local branches advance.
 - A pending device must be able to finish a recovery scan before receiving
-  its account key. Keep domain records encrypted and quarantined until local
+  its account key. While Sync is paused, permit device code comparison on
+  the reviewed session and recover keyring records after journal compaction.
+  After vault unlock, refresh expiring credentials before retrying key delivery
+  without waiting for the paused device's polling interval.
+  Leave the full scan pending without activating domain data or publishing
+  a snapshot. Keep domain records encrypted and quarantined until local
   approval and successful decryption. Defer snapshot publication without
   consuming the next publication opportunity or minting a substitute key.
 - Worker clone and recovery may map a checkout for an approved task. Do
@@ -1325,6 +1330,9 @@ from a worker authenticated through Sync.
   before issuing credentials. Keep error messages actionable using known
   outcomes and authenticated failure codes only. Never replay an unreadable
   completed reply or treat a finished preparation as a completed turn.
+  Stop replaying a non-retryable job creation refusal or offline placement.
+  Explain the worker opt-in on the destination when eligibility is denied.
+  Stop must not resubmit a finished turn. Preserve exact replay on lost replies.
   Show each failure once. Remote messages retain the local transcript copy
   and expansion controls without local branch, rewind or resend actions.
 - Persist the server-issued temporary enrollment class through restarts and

@@ -27,7 +27,8 @@ import type { CloudEnvironment } from '../../../cloud/contract/environment.js';
 import type { SyncScope } from '../../shared/sync-mesh.js';
 import type { RemoteCredentialChoice } from '../../shared/remote-chat.js';
 import { getDb } from '../db/database.js';
-import { rpc } from './sync-backend-client.service.js';
+import { BackendRpcError, rpc } from './sync-backend-client.service.js';
+import { describeMeshDispatchError } from './mesh-dispatch-error.js';
 import {
   pinRemoteWorkspace,
   type RemoteWorkspacePin,
@@ -508,16 +509,40 @@ async function jobRpc<T>(
   return (await rpc<T>({ apiUrl: ctx.apiUrl }, operation, params, ctx.accessToken)).result;
 }
 
-async function submitExactRequest(
-  json: string,
-  expected: Pick<StoredChat, 'backendId' | 'accountId' | 'scopeEpoch'> &
-    Partial<Pick<StoredChat, 'target' | 'cancelRequested'>>,
-): Promise<JobSummary> {
+async function submitExactRequest(json: string, expected: StoredChat): Promise<JobSummary | null> {
   assertScope(expected);
   if (expected.target === 'mezair-hosted-cloud' && expected.cancelRequested !== true) {
     assertMezairCloudAgentsEnabled();
   }
-  return submitPreparedJob(JSON.parse(json) as JobCreateParams);
+  try {
+    return await submitPreparedJob(JSON.parse(json) as JobCreateParams);
+  } catch (error) {
+    // Only a definitive job.create refusal ends submission. Lost replies still
+    // require exact replay, and a refused job.get or job.cancel may leave work running.
+    if (
+      !(error instanceof BackendRpcError) ||
+      error.retryable ||
+      (error.code !== 'forbidden' &&
+        !(error.code === 'conflict' && error.details?.reason === 'target-not-live'))
+    )
+      throw error;
+    const current = readStored(expected.id);
+    if (
+      !current ||
+      current.activeTurnId !== expected.activeTurnId ||
+      turnFinished(current) ||
+      current.state === 'ended' ||
+      current.state === 'paused'
+    )
+      return null;
+    const active = current.turns.find((turn) => turn.id === current.activeTurnId);
+    const pending =
+      active?.requestJson ??
+      (current.prepareJobId === undefined ? current.prepareRequestJson : undefined);
+    if (!active || active.jobId !== undefined || pending !== json) return null;
+    failActiveTurn(current, describeMeshDispatchError(error));
+    return null;
+  }
 }
 
 function existingLaunch(
@@ -688,6 +713,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
     try {
       const job = await submitExactRequest(chat.prepareRequestJson, chat);
       const latest = readStored(chat.id) ?? chat;
+      if (!job) return publicRecord(latest);
       latest.prepareJobId = job.id;
       save(latest);
       if (latest.cancelRequested) return await cancelRemoteChat(latest.id);
@@ -1045,6 +1071,7 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
   if (beforeSubmit.cancelRequested) return publicRecord(beforeSubmit);
   const job = await submitExactRequest(turn.requestJson, beforeSubmit);
   const latest = readStored(chat.id) ?? beforeSubmit;
+  if (!job) return publicRecord(latest);
   const activeTurn = latest.turns.find((candidate) => candidate.id === turn.id);
   if (activeTurn !== undefined) activeTurn.jobId = job.id;
   latest.jobId = job.id;
@@ -1076,6 +1103,8 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   context();
   const chat = readStored(id);
   if (chat === null) throw new Error(`remote chat not found: ${id}`);
+  if (turnFinished(chat) || chat.state === 'ended' || chat.state === 'paused')
+    return publicRecord(chat);
   chat.cancelRequested = true;
   save(chat);
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
@@ -1101,19 +1130,16 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
       // Submission may still be in flight, or the process may have stopped
       // after persisting the sealed request and before recording its reply.
       // Replay the same idempotent request, then cancel the resulting job.
-      const pending = active?.requestJson !== undefined;
-      if (pending) {
-        const job = await submitExactRequest(exactRequest, chat);
-        const latest = readStored(chat.id) ?? chat;
+      const job = await submitExactRequest(exactRequest, chat);
+      const latest = readStored(chat.id) ?? chat;
+      if (!job) return publicRecord(latest);
+      if (active?.requestJson !== undefined) {
         const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
         if (latestActive !== undefined) latestActive.jobId = job.id;
         latest.jobId = job.id;
-        save(latest);
-        return await cancelRemoteChat(latest.id);
+      } else {
+        latest.prepareJobId = job.id;
       }
-      const job = await submitExactRequest(exactRequest, chat);
-      const latest = readStored(chat.id) ?? chat;
-      latest.prepareJobId = job.id;
       save(latest);
       return await cancelRemoteChat(latest.id);
     }
@@ -1523,6 +1549,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
   if (chat.cancelRequested) {
     if (active.jobId === undefined && active.requestJson !== undefined) {
       const started = await submitExactRequest(active.requestJson, chat);
+      if (!started) return;
       const latest = readStored(chat.id) ?? chat;
       const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
       if (latestActive !== undefined) latestActive.jobId = started.id;
@@ -1588,6 +1615,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     latest.state = 'starting';
     save(latest);
     const started = await submitExactRequest(latestActive.requestJson, latest);
+    if (!started) return;
     const submitted = readStored(latest.id) ?? latest;
     const submittedTurn = submitted.turns.find((turn) => turn.id === submitted.activeTurnId);
     if (submittedTurn !== undefined) submittedTurn.jobId = started.id;
@@ -1627,6 +1655,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     }
     if (chat.prepareRequestJson === undefined) return;
     const job = await submitExactRequest(chat.prepareRequestJson, chat);
+    if (!job) return;
     const latest = readStored(chat.id) ?? chat;
     latest.prepareJobId = job.id;
     latest.error = undefined;
@@ -1683,6 +1712,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
       if (beforeStartTurn?.requestJson === undefined)
         throw new Error('remote chat lost exact job.create request');
       const started = await submitExactRequest(beforeStartTurn.requestJson, beforeStart);
+      if (!started) return;
       const submitted = readStored(chat.id) ?? beforeStart;
       const submittedTurn = submitted.turns.find((turn) => turn.id === active.id);
       if (submittedTurn !== undefined) submittedTurn.jobId = started.id;

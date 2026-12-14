@@ -53,7 +53,7 @@ export function ChatRunTargetSelect({
                   value={device.enrollmentId}
                 >
                   {device.displayName ?? 'Remote device'}
-                  {host ? ` · ${host.state}` : ''}
+                  {host ? ` · ${host.state}` : ' · status unknown'}
                 </option>
               );
             })}

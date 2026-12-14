@@ -147,7 +147,8 @@ export interface RunSyncCycleInput {
   writeGate?: () => { allowed: boolean };
   /**
    * Onboarding-only publication: may push this enrollment's device-identity
-   * record, while pulls remain available. It never runs scans or snapshots.
+   * record. If the journal has been compacted, a keyless durable device
+   * may scan for keyring records without activating or publishing a snapshot.
    * An execution worker only publishes its identity. It never pulls the
    * account journal, even during recovery or after a rejected push.
    */
@@ -440,8 +441,16 @@ async function executeOneCycle(input: RunSyncCycleInput): Promise<void> {
     } catch (error) {
       const mapped = toSyncEngineError(error);
       if (mapped.code !== 'reset-required') throw mapped;
+      assertCurrent(input);
       updateSyncState(input.scope, { resetRequired: true });
-      if (metadataOnly) throw mapped;
+      if (input.writeMode === 'device-identity-only') {
+        // A fresh device can start below the retention floor. The portable
+        // snapshot itself requires the key that this scan must recover.
+        if (hasAccountKey(input.scope) || !input.writeGate?.().allowed) throw mapped;
+        await scanCycle(input, rpcFn);
+        backoffUntil.delete(key);
+        return;
+      }
       const restored = await restorePublishedSnapshot(input, rpcFn);
       if (!restored) {
         if (!writesAllowed()) throw mapped;
@@ -714,7 +723,8 @@ async function scanCycle(input: RunSyncCycleInput, rpcFn: SyncEngineRpc): Promis
     });
   }
   assertCurrent(input);
-  beginScanStaging(input.scope, begin.scanId, begin.watermarkStart);
+  const keyringOnly = input.writeMode === 'device-identity-only';
+  if (!keyringOnly) beginScanStaging(input.scope, begin.scanId, begin.watermarkStart);
 
   let cursor: string | null = null;
   for (let page = 0; page < SCAN_PAGE_LIMIT; page += 1) {
@@ -736,7 +746,18 @@ async function scanCycle(input: RunSyncCycleInput, rpcFn: SyncEngineRpc): Promis
       });
     }
     assertCurrent(input);
-    stageScanEntities(input.scope, stagedEntitiesForWire(input, scanned.entities));
+    if (keyringOnly) {
+      // Consume authenticated key material through the normal validators.
+      // Leave local application data, staging and the full-sync cursor alone.
+      stagedEntitiesForWire(
+        input,
+        scanned.entities.filter(
+          (item) => isRecord(item) && isCryptoBoundaryEntityType(item.entityType),
+        ),
+      );
+    } else {
+      stageScanEntities(input.scope, stagedEntitiesForWire(input, scanned.entities));
+    }
     if (scanned.done) break;
     if (typeof scanned.nextCursor !== 'string') {
       throw new SyncEngineError('sync.scan.page omitted nextCursor before done', {
@@ -776,6 +797,11 @@ async function scanCycle(input: RunSyncCycleInput, rpcFn: SyncEngineRpc): Promis
       retryable: false,
       code: 'epoch-mismatch',
     });
+  }
+
+  if (keyringOnly) {
+    assertCurrent(input);
+    return;
   }
 
   // Catch-up: apply every change in (watermarkStart, watermarkEnd] onto the
@@ -1085,7 +1111,7 @@ async function publishSnapshotFromStaging(
   // A new enrollment can be behind the journal floor before key delivery.
   // It still needs the full scan to import identities and wrapped keys.
   // Activate sealed domain rows in quarantine and defer publication only.
-  if (!allowed() || !hasAccountKey(input.scope)) return;
+  if (input.writeMode !== undefined || !allowed() || !hasAccountKey(input.scope)) return;
   const { result: snapshot } = await rpcFn<SyncSnapshotGetResult>(
     input.connection,
     'sync.snapshot.get',

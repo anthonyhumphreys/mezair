@@ -309,7 +309,7 @@ describe('spikeEnroll', () => {
 });
 
 describe('deviceVerificationCode', () => {
-  async function enrollTestDevice(): Promise<string> {
+  async function enrollTestDevice(activate = true): Promise<string> {
     const backend = fakeBackend();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     initSyncRuntime(dir, { fetchFn: backend.fetchFn });
@@ -325,7 +325,7 @@ describe('deviceVerificationCode', () => {
       })
     ).json()) as { code: string };
     const snapshot = await enrollWithEnrollmentCode(minted.code);
-    enableSync();
+    if (activate) enableSync();
     return snapshot.enrollmentId!;
   }
 
@@ -337,6 +337,15 @@ describe('deviceVerificationCode', () => {
     expect(code).toMatch(/^\d{9}$/);
     const own = ensureDeviceIdentity(SCOPE, enrollmentId);
     expect(code).toBe(deriveSas('account-1', own.pub, peer.pub));
+  });
+
+  it('compares device identities while the signed-in backend is still paused', async () => {
+    const id = await enrollTestDevice(false);
+    const peer = ensureDeviceIdentity(SCOPE, 'enr-peer');
+    expect(deviceVerificationCode('enr-peer').code).toBe(
+      deriveSas(SCOPE.accountId, ensureDeviceIdentity(SCOPE, id).pub, peer.pub),
+    );
+    expect(activeSyncScope()).toBeNull();
   });
 
   it('throws when the peer identity has not been seen yet', async () => {
@@ -578,6 +587,7 @@ function fakeBackend(
   const identityBindings = new Map<string, string>();
   const identityBoundTimes = new Map<string, string>();
   const bootstrapByAccount = new Map<string, string>();
+  let retentionFloor = 0;
   const remoteChanges: Array<{ accountId: string; change: Record<string, unknown> }> = [];
   const remoteEntityRevisions = new Map<string, number>();
   let activeTrustPolicy = options.autoTrustPolicy ?? 'require-approval';
@@ -1057,6 +1067,44 @@ function fakeBackend(
           result: { reset: true, accountId: session.accountId },
         });
       }
+      if (retentionFloor > 0) {
+        const epoch = SPIKE_DATASET_EPOCH;
+        const scanId = 'compacted';
+        const cursor = String(remoteSequence);
+        const after = Number((body['params'] as { cursor?: string })?.cursor ?? 0);
+        if (operation === 'sync.pull' && after < retentionFloor)
+          return Response.json(
+            { requestId, error: { code: 'reset-required', retryable: false } },
+            { status: 409 },
+          );
+        if (operation === 'sync.scan.begin')
+          return Response.json({
+            requestId,
+            result: { epoch, scanId, watermarkStart: remoteSequence, resumeCursor: cursor },
+          });
+        if (operation === 'sync.scan.page')
+          return Response.json({
+            requestId,
+            result: {
+              entities: remoteChanges
+                .filter((row) => row.accountId === session.accountId)
+                .map((row) => row.change),
+              done: true,
+              nextCursor: null,
+            },
+          });
+        if (operation === 'sync.scan.finish')
+          return Response.json({
+            requestId,
+            result: {
+              epoch,
+              scanId,
+              watermarkEnd: remoteSequence,
+              nextCursor: cursor,
+              complete: true,
+            },
+          });
+      }
       if (operation === 'sync.pull') {
         if (options.remoteSync === true) {
           const params = body['params'] as { cursor?: unknown };
@@ -1193,6 +1241,9 @@ function fakeBackend(
     remoteChanges,
     calls,
     seedRemoteIdentity,
+    compact: () => {
+      retentionFloor = remoteSequence;
+    },
     setTrustPolicy: (policy: 'auto-trust-authenticated' | 'require-approval') => {
       activeTrustPolicy = policy;
     },
@@ -1378,7 +1429,12 @@ describe('credential storage becoming ready', () => {
     }
   });
 
-  it('resumes an active saved session after vault unlock without re-enrolling or changing its account key', async () => {
+  it.each([true, false])(
+    'refreshes a saved session on vault unlock without re-enrolling or changing its account key (active: %s)',
+    checkVaultResume,
+  );
+
+  async function checkVaultResume(active: boolean) {
     const previousStorageDir = secretStorageEnvironment.dataDir;
     const storageDir = mkdtempSync(join(tmpdir(), 'sync-runtime-vault-'));
     const runtimeDir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
@@ -1415,7 +1471,7 @@ describe('credential storage becoming ready', () => {
       const originalAccountKey = randomBytes(32);
       installAccountKey(SCOPE, 1, originalAccountKey, 'wrap');
       const savedAccountKey = currentAccountKey(SCOPE);
-      activateBackend(pinned.id);
+      if (active) activateBackend(pinned.id);
       const enrollmentCount = backend.calls.filter((call) => call.path === '/v1/enroll').length;
       const serverSession = backend.sessions.get(enrolled.enrollmentId!)!;
       const generationBeforeUnlock = serverSession.generation;
@@ -1433,6 +1489,7 @@ describe('credential storage becoming ready', () => {
       expect(sockets.connections).toHaveLength(0);
 
       await unlockSecretVault(passphrase);
+      const beforeResume = backend.calls.length;
       await resumeSyncAfterCredentialStorageReady();
 
       expect(getRuntimeStatus().auth).toMatchObject({
@@ -1444,7 +1501,15 @@ describe('credential storage becoming ready', () => {
         enrollmentCount,
       );
       expect(serverSession.generation).toBeGreaterThan(generationBeforeUnlock);
-      expect(sockets.connections.length).toBeGreaterThan(0);
+      if (active) {
+        expect(sockets.connections.length).toBeGreaterThan(0);
+      } else {
+        const calls = backend.calls.slice(beforeResume);
+        expect(calls[0]?.path).toBe('/v1/session/refresh');
+        expect(calls.some((call) => call.operation === 'sync.pull')).toBe(true);
+        expect(getRuntimeStatus().syncEnabled).toBe(false);
+        expect(sockets.connections).toHaveLength(0);
+      }
       expect(currentAccountKey(SCOPE)).toEqual(savedAccountKey);
       expect(hasAccountKey(SCOPE)).toBe(true);
     } finally {
@@ -1453,7 +1518,7 @@ describe('credential storage becoming ready', () => {
       secretStorageEnvironment.dataDir = previousStorageDir;
       rmSync(storageDir, { recursive: true, force: true });
     }
-  });
+  }
 });
 
 describe('real auth transport (contract routes over injected fetch)', () => {
@@ -1653,7 +1718,12 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(enableSync().syncEnabled).toBe(true);
   });
 
-  it('delivers an account key to a second paused profile without uploading its app data', async () => {
+  it.each([false, true])(
+    'delivers an account key to a paused profile without uploading app data (compacted: %s)',
+    checkPausedDelivery,
+  );
+
+  async function checkPausedDelivery(compacted: boolean) {
     const backend = fakeBackend({
       remoteSync: true,
       workosDeviceCode: 'private-device-code',
@@ -1704,7 +1774,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
         datasetEpoch: SPIKE_DATASET_EPOCH,
       };
       await setupDeviceRecovery('auto-trust-authenticated');
-      saveWorkflowTemplate({
+      const sourceTemplate = saveWorkflowTemplate({
         name: 'Source private workflow',
         description: '',
         orchestration: { ...DEFAULT_ORCHESTRATION },
@@ -1734,6 +1804,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
         baseUrl: 'https://backend.example.test/',
         descriptor: workosDescriptorFixture(),
       });
+      if (compacted) backend.compact();
       const recipientTemplate = saveWorkflowTemplate(recipientWorkflow);
       const recipient = await signInWithWorkOSDevice({ startRuntime: false, timeoutMs: 10_000 });
       const recipientEnrollmentId = recipient.enrollmentId!;
@@ -1813,6 +1884,13 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       } finally {
         offsetClock.mockRestore();
       }
+      if (compacted) {
+        expect(backend.calls.some((call) => call.operation === 'sync.scan.finish')).toBe(true);
+        expect(getBinding(recipientScope, ET, sourceTemplate.id)).toBeNull();
+        expect(db.prepare('SELECT reset_required FROM sync_state').get()).toEqual({
+          reset_required: 1,
+        });
+      }
       expect(getRuntimeStatus().syncEnabled).toBe(false);
       expect(
         backend.calls.filter((call) => call.operation === 'security.identityChallenge'),
@@ -1832,7 +1910,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       db = sourceDb;
       recipientDb.close();
     }
-  });
+  }
 
   it('keeps provider-authenticated peers pending when account policy requires approval', async () => {
     const backend = fakeBackend({

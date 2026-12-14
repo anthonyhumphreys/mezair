@@ -1486,6 +1486,27 @@ describe('runSyncCycle pull — ENTITY-01 types', () => {
 });
 
 describe('runSyncCycle BILL-05 hosted write gate', () => {
+  it('keeps paused key recovery pending when a scan is restricted', async () => {
+    activateEnrollment();
+    const operations: string[] = [];
+    await expect(
+      runSyncCycle({
+        accessToken: TOKEN,
+        connection: CONNECTION,
+        enrollmentId: ENROLLMENT,
+        scope: SCOPE,
+        writeMode: 'device-identity-only',
+        writeGate: () => ({ allowed: false }),
+        rpc: async (_connection, operation) => {
+          operations.push(operation);
+          throw new BackendRpcError({ code: 'reset-required', retryable: false });
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'reset-required' });
+    expect(operations).toEqual(['sync.pull']);
+    expect(getSyncState(SCOPE)?.resetRequired).toBe(true);
+  });
+
   it('a gated cycle never pushes, still pulls, and skips the rescan', async () => {
     activateEnrollment();
     const saved = saveWorkflowTemplate(templateInput('Original'));

@@ -2218,14 +2218,22 @@ export async function resumeSyncAfterCredentialStorageReady(): Promise<void> {
     if (isSyncEnabled()) {
       await resumeEnabledSyncRuntime();
     } else {
-      kickKeyringOnboardingPoll();
+      // A locked vault may have outlasted the access token. Don't send a
+      // stale token and then wait for the next background retry after unlock.
+      const generation = runtimeGeneration;
+      stopKeyringOnboardingPoll();
+      if (snapshot.expiresAt && Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS) {
+        await runSessionRefresh();
+      }
+      if (generation !== runtimeGeneration || sessionExpired || isSyncEnabled()) return;
+      await prepareDeviceKeyBeforeConnect();
     }
   } catch (error) {
     lastError = error instanceof Error ? error.message : String(error);
   }
 }
 
-/** Give a newly enrolled device one read-only key delivery/bootstrap pass. */
+/** Give a paused device a bounded key delivery/bootstrap pass. */
 async function prepareDeviceKeyBeforeConnect(): Promise<void> {
   if (isSyncEnabled() || reviewedSessionScope() === null) return;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -3267,9 +3275,9 @@ function emptyDeviceSecurityStatus(): SyncDeviceSecurityStatus {
 }
 
 /**
- * Pull account state while keeping all writes (including scan and push)
- * disabled. This is used before first-device key provisioning so an OIDC
- * enrolment cannot mint a divergent key for an already populated account.
+ * Before first-device provisioning, pull with all writes disabled so an
+ * enrollment cannot mint a divergent key for a populated account. Paused
+ * onboarding may opt into publishing its identity and scanning for keys.
  */
 async function readOnlySyncPull(
   fence: {
@@ -3306,7 +3314,12 @@ async function readOnlySyncPull(
     enrollmentId: fence.enrollmentId,
     connection: { apiUrl: paths.apiUrl, limits: backend.descriptor.limits },
     accessToken: token,
-    writeGate: () => ({ allowed: false }),
+    // Only device onboarding may request a recovery scan after compaction.
+    writeGate: () => ({
+      allowed:
+        options.identityOnlyWrite === true &&
+        !isHostedWritePaused(getSyncEntitlement(fence.scope.backendId, fence.scope.accountId)),
+    }),
     ...(options.identityOnlyWrite === true ? { writeMode: 'device-identity-only' as const } : {}),
     rpc: cycleRpc,
     guard: () => {
@@ -3985,7 +3998,7 @@ function keyringOnboardingPolicyEnabled(security: SecurityView | null | undefine
 }
 
 async function runKeyringOnboardingCycle(options: { scheduleRetry?: boolean } = {}): Promise<void> {
-  if (keyringOnboardingRunning) return;
+  if (isExecutionWorker() || keyringOnboardingRunning || !isSecretStorageAvailable()) return;
   keyringOnboardingRunning = true;
   const attemptAt = Date.now();
   let shouldRetry = false;
@@ -4035,8 +4048,8 @@ async function runKeyringOnboardingCycle(options: { scheduleRetry?: boolean } = 
         initialSecurity.bootstrapEnrollmentId === fields.enrollmentId,
     );
 
-    // This pull is read-only at the wire boundary. It can receive an ADK
-    // wrap while Sync is paused, but cannot upload application changes.
+    // Publish only our identity. A compacted journal may require a scan
+    // for wrapped keys, but onboarding cannot upload application changes.
     queueOwnDeviceIdentityForOnboarding(onboardingFence);
     await readOnlySyncPull(onboardingFence, { identityOnlyWrite: true });
     assertSessionFence(onboardingFence);
@@ -4102,18 +4115,17 @@ async function flushRotationReports(scope: SyncScope): Promise<void> {
  * identity has not been seen yet (arrives via sync).
  */
 export function deviceVerificationCode(targetEnrollmentId: string): { code: string } {
-  const scope = currentScope();
-  const fields = requireAuth().getSessionScopeFields();
-  if (scope === null || fields === null) {
-    throw new Error('Sign in before verifying a device.');
-  }
+  // Comparing identities may be required to unlock Sync before activation.
+  const fence = securityScope();
+  assertSecurityScope(fence);
+  const { scope } = fence;
   const peer = listDeviceIdentities(scope).find(
     (device) => device.enrollmentId === targetEnrollmentId,
   );
   if (peer === undefined) {
     throw new Error('Device identity not seen yet — sync, then try again.');
   }
-  const own = ensureDeviceIdentity(scope, fields.enrollmentId);
+  const own = ensureDeviceIdentity(scope, fence.enrollmentId);
   return { code: deriveSas(scope.accountId, own.pub, peer.pub) };
 }
 

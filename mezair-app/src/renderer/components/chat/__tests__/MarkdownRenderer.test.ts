@@ -1,3 +1,4 @@
+import { createMarkdownCache, MarkdownCacheContext } from '../markdown-cache';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
@@ -163,4 +164,36 @@ describe('chat Markdown links', () => {
     expect(markup).not.toContain('<img');
     expect(markup).not.toContain('Loading image');
   });
+});
+
+it('retains GFM, file links and URL filtering when remounting a cached reply', () => {
+  const cache = createMarkdownCache();
+  const content = [
+    '- [x] ~~done~~ src/main.ts:17',
+    '',
+    'a | b',
+    '--|--',
+    '1 | 2',
+    '',
+    '[bad](javascript:alert(1))',
+  ].join('\n');
+  const render = () =>
+    renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(
+          MarkdownCacheContext.Provider,
+          { value: cache },
+          createElement(MarkdownRenderer, { content }),
+        ),
+      ),
+    );
+  const first = render();
+  expect(render()).toBe(first);
+  expect(first).toContain('<del>done</del>');
+  expect(first).toContain('type="checkbox"');
+  expect(first).toContain('<table');
+  expect(first).toContain('title="src/main.ts#L17"');
+  expect(first).not.toContain('href="javascript:');
 });

@@ -121,6 +121,10 @@ export class MobileMeshSessionManager {
   status(id: string): MobileMeshStatus {
     return this.entries.get(id)?.status ?? idleStatus;
   }
+  // Only explicit requests and the session manager may initiate a reconnect.
+  canPoll(id: string): boolean {
+    return this.foreground && this.entries.get(id)?.active?.connection.isOpen === true;
+  }
   onStatus(listener: () => void): () => void {
     this.statusListeners.add(listener);
     return () => this.statusListeners.delete(listener);

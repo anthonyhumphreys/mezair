@@ -9,6 +9,7 @@ export interface MarkdownStreamBlock {
   key: number;
   content: string;
   settled: boolean;
+  tree?: ReturnType<typeof parseChatMarkdown>;
 }
 
 /**
@@ -35,7 +36,8 @@ export function createStreamingMarkdown() {
       return result;
     }
     const tail = content.slice(end);
-    const nodes = parseChatMarkdown(tail).children;
+    const tree = parseChatMarkdown(tail);
+    const nodes = tree.children;
     const appended: MarkdownStreamBlock[] = [];
     for (let index = 0; index + 2 < nodes.length; index += 1) {
       const start = index === 0 ? 0 : nodes[index].position!.start.offset!;
@@ -45,7 +47,15 @@ export function createStreamingMarkdown() {
     stable = [...stable, ...appended];
     const mutableStart = nodes.length > 2 ? nodes[nodes.length - 2].position!.start.offset! : 0;
     end += mutableStart;
-    result = [...stable, { key: end, content: content.slice(end), settled: false }];
+    result = [
+      ...stable,
+      {
+        key: end,
+        content: content.slice(end),
+        settled: false,
+        tree: mutableStart === 0 ? tree : undefined,
+      },
+    ];
     return result;
   };
 }

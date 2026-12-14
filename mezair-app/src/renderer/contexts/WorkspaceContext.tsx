@@ -338,12 +338,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           } else if (list.length > 0) {
             // Saved workspace was deleted; fall back to first
             await loadActiveWorkspace(list[0].id, true);
-            await window.mezair.settings.update({ activeWorkspaceId: list[0].id });
           }
         } else if (list.length > 0) {
           // No saved preference; auto-select first
           await loadActiveWorkspace(list[0].id, true);
-          await window.mezair.settings.update({ activeWorkspaceId: list[0].id });
         }
       } catch (err) {
         console.error('Failed to initialise workspaces:', err);
@@ -440,7 +438,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const previous = activeWorkspace;
       await loadActiveWorkspace(id, true);
       if (desiredWorkspaceIdRef.current !== id) return;
-      await window.mezair.settings.update({ activeWorkspaceId: id });
       // WS7: surface the switch so the shell can offer an Undo toast.
       const next = workspaces.find((ws) => ws.id === id);
       if (previous && previous.id !== id) {
@@ -459,8 +456,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setWorkspaceSwitchNotice(null);
     if (!notice) return;
     await loadActiveWorkspace(notice.fromId, true);
-    if (desiredWorkspaceIdRef.current !== notice.fromId) return;
-    await window.mezair.settings.update({ activeWorkspaceId: notice.fromId });
   }, [loadActiveWorkspace, workspaceSwitchNotice]);
 
   const dismissWorkspaceSwitchNotice = useCallback(() => {
@@ -473,7 +468,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       await loadWorkspaces();
       // Auto-switch to the newly created workspace
       await loadActiveWorkspace(ws.id, true);
-      await window.mezair.settings.update({ activeWorkspaceId: ws.id });
       return ws;
     },
     [loadWorkspaces, loadActiveWorkspace],
@@ -499,7 +493,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (activeWorkspace?.id === id) {
         if (list.length > 0) {
           await loadActiveWorkspace(list[0].id, true);
-          await window.mezair.settings.update({ activeWorkspaceId: list[0].id });
         } else {
           desiredWorkspaceIdRef.current = null;
           setActiveWorkspace(null);

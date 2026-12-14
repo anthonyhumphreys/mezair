@@ -1,3 +1,4 @@
+import { createConditionalReads } from './mesh-conditional-reads';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import { Platform } from 'react-native';
@@ -304,15 +305,31 @@ export async function pairWithDesktop(
   return connection;
 }
 
+const readsByConnection = new WeakMap<
+  CompanionConnection,
+  ReturnType<typeof createConditionalReads<MobileOverview, ChatMessage>>
+>();
+
+function readsFor(connection: CompanionConnection) {
+  let reads = readsByConnection.get(connection);
+  if (!reads) {
+    reads = createConditionalReads<MobileOverview, ChatMessage>();
+    readsByConnection.set(connection, reads);
+  }
+  return reads;
+}
+
 export async function fetchOverview(
   connection: CompanionConnection,
   workspaceId?: string | null,
 ): Promise<MobileOverview> {
   if (connection.authMode === 'account') {
     const machine = await getMeshMachineSession(requireAccountHostEnrollment(connection));
-    return normalizeMobileOverview(
-      await machine.request('read.snapshot', workspaceId ? { workspaceId } : {}),
-      true,
+    return readsFor(connection).overview(
+      workspaceId ?? null,
+      (params) =>
+        machine.request('read.snapshot', { ...params, workspaceId: workspaceId || undefined }),
+      (raw) => normalizeMobileOverview(raw, true),
     );
   }
   const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
@@ -350,8 +367,10 @@ export async function fetchThreadHistory(
   threadId: string,
 ): Promise<ChatMessage[]> {
   if (connection.authMode === 'account') {
-    return mapChatHistory(
-      await requestAccountMachine(connection, 'read.thread-history', { threadId }),
+    return readsFor(connection).thread(
+      threadId,
+      (params) => requestAccountMachine(connection, 'read.thread-history', { ...params, threadId }),
+      mapChatHistory,
     );
   }
   return fetchJson(connection, `/api/chat/threads/${encodeURIComponent(threadId)}/history`);
@@ -602,6 +621,12 @@ export async function openDesktop(connection: CompanionConnection): Promise<void
     return;
   }
   await fetchJson(connection, '/api/desktop/open', { method: 'POST' });
+}
+
+export function canPollCompanion(connection: CompanionConnection): boolean {
+  return (
+    connection.authMode !== 'account' || mobileMeshSessions.canPoll(connection.enrollmentId ?? '')
+  );
 }
 
 export function subscribeToCompanionEvents(

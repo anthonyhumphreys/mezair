@@ -314,9 +314,9 @@ function AppContent() {
     const revision = ++connectionRevision.current;
     const themeStateGeneration = themeStateGenerationRef.current;
     try {
-      const settings = await window.mezair.settings.get();
-      const brand = await window.brand.get();
-      const [pendingLaunchIntent, pendingPickup] = await Promise.all([
+      const [settings, brand, pendingLaunchIntent, pendingPickup] = await Promise.all([
+        window.mezair.settings.get(),
+        window.brand.get(),
         window.mezair.launch.getPendingIntent(),
         window.mezair.shares.pickupPending().catch(() => false),
       ]);

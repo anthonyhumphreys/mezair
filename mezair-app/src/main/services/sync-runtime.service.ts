@@ -1,3 +1,4 @@
+import { historyResponse, snapshotResponse } from './mesh-companion-reads.js';
 import { retireDeferredSyncWork } from './sync-deferred-work.js';
 import type { RemoteCodexAccountAuthChoice } from '../../shared/remote-chat.js';
 import { assertMezairCloudAgentsEnabled } from './mezair-cloud-agents-availability.service.js';
@@ -1247,7 +1248,7 @@ async function dispatchMeshHostOperationOnce(
     }
     const { getMeshCompanionOverview } = await import('./mobile-companion.service.js');
     const overview = getMeshCompanionOverview(workspaceId);
-    if (input.principal.kind !== 'dashboard') return overview;
+    if (input.principal.kind !== 'dashboard') return snapshotResponse(overview, payload);
     const scopedWorkspaceId = workspaceId;
     if (scopedWorkspaceId === undefined) throw new Error('Dashboard workspace is required.');
     if (overview.activeWorkspace?.id !== scopedWorkspaceId) {
@@ -1332,7 +1333,10 @@ async function dispatchMeshHostOperationOnce(
       ) {
         throw new Error('Thread history is outside the Mesh repository scope.');
       }
-      return companion.readMeshCompanionThreadHistory(payload['threadId']);
+      return historyResponse(
+        companion.readMeshCompanionThreadHistory(payload['threadId']),
+        payload,
+      );
     }
     if (input.operation === 'read.workspace-signal-detail') {
       if (!isRecord(payload) || typeof payload['signalId'] !== 'string') {

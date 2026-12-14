@@ -135,6 +135,10 @@ let watching = false;
 let tickDueAt = 0;
 let tickTimer: ReturnType<typeof setTimeout> | null = null;
 let tickInFlight: Promise<void> | null = null;
+// A full refresh supersedes individual reports. Keep reports received during a slow read
+// for the next pass, even when the current pass is already reading the same job.
+let pendingRefresh: Map<string, string> | 'all' = new Map();
+let refreshingAll = false;
 const REMOTE_CHAT_FALLBACK_MIN_MS = 25_000;
 const REMOTE_CHAT_FALLBACK_MAX_MS = 35_000;
 const provisioning = new Map<string, Promise<void>>();
@@ -1501,9 +1505,14 @@ async function advanceHostedChat(chat: StoredChat): Promise<boolean> {
   return true;
 }
 
-async function tickChat(id: string): Promise<void> {
+function currentJobId(chat: StoredChat): string | undefined {
+  return chat.turns.find((turn) => turn.id === chat.activeTurnId)?.jobId ?? chat.prepareJobId;
+}
+
+async function tickChat(id: string, reportedJobId?: string): Promise<void> {
   const chat = readStored(id);
   if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
+  if (reportedJobId !== undefined && currentJobId(chat) !== reportedJobId) return;
   if (chat.target === 'mezair-hosted-cloud') {
     if (!(await advanceHostedChat(chat))) return;
   } else if (turnFinished(chat)) {
@@ -1741,6 +1750,7 @@ export function remoteChatOnReady(): void {
 
 export function remoteChatOnGone(): void {
   watching = false;
+  pendingRefresh = new Map();
   if (tickTimer !== null) clearTimeout(tickTimer);
   tickTimer = null;
   for (const release of remoteChatHostReleases.values()) release();
@@ -1748,9 +1758,27 @@ export function remoteChatOnGone(): void {
 }
 
 /** Only lifecycle changes need a durable job refresh; activity frames are already the live view. */
-export function remoteChatOnHostEvent(event?: { eventKind?: string }): void {
+export function remoteChatOnHostEvent(event?: {
+  eventKind?: string;
+  enrollmentId?: string;
+  jobId?: string;
+}): void {
   if (!watching || event?.eventKind === 'activity') return;
-  void remoteChatTick();
+  if (event?.eventKind !== 'attempt.reported' || !event.jobId || !event.enrollmentId) {
+    pendingRefresh = 'all';
+  } else if (pendingRefresh !== 'all') {
+    // Bound queued work by local chats, not the number of jobs advertised by a peer.
+    for (const row of rows()) {
+      if (row.target_enrollment_id !== event.enrollmentId) continue;
+      if (['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(row.state)) continue;
+      const chat = JSON.parse(row.record_json) as StoredChat;
+      if (currentJobId(chat) === event.jobId) {
+        pendingRefresh.set(row.id, event.jobId);
+      }
+    }
+    if (!pendingRefresh.size) return;
+  }
+  void drainRefreshes();
 }
 
 export function remoteChatOnHostConnectivityChanged(): void {
@@ -1817,39 +1845,57 @@ function scheduleFallbackTick(): void {
 }
 
 export function remoteChatTick(): Promise<void> {
+  if (!refreshingAll) pendingRefresh = 'all';
+  return drainRefreshes();
+}
+
+function drainRefreshes(): Promise<void> {
   if (tickInFlight !== null) return tickInFlight;
-  tickInFlight = (async () => {
-    if ((contextProvider?.() ?? null) === null) return;
-    for (const row of rows()) {
-      try {
-        await tickChat(row.id);
-      } catch (error) {
-        const chat = readStored(row.id);
-        if (
-          chat !== null &&
-          chat.state !== 'ended' &&
-          chat.state !== 'paused' &&
-          chat.activeTurnId === (JSON.parse(row.record_json) as StoredChat).activeTurnId
-        ) {
-          chat.error = error instanceof Error ? error.message : String(error);
-          if (
-            error instanceof RemoteWorkspaceChangedError ||
-            error instanceof MeshCompatibilityError
-          ) {
-            // A stale revision or incompatible worker cannot be repaired by resubmission.
-            if (chat.cancelRequested) continue;
-            failActiveTurn(chat, chat.error);
-            continue;
-          }
-          save(chat);
-        }
+  tickInFlight = Promise.resolve().then(async () => {
+    try {
+      while (pendingRefresh === 'all' || pendingRefresh.size > 0) {
+        const batch = pendingRefresh;
+        pendingRefresh = new Map();
+        refreshingAll = batch === 'all';
+        await refreshChats(batch);
       }
+    } finally {
+      refreshingAll = false;
+      tickInFlight = null;
+      scheduleFallbackTick();
     }
-  })().finally(() => {
-    tickInFlight = null;
-    scheduleFallbackTick();
   });
   return tickInFlight;
+}
+
+async function refreshChats(batch: Map<string, string> | 'all'): Promise<void> {
+  if ((contextProvider?.() ?? null) === null) return;
+  for (const row of rows()) {
+    if (batch !== 'all' && !batch.has(row.id)) continue;
+    try {
+      await tickChat(row.id, batch === 'all' ? undefined : batch.get(row.id));
+    } catch (error) {
+      const chat = readStored(row.id);
+      if (
+        chat !== null &&
+        chat.state !== 'ended' &&
+        chat.state !== 'paused' &&
+        chat.activeTurnId === (JSON.parse(row.record_json) as StoredChat).activeTurnId
+      ) {
+        chat.error = error instanceof Error ? error.message : String(error);
+        if (
+          error instanceof RemoteWorkspaceChangedError ||
+          error instanceof MeshCompatibilityError
+        ) {
+          // A stale revision or incompatible worker cannot be repaired by resubmission.
+          if (chat.cancelRequested) continue;
+          failActiveTurn(chat, chat.error);
+          continue;
+        }
+        save(chat);
+      }
+    }
+  }
 }
 
 export function resetRemoteChatForTests(): void {

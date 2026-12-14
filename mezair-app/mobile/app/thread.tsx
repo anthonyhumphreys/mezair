@@ -1,6 +1,13 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { Image } from 'expo-image';
-import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import {
+  Stack,
+  router,
+  useFocusEffect,
+  useLocalSearchParams,
+  useNavigation,
+  type NativeStackNavigationProp,
+} from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import {
   Alert,
@@ -74,6 +81,7 @@ type TimelineMessage =
   | { kind: 'optimistic'; message: OptimisticMessage };
 
 export default function ChatThreadScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<{ 'thread-inbox': undefined }>>('/');
   const { threadId } = useLocalSearchParams<{ threadId: string }>();
   const {
     threads,
@@ -411,7 +419,7 @@ export default function ChatThreadScreen() {
                 {thread?.pendingApprovalCount ? (
                   <TouchableOpacity
                     accessibilityRole="button"
-                    onPress={() => router.push('/(tabs)/approvals')}
+                    onPress={() => navigation.push('thread-inbox')}
                     style={approvalNoticeStyle}
                   >
                     <MaterialIcons name="priority-high" size={18} color={companionColors.red} />

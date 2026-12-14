@@ -33,6 +33,10 @@ export default function RootLayout() {
               contentStyle: { backgroundColor: companionColors.screen },
             }}
           />
+          <Stack.Screen
+            name="thread-inbox"
+            options={{ title: 'Inbox', headerBackButtonDisplayMode: 'minimal' }}
+          />
           <Stack.Screen name="work-items" options={{ title: 'Work items' }} />
           <Stack.Screen
             name="new-task"

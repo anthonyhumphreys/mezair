@@ -250,22 +250,26 @@ function LaunchIntentRouter() {
       if (cancelled) return;
       if (pickupPending) {
         navigate('/pick-up-thread', {
+          flushSync: true,
           replace: true,
           state: { pickupRequest: crypto.randomUUID() },
         });
       } else if (intent) {
-        navigate('/open', { replace: true });
+        navigate('/open', { replace: true, flushSync: true });
       }
     });
 
     const cleanup = window.mezair.launch.onIntent(() => {
       if (!cancelled) {
-        navigate('/open', { replace: true });
+        navigate('/open', { replace: true, flushSync: true });
       }
     });
     const cleanupPickup = window.mezair.shares.onPickupRequested(() => {
       if (!cancelled)
-        navigate('/pick-up-thread', { state: { pickupRequest: crypto.randomUUID() } });
+        navigate('/pick-up-thread', {
+          flushSync: true,
+          state: { pickupRequest: crypto.randomUUID() },
+        });
     });
 
     return () => {
@@ -358,6 +362,19 @@ function AppContent() {
   const handleThemeChange = useCallback((theme: AppTheme) => {
     setAppTheme(theme);
   }, []);
+
+  // Cover events arriving after the initial pending reads but before the
+  // workspace router mounts. It rereads the queued payload when it takes over.
+  useEffect(() => {
+    if (connectorsConfigured) return;
+    const openWorkspace = () => setConnectorsConfigured(true);
+    const stopLaunch = window.mezair.launch.onIntent(openWorkspace);
+    const stopPickup = window.mezair.shares.onPickupRequested(openWorkspace);
+    return () => {
+      stopLaunch();
+      stopPickup();
+    };
+  }, [connectorsConfigured]);
 
   // Check on mount
   useEffect(() => {

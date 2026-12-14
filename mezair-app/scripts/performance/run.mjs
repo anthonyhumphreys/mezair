@@ -163,6 +163,12 @@ try {
           advanced: await evaluate(sessionId, 'window.checkAdvanced()'),
         };
       }
+      if (process.env.PERF_SWITCH) {
+        variant.runs.at(-1).historySwitchMs = await evaluate(
+          sessionId,
+          'window.measureHistorySwitches()',
+        );
+      }
       await command('Target.disposeBrowserContext', { browserContextId });
     }
   }

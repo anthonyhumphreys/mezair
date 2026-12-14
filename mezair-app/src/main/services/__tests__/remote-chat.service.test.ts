@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { sealMeshMachineFrame } from '../mesh-host-client.service';
+import type { JobGetResult } from '../../../../cloud/contract/jobs';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
@@ -109,6 +112,7 @@ import {
   listRemoteChats,
   remoteChatTick,
   remoteChatOnReady,
+  remoteChatOnHostEvent,
   remoteChatOnGone,
   remoteChatOnHostConnectivityChanged,
   resetRemoteChatForTests,
@@ -1606,4 +1610,197 @@ describe('remote chat controller', () => {
     await Promise.all([sending, cancelling]);
     expect(getRemoteChat(created.id)?.state).toBe('cancel-requested');
   });
+});
+
+function runningChats(count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    const jobId = randomUUID();
+    adoptHandoffRemoteChat({
+      ...input,
+      handoffId: 'handoff-' + index,
+      sourceSessionId: 'source-' + index,
+      prepareJobId: 'prepare-' + index,
+      activationJobId: jobId,
+      activationRequestJson: JSON.stringify({ requestId: jobId }),
+    });
+    return jobId;
+  });
+}
+
+function chatJob(
+  enrollmentId: string,
+  jobId: string,
+  state: 'running' | 'completed',
+): JobGetResult {
+  const sealed = { enc: 'aes-256-gcm' as const, nonce: 'A'.repeat(16), ct: 'A'.repeat(2048) };
+  return {
+    job: {
+      id: jobId,
+      requestId: jobId,
+      kind: 'start-session',
+      state,
+      payloadHash: 'a'.repeat(64),
+      sourceEnrollmentId: context.enrollmentId,
+      targetEnrollmentId: enrollmentId,
+      requestedTarget: { kind: 'device', enrollmentId },
+      retryPolicy: 'never',
+      placementExplanation: null,
+      queueDeadline: new Date().toISOString(),
+      sealedInputs: sealed,
+      keyDelivery: 'delivered',
+      inputManifest: {
+        provider: input.provider,
+        model: input.model,
+        repositories: [],
+        configVersions: {},
+        workspaceDefinitionRevision: 'rev',
+        bootstrapDigest: 'digest',
+        inputs: { workspaceId: input.workspaceId },
+      },
+    },
+    attempts: [
+      {
+        id: 'attempt-' + jobId,
+        jobId,
+        state,
+        workerIncarnation: 'worker',
+        fence: 1,
+        leaseExpiresAt: new Date().toISOString(),
+        ...(state === 'completed' ? { sealedResult: sealed } : {}),
+      },
+    ],
+  };
+}
+
+// Count encrypted WebSocket message bodies in both directions on an established session.
+async function measureCompletionTraffic(fullScan: boolean) {
+  const sessionId = randomUUID();
+  const epoch = randomUUID();
+  let bytes = 0;
+  let reads = 0;
+  let clientSequence = 10;
+  let serverSequence = 10;
+  function frame(
+    direction: 'client-to-host' | 'host-to-client',
+    payload: object,
+    requestId?: string,
+  ) {
+    const sequence = direction === 'client-to-host' ? clientSequence++ : serverSequence++;
+    const envelope = sealMeshMachineFrame({
+      key: Buffer.alloc(32),
+      sessionId,
+      epoch,
+      machineId: 'machine',
+      endpointGeneration: 'generation',
+      direction,
+      sequence,
+      requestId,
+      payload,
+    });
+    bytes += Buffer.byteLength(
+      JSON.stringify({ type: 'data', sessionId, requestId, sequence, envelope }),
+    );
+  }
+  const ids = runningChats(5);
+  const finished = new Set<string>();
+  configureRemoteChatContext(() => ({
+    ...context,
+    hasHealthyHostPush: () => true,
+    readHostJob: async (enrollmentId, jobId) => {
+      const requestId = randomUUID();
+      reads++;
+      frame(
+        'client-to-host',
+        { kind: 'request', requestId, operation: 'read.job', payload: { jobId } },
+        requestId,
+      );
+      const state = finished.has(jobId) ? 'completed' : 'running';
+      const result = chatJob(enrollmentId, jobId, state);
+      frame('host-to-client', { kind: 'response', requestId, result }, requestId);
+      return result;
+    },
+  }));
+  remoteChatOnReady();
+  await remoteChatTick();
+  bytes = reads = 0;
+  for (const jobId of ids) {
+    finished.add(jobId);
+    const cursor = { epoch, sequence: finished.size };
+    const event = {
+      kind: 'event',
+      ...cursor,
+      workspaceId: input.workspaceId,
+      jobId,
+      eventKind: 'attempt.reported',
+      payload: { attemptId: 'attempt-' + jobId, jobId, outcome: 'completed', status: 'completed' },
+    };
+    frame('host-to-client', event);
+    const requestId = randomUUID();
+    frame('client-to-host', { kind: 'ack', requestId, cursor }, requestId);
+    frame(
+      'host-to-client',
+      { kind: 'response', requestId, result: { acknowledged: cursor } },
+      requestId,
+    );
+    const report = { ...event, enrollmentId: input.targetEnrollmentId };
+    remoteChatOnHostEvent(fullScan ? undefined : report);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  expect(listRemoteChats().map((chat) => chat.state)).toEqual(ids.map(() => 'completed'));
+  remoteChatOnGone();
+  db.exec('DELETE FROM remote_chats');
+  return { bytes, reads };
+}
+
+it('halves encrypted completion traffic for five staggered Mesh turns', async () => {
+  const baseline = await measureCompletionTraffic(true);
+  const targeted = await measureCompletionTraffic(false);
+  console.info('Mesh completion traffic', { baseline, targeted });
+  expect(baseline.reads).toBe(15);
+  expect(targeted.reads).toBe(5);
+  expect(targeted.bytes).toBeLessThanOrEqual(baseline.bytes / 2);
+});
+
+it('queues reports during a slow read and keeps resnapshot and idle behavior', async () => {
+  vi.useFakeTimers();
+  const [first, second] = runningChats(2);
+  const reads: string[] = [];
+  let slow: Promise<void> | undefined;
+  const started = Promise.withResolvers<void>();
+  configureRemoteChatContext(() => ({
+    ...context,
+    hasHealthyHostPush: () => true,
+    readHostJob: async (_, jobId) => {
+      reads.push(jobId);
+      if (slow) {
+        started.resolve();
+        await slow;
+      }
+      return chatJob(input.targetEnrollmentId, jobId, 'running');
+    },
+  }));
+  remoteChatOnReady();
+  await remoteChatTick();
+  reads.length = 0;
+  const report = { enrollmentId: input.targetEnrollmentId, eventKind: 'attempt.reported' };
+  remoteChatOnHostEvent({ ...report, jobId: first, enrollmentId: 'other-host' });
+  remoteChatOnHostEvent({ ...report, jobId: first, eventKind: 'activity' });
+  remoteChatOnHostEvent({ ...report, jobId: 'unrelated' });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(reads).toEqual([]);
+
+  const gate = Promise.withResolvers<void>();
+  slow = gate.promise;
+  remoteChatOnHostEvent({ ...report, jobId: first });
+  await started.promise;
+  remoteChatOnHostEvent({ ...report, jobId: second });
+  remoteChatOnHostEvent({ ...report, jobId: second });
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reads).toEqual([first, second]);
+
+  reads.length = 0;
+  remoteChatOnHostEvent();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reads.sort()).toEqual([first, second].sort());
 });

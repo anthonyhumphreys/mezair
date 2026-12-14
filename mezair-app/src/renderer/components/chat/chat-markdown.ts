@@ -17,7 +17,7 @@ const ESCAPED_ATTRIBUTE =
 const END_ATTRIBUTES = /[ \t]*}/y;
 
 /** Apply replacements to Markdown prose using CommonMark source offsets. */
-export function prepareChatMarkdown(source: string): string {
+export function prepareChatMarkdown(source: string, tree?: Root): string {
   if (!/[/\\]|codex-file-citation/.test(source)) return source;
 
   let end = 0;
@@ -41,7 +41,7 @@ export function prepareChatMarkdown(source: string): string {
 
   // A directive begins in a text node but its attributes may contain Markdown
   // punctuation, so parse its entire source span before linking bare paths.
-  for (const [start, stop] of proseRanges(parseChatMarkdown(source))) {
+  for (const [start, stop] of proseRanges(tree ?? parseChatMarkdown(source))) {
     const from = Math.max(start, end, literalUntil);
     if (from >= stop) continue;
     let cursor = from;

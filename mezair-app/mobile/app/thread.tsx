@@ -1,6 +1,13 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { Image } from 'expo-image';
-import { Stack, router, useLocalSearchParams } from 'expo-router';
+import {
+  Stack,
+  router,
+  useFocusEffect,
+  useLocalSearchParams,
+  useNavigation,
+  type NativeStackNavigationProp,
+} from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import {
   Alert,
@@ -74,10 +81,11 @@ type TimelineMessage =
   | { kind: 'optimistic'; message: OptimisticMessage };
 
 export default function ChatThreadScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<{ 'thread-inbox': undefined }>>('/');
   const { threadId } = useLocalSearchParams<{ threadId: string }>();
   const {
     threads,
-    selectedThreadHistory,
+    loadedThread,
     loading,
     error,
     refresh,
@@ -105,19 +113,21 @@ export default function ChatThreadScreen() {
 
   const thread = threads.find((candidate) => candidate.id === threadId);
   const visibleMessages = useMemo<TimelineMessage[]>(
-    () => buildTimelineMessages(selectedThreadHistory, optimisticMessages),
-    [optimisticMessages, selectedThreadHistory],
+    () =>
+      buildTimelineMessages(
+        loadedThread?.threadId === threadId ? loadedThread.messages : [],
+        optimisticMessages,
+      ),
+    [optimisticMessages, loadedThread, threadId],
   );
 
-  useEffect(() => {
-    if (threadId) void selectThread(threadId);
-  }, [selectThread, threadId]);
-
-  useEffect(() => {
-    if (!threadId || !thread?.activeSessionId) return;
-    const interval = setInterval(() => void selectThread(threadId), 2_000);
-    return () => clearInterval(interval);
-  }, [selectThread, thread?.activeSessionId, threadId]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!threadId) return;
+      void selectThread(threadId);
+      return () => void selectThread(null);
+    }, [selectThread, threadId]),
+  );
 
   const activeTrigger = useMemo(() => activeComposerTrigger(draft), [draft]);
 
@@ -156,8 +166,7 @@ export default function ChatThreadScreen() {
   }, [activeTrigger, searchFiles, searchSkills, thread]);
 
   const reloadThread = async () => {
-    await refresh();
-    if (threadId) await selectThread(threadId);
+    await Promise.all([refresh(), threadId && selectThread(threadId)]);
   };
 
   const sendOptimisticMessage = async (optimistic: OptimisticMessage) => {
@@ -410,7 +419,7 @@ export default function ChatThreadScreen() {
                 {thread?.pendingApprovalCount ? (
                   <TouchableOpacity
                     accessibilityRole="button"
-                    onPress={() => router.push('/(tabs)/approvals')}
+                    onPress={() => navigation.push('thread-inbox')}
                     style={approvalNoticeStyle}
                   >
                     <MaterialIcons name="priority-high" size={18} color={companionColors.red} />

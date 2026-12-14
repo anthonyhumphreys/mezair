@@ -76,7 +76,7 @@ import { isAcpAgentProvider } from '../../shared/agent-providers';
 import { agentEventLabel } from '../utils/agent-display';
 import { buildEmptyThreadLabel, buildThreadTitle } from '../utils/thread-display-title';
 import { shouldReplaceIntent } from '../utils/intent-revision';
-import type { ChatHistoryCursor } from '../../shared/history-pages';
+import type { ChatHistoryCursor, ChatHistoryPage } from '../../shared/history-pages';
 import { mergeHydratedHistory } from '../utils/merge-hydrated-history';
 
 export type ChatEntry = (
@@ -690,31 +690,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      let history: ChatMessage[];
+      let page: ChatHistoryPage;
       let artifacts: ChatArtifact[];
       let intents: AgentUIIntent[];
       try {
-        const page = await window.mezair.chat.loadHistoryPage({ threadId });
-        history = page.messages;
-        if (loadVersion === threadLoadVersionRef.current) {
-          historyPageRef.current = {
-            threadId,
-            messages: history,
-            entries: chatMessagesToEntries(history),
-            cursor: page.before,
-          };
-          setHistoryCursor(page.before);
-          setHistoryLoadingEarlier(false);
-        }
-        if (thread.temporary) {
-          artifacts = [];
-          intents = [];
-        } else {
-          [artifacts, intents] = await Promise.all([
-            window.mezair.chat.listArtifacts(threadId),
-            window.mezair.chat.listAgentUIIntents(threadId, true),
-          ]);
-        }
+        [page, artifacts, intents] = await Promise.all([
+          window.mezair.chat.loadHistoryPage({ threadId }),
+          thread.temporary ? [] : window.mezair.chat.listArtifacts(threadId),
+          thread.temporary ? [] : window.mezair.chat.listAgentUIIntents(threadId, true),
+        ]);
       } catch (err) {
         if (loadVersion === threadLoadVersionRef.current) {
           setError(err instanceof Error ? err.message : 'Could not load this conversation.');
@@ -746,12 +730,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           ? { parentThreadId: thread.sideQuestionOfThreadId, sideThreadId: thread.id }
           : null,
       );
-      const nextEntries = chatMessagesToEntries([
-        ...history,
-        ...Array.from(historyResolutionsRef.current?.messages.values() ?? []),
-      ]);
-      if (historyPageRef.current?.threadId === thread.id)
-        historyPageRef.current.entries = [...nextEntries];
+      // Include resolutions received while the reads were pending, then hydrate once.
+      const resolutions = historyResolutionsRef.current?.messages;
+      const nextEntries = chatMessagesToEntries(
+        resolutions?.size ? [...page.messages, ...resolutions.values()] : page.messages,
+      );
+      historyPageRef.current = {
+        threadId,
+        messages: page.messages,
+        entries: [...nextEntries],
+        cursor: page.before,
+      };
+      setHistoryCursor(page.before);
+      setHistoryLoadingEarlier(false);
       const liveSession = liveSessionsByThreadIdRef.current[thread.id];
       const liveOutput = liveSession ? liveOutputBySessionIdRef.current[liveSession.id] : null;
       for (const segment of liveOutput?.segments ?? []) {
@@ -1563,21 +1554,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       try {
         threadLoadVersionRef.current += 1;
         detachLiveSession();
-        const listedThreads = await window.mezair.chat.listThreads(requestedWorkspaceId);
+        const [listedThreads, activeSessions] = await Promise.all([
+          window.mezair.chat.listThreads(requestedWorkspaceId),
+          window.mezair.chat.listActiveSessions().catch((err) => {
+            console.error('Failed to restore active chat sessions:', err);
+            return [];
+          }),
+        ]);
         if (cancelled) return;
 
         const nextThreads = sortThreads(
           listedThreads.filter((thread) => threadBelongsToWorkspace(thread, requestedWorkspaceId)),
         );
         const listedThreadIds = new Set(nextThreads.map((thread) => thread.id));
-        let activeSessions: CodexSession[] = [];
-        try {
-          activeSessions = await window.mezair.chat.listActiveSessions();
-        } catch (err) {
-          console.error('Failed to restore active chat sessions:', err);
-        }
-        if (cancelled) return;
-
         for (const activeSession of activeSessions) {
           if (
             activeSession.appThreadId &&
@@ -1651,21 +1640,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       try {
         threadLoadVersionRef.current += 1;
         detachLiveSession();
-        const listedThreads = await window.mezair.chat.listWorkItemThreads(requestedWorkspaceId);
+        const [listedThreads, activeSessions] = await Promise.all([
+          window.mezair.chat.listWorkItemThreads(requestedWorkspaceId),
+          window.mezair.chat.listActiveSessions().catch((err) => {
+            console.error('Failed to restore active chat sessions:', err);
+            return [];
+          }),
+        ]);
         if (cancelled) return;
 
         const nextThreads = sortThreads(
           listedThreads.filter((thread) => threadBelongsToWorkspace(thread, requestedWorkspaceId)),
         );
         const listedThreadIds = new Set(nextThreads.map((thread) => thread.id));
-        let activeSessions: CodexSession[] = [];
-        try {
-          activeSessions = await window.mezair.chat.listActiveSessions();
-        } catch (err) {
-          console.error('Failed to restore active work item chat sessions:', err);
-        }
-        if (cancelled) return;
-
         for (const activeSession of activeSessions) {
           if (
             activeSession.appThreadId &&

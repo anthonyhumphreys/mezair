@@ -1,3 +1,4 @@
+import { MarkdownCacheContext, createMarkdownCache } from './markdown-cache';
 import { DelegationViewState } from './DelegationViewState';
 import { memo, useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import { AlertTriangle, ArrowDown } from 'lucide-react';
@@ -90,7 +91,16 @@ interface ChatTranscriptProps {
  * list with per-turn change footers (CH2), the classified error notice
  * (CH5), and the jump-to-latest pill.
  */
-export function ChatTranscript({
+export function ChatTranscript(props: ChatTranscriptProps) {
+  const [cache] = useState(createMarkdownCache);
+  return (
+    <MarkdownCacheContext.Provider value={cache}>
+      <TranscriptContent {...props} />
+    </MarkdownCacheContext.Provider>
+  );
+}
+
+function TranscriptContent({
   paneKind,
   hasEarlier,
   loadingEarlier,

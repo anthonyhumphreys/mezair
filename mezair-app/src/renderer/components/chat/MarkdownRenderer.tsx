@@ -2,7 +2,8 @@ import { isValidElement, cloneElement, memo, useState, useContext, useRef } from
 import type { ComponentProps } from 'react';
 import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import type { Processor } from 'unified';
+import type { Root } from 'mdast';
 import { CodeBlock } from './CodeBlock';
 import { FileReference } from './FileReference';
 import { parseEditorFileLocation } from '../../../shared/editor-file-link';
@@ -10,9 +11,7 @@ import type { Components } from 'react-markdown';
 import { createStreamingMarkdown } from './streaming-markdown';
 import { TranscriptViewScope } from './TranscriptViewState';
 import { MessageStreamingContext } from './surface-fences';
-import { prepareChatMarkdown } from './chat-markdown';
-
-const remarkPlugins = [remarkGfm];
+import { MarkdownCacheContext, parseMarkdownBlock } from './markdown-cache';
 
 function editorLocation(href: string | undefined) {
   return parseEditorFileLocation(href, {
@@ -151,7 +150,11 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: Mark
     <div className="markdown-body overflow-visible text-sm leading-relaxed text-text-primary [overflow-wrap:anywhere] [&>*:last-child]:mb-0">
       {blocks.map((block) => (
         <TranscriptViewScope key={block.key} name={`markdown-${block.key}`}>
-          <MarkdownBlock content={block.content} streaming={streaming && !block.settled} />
+          <MarkdownBlock
+            tree={block.tree}
+            content={block.content}
+            streaming={streaming && !block.settled}
+          />
         </TranscriptViewScope>
       ))}
     </div>
@@ -159,16 +162,25 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: Mark
 });
 
 const MarkdownBlock = memo(function MarkdownBlock({
+  tree,
   content,
   streaming,
 }: {
   content: string;
   streaming: boolean;
+  tree?: Root;
 }) {
+  const cache = useContext(MarkdownCacheContext);
+  const block = cache && !streaming ? cache(content, tree) : parseMarkdownBlock(content, tree);
+  // The splitter uses the same remark-parse + GFM parser. Keep ReactMarkdown's
+  // normal conversion, URL filtering and custom components for every mount.
+  function reuseParse(this: Processor) {
+    this.parser = () => block.tree;
+  }
   return (
     <MessageStreamingContext.Provider value={streaming}>
       <ReactMarkdown
-        remarkPlugins={remarkPlugins}
+        remarkPlugins={[reuseParse]}
         components={components}
         urlTransform={(url, key, node) =>
           node.tagName === 'a' && key === 'href' && editorLocation(url)
@@ -176,7 +188,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
             : defaultUrlTransform(url)
         }
       >
-        {prepareChatMarkdown(content)}
+        {block.content}
       </ReactMarkdown>
     </MessageStreamingContext.Provider>
   );

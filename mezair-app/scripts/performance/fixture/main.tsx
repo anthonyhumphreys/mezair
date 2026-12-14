@@ -327,6 +327,38 @@ Object.assign(window, {
       streamUpdates: 60,
     };
   },
+  // Swap two previously visited histories, keeping the transcript mounted as in ChatView.
+  async measureHistorySwitches() {
+    const histories = ['alpha', 'beta'].map((name) =>
+      history(24).map((entry) =>
+        entry.kind === 'event'
+          ? entry
+          : {
+              ...entry,
+              id: name + entry.id,
+              content: name + ' ' + entry.content + '\n[Details](https://example.org/' + name + ')',
+            },
+      ),
+    );
+    const samples: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const start = performance.now();
+      flushSync(() =>
+        root.render(
+          <MemoryRouter>
+            <Transcript entries={histories[i % 2]} />
+          </MemoryRouter>,
+        ),
+      );
+      const transcript = document.querySelector<HTMLElement>('[aria-label="Chat transcript"]')!;
+      void transcript.offsetHeight;
+      if (i >= 2) samples.push(performance.now() - start);
+      if (!transcript.textContent?.includes(i % 2 ? 'beta' : 'alpha'))
+        throw new Error('History replacement did not render the selected conversation.');
+      await frame();
+    }
+    return percentile(samples, 0.5);
+  },
   async checkAdvanced() {
     flushSync(() => root.render(null));
     return (await import('./advanced-checks')).checkAdvanced();

@@ -512,12 +512,15 @@ test('backgrounding clears scheduled retries and cancels an unfinished initial c
   const release = f.manager.subscribe('host', handlers());
   try {
     await tick();
+    assert.equal(f.manager.canPoll('host'), true);
     f.connections[0].terminal('machine-session-closed');
+    assert.equal(f.manager.canPoll('host'), false);
     f.manager.setForeground(false);
     await new Promise((resolve) => setTimeout(resolve, 25));
     assert.equal(f.connections.length, 1);
     f.manager.setForeground(true);
     await tick();
+    assert.equal(f.manager.canPoll('host'), true);
     assert.equal(f.connections.length, 2);
   } finally {
     release();

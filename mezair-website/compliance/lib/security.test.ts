@@ -15,14 +15,14 @@ describe("browser origin validation", () => {
     expect(() =>
       validateOrigin(
         new Request("https://mezair-compliance.example/api/compliance/projects", {
-          headers: { origin: "https://mezair-compliance.example" }
+          headers: { origin: "https://mezair-compliance.example" },
         })
       )
     ).not.toThrow();
     expect(() =>
       validateOrigin(
         new Request("https://mezair-compliance.example/api/compliance/projects", {
-          headers: { origin: "https://attacker.example" }
+          headers: { origin: "https://attacker.example" },
         })
       )
     ).toThrow("INVALID_ORIGIN");
@@ -32,8 +32,8 @@ describe("browser origin validation", () => {
       headers: {
         origin: "https://mezair-compliance.example",
         "x-forwarded-host": "mezair-compliance.example",
-        "x-forwarded-proto": "https"
-      }
+        "x-forwarded-proto": "https",
+      },
     });
     expect(() => validateOrigin(request)).not.toThrow();
   });

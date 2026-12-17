@@ -21,11 +21,11 @@ const starter: FrameworkDefinition = {
           type: "person",
           guidance: "Name the accountable person.",
           required: true,
-          evidenceTypes: ["decision"]
-        }
-      ]
-    }
-  ]
+          evidenceTypes: ["decision"],
+        },
+      ],
+    },
+  ],
 };
 
 type InitialFramework = {
@@ -41,7 +41,7 @@ type InitialFramework = {
 
 export function FrameworkForm({
   initial,
-  workspaceId
+  workspaceId,
 }: {
   initial?: InitialFramework;
   workspaceId?: string;
@@ -85,8 +85,8 @@ export function FrameworkForm({
             name: form.get("name"),
             ...(initial ? {} : { key: form.get("key") }),
             description: form.get("description"),
-            definition: nextDefinition
-          })
+            definition: nextDefinition,
+          }),
         }
       );
       const result = await parse(response);

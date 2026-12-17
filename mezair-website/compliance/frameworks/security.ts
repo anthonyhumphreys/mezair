@@ -15,8 +15,8 @@ const section = (
     type: "rich_text",
     guidance: "Describe current practice, ownership, gaps and next action.",
     required: true,
-    evidenceTypes: ["control", "decision"]
-  }))
+    evidenceTypes: ["control", "decision"],
+  })),
 });
 
 export const securityFramework: FrameworkDefinition = {
@@ -27,47 +27,47 @@ export const securityFramework: FrameworkDefinition = {
   sections: [
     section("governance", "Governance", [
       ["security_ownership", "Security ownership"],
-      ["security_policies", "Policies and review"]
+      ["security_policies", "Policies and review"],
     ]),
     section("data_handling", "Data handling", [
       ["data_inventory", "Data inventory"],
-      ["classification_retention", "Classification and retention"]
+      ["classification_retention", "Classification and retention"],
     ]),
     section("access", "Access control", [
       ["identity_controls", "Identity controls"],
-      ["privileged_access", "Privileged access"]
+      ["privileged_access", "Privileged access"],
     ]),
     section("encryption", "Encryption", [
       ["encryption_transit", "Encryption in transit"],
-      ["encryption_rest", "Encryption at rest and key management"]
+      ["encryption_rest", "Encryption at rest and key management"],
     ]),
     section("suppliers", "Suppliers", [
       ["supplier_assurance", "Supplier assurance"],
-      ["subprocessor_changes", "Subprocessor change control"]
+      ["subprocessor_changes", "Subprocessor change control"],
     ]),
     section("change", "Secure change", [
       ["secure_development", "Secure development lifecycle"],
-      ["change_approval", "Change approval and separation"]
+      ["change_approval", "Change approval and separation"],
     ]),
     section("vulnerabilities", "Vulnerabilities", [
       ["vulnerability_management", "Vulnerability management"],
-      ["patching", "Patching targets"]
+      ["patching", "Patching targets"],
     ]),
     section("monitoring", "Monitoring", [
       ["security_logging", "Security logging"],
-      ["detection_response", "Detection and response"]
+      ["detection_response", "Detection and response"],
     ]),
     section("incidents", "Incident response", [
       ["incident_plan", "Incident plan"],
-      ["breach_notification", "Breach notification"]
+      ["breach_notification", "Breach notification"],
     ]),
     section("resilience", "Resilience", [
       ["backups", "Backups and restoration"],
-      ["continuity", "Continuity and recovery"]
+      ["continuity", "Continuity and recovery"],
     ]),
     section("risk", "Risk management", [
       ["security_risks", "Security risk register"],
-      ["risk_treatment", "Risk treatment"]
-    ])
-  ]
+      ["risk_treatment", "Risk treatment"],
+    ]),
+  ],
 };

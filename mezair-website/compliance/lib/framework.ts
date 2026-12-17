@@ -13,14 +13,14 @@ export const fieldTypeSchema = z.enum([
   "table",
   "risk",
   "control_status",
-  "evidence_reference"
+  "evidence_reference",
 ]);
 export type FieldType = z.infer<typeof fieldTypeSchema>;
 
 const conditionSchema = z.object({
   field: z.string().min(1),
   operator: z.enum(["equals", "not_equals", "includes", "exists"]),
-  value: z.unknown().optional()
+  value: z.unknown().optional(),
 });
 export const fieldSchema = z.object({
   key: z
@@ -33,7 +33,7 @@ export const fieldSchema = z.object({
   required: z.boolean().default(false),
   options: z.array(z.string().min(1).max(160)).max(100).optional(),
   evidenceTypes: z.array(z.string().min(1).max(80)).max(50).default([]),
-  condition: conditionSchema.optional()
+  condition: conditionSchema.optional(),
 });
 export const sectionSchema = z.object({
   key: z
@@ -43,7 +43,7 @@ export const sectionSchema = z.object({
   title: z.string().min(1).max(160),
   guidance: z.string().max(4000),
   reviewIntervalDays: z.number().int().positive().max(3650),
-  fields: z.array(fieldSchema).min(1).max(200)
+  fields: z.array(fieldSchema).min(1).max(200),
 });
 export const frameworkDefinitionSchema = z
   .object({
@@ -53,7 +53,7 @@ export const frameworkDefinitionSchema = z
       .max(80),
     name: z.string().min(2).max(160),
     description: z.string().min(10).max(2000),
-    sections: z.array(sectionSchema).min(1).max(100)
+    sections: z.array(sectionSchema).min(1).max(100),
   })
   .superRefine((definition, ctx) => {
     const sectionKeys = new Set<string>();
@@ -112,7 +112,7 @@ export function calculateCompleteness(definition: FrameworkDefinition, values: P
   return {
     complete,
     required: visibleRequired.length,
-    percentage: visibleRequired.length ? Math.round((complete / visibleRequired.length) * 100) : 100
+    percentage: visibleRequired.length ? Math.round((complete / visibleRequired.length) * 100) : 100,
   };
 }
 
@@ -137,19 +137,16 @@ export function diffFrameworks(from: FrameworkDefinition, to: FrameworkDefinitio
     removed: [...oldFields.keys()].filter((key) => !nextFields.has(key)),
     incompatible: [...nextFields.entries()]
       .filter(([key, field]) => oldFields.has(key) && oldFields.get(key)?.type !== field.type)
-      .map(([key]) => key)
+      .map(([key]) => key),
   };
 }
 
 export const patchPackInput = z.object({
   baseRevision: z.number().int().nonnegative(),
   idempotencyKey: z.string().min(8).max(200),
-  patches: z
-    .array(z.object({ field: z.string(), value: z.unknown() }))
-    .min(1)
-    .max(100),
+  patches: z.array(z.object({ field: z.string(), value: z.unknown() })).max(100),
   evidenceIds: z.array(z.string().uuid()).max(100).default([]),
-  rationale: z.string().min(3).max(2000)
+  rationale: z.string().min(3).max(2000),
 });
 
 export function validateFieldValue(field: FrameworkField, value: unknown) {
@@ -162,21 +159,22 @@ export function validateFieldValue(field: FrameworkField, value: unknown) {
     case "number":
       return z.number().finite().parse(value);
     case "date":
-      return z
-        .string()
-        .regex(/^\d{4}-\d{2}-\d{2}$/)
-        .refine((item) => !Number.isNaN(Date.parse(`${item}T00:00:00Z`)), "Invalid date")
-        .parse(value);
+      return z.iso.date().parse(value);
     case "url":
       return z.string().url().max(2000).parse(value);
+    case "control_status":
+      return z.enum(field.options ?? ["not_started", "planned", "implemented", "verified"]).parse(value);
     case "single_select":
-      return z.enum(field.options as [string, ...string[]]).parse(value);
-    case "multi_select": {
-      const selected = z.array(z.string()).max(100).parse(value);
-      const allowed = new Set(field.options ?? []);
-      if (selected.some((item) => !allowed.has(item))) throw new Error(`Invalid option for ${field.key}`);
-      return [...new Set(selected)];
-    }
+      return z.enum(field.options ?? []).parse(value);
+    case "multi_select":
+      return [
+        ...new Set(
+          z
+            .array(z.enum(field.options ?? []))
+            .max(100)
+            .parse(value)
+        ),
+      ];
     case "table":
     case "risk":
       return z.array(z.record(z.string(), z.unknown())).max(200).parse(value);
@@ -185,6 +183,21 @@ export function validateFieldValue(field: FrameworkField, value: unknown) {
     default:
       return stringValue.parse(value);
   }
+}
+
+/** Validate inline evidence references against the same project as revision links. */
+export function referencedEvidence(definition: FrameworkDefinition, values: PackValues, links: string[]) {
+  const ids = new Set(links);
+  for (const section of definition.sections) {
+    for (const field of section.fields) {
+      const value = values[field.key];
+      if (field.type === "evidence_reference" && Array.isArray(value)) for (const id of value) ids.add(id);
+    }
+  }
+  return z
+    .array(z.string().uuid())
+    .max(100)
+    .parse([...ids]);
 }
 
 export function applyPackPatch(

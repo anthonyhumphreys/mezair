@@ -48,7 +48,7 @@ export const POST = apiRoute(
           templateId: source.template.id,
           version: (latest?.version ?? source.version.version) + 1,
           state: "draft",
-          definition: source.version.definition
+          definition: source.version.definition,
         })
         .returning();
       await tx.insert(auditEvents).values(
@@ -58,7 +58,7 @@ export const POST = apiRoute(
           action: "framework.draft_created",
           targetType: "framework_version",
           targetId: version.id,
-          metadata: { sourceVersionId: source.version.id, version: version.version }
+          metadata: { sourceVersionId: source.version.id, version: version.version },
         })
       );
       return version;

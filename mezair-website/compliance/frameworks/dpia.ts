@@ -17,7 +17,7 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "rich_text",
           guidance: "Describe the proposed processing.",
           required: true,
-          evidenceTypes: ["decision", "data_flow"]
+          evidenceTypes: ["decision", "data_flow"],
         },
         {
           key: "high_risk_likely",
@@ -25,9 +25,9 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "boolean",
           guidance: "Consider scale, sensitivity and vulnerable people.",
           required: true,
-          evidenceTypes: ["risk"]
-        }
-      ]
+          evidenceTypes: ["risk"],
+        },
+      ],
     },
     {
       key: "processing",
@@ -48,9 +48,9 @@ export const dpiaFramework: FrameworkDefinition = {
             "Health",
             "Children",
             "Special category",
-            "Criminal offence"
+            "Criminal offence",
           ],
-          evidenceTypes: ["data_flow"]
+          evidenceTypes: ["data_flow"],
         },
         {
           key: "data_subjects",
@@ -58,7 +58,7 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "text",
           guidance: "Identify groups and vulnerabilities.",
           required: true,
-          evidenceTypes: ["data_flow"]
+          evidenceTypes: ["data_flow"],
         },
         {
           key: "purpose_and_outcomes",
@@ -66,9 +66,9 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "rich_text",
           guidance: "Be specific and measurable.",
           required: true,
-          evidenceTypes: ["decision"]
-        }
-      ]
+          evidenceTypes: ["decision"],
+        },
+      ],
     },
     {
       key: "consultation",
@@ -82,7 +82,7 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "boolean",
           guidance: "Include data subjects where appropriate.",
           required: true,
-          evidenceTypes: ["decision"]
+          evidenceTypes: ["decision"],
         },
         {
           key: "consultation_notes",
@@ -91,9 +91,9 @@ export const dpiaFramework: FrameworkDefinition = {
           guidance: "Record outcomes or justify why consultation was not appropriate.",
           required: true,
           evidenceTypes: ["decision"],
-          condition: { field: "consultation_completed", operator: "equals", value: true }
-        }
-      ]
+          condition: { field: "consultation_completed", operator: "equals", value: true },
+        },
+      ],
     },
     {
       key: "necessity",
@@ -113,9 +113,9 @@ export const dpiaFramework: FrameworkDefinition = {
             "Legal obligation",
             "Vital interests",
             "Public task",
-            "Legitimate interests"
+            "Legitimate interests",
           ],
-          evidenceTypes: ["decision"]
+          evidenceTypes: ["decision"],
         },
         {
           key: "minimisation",
@@ -123,7 +123,7 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "rich_text",
           guidance: "Explain why each data category is necessary.",
           required: true,
-          evidenceTypes: ["control"]
+          evidenceTypes: ["control"],
         },
         {
           key: "retention",
@@ -131,9 +131,9 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "rich_text",
           guidance: "State periods and enforcement.",
           required: true,
-          evidenceTypes: ["control"]
-        }
-      ]
+          evidenceTypes: ["control"],
+        },
+      ],
     },
     {
       key: "risks",
@@ -147,7 +147,7 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "risk",
           guidance: "Include owners and residual ratings.",
           required: true,
-          evidenceTypes: ["risk", "control"]
+          evidenceTypes: ["risk", "control"],
         },
         {
           key: "high_residual_risk",
@@ -156,9 +156,9 @@ export const dpiaFramework: FrameworkDefinition = {
           guidance:
             "High residual risk requires human escalation and may require ICO consultation before processing.",
           required: true,
-          evidenceTypes: ["risk"]
-        }
-      ]
+          evidenceTypes: ["risk"],
+        },
+      ],
     },
     {
       key: "signoff",
@@ -172,7 +172,7 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "rich_text",
           guidance: "Record advice and any disagreement.",
           required: false,
-          evidenceTypes: ["decision"]
+          evidenceTypes: ["decision"],
         },
         {
           key: "approved_by",
@@ -180,7 +180,7 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "person",
           guidance: "The accountable decision maker.",
           required: true,
-          evidenceTypes: ["decision"]
+          evidenceTypes: ["decision"],
         },
         {
           key: "next_review",
@@ -188,9 +188,9 @@ export const dpiaFramework: FrameworkDefinition = {
           type: "date",
           guidance: "Review when processing changes and by this date.",
           required: true,
-          evidenceTypes: []
-        }
-      ]
-    }
-  ]
+          evidenceTypes: [],
+        },
+      ],
+    },
+  ],
 };

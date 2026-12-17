@@ -9,7 +9,7 @@ import { AppSidebar } from "@/compliance/components/app-sidebar";
 
 export const dynamic = "force-dynamic";
 export default async function Dashboard() {
-  const { organisation } = await requireOrganisation();
+  const { organisation, readOnly } = await requireOrganisation();
   const projects = await getDb()
     .select()
     .from(projectTable)
@@ -25,9 +25,11 @@ export default async function Dashboard() {
             <div>
               <h1>Overview</h1>
             </div>
-            <Link href="/compliance/projects/new" className="button primary">
-              <Plus size={16} /> New project
-            </Link>
+            {!readOnly && (
+              <Link href="/compliance/projects/new" className="button primary">
+                <Plus size={16} /> New project
+              </Link>
+            )}
           </div>
           <section className="metrics" aria-label="Account summary">
             <div className="metric">
@@ -85,9 +87,11 @@ export default async function Dashboard() {
                 <div className="empty-state">
                   <h3>Create your first project</h3>
                   <p>Choose the frameworks you need and get a project-specific MCP connection URL.</p>
-                  <Link className="button primary" href="/compliance/projects/new">
-                    Create project
-                  </Link>
+                  {!readOnly && (
+                    <Link className="button primary" href="/compliance/projects/new">
+                      Create project
+                    </Link>
+                  )}
                 </div>
               )}
             </div>

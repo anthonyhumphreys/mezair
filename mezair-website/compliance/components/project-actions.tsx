@@ -9,7 +9,7 @@ export function CopyMcpUrl({ url }: { url: string }) {
     <button
       className="button"
       onClick={async () => {
-        await navigator.clipboard.writeText(url);
+        await navigator.clipboard.writeText(new URL(url, window.location.origin).href);
         setCopied(true);
         setTimeout(() => setCopied(false), 1800);
       }}
@@ -27,21 +27,24 @@ export function ExportPackButton({ packId }: { packId: string }) {
       disabled={state === "Exporting…"}
       onClick={async () => {
         setState("Exporting…");
-        const response = await fetch(`/api/compliance/exports/${packId}`, { method: "POST" });
-        const result = await response.json();
-        if (!response.ok) {
-          setState(
-            result.code === "ORGANISATION_READ_ONLY_OR_EXPORT_LIMIT"
-              ? "Export limit reached"
-              : "Export failed"
-          );
-          return;
+        try {
+          const response = await fetch(`/api/compliance/exports/${packId}`, { method: "POST" });
+          if (!response.ok) throw new Error();
+          const link = document.createElement("a");
+          if (response.headers.get("content-type") === "application/pdf") {
+            const url = URL.createObjectURL(await response.blob());
+            link.href = url;
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+          } else {
+            const { exportId } = await response.json();
+            link.href = `/api/compliance/exports/${exportId}/download`;
+          }
+          link.download = "compliance-pack.pdf";
+          link.click();
+          setState("Export PDF");
+        } catch {
+          setState("Retry PDF export");
         }
-        const link = document.createElement("a");
-        link.href = `/api/compliance/exports/${result.exportId}/download`;
-        link.download = "compliance-pack.pdf";
-        link.click();
-        setState("Export PDF");
       }}
     >
       {state}
@@ -92,6 +95,36 @@ export function RestoreProjectButton({ projectId }: { projectId: string }) {
   );
 }
 
+export function RevokeDesktop({ projectId }: { projectId: string }) {
+  const [message, setMessage] = useState("");
+  return (
+    <div>
+      <p>
+        Connect from Compliance in Mezair Desktop using your account. You can revoke your Desktop sessions for
+        this project separately from MCP.
+      </p>
+      <button
+        className="button"
+        onClick={async () => {
+          if (!window.confirm("Disconnect your Desktop sessions for this project on all computers?")) return;
+          try {
+            const response = await fetch("/api/compliance/projects/" + projectId + "/desktop", {
+              method: "DELETE",
+            });
+            if (!response.ok) throw new Error();
+            setMessage("Desktop sessions revoked.");
+          } catch {
+            setMessage("Could not revoke Desktop sessions.");
+          }
+        }}
+      >
+        Revoke Desktop access
+      </button>
+      <p role="status">{message}</p>
+    </div>
+  );
+}
+
 export function ProjectToken({ projectId }: { projectId: string }) {
   const [token, setToken] = useState("");
   const [message, setMessage] = useState("");
@@ -111,8 +144,8 @@ export function ProjectToken({ projectId }: { projectId: string }) {
   return (
     <div>
       <p>
-        Paste a token into Desktop → Library → Compliance or use it as an MCP bearer token. It allows reading
-        and writing this project. Creating a new token disconnects your previous clients.
+        Use this as an MCP bearer token. It allows reading and writing this project. Creating a new token
+        disconnects your previous clients.
       </p>
       <div className="actions">
         <button className="button primary" onClick={() => change("POST")}>

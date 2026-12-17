@@ -12,7 +12,7 @@ import {
   packs,
   packRevisions,
   projects,
-  sectionReviews
+  sectionReviews,
 } from "@/compliance/db/schema";
 import { assertWritable } from "./entitlements";
 import { auditRecord } from "./audit";
@@ -22,7 +22,8 @@ import {
   calculateReviewState,
   frameworkDefinitionSchema,
   getMissingRequiredFields,
-  patchPackInput
+  patchPackInput,
+  referencedEvidence,
 } from "./framework";
 import { assertSafeAgentPayload } from "./security";
 
@@ -44,12 +45,12 @@ export async function getProjectContext(projectId: string) {
       name: template.name,
       versionId: framework.id,
       version: framework.version,
-      revision: pack.currentRevision
+      revision: pack.currentRevision,
     })),
     evidencePolicy:
       "Submit structured material facts only. Never submit raw code, chat logs, or transcripts.",
     writingInstructions:
-      "Use factual, attributable claims. Link each changed claim to evidence and flag uncertainty."
+      "Use factual, attributable claims. Link each changed claim to evidence and flag uncertainty.",
   };
 }
 
@@ -74,10 +75,10 @@ export async function getProjectSnapshot(projectId: string) {
           key: template.key,
           name: template.name,
           version: framework.version,
-          definition: framework.definition
+          definition: framework.definition,
         },
         revision: pack.currentRevision,
-        snapshot: revision?.snapshot ?? { values: {}, evidenceIds: [] }
+        snapshot: revision?.snapshot ?? { values: {}, evidenceIds: [] },
       };
     })
   );
@@ -148,7 +149,7 @@ export async function startAudit(input: {
         targetUrl: input.sourceUri ?? null,
         idempotencyKey: input.idempotencyKey,
         status: "running",
-        sourceCount: 1
+        sourceCount: 1,
       })
       .returning();
     await tx.insert(auditEvents).values(
@@ -159,7 +160,7 @@ export async function startAudit(input: {
         action: "audit.started",
         targetType: "audit",
         targetId: audit.id,
-        metadata: { sourceLabel: input.sourceLabel, sourceUri: input.sourceUri }
+        metadata: { sourceLabel: input.sourceLabel, sourceUri: input.sourceUri },
       })
     );
     return { auditId: audit.id, deduplicated: false };
@@ -223,7 +224,7 @@ export async function recordAuditFinding(input: {
         evidenceExcerpt: input.evidenceExcerpt,
         sourceLabel: input.sourceLabel,
         sourceLocator: input.sourceLocator,
-        recommendation: input.recommendation
+        recommendation: input.recommendation,
       })
       .returning();
     await tx
@@ -238,7 +239,7 @@ export async function recordAuditFinding(input: {
         action: "audit.finding_recorded",
         targetType: "audit_finding",
         targetId: finding.id,
-        metadata: { auditId: input.auditId, category: input.category, severity: input.severity }
+        metadata: { auditId: input.auditId, category: input.category, severity: input.severity },
       })
     );
     return { findingId: finding.id, deduplicated: false };
@@ -293,7 +294,7 @@ export async function completeAudit(input: {
         action: "audit.completed",
         targetType: "audit",
         targetId: input.auditId,
-        metadata: { findingCount: updated.findingCount }
+        metadata: { findingCount: updated.findingCount },
       })
     );
     return { auditId: input.auditId, findingCount: updated.findingCount, deduplicated: false };
@@ -347,7 +348,7 @@ export async function recordEvidence(input: {
         sourceTimestamp,
         contentHash: input.contentHash,
         actorId: input.actorId,
-        clientId: input.clientId
+        clientId: input.clientId,
       })
       .returning();
     await tx.insert(auditEvents).values(
@@ -358,7 +359,7 @@ export async function recordEvidence(input: {
         action: "evidence.recorded",
         targetType: "evidence_event",
         targetId: event.id,
-        metadata: { category: input.category, clientId: input.clientId }
+        metadata: { category: input.category, clientId: input.clientId },
       })
     );
     return { eventId: event.id, deduplicated: false };
@@ -372,7 +373,7 @@ export async function commitPackPatch(
     packId: string;
     actorId: string;
   } & ReturnType<typeof patchPackInput.parse>,
-  options: { meterMcpWrite?: boolean } = { meterMcpWrite: true }
+  options: { meterMcpWrite?: boolean; desktop?: boolean } = { meterMcpWrite: true }
 ) {
   assertSafeAgentPayload(input);
   const parsed = patchPackInput.parse(input);
@@ -419,20 +420,26 @@ export async function commitPackPatch(
       .where(eq(packRevisions.packId, input.packId))
       .orderBy(desc(packRevisions.revision))
       .limit(1);
-    const evidence = parsed.evidenceIds.length
-      ? await tx
-          .select({ id: evidenceEvents.id })
-          .from(evidenceEvents)
-          .where(
-            and(eq(evidenceEvents.projectId, input.projectId), inArray(evidenceEvents.id, parsed.evidenceIds))
-          )
-      : [];
-    if (evidence.length !== parsed.evidenceIds.length) throw new Error("CROSS_PROJECT_EVIDENCE");
+    const previousLinks = (current?.snapshot as { evidenceIds?: string[] })?.evidenceIds ?? [];
+    if (
+      !parsed.patches.length &&
+      previousLinks.length === parsed.evidenceIds.length &&
+      parsed.evidenceIds.every((id) => previousLinks.includes(id))
+    )
+      throw new Error("EMPTY_REVISION");
     const values = applyPackPatch(
       definition,
       (current?.snapshot as { values?: Record<string, unknown> })?.values ?? {},
       parsed.patches
     );
+    const references = referencedEvidence(definition, values, parsed.evidenceIds);
+    if (references.length) {
+      const evidence = await tx
+        .select({ id: evidenceEvents.id })
+        .from(evidenceEvents)
+        .where(and(eq(evidenceEvents.projectId, input.projectId), inArray(evidenceEvents.id, references)));
+      if (evidence.length !== references.length) throw new Error("CROSS_PROJECT_EVIDENCE");
+    }
     const nextRevision = parsed.baseRevision + 1;
     if (options.meterMcpWrite !== false) await consumeMcpWrite(tx, input.organisationId);
     const [revision] = await tx
@@ -442,7 +449,7 @@ export async function commitPackPatch(
         revision: nextRevision,
         snapshot: { values, evidenceIds: parsed.evidenceIds },
         rationale: parsed.rationale,
-        actorId: input.actorId
+        actorId: input.actorId,
       })
       .returning();
     const updated = await tx
@@ -455,7 +462,7 @@ export async function commitPackPatch(
       revision: nextRevision,
       revisionId: revision.id,
       completeness: calculateCompleteness(definition, values),
-      deduplicated: false
+      deduplicated: false,
     };
     await tx
       .insert(packPatchRequests)
@@ -472,15 +479,15 @@ export async function commitPackPatch(
           packId: input.packId,
           revision: nextRevision,
           changedFields: parsed.patches.map((patch) => patch.field),
-          source: options.meterMcpWrite === false ? "browser" : "mcp"
-        }
+          source: options.desktop ? "desktop" : options.meterMcpWrite === false ? "browser" : "mcp",
+        },
       })
     );
     return result;
   });
 }
 
-export async function getPackStatus(projectId: string) {
+export async function getPackStatus(projectId: string, includeEditor = false) {
   const rows = await getDb()
     .select({ pack: packs, framework: frameworkVersions })
     .from(packs)
@@ -504,6 +511,7 @@ export async function getPackStatus(projectId: string) {
       return {
         packId: pack.id,
         revision: pack.currentRevision,
+        ...(includeEditor ? { sections: definition.sections, values, evidenceIds } : {}),
         completeness: calculateCompleteness(definition, values),
         missingRequirements,
         unresolvedHighRisk: values.high_residual_risk === true,
@@ -515,10 +523,10 @@ export async function getPackStatus(projectId: string) {
             state: calculateReviewState({
               reviewedRevision: review?.reviewedRevision,
               currentRevision: pack.currentRevision,
-              dueAt: review?.dueAt ?? undefined
-            })
+              dueAt: review?.dueAt ?? undefined,
+            }),
           };
-        })
+        }),
       };
     })
   );

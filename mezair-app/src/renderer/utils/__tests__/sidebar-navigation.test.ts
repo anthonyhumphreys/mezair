@@ -42,7 +42,7 @@ describe('sidebar navigation (spec §12)', () => {
     ).toEqual(['/overview', '/inbox']);
   });
 
-  it('lists exactly the 18 consolidated destinations, each once', () => {
+  it('lists exactly the 19 destinations, each once', () => {
     const sidebar = [
       ...PRIMARY_NAV_ITEMS,
       ...AUTOMATE_NAV_ITEMS,
@@ -67,6 +67,7 @@ describe('sidebar navigation (spec §12)', () => {
       'Cloud',
       'Notes',
       'Library',
+      'Compliance',
       'Lifecycle',
       'Settings',
       'Diagnostics',
@@ -88,7 +89,6 @@ describe('sidebar navigation (spec §12)', () => {
       '/docs',
       '/adrs',
       '/diagrams',
-      '/compliance',
     ]) {
       expect(paths).not.toContain(removed);
     }
@@ -100,7 +100,7 @@ describe('sidebar navigation (spec §12)', () => {
       ['Delivery', ['Work Items', 'PR Review', 'Git']],
       ['Inspect', ['Cloud']],
       ['Knowledge', ['Notes', 'Library']],
-      ['Governance', ['Lifecycle']],
+      ['Governance', ['Compliance','Lifecycle']],
     ]);
   });
 
@@ -342,7 +342,6 @@ describe('resolveLegacyRoute (redirects)', () => {
     ['/diagrams', '/workspace?view=library&kind=diagram'],
     ['/diagrams/r1', '/workspace?view=library&kind=diagram&repo=r1'],
     ['/docs', '/workspace?view=library&kind=doc'],
-    ['/compliance', '/workspace?view=library&kind=compliance'],
     ['/library', '/workspace?view=library'],
     ['/meeting-notes', '/notes?tab=meeting'],
     ['/workspace-notes', '/notes?tab=workspace'],

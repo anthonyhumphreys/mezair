@@ -40,7 +40,7 @@ export const POST = apiRoute(
           action: "framework.published",
           targetType: "framework_version",
           targetId: updated.id,
-          metadata: { version: updated.version }
+          metadata: { version: updated.version },
         })
       );
       return updated;

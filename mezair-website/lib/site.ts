@@ -147,7 +147,7 @@ export const compliance: Product = {
   status: "Beta. Available separately or included with paid hosted Sync & Mesh. Check Billing for availability on your account.",
   statusLabel: "Beta",
   icon: FileCheck2,
-  href: "/docs/compliance",
+  href: "/products/compliance",
   startHref: "/compliance",
   startLabel: "Open Compliance",
   repoHref: `${repoTree}/mezair-website/compliance`,
@@ -358,6 +358,22 @@ export const plans: Plan[] = [
       "Open source under the MIT licence"
     ],
     cta: { label: "Download for Mac", href: latestDesktopDmgUrl }
+  },
+  {
+    id: "compliance",
+    name: "Compliance",
+    price: "£5.99",
+    cadence: "a month",
+    annual: "or £59.90 a year",
+    summary: "Review project evidence in Desktop or on the web.",
+    features: [
+      "DPIAs and security assurance packs",
+      "Evidence from decisions, reviews and work items",
+      "Project-scoped agent connections",
+      "Section reviews and PDF exports"
+    ],
+    note: "Already included with paid hosted Sync and assigned Team seats.",
+    cta: { label: "Explore Compliance", href: "/products/compliance" }
   },
   {
     id: "sync",

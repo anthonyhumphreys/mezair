@@ -44,8 +44,8 @@ export function buildPackExportSections(input: PackExportInput) {
       review: review?.state ?? "never_reviewed",
       fields: section.fields.map((field) => ({
         label: field.label,
-        value: formatValue(input.values[field.key])
-      }))
+        value: formatValue(input.values[field.key]),
+      })),
     };
   });
 }
@@ -122,25 +122,25 @@ export async function createPackPdf(input: PackExportInput) {
     }
   };
 
-  drawLines("Mezair Compliance compliance pack", {
+  drawLines("Mezair Compliance | Project pack", {
     size: 22,
     font: bold,
     color: rgb(0.09, 0.25, 0.2),
-    gap: 7
+    gap: 7,
   });
   drawLines(input.projectName, { size: 16, font: bold, gap: 5 });
   drawLines(input.projectPurpose, { size: 10, color: rgb(0.32, 0.36, 0.34), gap: 4 });
   y -= 8;
   drawLines(`${input.frameworkName} | version ${input.frameworkVersion} | revision ${input.revision}`, {
     size: 10,
-    font: bold
+    font: bold,
   });
   if (input.values.high_residual_risk === true) {
     y -= 6;
     drawLines("HIGH RESIDUAL RISK: Human escalation is required before processing proceeds.", {
       size: 10,
       font: bold,
-      color: rgb(0.7, 0.16, 0.1)
+      color: rgb(0.7, 0.16, 0.1),
     });
   }
   y -= 12;
@@ -150,7 +150,7 @@ export async function createPackPdf(input: PackExportInput) {
     drawLines(section.title, { size: 14, font: bold, gap: 5 });
     drawLines(`Review state: ${section.review.replaceAll("_", " ")}`, {
       size: 8,
-      color: rgb(0.32, 0.36, 0.34)
+      color: rgb(0.32, 0.36, 0.34),
     });
     y -= 5;
     for (const field of section.fields) {
@@ -171,7 +171,7 @@ export async function createPackPdf(input: PackExportInput) {
       drawLines(`${evidence.category}: ${evidence.sourceLabel} (${evidence.sourceTimestamp.toISOString()})`, {
         size: 9,
         font: bold,
-        gap: 3
+        gap: 3,
       });
       if (evidence.sourceUri) drawLines(evidence.sourceUri, { size: 8, color: rgb(0.25, 0.32, 0.29) });
       drawLines(`Evidence ID: ${evidence.id}`, { size: 8, color: rgb(0.32, 0.36, 0.34) });
@@ -188,7 +188,7 @@ export async function createPackPdf(input: PackExportInput) {
         y: 34,
         size: 8,
         font: regular,
-        color: rgb(0.38, 0.42, 0.4)
+        color: rgb(0.38, 0.42, 0.4),
       }
     );
     item.drawText(`Page ${index + 1} of ${pages.length}`, {
@@ -196,7 +196,7 @@ export async function createPackPdf(input: PackExportInput) {
       y: 34,
       size: 8,
       font: regular,
-      color: rgb(0.38, 0.42, 0.4)
+      color: rgb(0.38, 0.42, 0.4),
     });
   });
 

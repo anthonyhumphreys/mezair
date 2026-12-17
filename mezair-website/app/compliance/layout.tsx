@@ -1,3 +1,4 @@
+import { complianceDatabaseUrl } from "@/compliance/lib/config";
 import { redirect } from "next/navigation";
 import { requireOrganisation } from "@/compliance/lib/organisation";
 import { hostedConfigured, HostedApiError } from "@/lib/hosted";
@@ -11,14 +12,25 @@ export const dynamic = "force-dynamic";
 export default async function ComplianceLayout({ children }: { children: React.ReactNode }) {
   if (!workosConfigured()) return <AuthNotConfigured />;
   if (!hostedConfigured()) return <BackendNotConfigured />;
-  if (!process.env.COMPLIANCE_DATABASE_URL) redirect("/account/billing#compliance");
+  if (!complianceDatabaseUrl()) redirect("/account/billing#compliance");
+  let readOnly;
   try {
-    await requireOrganisation();
+    ({ readOnly } = await requireOrganisation());
   } catch (error) {
     if (error instanceof HostedApiError && error.status === 404) redirect("/account/billing#compliance");
     if (error instanceof Error && ["FORBIDDEN", "UNAUTHENTICATED"].includes(error.message))
       redirect("/account/billing#compliance");
     throw error;
   }
-  return <div className="compliance-workspace">{children}</div>;
+  return (
+    <div className="compliance-workspace">
+      {readOnly && (
+        <aside role="status" className="archive-notice">
+          Read-only workspace. You can still read projects and export PDFs.{" "}
+          <a href="/account/billing#compliance">Renew to make changes</a>
+        </aside>
+      )}
+      {children}
+    </div>
+  );
 }

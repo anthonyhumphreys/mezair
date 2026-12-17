@@ -2,7 +2,7 @@ import { and, count, eq, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/compliance/db";
 import { auditEvents, frameworkTemplates, frameworkVersions } from "@/compliance/db/schema";
-import { apiRoute } from "@/compliance/lib/api";
+import { apiRoute, readJson } from "@/compliance/lib/api";
 import { auditRecord } from "@/compliance/lib/audit";
 import { assertEntitled } from "@/compliance/lib/entitlements";
 import { frameworkDefinitionSchema } from "@/compliance/lib/framework";
@@ -13,7 +13,7 @@ const inputSchema = z.object({
   name: z.string().min(2),
   key: z.string().regex(/^[a-z][a-z0-9_]*$/),
   description: z.string().min(10),
-  definition: frameworkDefinitionSchema
+  definition: frameworkDefinitionSchema,
 });
 
 export const GET = apiRoute(async () => {
@@ -34,14 +34,14 @@ export const GET = apiRoute(async () => {
       name: template.name,
       description: template.description,
       version: version.version,
-      firstParty: template.organisationId === null
+      firstParty: template.organisationId === null,
     }))
   );
 });
 
 export const POST = apiRoute(
   async (request: Request) => {
-    const input = inputSchema.parse(await request.json());
+    const input = inputSchema.parse(await readJson(request));
     if (input.definition.key !== input.key) throw new Error("FRAMEWORK_KEY_MISMATCH");
     const { organisation, userId } = await requireOrganisationRole("admin");
     if (organisation.id !== input.workspaceId) throw new Error("FORBIDDEN");
@@ -54,7 +54,7 @@ export const POST = apiRoute(
         entitlement: organisation.entitlement,
         trialEndsAt: organisation.trialEndsAt,
         meter: "customFrameworks",
-        usage: usage.value
+        usage: usage.value,
       });
       const [template] = await tx
         .insert(frameworkTemplates)
@@ -62,7 +62,7 @@ export const POST = apiRoute(
           organisationId: organisation.id,
           name: input.name,
           key: input.key,
-          description: input.description
+          description: input.description,
         })
         .returning();
       const [version] = await tx
@@ -76,7 +76,7 @@ export const POST = apiRoute(
           action: "framework.draft_created",
           targetType: "framework_version",
           targetId: version.id,
-          metadata: { templateId: template.id, version: version.version }
+          metadata: { templateId: template.id, version: version.version },
         })
       );
       return { template, version };

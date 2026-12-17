@@ -9,7 +9,7 @@ import {
   packs,
   packRevisions,
   projects,
-  sectionReviews
+  sectionReviews,
 } from "@/compliance/db/schema";
 import { requireProjectAccess } from "@/compliance/lib/auth";
 import { calculateReviewState, frameworkDefinitionSchema } from "@/compliance/lib/framework";
@@ -20,7 +20,8 @@ import {
   ProjectToken,
   CopyMcpUrl,
   DeleteProjectButton,
-  ExportPackButton
+  RevokeDesktop,
+  ExportPackButton,
 } from "@/compliance/components/project-actions";
 import { PackEditor } from "@/compliance/components/pack-editor";
 
@@ -48,9 +49,9 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
       .select()
       .from(evidenceEvents)
       .where(eq(evidenceEvents.projectId, projectId))
-      .orderBy(desc(evidenceEvents.sourceTimestamp))
+      .orderBy(desc(evidenceEvents.sourceTimestamp)),
   ]);
-  const mcpUrl = `${workosCallbackBaseUrl()}/api/compliance/mcp/${projectId}`;
+  const mcpUrl = `${workosCallbackBaseUrl() ?? ""}/api/compliance/mcp/${projectId}`;
   const canEdit = roleWeight[access.membership.role] >= roleWeight.editor;
   const canReview = roleWeight[access.membership.role] >= roleWeight.admin;
   const writable = canWrite(access.organisation.entitlement, access.organisation.trialEndsAt);
@@ -68,11 +69,8 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
             </div>
             {access.membership.role === "owner" && <DeleteProjectButton projectId={project.id} />}
           </div>
-          <section className="card connection-card">
-            <div className="section-head">
-              <h2>Agent connection</h2>
-              <span className="badge">Project token</span>
-            </div>
+          <details className="card connection-card">
+            <summary>Desktop and agent connections</summary>
             <div className="card-body">
               <p className="muted">
                 Use this project-bound Streamable HTTP endpoint in Codex, Claude Code, or Cursor.
@@ -81,9 +79,10 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
                 <span>{mcpUrl}</span>
                 <CopyMcpUrl url={mcpUrl} />
               </div>
-              <ProjectToken projectId={projectId} />
+              <RevokeDesktop projectId={projectId} />
+              {canEdit && <ProjectToken projectId={projectId} />}
             </div>
-          </section>
+          </details>
 
           <div className="pack-list">
             {await Promise.all(
@@ -105,7 +104,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
                         gt(frameworkVersions.version, version.version)
                       )
                     )
-                    .orderBy(asc(frameworkVersions.version))
+                    .orderBy(asc(frameworkVersions.version)),
                 ]);
                 const current = revisionRows.find((item) => item.revision === pack.currentRevision);
                 if (!current) return null;
@@ -126,6 +125,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
                       <ExportPackButton packId={pack.id} />
                     </div>
                     <PackEditor
+                      key={pack.id + ":" + pack.currentRevision}
                       packId={pack.id}
                       revision={pack.currentRevision}
                       definition={definition}
@@ -134,7 +134,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
                       evidence={projectEvidence.map((item) => ({
                         id: item.id,
                         label: item.sourceLabel,
-                        category: item.category
+                        category: item.category,
                       }))}
                       reviews={definition.sections.map((section) => {
                         const review = reviews.find((item) => item.sectionKey === section.key);
@@ -143,15 +143,15 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
                           state: calculateReviewState({
                             reviewedRevision: review?.reviewedRevision,
                             currentRevision: pack.currentRevision,
-                            dueAt: review?.dueAt ?? undefined
+                            dueAt: review?.dueAt ?? undefined,
                           }),
-                          dueAt: review?.dueAt?.toISOString()
+                          dueAt: review?.dueAt?.toISOString(),
                         };
                       })}
                       revisions={revisionRows.map((item) => ({
                         revision: item.revision,
                         rationale: item.rationale,
-                        createdAt: item.createdAt.toISOString()
+                        createdAt: item.createdAt.toISOString(),
                       }))}
                       upgrades={upgrades}
                       canEdit={canEdit}

@@ -1451,9 +1451,31 @@ export interface MezairAPI {
   };
 
   compliance: {
-    project(workspaceId: string, token?: string): Promise<import('./compliance-project').ComplianceProject | null>;
+    connect(workspaceId: string): Promise<import('./compliance-project').ComplianceProject>;
+    cancel(workspaceId: string): Promise<void>;
+    repos(workspaceId: string, ids: string[]): Promise<void>;
+    suggestions(
+      workspaceId: string,
+    ): Promise<import('./compliance-project').ComplianceSuggestion[]>;
+    action(
+      workspaceId: string,
+      input: import('./compliance-project').ComplianceAction,
+    ): Promise<void>;
+    export(
+      workspaceId: string,
+      projectId: string,
+      packId: string,
+      revision: number,
+    ): Promise<boolean>;
+    project(
+      workspaceId: string,
+      token?: string,
+    ): Promise<import('./compliance-project').ComplianceProject | null>;
     disconnect(workspaceId: string): Promise<void>;
-    evidence(workspaceId: string, input: import('./compliance-project').ComplianceEvidence): Promise<void>;
+    evidence(
+      workspaceId: string,
+      input: import('./compliance-project').ComplianceEvidence,
+    ): Promise<void>;
     open(destination: 'projects' | 'billing' | 'audit', projectId?: string): Promise<void>;
     generate(repoId: string, docType: ComplianceDocType): Promise<ComplianceDocument>;
     list(repoId: string): Promise<ComplianceDocument[]>;

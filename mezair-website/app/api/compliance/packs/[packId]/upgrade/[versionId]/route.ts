@@ -2,7 +2,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/compliance/db";
 import { auditEvents, frameworkVersions, packRevisions, packs } from "@/compliance/db/schema";
-import { apiRoute } from "@/compliance/lib/api";
+import { apiRoute, readJson } from "@/compliance/lib/api";
 import { auditRecord } from "@/compliance/lib/audit";
 import { requireProjectAccess } from "@/compliance/lib/auth";
 import { assertWritable } from "@/compliance/lib/entitlements";
@@ -41,18 +41,18 @@ export const GET = apiRoute(
     return Response.json({
       fromVersion: upgrade.pack.frameworkVersionId,
       toVersion: versionId,
-      changes: upgrade.changes
+      changes: upgrade.changes,
     });
   }
 );
 
 const inputSchema = z.object({
   baseRevision: z.number().int().nonnegative(),
-  acknowledgeIncompatible: z.boolean()
+  acknowledgeIncompatible: z.boolean(),
 });
 export const POST = apiRoute(
   async (request: Request, { params }: { params: Promise<{ packId: string; versionId: string }> }) => {
-    const input = inputSchema.parse(await request.json());
+    const input = inputSchema.parse(await readJson(request));
     const { packId, versionId } = await params;
     const upgrade = await loadUpgrade(packId, versionId);
     assertWritable(upgrade.access.organisation.entitlement, upgrade.access.organisation.trialEndsAt);
@@ -95,11 +95,11 @@ export const POST = apiRoute(
           revision: next,
           snapshot: {
             values,
-            evidenceIds: (currentRevision.snapshot as { evidenceIds?: string[] }).evidenceIds ?? []
+            evidenceIds: (currentRevision.snapshot as { evidenceIds?: string[] }).evidenceIds ?? [],
           },
           rationale: `Framework upgraded to version ${upgrade.target.version}`,
           actorId: upgrade.access.userId,
-          sourceRevisionId: currentRevision.id
+          sourceRevisionId: currentRevision.id,
         })
         .returning();
       await tx.insert(auditEvents).values(
@@ -110,7 +110,7 @@ export const POST = apiRoute(
           action: "pack.framework_upgraded",
           targetType: "pack_revision",
           targetId: revision.id,
-          metadata: { frameworkVersionId: versionId, revision: next, changes: upgrade.changes }
+          metadata: { frameworkVersionId: versionId, revision: next, changes: upgrade.changes },
         })
       );
       return revision;

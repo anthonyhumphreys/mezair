@@ -1,29 +1,65 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, RefreshCw } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  FolderGit2,
+  ListChecks,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
 import type { ComplianceProject } from '../../../shared/compliance-project';
+import type { RepoInfo } from '../../../shared/types';
+import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { libraryPath } from '../../utils/sidebar-navigation';
 import { Button } from '../ui';
+import { InlineNotice, ViewHeader } from '../layout/ViewScaffold';
+import { CompliancePackEditor } from './CompliancePackEditor';
+import { ComplianceAudits } from './ComplianceAudits';
+import { ComplianceEvidencePanel, LinkedRepos } from './ComplianceEvidencePanel';
+import { caption, type ProjectProps, type ProjectTask } from './project-model';
 
-const field = 'rounded-lg border border-border bg-bg-primary px-3 py-2 text-sm text-text-primary';
-const message = (err: unknown) =>
-  err instanceof Error ? err.message : 'Could not access Compliance.';
+const tabs = ['Packs', 'Evidence', 'Audits', 'Repositories'] as const;
+const message = (error: unknown) =>
+  error instanceof Error
+    ? error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+    : 'Could not access Compliance.';
 
-export function ComplianceProjectPanel({ workspaceId }: { workspaceId: string }) {
-  const [project, setProject] = useState<ComplianceProject | null>(null);
-  const [token, setToken] = useState('');
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState('');
-  const [source, setSource] = useState('');
-  const [fact, setFact] = useState('');
-  const [saved, setSaved] = useState(false);
-  const [key, setKey] = useState(() => crypto.randomUUID());
+export function ComplianceProjectView() {
+  const { activeWorkspace } = useWorkspace();
+  return activeWorkspace ? (
+    <ComplianceProjectPanel
+      key={activeWorkspace.id}
+      workspaceId={activeWorkspace.id}
+      repos={activeWorkspace.repos}
+    />
+  ) : null;
+}
+
+export function ComplianceProjectPanel({
+  workspaceId,
+  repos,
+}: {
+  workspaceId: string;
+  repos: RepoInfo[];
+}) {
+  const navigate = useNavigate();
   const api = window.mezair.compliance;
+  const [project, setProject] = useState<ComplianceProject | null>(null);
+  const [tab, setTab] = useState<(typeof tabs)[number]>('Packs');
+  const [busy, setBusy] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     let live = true;
-    api
+    void api
       .project(workspaceId)
-      .then((value) => {
-        if (live) setProject(value);
+      .then((result) => {
+        if (live) setProject(result);
       })
       .catch((err) => {
         if (live) setError(message(err));
@@ -33,191 +69,259 @@ export function ComplianceProjectPanel({ workspaceId }: { workspaceId: string })
       });
     return () => {
       live = false;
+      void api.cancel(workspaceId);
     };
   }, [workspaceId, api]);
 
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
+  const run: ProjectTask = async (job, success, reload = true) => {
     setError('');
-    setSaved(false);
+    setNotice('');
+    setBusy(true);
     try {
-      await action();
+      await job();
+      if (reload) setProject(await api.project(workspaceId));
+      setNotice(success ?? '');
+      return true;
     } catch (err) {
-      setError(message(err));
+      const failure = message(err);
+      if (failure.includes('project access') || failure.includes('Connect a Compliance'))
+        setProject(null);
+      setError(failure);
+      return false;
     } finally {
       setBusy(false);
     }
-  }
+  };
 
+  const connect = async () => {
+    setConnecting(true);
+    try {
+      await run(
+        async () => {
+          setProject(await api.connect(workspaceId));
+          setTab('Packs');
+        },
+        'Project connected. Link repositories to enable local suggestions and agent tools.',
+        false,
+      );
+    } finally {
+      setConnecting(false);
+    }
+  };
+  const disconnect = () =>
+    void run(
+      async () => {
+        setProject(null);
+        await api.disconnect(workspaceId);
+      },
+      'Project disconnected.',
+      false,
+    );
+  const props: ProjectProps | null = project
+    ? {
+        workspaceId,
+        project,
+        busy,
+        run,
+        perform: (input, success) => run(() => api.action(workspaceId, input), success),
+      }
+    : null;
+  const connectButton = (
+    <Button disabled={busy} onClick={() => void connect()}>
+      {project ? 'Switch project' : 'Connect project'} <ArrowUpRight size={15} />
+    </Button>
+  );
   return (
-    <section className="m-5 space-y-4 rounded-xl border border-border bg-bg-secondary p-4 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-xs text-text-secondary">
-            Mezair Compliance · Beta {project && ' · ' + project.workspace}
-          </p>
-          <h2 className="text-base font-semibold">
-            {project?.name ?? 'Connect a compliance project'}
-          </h2>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void api.open('projects', project?.id)}
-          >
-            {project ? 'Review project' : 'Sign in and open projects'} <ExternalLink size={13} />
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => void api.open('billing')}>
-            Billing
-          </Button>
-        </div>
-      </div>
-      {project ? (
-        <>
-          <p className="text-text-secondary">{project.purpose}</p>
-          {project.packs.map((pack) => (
-            <details key={pack.packId} className="rounded-lg border border-border p-3">
-              <summary className="cursor-pointer">
-                {pack.name} · Revision {pack.revision} · {pack.completeness.percentage}% complete ·{' '}
-                {pack.missingRequirements.length} missing
-              </summary>
-              {pack.unresolvedHighRisk && <p>High residual risk needs review.</p>}
-              {pack.unsupportedClaims && <p>Evidence needed for recorded claims.</p>}
-              <ul className="list-inside list-disc pt-2 text-text-secondary">
-                {pack.missingRequirements.map((item, i) => (
-                  <li key={i}>{item.label}</li>
-                ))}
-              </ul>
-            </details>
-          ))}
-          <div className="flex flex-wrap gap-2">
+    <div className="flex h-full min-h-0 flex-col bg-bg-primary text-text-primary">
+      <ViewHeader
+        title="Compliance"
+        icon={ShieldCheck}
+        meta={<span className={caption}>Beta</span>}
+        actions={
+          <>
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
-              disabled={busy}
-              onClick={() => void run(async () => setProject(await api.project(workspaceId)))}
+              onClick={() => navigate(libraryPath({ kind: 'compliance', tool: true }))}
             >
-              <RefreshCw size={13} /> Refresh
+              <FileText size={14} /> Local documents
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => void api.open('audit')}>
-              Audits <ExternalLink size={13} />
+            <Button variant="ghost" size="sm" onClick={() => void api.open('billing')}>
+              Billing <ExternalLink size={13} />
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await api.disconnect(workspaceId);
-                  setProject(null);
-                  setFact('');
-                  setSource('');
-                  setKey(crypto.randomUUID());
-                })
-              }
-            >
-              Disconnect locally
-            </Button>
-          </div>
-          <details>
-            <summary className="cursor-pointer font-medium">Record evidence</summary>
-            <form
-              className="mt-3 grid gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void run(async () => {
-                  await api.evidence(workspaceId, {
-                    projectId: project.id,
-                    idempotencyKey: key,
-                    sourceLabel: source,
-                    fact,
-                  });
-                  setFact('');
-                  setSource('');
-                  setKey(crypto.randomUUID());
-                  setSaved(true);
-                });
-              }}
-            >
-              <input
-                className={field}
-                aria-label="Evidence source"
-                placeholder="Source, e.g. ADR 12"
-                required
-                disabled={busy}
-                maxLength={300}
-                value={source}
-                onChange={(e) => {
-                  setSource(e.target.value);
-                  setKey(crypto.randomUUID());
-                  setSaved(false);
-                }}
-              />
-              <textarea
-                className={field}
-                aria-label="Decision"
-                placeholder="What decision was made?"
-                required
-                disabled={busy}
-                minLength={3}
-                maxLength={2000}
-                value={fact}
-                onChange={(e) => {
-                  setFact(e.target.value);
-                  setKey(crypto.randomUUID());
-                  setSaved(false);
-                }}
-              />
-              <p className="text-xs text-text-secondary">
-                This permanently appends the source and decision to {project.name}. Leave out code,
-                secrets and transcripts.
-              </p>
+            {project && (
               <Button
-                type="submit"
                 size="sm"
-                disabled={busy || !source.trim() || fact.trim().length < 3}
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void run(async () => {}, 'Project refreshed.')}
               >
-                Append evidence
+                <RefreshCw size={13} /> Refresh
               </Button>
-            </form>
-          </details>
-          {saved && <p role="status">Evidence recorded.</p>}
-        </>
-      ) : (
-        <>
-          <p className="text-text-secondary">
-            Track framework requirements and record evidence from this workspace. Subscribe
-            separately or use paid hosted Sync &amp; Mesh. Open a project and create a token under
-            Agent connection.
-          </p>
-          <form
-            className="flex flex-wrap gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void run(async () => {
-                setToken('');
-                setProject(await api.project(workspaceId, token.trim()));
-              });
-            }}
-          >
-            <input
-              type="password"
-              autoComplete="off"
-              className={field + ' flex-1'}
-              aria-label="Project token"
-              placeholder="Project token"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
-            <Button type="submit" disabled={busy || !token.trim()}>
-              Connect
-            </Button>
-          </form>
-        </>
-      )}
-      {busy && <p role="status">Contacting Compliance…</p>}
-      {error && <p role="alert">{error}</p>}
-    </section>
+            )}
+          </>
+        }
+      />
+      <main className="min-h-0 flex-1 overflow-auto">
+        <div className="mx-auto grid max-w-6xl gap-5 px-5 py-6">
+          {error && (
+            <InlineNotice tone="error">
+              {error}
+              {!project && (
+                <Button variant="ghost" size="sm" onClick={disconnect}>
+                  Forget connection
+                </Button>
+              )}
+            </InlineNotice>
+          )}
+          {connecting ? (
+            <InlineNotice tone="info">
+              Choose a project in your browser.{' '}
+              <Button variant="ghost" size="sm" onClick={() => void api.cancel(workspaceId)}>
+                Cancel
+              </Button>
+            </InlineNotice>
+          ) : busy ? (
+            <span role="status" className={caption}>
+              Contacting Compliance…
+            </span>
+          ) : (
+            notice && <InlineNotice tone="success">{notice}</InlineNotice>
+          )}
+          {!project && (!busy || connecting) && (
+            <section className="mx-auto my-8 max-w-2xl">
+              <p className="mb-3 text-xs font-medium text-accent">Mezair Compliance</p>
+              <h2 className="text-2xl font-semibold tracking-tight">
+                Build a compliance pack for this workspace
+              </h2>
+              <p className="mt-3 text-sm leading-relaxed text-text-secondary">
+                Sign in with Mezair to choose or create a project. Start with a data protection
+                assessment or a security questionnaire, then keep the evidence alongside your work.
+              </p>
+              <div className="my-6 divide-y divide-border border-y border-border">
+                {(
+                  [
+                    [
+                      FolderGit2,
+                      'Choose repositories',
+                      'Connect only the repositories you want agents to use for this project.',
+                    ],
+                    [
+                      ListChecks,
+                      'Check what’s missing',
+                      'Answer framework questions and link decisions, reviews and work items.',
+                    ],
+                    [
+                      CheckCircle2,
+                      'Review and export',
+                      'Accept findings, record section reviews and download a revision as a PDF.',
+                    ],
+                  ] as const
+                ).map(([Icon, title, copy]) => (
+                  <div key={title} className="flex items-start gap-4 py-4">
+                    <Icon size={18} className="mt-0.5 shrink-0 text-text-secondary" />
+                    <div>
+                      <h3 className="text-sm font-medium">{title}</h3>
+                      <p className={caption}>{copy}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                {connectButton}
+                <Button variant="secondary" onClick={() => void api.open('billing')}>
+                  View subscription options
+                </Button>
+              </div>
+              <p className={caption + ' mt-4'}>
+                Included with paid Sync &amp; Mesh or available separately for £5.99 per month or
+                £59.90 per year. Local documents are available without a subscription.
+              </p>
+            </section>
+          )}
+          {project && props && (
+            <div key={project.id}>
+              <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+                <div className="min-w-0 flex-1">
+                  <div className={caption}>{project.workspace} · Compliance project</div>
+                  <h2 className="break-words text-xl font-semibold tracking-tight">
+                    {project.name}
+                  </h2>
+                  <p className="mt-1 max-w-2xl break-words text-sm leading-relaxed text-text-secondary">
+                    {project.purpose}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void api.open('projects', project.id)}
+                  >
+                    Open on web <ExternalLink size={13} />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void connect()}
+                  >
+                    Switch project
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={disconnect}>
+                    Disconnect
+                  </Button>
+                </div>
+              </div>
+              {project.readOnly && (
+                <InlineNotice tone="info" className="mb-4">
+                  Read-only access. You can still view projects and export PDFs. Renew in Billing to
+                  make changes.
+                </InlineNotice>
+              )}
+              {project.legacy ? (
+                <InlineNotice tone="info">
+                  Choose Switch project to replace this MCP token with your Mezair sign-in.
+                </InlineNotice>
+              ) : (
+                <>
+                  <nav
+                    aria-label="Compliance project"
+                    className="mb-6 flex flex-wrap gap-5 border-b border-border"
+                  >
+                    {tabs.map((label) => (
+                      <button
+                        key={label}
+                        aria-current={tab === label ? 'page' : undefined}
+                        onClick={() => setTab(label)}
+                        className={
+                          'border-b-2 pb-2.5 text-sm font-medium ' +
+                          (tab === label
+                            ? 'border-accent text-text-primary'
+                            : 'border-transparent text-text-secondary hover:text-text-primary')
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </nav>
+                  <div hidden={tab !== 'Packs'}>
+                    <CompliancePackEditor {...props} />
+                  </div>
+                  <div hidden={tab !== 'Evidence'}>
+                    <ComplianceEvidencePanel {...props} />
+                  </div>
+                  <div hidden={tab !== 'Audits'}>
+                    <ComplianceAudits {...props} repos={repos} />
+                  </div>
+                  <div hidden={tab !== 'Repositories'}>
+                    <LinkedRepos {...props} repos={repos} />
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
   );
 }

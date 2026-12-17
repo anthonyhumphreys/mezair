@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/hosted", () => ({ hostedCall: vi.fn() }));
 vi.mock("@/compliance/db", () => ({
   getDb: vi.fn(() => {
     throw new Error("Database must not be accessed");
-  })
+  }),
 }));
 import { getDb } from "@/compliance/db";
 import { GET } from "./route";
@@ -18,7 +19,7 @@ describe("purge authentication", () => {
     vi.stubEnv("CRON_SECRET", secret);
     const response = await GET(
       new Request("https://mezair-compliance.example/api/compliance/cron/purge", {
-        headers: { authorization: `Bearer ${secret}` }
+        headers: { authorization: `Bearer ${secret}` },
       }),
       undefined
     );
@@ -30,7 +31,7 @@ describe("purge authentication", () => {
     vi.stubEnv("CRON_SECRET", "configured-secret");
     const response = await GET(
       new Request("https://mezair-compliance.example/api/compliance/cron/purge", {
-        headers: { authorization: "Bearer wrong-secret" }
+        headers: { authorization: "Bearer wrong-secret" },
       }),
       undefined
     );

@@ -27,7 +27,7 @@ export const POST = apiRoute(
           actorId: session.userId,
           action: "project.restored",
           targetType: "project",
-          targetId: projectId
+          targetId: projectId,
         })
       );
       return rows;

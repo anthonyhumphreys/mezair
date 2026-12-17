@@ -416,13 +416,14 @@ export function revokeDevice(
 }
 
 /** POST /internal/hosted/data-status — hosted deletion status. */
-export function getDataStatus(identity: HostedIdentity): Promise<HostedDataStatusResult> {
-  return hostedCall<HostedDataStatusResult>("/internal/hosted/data-status", identity);
+export async function getDataStatus(identity: HostedIdentity): Promise<HostedDataStatusResult> {
+  const result = await hostedCall<{deletion: HostedDataStatusResult}>("/internal/hosted/data-status", identity);
+  return result.deletion;
 }
 
 /** POST /internal/hosted/delete-account — schedule hosted data purge. */
-export function deleteAccount(identity: HostedIdentity): Promise<HostedDeleteAccountResult> {
-  return hostedCall<HostedDeleteAccountResult>("/internal/hosted/delete-account", identity);
+export function deleteAccount(identity: HostedIdentity, includeCompliance = false): Promise<HostedDeleteAccountResult> {
+  return hostedCall<HostedDeleteAccountResult>("/internal/hosted/delete-account", {...identity,includeCompliance});
 }
 
 /** POST /internal/hosted/reconcile — re-pull subscription truth from Stripe. */

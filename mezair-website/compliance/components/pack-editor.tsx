@@ -30,15 +30,17 @@ function JsonField({
   field,
   value,
   onChange,
-  disabled
+  disabled,
 }: {
   field: FrameworkField;
   value: unknown;
   onChange: (value: unknown) => void;
   disabled: boolean;
 }) {
-  const [text, setText] = useState(() => JSON.stringify(value ?? [], null, 2));
-  const [invalid, setInvalid] = useState(false);
+  const [text, setText] = useState(() =>
+    typeof value === "string" && value ? value : JSON.stringify(value || [], null, 2)
+  );
+  const invalid = value !== undefined && value !== "" && value !== null && !Array.isArray(value);
   return (
     <>
       <textarea
@@ -47,12 +49,13 @@ function JsonField({
         value={text}
         onChange={(event) => {
           setText(event.target.value);
+          let parsed;
           try {
-            onChange(JSON.parse(event.target.value));
-            setInvalid(false);
+            parsed = JSON.parse(event.target.value);
           } catch {
-            setInvalid(true);
+            // Preserve the in-progress text so Save cannot send the previous array.
           }
+          onChange(Array.isArray(parsed) ? parsed : event.target.value || []);
         }}
         disabled={disabled}
         aria-describedby={`${field.key}-hint`}
@@ -67,7 +70,7 @@ function FieldInput({
   field,
   value,
   onChange,
-  disabled
+  disabled,
 }: {
   field: FrameworkField;
   value: unknown;
@@ -180,7 +183,7 @@ export function PackEditor({
   upgrades,
   canEdit,
   canReview,
-  writable
+  writable,
 }: {
   packId: string;
   revision: number;
@@ -202,33 +205,57 @@ export function PackEditor({
   const [pending, setPending] = useState("");
   const [message, setMessage] = useState("");
   const completeness = useMemo(() => calculateCompleteness(definition, values), [definition, values]);
+  const invalid = definition.sections.some((section) =>
+    section.fields.some((field) => {
+      const value = values[field.key];
+      return (
+        ["risk", "table", "evidence_reference"].includes(field.type) &&
+        conditionMatches(field.condition, values) &&
+        !!value &&
+        !Array.isArray(value)
+      );
+    })
+  );
+  const dirty =
+    JSON.stringify(values) !== JSON.stringify(initialValues) ||
+    JSON.stringify(evidenceIds) !== JSON.stringify(initialEvidenceIds);
   const disabled = !canEdit || !writable || Boolean(pending);
 
   async function request(url: string, body: unknown, action: string) {
     setPending(action);
     setMessage("");
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body)
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      setMessage(errorMessage(result));
-      setPending("");
+    try {
+      const response = await fetch(url, {
+        method: action === "save" ? "PATCH" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setMessage(errorMessage(result));
+        return false;
+      }
+      setMessage("Saved.");
+      router.refresh();
+      return true;
+    } catch {
+      setMessage("Could not confirm the update. Refresh before trying again.");
       return false;
+    } finally {
+      setPending("");
     }
-    setMessage("Saved.");
-    router.refresh();
-    return true;
   }
 
   async function save() {
     const patches = definition.sections
       .flatMap((section) => section.fields)
-      .filter((field) => conditionMatches(field.condition, values))
+      .filter(
+        (field) =>
+          conditionMatches(field.condition, values) &&
+          JSON.stringify(values[field.key]) !== JSON.stringify(initialValues[field.key])
+      )
       .map((field) => ({ field: field.key, value: values[field.key] ?? "" }));
-    if (!rationale.trim()) {
+    if (rationale.trim().length < 3) {
       setMessage("Add a short reason for this revision.");
       return;
     }
@@ -239,21 +266,25 @@ export function PackEditor({
         idempotencyKey: crypto.randomUUID(),
         patches,
         evidenceIds,
-        rationale
+        rationale,
       },
       "save"
     );
   }
 
   async function markReviewed(sectionKey: string) {
-    await request(`/api/compliance/packs/${packId}/reviews/${sectionKey}`, {}, `review:${sectionKey}`);
+    await request(
+      `/api/compliance/packs/${packId}/reviews/${sectionKey}`,
+      { revision },
+      `review:${sectionKey}`
+    );
   }
 
   async function rollback(target: number) {
     if (!window.confirm(`Create a new revision from revision ${target}?`)) return;
     await request(
       `/api/compliance/packs/${packId}/rollback`,
-      { revision: target, rationale: `Restored revision ${target}` },
+      { baseRevision: revision, revision: target, rationale: `Restored revision ${target}` },
       "rollback"
     );
   }
@@ -306,12 +337,13 @@ export function PackEditor({
                 <span className={`badge ${review?.state === "overdue" ? "danger-badge" : ""}`}>
                   {displayState(review?.state ?? "never_reviewed")}
                 </span>
-                {canReview && writable && (
+                {canReview && writable && review?.state !== "reviewed" && (
                   <button
                     className="button"
                     type="button"
                     onClick={() => markReviewed(section.key)}
-                    disabled={Boolean(pending)}
+                    disabled={Boolean(pending) || dirty}
+                    title={dirty ? "Save your changes before reviewing this revision." : undefined}
                   >
                     {pending === `review:${section.key}` ? "Reviewing…" : "Mark reviewed"}
                   </button>
@@ -387,7 +419,12 @@ export function PackEditor({
               placeholder="Describe what changed and why"
             />
           </label>
-          <button className="button primary" type="button" onClick={save} disabled={disabled}>
+          <button
+            className="button primary"
+            type="button"
+            onClick={save}
+            disabled={disabled || invalid || !dirty}
+          >
             {pending === "save" ? "Saving…" : "Save new revision"}
           </button>
           {message && (
@@ -406,7 +443,8 @@ export function PackEditor({
               <div>
                 <strong>Revision {item.revision}</strong>
                 <small>
-                  {item.rationale} · {new Date(item.createdAt).toLocaleString("en-GB")}
+                  {item.rationale} · {new Date(item.createdAt).toLocaleString("en-GB", { timeZone: "UTC" })}{" "}
+                  UTC
                 </small>
               </div>
               {item.revision !== revision && (

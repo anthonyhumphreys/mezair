@@ -10,27 +10,36 @@ order: 10
 
 # Connect a compliance project
 
-Sign in with your Mezair account and check [Billing](/account/billing#compliance).
-Mezair Compliance is in beta. A paid hosted Sync & Mesh subscription or funded team seat includes it.
-Standalone Compliance works without device enrolment. Stripe shows the price before you subscribe where checkout is available.
-Self-hosted Sync does not include hosted Compliance. Desktop's local document generator remains available separately.
+Mezair Compliance is in Beta. [Billing](/account/billing#compliance) shows whether you can start a standalone subscription or already have access through paid hosted Sync & Mesh. A standalone subscription costs £5.99 monthly or £59.90 annually. You can use the web workspace without enrolling a Sync device.
 
-## Create your first pack
+## Create a pack
 
-1. Open [Compliance](/compliance). Personal projects are private. To collaborate, select your funded team in Settings before creating the project. Team members with funded seats can edit shared projects.
-2. Select **New project**, describe the work and choose one or more frameworks. Each pack starts with a pinned version.
-3. Open **Agent connection** and create a project token. Copy it once and store it like a password. It allows reads and writes to this project for 30 days. Replacing or revoking it disconnects every client using it.
-4. In Desktop, open **Library → Compliance** or search for **Open Mezair Compliance** in the command palette. Paste the token and connect. Expand a pack to see missing fields.
-5. Choose **Record evidence**, enter a source and a decision, then select **Append evidence**. Open **Review project** to link evidence to a revision and review sections.
+1. Open **Governance → Compliance** in Desktop and choose **Connect project**. Sign in to Mezair in the browser on the same computer.
+2. Check the account and workspace. Personal projects are private. To work with a team, choose the team in [workspace settings](/compliance/settings), then refresh the connection page.
+3. Select an existing project or expand **Create a project**. Describe its purpose and choose the frameworks to use. Each pack starts with a pinned framework version.
+4. Select the project and choose **Allow Desktop access**. Return to Desktop. Each local workspace connects to one hosted project at a time.
+5. In **Repositories**, link the repositories you want to use with this project. You can edit a pack without linking a repository.
 
-Compliance stores submitted project data on the server separately from encrypted Sync data. Keep secrets, raw code and transcripts out of submissions. Disconnecting locally removes the saved token from this workspace. Revoke it on the project page to stop other clients using it.
+You can also create projects directly in [Compliance](/compliance). The **Local documents** button opens the existing generator in Library, which works independently of hosted Compliance.
 
-## Connect an agent
+## Record a decision
 
-Use the project's Streamable HTTP MCP URL and configure its token as a bearer credential in your client's secret settings. Keep credentials out of prompts and committed files. Try this prompt once connected.
+Open **Evidence** and enter a source and a decision. If you have linked a repository, you can start with a local suggestion from a saved ADR, code review, security audit or matching work item. Edit the statement before selecting **Append evidence**. Keep secrets, transcripts and source code out of submissions.
+
+In **Packs**, answer the questions and select the supporting evidence. Enter a reason and **Save revision**. If another editor changed the pack, copy your draft before refreshing. Compare it with the new revision and reapply the changes you still need.
+
+Owners can mark a section reviewed. Changes to a pack mark earlier reviews as changed. **Export PDF** downloads the saved revision. A pack records your assessment and does not confer certification.
+
+## Run an audit with your agent
+
+Open **Audits**, choose a linked repository and start an audit. **Review in chat** opens a draft prompt. Check the repository scope and send it in a session with Compliance tools. The agent can read missing requirements. Desktop asks before submitting a decision or finding to the project. Refresh **Compliance** to see new findings, then accept or dismiss each one. Add accepted findings to the evidence record and select **Finish audit** to stop new submissions.
 
 ```prompt
-Read the project context and pack status. List missing requirements by section. Identify which can be supported by the supplied decision records. Show me the proposed facts and sources before writing anything.
+Check the linked repository using compliance_status and the guide at https://mezair.dev/docs/compliance/get-started. For the running audit, identify one unanswered requirement supported by an ADR. Propose a short finding with a file reference and wait for approval. Do not send source code, transcripts or secrets. Leave the audit open for my review.
 ```
 
-For an audit, review the agent's cited findings in **Audit mode** and select the findings to add to the evidence record. Export a PDF from the project when the current revision is ready. The pack records your team's assessment and does not confer certification.
+## Use an external MCP client
+
+Open the web project, copy its Streamable HTTP MCP URL and create a project token. Store it as a bearer credential in the client's secret settings. A token can read and write this project without the Desktop confirmation dialog. Replacing or revoking it disconnects all clients that use it. Desktop connections have separate credentials.
+
+Read [access, storage and deletion](/docs/compliance/data-and-access) before inviting others or connecting an agent.

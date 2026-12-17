@@ -51,7 +51,7 @@ describe("audit write boundaries", () => {
         summary: "Summary",
         evidenceExcerpt: "Evidence",
         sourceLabel: "Site",
-        recommendation: "Review"
+        recommendation: "Review",
       })
     ).resolves.toEqual({ findingId: "finding", deduplicated: true });
   });
@@ -66,7 +66,7 @@ describe("audit write boundaries", () => {
         idempotencyKey: "patch-key",
         patches: [{ field: "name", value: "test" }],
         evidenceIds: [],
-        rationale: "Update"
+        rationale: "Update",
       })
     ).rejects.toThrow("PACK_NOT_FOUND");
   });

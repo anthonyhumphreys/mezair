@@ -2,7 +2,7 @@ import Link from "next/link";
 
 export function AppSidebar({
   organisationName,
-  active = "Overview"
+  active = "Overview",
 }: {
   organisationName: string;
   active?: string;
@@ -13,7 +13,7 @@ export function AppSidebar({
     ["Frameworks", "/compliance/frameworks"],
     ["Evidence", "/compliance/evidence"],
     ["Audit mode", "/compliance/audit"],
-    ["Settings", "/compliance/settings"]
+    ["Settings", "/compliance/settings"],
   ];
   const items = links.map(([label, href]) => (
     <Link className={active === label ? "active" : ""} href={href} key={href}>

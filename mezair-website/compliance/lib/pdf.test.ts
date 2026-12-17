@@ -17,7 +17,7 @@ function input(): PackExportInput {
       )
     ),
     reviews: [],
-    evidence: []
+    evidence: [],
   };
 }
 

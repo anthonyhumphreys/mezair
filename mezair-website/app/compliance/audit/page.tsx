@@ -10,7 +10,7 @@ import { requireOrganisation } from "@/compliance/lib/organisation";
 export const dynamic = "force-dynamic";
 
 export default async function AuditModePage() {
-  const { organisation } = await requireOrganisation();
+  const { organisation, readOnly } = await requireOrganisation();
   const rows = await getDb()
     .select({ audit: audits, projectName: projects.name })
     .from(audits)
@@ -33,9 +33,11 @@ export default async function AuditModePage() {
                 documentation pack, then submit source-cited findings for your team to review.
               </p>
             </div>
-            <Link className="button primary" href="/compliance/audits/new">
-              <Plus size={16} /> New audit
-            </Link>
+            {!readOnly && (
+              <Link className="button primary" href="/compliance/audits/new">
+                <Plus size={16} /> New audit
+              </Link>
+            )}
           </div>
           <section className="audit-hero card">
             <div className="audit-hero-copy">
@@ -48,9 +50,11 @@ export default async function AuditModePage() {
                 project-scoped connection, validates what comes back, and keeps review, evidence, and history
                 in one place.
               </p>
-              <Link className="text-link" href="/compliance/audits/new">
-                Set up an agent-led audit <ArrowRight size={15} />
-              </Link>
+              {!readOnly && (
+                <Link className="text-link" href="/compliance/audits/new">
+                  Set up an agent-led audit <ArrowRight size={15} />
+                </Link>
+              )}
             </div>
             <div className="audit-path" aria-label="Audit path">
               <div>
@@ -106,9 +110,11 @@ export default async function AuditModePage() {
                   back structured findings. Mezair Compliance keeps the source references and human decisions
                   together.
                 </p>
-                <Link className="button primary" href="/compliance/audits/new">
-                  Start an audit workspace
-                </Link>
+                {!readOnly && (
+                  <Link className="button primary" href="/compliance/audits/new">
+                    Start an audit workspace
+                  </Link>
+                )}
               </div>
             )}
           </section>

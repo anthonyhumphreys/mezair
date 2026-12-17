@@ -374,7 +374,14 @@ export function hostedPlanForPrice(
   quantity: number | null,
 ): 'sync_personal' | 'sync_team' | 'compliance' | 'unsupported' {
   if (interval !== 'month' && interval !== 'year') return 'unsupported';
-  if (quantity === 1 && priceId === compliancePrice(env, interval)) return 'compliance';
+  // A misconfigured overlapping price must never turn standalone access into Sync.
+  if (
+    priceId === env.STRIPE_PRICE_COMPLIANCE_MONTHLY ||
+    priceId === env.STRIPE_PRICE_COMPLIANCE_ANNUAL
+  )
+    return quantity === 1 && priceId === compliancePrice(env, interval)
+      ? 'compliance'
+      : 'unsupported';
   const personalPrice =
     interval === 'year' ? env.STRIPE_PRICE_SYNC_ANNUAL : env.STRIPE_PRICE_SYNC_MONTHLY;
   const teamPrice =
@@ -487,8 +494,11 @@ export async function recordCheckoutSession(
          plan_key, interval,
          status, created_at, completed_at)
        SELECT ?, ?, ?, ?, ?, ?, 'open', ?, NULL
-       WHERE ? IS NULL OR EXISTS (
+       WHERE (? IS NULL OR EXISTS (
          SELECT 1 FROM hosted_organizations WHERE id = ? AND status = 'active'
+       )) AND NOT EXISTS (
+         SELECT 1 FROM checkout_sessions WHERE status = 'open'
+          AND ((? IS NULL AND organization_id IS NULL AND billing_account_id = ?) OR organization_id = ?)
        )
        ON CONFLICT(stripe_session_id) DO NOTHING`,
     )
@@ -501,6 +511,9 @@ export async function recordCheckoutSession(
       interval,
       now,
       organizationId,
+      organizationId,
+      organizationId,
+      billingAccountId,
       organizationId,
     )
     .run();

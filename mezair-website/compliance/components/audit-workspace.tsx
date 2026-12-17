@@ -23,7 +23,7 @@ export function AuditWorkspace({ projects }: { projects: Project[] }) {
       const response = await fetch("/api/compliance/audits", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ projectId, name, sourceLabel, sourceUri: sourceUri || undefined })
+        body: JSON.stringify({ projectId, name, sourceLabel, sourceUri: sourceUri || undefined }),
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.code ?? "AUDIT_START_FAILED");

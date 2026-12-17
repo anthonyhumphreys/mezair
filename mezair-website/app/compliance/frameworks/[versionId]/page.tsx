@@ -54,7 +54,7 @@ export default async function FrameworkVersionPage({ params }: { params: Promise
               key: row.template.key,
               description: row.template.description,
               definition: frameworkDefinitionSchema.parse(row.version.definition),
-              editable
+              editable,
             }}
           />
         </main>

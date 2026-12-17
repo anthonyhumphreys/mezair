@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 export default async function AuditResultPage({ params }: { params: Promise<{ auditId: string }> }) {
   const { auditId } = await params;
-  const { organisation } = await requireOrganisation();
+  const { organisation, readOnly } = await requireOrganisation();
   const [audit] = await getDb()
     .select()
     .from(audits)
@@ -31,7 +31,7 @@ export default async function AuditResultPage({ params }: { params: Promise<{ au
       .select({ id: projects.id, name: projects.name })
       .from(projects)
       .where(and(eq(projects.organisationId, organisation.id), isNull(projects.deletedAt)))
-      .orderBy(asc(projects.name))
+      .orderBy(asc(projects.name)),
   ]);
   const projectName = audit.projectId
     ? projectRows.find((project) => project.id === audit.projectId)?.name
@@ -120,9 +120,11 @@ export default async function AuditResultPage({ params }: { params: Promise<{ au
             <section className="card audit-error">
               <h2>The audit workspace is unavailable.</h2>
               <p>{audit.error ?? "Start a new audit workspace and reconnect the agent."}</p>
-              <Link className="button" href="/compliance/audits/new">
-                Start a new audit
-              </Link>
+              {!readOnly && (
+                <Link className="button" href="/compliance/audits/new">
+                  Start a new audit
+                </Link>
+              )}
             </section>
           ) : (
             <section className="card audit-findings-panel">
@@ -139,6 +141,7 @@ export default async function AuditResultPage({ params }: { params: Promise<{ au
               <AuditResult
                 auditId={audit.id}
                 initialFindings={findings}
+                readOnly={readOnly}
                 projects={projectRows}
                 initialProjectId={audit.projectId ?? undefined}
               />

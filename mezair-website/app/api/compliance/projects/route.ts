@@ -7,9 +7,9 @@ import {
   frameworkVersions,
   packRevisions,
   packs,
-  projects
+  projects,
 } from "@/compliance/db/schema";
-import { apiRoute } from "@/compliance/lib/api";
+import { apiRoute, readJson } from "@/compliance/lib/api";
 import { auditRecord } from "@/compliance/lib/audit";
 import { assertEntitled } from "@/compliance/lib/entitlements";
 import { requireOrganisationRole } from "@/compliance/lib/organisation";
@@ -18,12 +18,12 @@ const inputSchema = z.object({
   workspaceId: z.string().uuid(),
   name: z.string().min(2).max(120),
   purpose: z.string().min(10).max(2000),
-  frameworkVersionIds: z.array(z.string().uuid()).min(1).max(5)
+  frameworkVersionIds: z.array(z.string().uuid()).min(1).max(5),
 });
 
 export const POST = apiRoute(
   async (request: Request) => {
-    const input = inputSchema.parse(await request.json());
+    const input = inputSchema.parse(await readJson(request));
     const { organisation, userId } = await requireOrganisationRole("editor");
     if (organisation.id !== input.workspaceId) throw new Error("FORBIDDEN");
     const result = await getDb().transaction(async (tx) => {
@@ -35,7 +35,7 @@ export const POST = apiRoute(
         entitlement: organisation.entitlement,
         trialEndsAt: organisation.trialEndsAt,
         meter: "projects",
-        usage: usage.value
+        usage: usage.value,
       });
       const versions = await tx
         .select({ id: frameworkVersions.id })
@@ -62,15 +62,13 @@ export const POST = apiRoute(
           .insert(packs)
           .values({ projectId: project.id, frameworkVersionId: versionId })
           .returning();
-        await tx
-          .insert(packRevisions)
-          .values({
-            packId: pack.id,
-            revision: 0,
-            snapshot: { values: {}, evidenceIds: [] },
-            rationale: "Pack created",
-            actorId: "system"
-          });
+        await tx.insert(packRevisions).values({
+          packId: pack.id,
+          revision: 0,
+          snapshot: { values: {}, evidenceIds: [] },
+          rationale: "Pack created",
+          actorId: "system",
+        });
       }
       await tx.insert(auditEvents).values(
         auditRecord({
@@ -80,7 +78,7 @@ export const POST = apiRoute(
           action: "project.created",
           targetType: "project",
           targetId: project.id,
-          metadata: { frameworkVersionIds: input.frameworkVersionIds }
+          metadata: { frameworkVersionIds: input.frameworkVersionIds },
         })
       );
       return project;

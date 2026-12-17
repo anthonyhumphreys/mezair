@@ -14,15 +14,13 @@ async function main() {
       .insert(frameworkTemplates)
       .values({ key: definition.key, name: definition.name, description: definition.description })
       .returning();
-    await getDb()
-      .insert(frameworkVersions)
-      .values({
-        templateId: template.id,
-        version: 1,
-        state: "published",
-        definition,
-        publishedAt: new Date()
-      });
+    await getDb().insert(frameworkVersions).values({
+      templateId: template.id,
+      version: 1,
+      state: "published",
+      definition,
+      publishedAt: new Date(),
+    });
   }
   process.stdout.write("Seeded first-party framework catalogue.\n");
 }

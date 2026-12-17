@@ -640,6 +640,8 @@ describe('invoice webhooks', () => {
     expect(hostedPlanForPrice(env, 'price_compliance', 'month', 1)).toBe('compliance');
     expect(hostedPlanForPrice(env, 'price_compliance', 'year', 1)).toBe('unsupported');
     expect(hostedPlanForPrice(env, 'price_compliance', 'month', 2)).toBe('unsupported');
+    const conflict = { ...env, STRIPE_PRICE_SYNC_MONTHLY: 'price_compliance' };
+    expect(hostedPlanForPrice(conflict, 'price_compliance', 'month', 1)).toBe('unsupported');
     await hostedDb()
       .prepare(
         "UPDATE stripe_subscriptions SET plan_key = 'compliance' WHERE stripe_subscription_id = ?",
@@ -932,7 +934,14 @@ describe('internal billing routes', () => {
     {
       interval: 'month',
       priceId: 'price_compliance',
-      amount: 500,
+      amount: 599,
+      stage: 'staging',
+      key: 'sk_test_fake',
+    },
+    {
+      interval: 'year',
+      priceId: 'price_compliance_year',
+      amount: 5990,
       stage: 'staging',
       key: 'sk_test_fake',
     },
@@ -963,7 +972,8 @@ describe('internal billing routes', () => {
       env.HOSTED_BILLING_ENVIRONMENT = stage;
       env.STRIPE_SECRET_KEY = key;
       env.STRIPE_PRICE_COMPLIANCE_MONTHLY = 'price_compliance';
-      const planKey = priceId === 'price_compliance' ? 'compliance' : 'sync_personal';
+      env.STRIPE_PRICE_COMPLIANCE_ANNUAL = 'price_compliance_year';
+      const planKey = priceId.startsWith('price_compliance') ? 'compliance' : 'sync_personal';
       const identity = makeIdentity(`paid-checkout-${crypto.randomUUID()}`);
       const account = await admittedAccount(identity);
       const customerId = `cus_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -1012,6 +1022,114 @@ describe('internal billing routes', () => {
       ).toEqual(checkout.body);
     },
   );
+
+  it('rejects a mispriced standalone plan even when its price ID matches', async () => {
+    const identity = makeIdentity('bad-compliance-' + crypto.randomUUID());
+    await admittedAccount(identity);
+    env.STRIPE_PRICE_COMPLIANCE_MONTHLY = 'price_wrong';
+    await stubStripe('GET', '/v1/prices/price_wrong', {
+      id: 'price_wrong',
+      active: true,
+      livemode: false,
+      currency: 'gbp',
+      unit_amount: 600,
+      recurring: { interval: 'month', interval_count: 1 },
+    });
+    expect(
+      (
+        await signedHostedPost('/internal/hosted/checkout', {
+          ...identity,
+          interval: 'month',
+          planKey: 'compliance',
+        })
+      ).status,
+    ).toBe(503);
+  });
+
+  it('requires confirmation to upgrade the exact paid standalone item, without opening another checkout', async () => {
+    const identity = makeIdentity('upgrade-' + crypto.randomUUID());
+    const db = hostedDb();
+    const account = await admittedAccount(identity);
+    const customerId = 'cus_' + crypto.randomUUID();
+    const subscriptionId = 'sub_' + crypto.randomUUID();
+    await insertStripeCustomer(account.id, customerId);
+    env.STRIPE_PRICE_COMPLIANCE_MONTHLY = 'price_upgrade';
+    const now = Date.now();
+    const provider = stripeSubscription(customerId, { id: subscriptionId });
+    const items = provider['items'] as { data: Array<{ price: { id: string } }> };
+    items.data[0].price.id = 'price_upgrade';
+    const { upsertSubscriptionFromStripe, recordInvoicePaid } =
+      await import('../src/hosted/billing');
+    const { parseStripeSubscription } = await import('../src/hosted/stripe');
+    await upsertSubscriptionFromStripe(
+      db,
+      account.id,
+      parseStripeSubscription(provider)!,
+      now,
+      env,
+    );
+    await recordInvoicePaid(db, subscriptionId, now);
+    const checkout = (planKey: string) =>
+      signedHostedPost('/internal/hosted/checkout', { ...identity, interval: 'month', planKey });
+    expect((await checkout('compliance')).status).toBe(409);
+    const price = {
+      id: MONTHLY_PRICE,
+      active: true,
+      livemode: false,
+      currency: 'gbp',
+      unit_amount: 899,
+      recurring: { interval: 'month', interval_count: 1 },
+    };
+    await stubStripe('GET', '/v1/prices/' + MONTHLY_PRICE, price);
+    await stubStripe('GET', '/v1/subscriptions/' + subscriptionId, {
+      ...provider,
+      customer: 'cus_other',
+    });
+    expect((await checkout('sync_personal')).status).toBe(409);
+    await stubStripe('GET', '/v1/prices/' + MONTHLY_PRICE, price);
+    await stubStripe('GET', '/v1/subscriptions/' + subscriptionId, provider);
+    await stubStripe('POST', '/v1/billing_portal/sessions', {
+      id: 'bps_upgrade',
+      url: 'https://billing.stripe.test/upgrade',
+    });
+    expect((await checkout('sync_personal')).body).toMatchObject({
+      checkoutUrl: 'https://billing.stripe.test/upgrade',
+    });
+    const { calls } = (await (await fetch(STRIPE_API + '/__stripe-stub/calls')).json()) as {
+      calls: { path: string; params: Record<string, string> }[];
+    };
+    expect(calls.some((call) => call.path === '/v1/checkout/sessions')).toBe(false);
+    expect(calls.find((call) => call.path === '/v1/billing_portal/sessions')?.params).toMatchObject(
+      {
+        customer: customerId,
+        'flow_data[type]': 'subscription_update_confirm',
+        'flow_data[subscription_update_confirm][subscription]': subscriptionId,
+        'flow_data[subscription_update_confirm][items][0][id]': 'si_' + subscriptionId,
+        'flow_data[subscription_update_confirm][items][0][price]': MONTHLY_PRICE,
+      },
+    );
+    expect(
+      (await getEntitlementSnapshot(db, account, now, DEFAULT_HOSTED_LIMITS, false))
+        .complianceAccess,
+    ).toBe('standalone');
+    items.data[0].price.id = MONTHLY_PRICE;
+    await upsertSubscriptionFromStripe(
+      db,
+      account.id,
+      parseStripeSubscription(provider)!,
+      now + 1,
+      env,
+    );
+    expect(
+      (await getEntitlementSnapshot(db, account, now + 1, DEFAULT_HOSTED_LIMITS, false))
+        .complianceAccess,
+    ).toBeNull();
+    await recordInvoicePaid(db, subscriptionId, now + 2);
+    expect(
+      (await getEntitlementSnapshot(db, account, now + 2, DEFAULT_HOSTED_LIMITS, false))
+        .complianceAccess,
+    ).toBe('sync');
+  });
 
   it.each([
     { interval: 'month', priceId: MONTHLY_PRICE, amount: 600 },

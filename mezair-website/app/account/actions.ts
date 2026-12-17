@@ -1,5 +1,6 @@
 "use server";
 
+import { complianceDatabaseUrl } from "@/compliance/lib/config";
 import { workosConfigured } from "@/lib/workos-env";
 import { revalidatePath } from "next/cache";
 import { signOut } from "@/lib/workos-sdk";
@@ -40,6 +41,7 @@ function fail(error: unknown): ActionResult<never> {
       error.details && typeof error.details["reason"] === "string"
         ? (error.details["reason"] as string)
         : null;
+    if (reason === "cancel-subscription-first") return {ok:false,message:"Cancel personal subscriptions in Billing before deleting hosted data."};
     if (reason === "waitlist-approval-required") {
       return {
         ok: false,
@@ -87,7 +89,7 @@ export async function createCheckoutAction(
 ): Promise<ActionResult<HostedCheckoutResult>> {
   const identity = await requireIdentity();
   if (!identity) return NOT_CONFIGURED;
-  if (product === "compliance" && (!process.env.COMPLIANCE_DATABASE_URL || organizationId !== undefined)) {
+  if (product === "compliance" && (!complianceDatabaseUrl() || organizationId !== undefined)) {
     return { ok: false, message: "Standalone Compliance is unavailable." };
   }
   if ((interval !== "month" && interval !== "year") ||
@@ -178,7 +180,7 @@ export async function deleteAccountAction(): Promise<ActionResult<HostedDeleteAc
   const identity = await requireIdentity();
   if (!identity) return NOT_CONFIGURED;
   try {
-    const data = await deleteAccount(identity);
+    const data = await deleteAccount(identity, Boolean(complianceDatabaseUrl()));
     revalidateAccount();
     return { ok: true, data };
   } catch (error) {

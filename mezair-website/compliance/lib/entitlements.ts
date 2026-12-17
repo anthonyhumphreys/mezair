@@ -3,7 +3,7 @@ export const TRIAL_LIMITS = {
   members: 3,
   customFrameworks: 1,
   mcpWrites: 250,
-  exports: 3
+  exports: 3,
 } as const;
 export type Meter = keyof typeof TRIAL_LIMITS;
 

@@ -7,15 +7,24 @@ import {
   createPortalAction,
   createCheckoutAction,
   reconcileAction,
-  type ActionResult
+  type ActionResult,
 } from "@/app/account/actions";
 import type { HostedReconcileResult } from "@/lib/hosted/types";
 
 type Pending = "portal" | "reconcile" | "checkout" | null;
 
-export function BillingActions({ complianceIntervals, hasStripeCustomer, checkoutAvailable = false, hasSubscription = false }: {
+export function BillingActions({
+  upgrading = false,
+  complianceIntervals,
+  hasStripeCustomer,
+  checkoutAvailable = false,
+  hasSubscription = false,
+}: {
+  upgrading?: boolean;
   complianceIntervals?: ("month" | "year")[];
-  hasStripeCustomer: boolean; checkoutAvailable?: boolean; hasSubscription?: boolean;
+  hasStripeCustomer: boolean;
+  checkoutAvailable?: boolean;
+  hasSubscription?: boolean;
 }) {
   const router = useRouter();
   const [interval, setInterval] = useState<"month" | "year">(complianceIntervals?.[0] ?? "month");
@@ -48,17 +57,50 @@ export function BillingActions({ complianceIntervals, hasStripeCustomer, checkou
           <>
             <label className="grid gap-1 text-sm">
               <span className="sr-only">Billing interval</span>
-              <select aria-label="Billing interval" className="min-h-11 rounded-md border bg-background px-3" value={interval}
-                onChange={(event) => setInterval(event.target.value as "month" | "year")} disabled={pending !== null}>
-                {complianceIntervals ? complianceIntervals.map(item => <option key={item} value={item}>{item === "month" ? "Monthly" : "Annual"}</option>) : <>
-                  <option value="month">£8.99 monthly</option>
-                  <option value="year">£89.90 annually</option>
-                </>}
+              <select
+                aria-label="Billing interval"
+                className="min-h-11 rounded-md border bg-background px-3"
+                value={interval}
+                onChange={(event) => setInterval(event.target.value as "month" | "year")}
+                disabled={pending !== null}
+              >
+                {complianceIntervals ? (
+                  complianceIntervals.map((item) => (
+                    <option key={item} value={item}>
+                      {item === "month" ? "£5.99 monthly" : "£59.90 annually"}
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="month">£8.99 monthly</option>
+                    <option value="year">£89.90 annually</option>
+                  </>
+                )}
               </select>
             </label>
-            <Button disabled={pending !== null} onClick={() => void run("checkout", () => createCheckoutAction(interval, undefined, undefined, complianceIntervals ? "compliance" : "sync"),
-              (data) => window.location.assign(data.checkoutUrl))}>
-              {pending === "checkout" ? "Opening checkout…" : complianceIntervals ? "Review Compliance price in Stripe" : "Subscribe to hosted Sync & Mesh"}
+            <Button
+              disabled={pending !== null}
+              onClick={() =>
+                void run(
+                  "checkout",
+                  () =>
+                    createCheckoutAction(
+                      interval,
+                      undefined,
+                      undefined,
+                      complianceIntervals ? "compliance" : "sync"
+                    ),
+                  (data) => window.location.assign(data.checkoutUrl)
+                )
+              }
+            >
+              {pending === "checkout"
+                ? "Opening checkout…"
+                : complianceIntervals
+                  ? "Subscribe to Compliance"
+                  : upgrading
+                    ? "Review upgrade to Sync & Mesh"
+                    : "Subscribe to hosted Sync & Mesh"}
             </Button>
           </>
         ) : null}
@@ -76,20 +118,28 @@ export function BillingActions({ complianceIntervals, hasStripeCustomer, checkou
             {pending === "portal" ? "Opening…" : "Manage subscription"}
           </Button>
         ) : null}
-        {!complianceIntervals && <Button
-          type="button"
-          variant="ghost"
-          disabled={pending !== null}
-          onClick={() =>
-            void run("reconcile", reconcileAction, (data) => {
-              setReconciled(data);
-              router.refresh();
-            })
-          }
-        >
-          {pending === "reconcile" ? "Refreshing…" : "Refresh billing"}
-        </Button>}
+        {!complianceIntervals && (
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pending !== null}
+            onClick={() =>
+              void run("reconcile", reconcileAction, (data) => {
+                setReconciled(data);
+                router.refresh();
+              })
+            }
+          >
+            {pending === "reconcile" ? "Refreshing…" : "Refresh billing"}
+          </Button>
+        )}
       </div>
+      {upgrading && checkoutAvailable && (
+        <p className="text-sm text-muted-foreground">
+          Review the price change in Stripe. Confirming replaces your standalone plan and keeps your
+          Compliance projects.
+        </p>
+      )}
       {error ? (
         <p role="alert" className="text-sm text-destructive">
           {error}

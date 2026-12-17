@@ -7,7 +7,8 @@ import {
   conditionMatches,
   diffFrameworks,
   frameworkDefinitionSchema,
-  validateFieldValue
+  validateFieldValue,
+  referencedEvidence,
 } from "./framework";
 
 describe("framework engine", () => {
@@ -45,13 +46,13 @@ describe("framework engine", () => {
       type: "text",
       guidance: "",
       required: false,
-      evidenceTypes: []
+      evidenceTypes: [],
     });
     next.sections[0].fields[0].type = "boolean";
     expect(diffFrameworks(dpiaFramework, next)).toEqual({
       added: ["new_field"],
       removed: [],
-      incompatible: ["processing_summary"]
+      incompatible: ["processing_summary"],
     });
   });
   it("validates typed values instead of accepting string lookalikes", () => {
@@ -61,6 +62,25 @@ describe("framework engine", () => {
     expect(() => validateFieldValue(booleanField, "true")).toThrow();
     expect(validateFieldValue(selectField, "Contract")).toBe("Contract");
     expect(() => validateFieldValue(selectField, "Whatever")).toThrow();
+  });
+  it("validates calendar dates, control statuses and multiple-choice options", () => {
+    const field = dpiaFramework.sections[0].fields[0];
+    expect(() => validateFieldValue({ ...field, type: "date" }, "2026-02-29")).toThrow();
+    expect(validateFieldValue({ ...field, type: "date" }, "2028-02-29")).toBe("2028-02-29");
+    expect(() => validateFieldValue({ ...field, type: "control_status" }, "unknown")).toThrow();
+    expect(validateFieldValue({ ...field, type: "control_status" }, "verified")).toBe("verified");
+    const choices = { ...field, type: "multi_select" as const, options: ["A", "B"] };
+    expect(validateFieldValue(choices, ["A", "A"])).toEqual(["A"]);
+    expect(() => validateFieldValue(choices, ["other"])).toThrow();
+  });
+  it("checks embedded references as well as explicit links, without counting arbitrary strings", () => {
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    const copy = structuredClone(dpiaFramework);
+    copy.sections[0].fields[0].type = "evidence_reference";
+    expect(
+      referencedEvidence(copy, { processing_summary: [first, second], unrelated: ["not a link"] }, [first])
+    ).toEqual([first, second]);
   });
   it("rejects fields that are not in the pinned definition", () => {
     expect(() => applyPackPatch(dpiaFramework, {}, [{ field: "made_up", value: "value" }])).toThrow(

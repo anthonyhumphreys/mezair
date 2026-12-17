@@ -4,11 +4,11 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   resolve: {
     alias: {
-      "@": path.resolve(import.meta.dirname, "..")
-    }
+      "@": path.resolve(import.meta.dirname, ".."),
+    },
   },
   test: {
     environment: "node",
-    include: ["compliance/**/*.test.ts", "app/api/compliance/**/*.test.ts"]
-  }
+    include: ["compliance/**/*.test.ts", "app/api/compliance/**/*.test.ts"],
+  },
 });

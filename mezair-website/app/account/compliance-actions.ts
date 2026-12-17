@@ -13,7 +13,7 @@ export async function selectComplianceWorkspace(form: FormData) {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
-      path: "/"
+      path: "/",
     });
   } else jar.delete(workspaceCookie);
   redirect("/compliance");

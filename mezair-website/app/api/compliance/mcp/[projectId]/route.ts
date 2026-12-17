@@ -12,12 +12,12 @@ import {
   getProjectSnapshot,
   recordAuditFinding,
   recordEvidence,
-  startAudit
+  startAudit,
 } from "@/compliance/lib/mcp-service";
 import { enforceRateLimit } from "@/compliance/lib/rate-limit";
 
 const text = (value: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }]
+  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
 });
 
 function identityFromContext(context: ServerContext) {
@@ -26,7 +26,7 @@ function identityFromContext(context: ServerContext) {
     projectId: String(authInfo?.extra?.projectId),
     actorId: String(authInfo?.extra?.userId),
     orgId: String(authInfo?.extra?.orgId),
-    clientId: authInfo?.clientId ?? "unknown"
+    clientId: authInfo?.clientId ?? "unknown",
   };
 }
 
@@ -50,15 +50,15 @@ const handler = createMcpHandler(
           idempotencyKey: z.string().min(8).max(200),
           name: z.string().min(2).max(120),
           sourceLabel: z.string().min(1).max(300),
-          sourceUri: z.string().url().max(2000).optional()
-        })
+          sourceUri: z.string().url().max(2000).optional(),
+        }),
       },
       async (input, context) => {
         const identity = await authorise(context, "editor");
         await enforceRateLimit([
           `user:${identity.actorId}`,
           `client:${identity.clientId}`,
-          `project:${identity.projectId}`
+          `project:${identity.projectId}`,
         ]);
         return text(await startAudit({ ...input, ...identity }));
       }
@@ -79,15 +79,15 @@ const handler = createMcpHandler(
           evidenceExcerpt: z.string().min(3).max(2000),
           sourceLabel: z.string().min(1).max(300),
           sourceLocator: z.string().max(2000).optional(),
-          recommendation: z.string().min(3).max(2000)
-        })
+          recommendation: z.string().min(3).max(2000),
+        }),
       },
       async (input, context) => {
         const identity = await authorise(context, "editor");
         await enforceRateLimit([
           `user:${identity.actorId}`,
           `client:${identity.clientId}`,
-          `project:${identity.projectId}`
+          `project:${identity.projectId}`,
         ]);
         return text(await recordAuditFinding({ ...input, ...identity }));
       }
@@ -97,14 +97,14 @@ const handler = createMcpHandler(
       "complete_audit",
       {
         description: "Mark an agent-led audit complete after all findings have been submitted.",
-        inputSchema: z.object({ auditId: z.string().uuid() })
+        inputSchema: z.object({ auditId: z.string().uuid() }),
       },
       async (input, context) => {
         const identity = await authorise(context, "editor");
         await enforceRateLimit([
           `user:${identity.actorId}`,
           `client:${identity.clientId}`,
-          `project:${identity.projectId}`
+          `project:${identity.projectId}`,
         ]);
         return text(await completeAudit({ ...input, ...identity }));
       }
@@ -114,7 +114,7 @@ const handler = createMcpHandler(
       "get_project_context",
       {
         description:
-          "Get the purpose, active frameworks, current revisions and evidence-writing policy for this project."
+          "Get the purpose, active frameworks, current revisions and evidence-writing policy for this project.",
       },
       async (context) => {
         const identity = await authorise(context);
@@ -134,15 +134,15 @@ const handler = createMcpHandler(
           sourceLabel: z.string().min(1).max(300),
           sourceUri: z.string().url().max(2000).optional(),
           sourceTimestamp: z.string().datetime(),
-          contentHash: z.string().max(300).optional()
-        })
+          contentHash: z.string().max(300).optional(),
+        }),
       },
       async (input, context) => {
         const identity = await authorise(context, "editor");
         await enforceRateLimit([
           `user:${identity.actorId}`,
           `client:${identity.clientId}`,
-          `project:${identity.projectId}`
+          `project:${identity.projectId}`,
         ]);
         return text(await recordEvidence({ ...input, ...identity }));
       }
@@ -161,15 +161,15 @@ const handler = createMcpHandler(
             .min(1)
             .max(100),
           evidenceIds: z.array(z.string().uuid()).max(100).default([]),
-          rationale: z.string().min(3).max(2000)
-        })
+          rationale: z.string().min(3).max(2000),
+        }),
       },
       async (input, context) => {
         const identity = await authorise(context, "editor");
         await enforceRateLimit([
           `user:${identity.actorId}`,
           `client:${identity.clientId}`,
-          `project:${identity.projectId}`
+          `project:${identity.projectId}`,
         ]);
         try {
           return text(await commitPackPatch({ ...input, ...identity }));
@@ -182,10 +182,10 @@ const handler = createMcpHandler(
                   type: "text" as const,
                   text: JSON.stringify({
                     code: "REVISION_CONFLICT",
-                    currentRevision: (error as Error & { currentRevision?: number }).currentRevision
-                  })
-                }
-              ]
+                    currentRevision: (error as Error & { currentRevision?: number }).currentRevision,
+                  }),
+                },
+              ],
             };
           }
           throw error;
@@ -197,13 +197,13 @@ const handler = createMcpHandler(
       "checkpoint",
       {
         description:
-          "Return missing requirements, stale sections, unsupported claims, unresolved risks and current revisions."
+          "Return missing requirements, stale sections, unsupported claims, unresolved risks and current revisions.",
       },
       async (context) => {
         const identity = await authorise(context);
         return text({
           packs: await getPackStatus(identity.projectId),
-          instruction: "Escalate unmitigated high residual risks to a human before processing proceeds."
+          instruction: "Escalate unmitigated high residual risks to a human before processing proceeds.",
         });
       }
     );
@@ -227,9 +227,9 @@ const handler = createMcpHandler(
           contents: [
             {
               uri: "compliance://project/instructions",
-              text: JSON.stringify(await getProjectContext(identity.projectId))
-            }
-          ]
+              text: JSON.stringify(await getProjectContext(identity.projectId)),
+            },
+          ],
         };
       }
     );
@@ -239,7 +239,7 @@ const handler = createMcpHandler(
       "compliance://project/snapshot",
       {
         description: "Active framework definitions and current pack snapshots",
-        mimeType: "application/json"
+        mimeType: "application/json",
       },
       async (_, context) => {
         const identity = await authorise(context);
@@ -247,9 +247,9 @@ const handler = createMcpHandler(
           contents: [
             {
               uri: "compliance://project/snapshot",
-              text: JSON.stringify(await getProjectSnapshot(identity.projectId))
-            }
-          ]
+              text: JSON.stringify(await getProjectSnapshot(identity.projectId)),
+            },
+          ],
         };
       }
     );
@@ -264,9 +264,9 @@ const handler = createMcpHandler(
           contents: [
             {
               uri: "compliance://project/pack-status",
-              text: JSON.stringify(await getPackStatus(identity.projectId))
-            }
-          ]
+              text: JSON.stringify(await getPackStatus(identity.projectId)),
+            },
+          ],
         };
       }
     );
@@ -280,15 +280,15 @@ const handler = createMcpHandler(
             role: "user",
             content: {
               type: "text",
-              text: "Review this workflow's material decisions, data flows, vendors, controls and risks. Record structured evidence, patch supported fields against the current revision, then run checkpoint. Never send raw code or chat transcripts."
-            }
-          }
-        ]
+              text: "Review this workflow's material decisions, data flows, vendors, controls and risks. Record structured evidence, patch supported fields against the current revision, then run checkpoint. Never send raw code or chat transcripts.",
+            },
+          },
+        ],
       })
     );
   },
   {
-    serverInfo: { name: "mezair-compliance", version: "0.0.1" }
+    serverInfo: { name: "mezair-compliance", version: "0.0.1" },
   }
 );
 
@@ -308,8 +308,8 @@ const secured = withMcpAuth(
           userId,
           orgId,
           organisationId: organisation.id,
-          canEdit: membership.role !== "viewer"
-        }
+          canEdit: membership.role !== "viewer",
+        },
       };
     } catch {
       return undefined;

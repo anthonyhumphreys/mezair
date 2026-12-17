@@ -9,7 +9,7 @@ import { RestoreProjectButton } from "@/compliance/components/project-actions";
 
 export const dynamic = "force-dynamic";
 export default async function ProjectsPage() {
-  const { organisation, membership } = await requireOrganisation();
+  const { organisation, membership, readOnly } = await requireOrganisation();
   const rows = await getDb().select().from(projects).where(eq(projects.organisationId, organisation.id));
   return (
     <div className="shell">
@@ -24,9 +24,11 @@ export default async function ProjectsPage() {
                 Each project has its own framework versions, evidence history, pack revisions, and MCP URL.
               </p>
             </div>
-            <Link className="button primary" href="/compliance/projects/new">
-              New project
-            </Link>
+            {!readOnly && (
+              <Link className="button primary" href="/compliance/projects/new">
+                New project
+              </Link>
+            )}
           </div>
           <section className="card">
             {rows.map((project) =>
@@ -59,9 +61,11 @@ export default async function ProjectsPage() {
                 <p>
                   Select one or more published framework versions and add a short description of the work.
                 </p>
-                <Link className="button primary" href="/compliance/projects/new">
-                  Create project
-                </Link>
+                {!readOnly && (
+                  <Link className="button primary" href="/compliance/projects/new">
+                    Create project
+                  </Link>
+                )}
               </div>
             )}
           </section>

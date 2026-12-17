@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 type Framework = { id: string; name: string; description: string; version: number };
-export function ProjectForm({ workspaceId }: { workspaceId: string }) {
+export function ProjectForm({ workspaceId, connecting }: { workspaceId: string; connecting?: boolean }) {
   const router = useRouter();
   const [frameworks, setFrameworks] = useState<Framework[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -24,24 +24,34 @@ export function ProjectForm({ workspaceId }: { workspaceId: string }) {
     setPending(true);
     setError("");
     const form = new FormData(event.currentTarget);
-    const response = await fetch("/api/compliance/projects", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        workspaceId,
-        name: form.get("name"),
-        purpose: form.get("purpose"),
-        frameworkVersionIds: selected
-      })
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      setError(result.error ?? "Could not create project.");
+    try {
+      const response = await fetch("/api/compliance/projects", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspaceId,
+          name: form.get("name"),
+          purpose: form.get("purpose"),
+          frameworkVersionIds: selected,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setError(result.error ?? "Could not create project.");
+        setPending(false);
+        return;
+      }
+      if (connecting) {
+        const path = new URL(window.location.href);
+        path.searchParams.set("selected", result.id);
+        router.replace(path.pathname + path.search);
+      } else router.push(`/compliance/projects/${result.id}`);
+      router.refresh();
+    } catch {
+      setError("Could not confirm project creation. Refresh to check your projects.");
+    } finally {
       setPending(false);
-      return;
     }
-    router.push(`/compliance/projects/${result.id}`);
-    router.refresh();
   }
   return (
     <form onSubmit={submit} className="card" style={{ padding: 28, display: "grid", gap: 22, maxWidth: 760 }}>

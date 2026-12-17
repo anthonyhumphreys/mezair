@@ -316,3 +316,28 @@ p { text-wrap: pretty; }
 
 }
 @keyframes compliance-spin { to { transform: rotate(360deg); } }
+.compliance-workspace .archive-notice {
+  padding: 12px 24px;
+  text-align: center;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.compliance-workspace .archive-notice a { text-decoration: underline; }
+.compliance-workspace .desktop-consent {
+  max-width: 760px;
+  margin-inline: auto;
+  display: grid;
+  gap: 18px;
+  font-size: 15px;
+}
+.compliance-workspace .desktop-consent .page-head { margin-bottom: 0; }
+.compliance-workspace .desktop-consent .page-head p { margin-top: 10px; }
+.compliance-workspace .desktop-consent .text-link { text-decoration: underline; }
+.compliance-workspace .desktop-consent .card-body { display: grid; gap: 20px; padding: 24px; }
+.compliance-workspace .desktop-consent .button { justify-self: start; }
+.compliance-workspace .desktop-consent summary { cursor: pointer; font-weight: 600; padding: 8px 0 14px; }
+.compliance-workspace .connection-card summary { padding: 16px 22px; cursor: pointer; font-weight: 600; font-size: 14px; }
+.compliance-workspace .connection-card .card-body { border-top: 1px solid var(--line); display: grid; gap: 18px; font-size: 14px; }
+.compliance-workspace .connection-card .card-body > div:not(.code-box) { display: grid; gap: 10px; justify-items: start; }
+.compliance-workspace .section-head h2, .compliance-workspace .pack-section h3 { font-weight: 650; }
+.compliance-workspace .main { min-width: 0; overflow-wrap: anywhere; }

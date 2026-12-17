@@ -15,7 +15,7 @@ describe("entitlements", () => {
         entitlement: "trialing",
         trialEndsAt: future,
         meter: "exports",
-        usage: TRIAL_LIMITS.exports - 1
+        usage: TRIAL_LIMITS.exports - 1,
       })
     ).not.toThrow();
     expect(() =>
@@ -23,7 +23,7 @@ describe("entitlements", () => {
         entitlement: "trialing",
         trialEndsAt: future,
         meter: "exports",
-        usage: TRIAL_LIMITS.exports
+        usage: TRIAL_LIMITS.exports,
       })
     ).toThrow("TRIAL_EXPORTS_LIMIT");
   });

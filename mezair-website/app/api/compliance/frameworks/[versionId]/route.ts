@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/compliance/db";
 import { auditEvents, frameworkTemplates, frameworkVersions } from "@/compliance/db/schema";
-import { apiRoute } from "@/compliance/lib/api";
+import { apiRoute, readJson } from "@/compliance/lib/api";
 import { auditRecord } from "@/compliance/lib/audit";
 import { assertWritable } from "@/compliance/lib/entitlements";
 import { frameworkDefinitionSchema } from "@/compliance/lib/framework";
@@ -11,12 +11,12 @@ import { requireOrganisationRole } from "@/compliance/lib/organisation";
 const inputSchema = z.object({
   name: z.string().min(2).max(160),
   description: z.string().min(10).max(2000),
-  definition: frameworkDefinitionSchema
+  definition: frameworkDefinitionSchema,
 });
 
 export const PUT = apiRoute(
   async (request: Request, { params }: { params: Promise<{ versionId: string }> }) => {
-    const input = inputSchema.parse(await request.json());
+    const input = inputSchema.parse(await readJson(request));
     const { versionId } = await params;
     const { organisation, userId } = await requireOrganisationRole("admin");
     assertWritable(organisation.entitlement, organisation.trialEndsAt);
@@ -54,7 +54,7 @@ export const PUT = apiRoute(
           action: "framework.draft_updated",
           targetType: "framework_version",
           targetId: version.id,
-          metadata: { version: version.version }
+          metadata: { version: version.version },
         })
       );
       return version;

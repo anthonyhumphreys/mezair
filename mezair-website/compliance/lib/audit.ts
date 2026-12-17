@@ -16,6 +16,6 @@ export function auditRecord(input: AuditRecord) {
     action: input.action,
     targetType: input.targetType,
     targetId: input.targetId,
-    metadata: input.metadata ?? {}
+    metadata: input.metadata ?? {},
   };
 }

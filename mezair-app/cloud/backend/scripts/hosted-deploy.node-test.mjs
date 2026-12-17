@@ -512,6 +512,29 @@ test('beta deploys without Stripe prices and paid signup requires explicit check
   }
 });
 
+test('optional Compliance prices are distinct even when checkout is closed', () => {
+  const check = (overrides) =>
+    validateCheckoutSecrets(
+      {
+        vars: {
+          HOSTED_CHECKOUT_ENABLED: 'false',
+          STRIPE_PRICE_SYNC_MONTHLY: 'price_personal',
+          STRIPE_PRICE_TEAM_ANNUAL: 'price_team',
+          STRIPE_PRICE_COMPLIANCE_MONTHLY: 'price_compliance',
+          ...overrides,
+        },
+      },
+      {},
+      'staging',
+    );
+  assert.doesNotThrow(() => check({}));
+  assert.doesNotThrow(() => check({ STRIPE_PRICE_COMPLIANCE_ANNUAL: 'price_compliance_year' }));
+  for (const other of ['price_personal', 'price_team', 'price_compliance']) {
+    assert.throws(() => check({ STRIPE_PRICE_COMPLIANCE_ANNUAL: other }), /must be unique/);
+  }
+  assert.throws(() => check({ STRIPE_PRICE_COMPLIANCE_MONTHLY: 'prod_x' }), /Stripe price ID/);
+});
+
 test('paid signup can be explicitly enabled only with prices, HTTPS return URLs and Stripe secrets', () => {
   const config = {
     vars: {

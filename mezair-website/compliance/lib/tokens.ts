@@ -17,7 +17,7 @@ export async function issueToken(projectId: string, workosUserId: string, worksp
     .values(values)
     .onConflictDoUpdate({
       target: [projectTokens.projectId, projectTokens.workosUserId],
-      set: values
+      set: values,
     });
   return token;
 }
@@ -36,5 +36,6 @@ export async function authorizeToken(token?: string, projectId?: string) {
     { workosClientId, workosUserId: record.workosUserId },
     record.workspaceKey
   );
+  if (context.readOnly) throw new Error("FORBIDDEN");
   return projectForWorkspace(record.projectId, context);
 }

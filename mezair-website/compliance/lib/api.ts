@@ -6,6 +6,7 @@ const statusByCode: Record<string, number> = {
   ORGANISATION_REQUIRED: 401,
   FORBIDDEN: 403,
   INVALID_ORIGIN: 403,
+  INVALID_JSON: 400,
   ORGANISATION_MEMBERSHIP_REVOKED: 403,
   ORGANISATION_READ_ONLY: 403,
   ORGANISATION_READ_ONLY_OR_EXPORT_LIMIT: 403,
@@ -22,6 +23,7 @@ const statusByCode: Record<string, number> = {
   FRAMEWORK_DRAFT_NOT_FOUND: 404,
   FRAMEWORK_VERSION_NOT_FOUND: 404,
   SECTION_NOT_FOUND: 404,
+  EMPTY_REVISION: 400,
   REVISION_CONFLICT: 409,
   ROLLBACK_FRAMEWORK_MISMATCH: 409,
   FRAMEWORK_KEY_MISMATCH: 409,
@@ -43,8 +45,17 @@ const statusByCode: Record<string, number> = {
   AUDIT_NOT_FOUND: 404,
   AUDIT_FINDING_NOT_FOUND: 404,
   AUDIT_PROJECT_REQUIRED: 400,
-  AUDIT_COMPLETED: 409
+  AUDIT_COMPLETED: 409,
 };
+
+export async function readJson(request: Request): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error("INVALID_JSON");
+    throw error;
+  }
+}
 
 export function errorCode(error: unknown) {
   if (error instanceof ZodError) return "VALIDATION_ERROR";
@@ -73,7 +84,7 @@ function errorResponse(error: unknown, requestId: string) {
       error: status >= 500 ? "Something went wrong" : code,
       code,
       ...(details ? { details } : {}),
-      ...(currentRevision !== undefined ? { currentRevision } : {})
+      ...(currentRevision !== undefined ? { currentRevision } : {}),
     },
     { status }
   );

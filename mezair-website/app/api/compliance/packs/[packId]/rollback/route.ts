@@ -2,24 +2,28 @@ import { and, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/compliance/db";
 import { auditEvents, packs, packRevisions } from "@/compliance/db/schema";
-import { apiRoute } from "@/compliance/lib/api";
+import { apiRoute, readJson } from "@/compliance/lib/api";
 import { auditRecord } from "@/compliance/lib/audit";
 import { requireProjectAccess } from "@/compliance/lib/auth";
 import { assertWritable } from "@/compliance/lib/entitlements";
 
 const inputSchema = z.object({
+  baseRevision: z.number().int().nonnegative(),
   revision: z.number().int().nonnegative(),
-  rationale: z.string().min(3).max(2000)
+  rationale: z.string().min(3).max(2000),
 });
 export const POST = apiRoute(
   async (request: Request, { params }: { params: Promise<{ packId: string }> }) => {
-    const input = inputSchema.parse(await request.json());
+    const input = inputSchema.parse(await readJson(request));
     const { packId } = await params;
     const [pack] = await getDb().select().from(packs).where(eq(packs.id, packId)).limit(1);
     if (!pack) return Response.json({ error: "Pack not found" }, { status: 404 });
     const access = await requireProjectAccess(pack.projectId, "editor");
     assertWritable(access.organisation.entitlement, access.organisation.trialEndsAt);
     const result = await getDb().transaction(async (tx) => {
+      const [current] = await tx.select().from(packs).where(eq(packs.id, packId)).for("update");
+      if (current?.currentRevision !== input.baseRevision || current.currentRevision !== pack.currentRevision)
+        throw new Error("REVISION_CONFLICT");
       const [source] = await tx
         .select()
         .from(packRevisions)
@@ -54,7 +58,7 @@ export const POST = apiRoute(
           snapshot: source.snapshot,
           rationale: input.rationale,
           actorId: access.userId,
-          sourceRevisionId: source.id
+          sourceRevisionId: source.id,
         })
         .returning();
       await tx.insert(auditEvents).values(
@@ -65,7 +69,7 @@ export const POST = apiRoute(
           action: "pack.rolled_back",
           targetType: "pack_revision",
           targetId: revision.id,
-          metadata: { sourceRevision: input.revision, revision: next }
+          metadata: { sourceRevision: input.revision, revision: next },
         })
       );
       return revision;

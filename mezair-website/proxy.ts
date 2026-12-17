@@ -19,6 +19,10 @@ const unauthenticatedPaths = [
   "/waitlist",
   "/invite",
   "/artifacts/:path*",
+  // These endpoints perform project bearer or cron authentication themselves.
+  "/api/compliance/mcp/:projectId",
+  "/api/compliance/desktop",
+  "/api/compliance/cron/purge",
   "/callback",
   "/auth/callback",
   // Metadata routes (social cards, icons, manifest) are fetched by crawlers without a session.

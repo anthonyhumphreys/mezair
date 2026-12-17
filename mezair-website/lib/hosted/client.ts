@@ -242,10 +242,11 @@ export function createCheckout(
   identity: HostedIdentity,
   interval: HostedBillingInterval,
   organizationId?: string,
-  seats?: number
+  seats?: number,
+  product: "sync" | "compliance" = "sync"
 ): Promise<HostedCheckoutResult> {
   return hostedCall<HostedCheckoutResult>("/internal/hosted/checkout", {
-    ...identity, interval, planKey: organizationId ? "sync_team" : "sync_personal",
+    ...identity, interval, planKey: organizationId ? "sync_team" : product === "compliance" ? "compliance" : "sync_personal",
     ...(organizationId ? { organizationId, seats } : {})
   });
 }

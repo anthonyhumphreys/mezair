@@ -114,6 +114,14 @@ function JourneyLink({ entry }: { entry: { slug: string; navTitle: string } }) {
 }
 
 function ProductProof({ productId }: { productId: Exclude<ProductId, "start" | "project"> }) {
+  if (productId === "compliance") return (
+    <figure className="rounded-xl border bg-card p-6">
+      <figcaption className="text-sm text-muted-foreground">Example evidence entry · Data retention</figcaption>
+      <p className="mt-3 text-lg font-medium">Delete temporary import files after 24 hours.</p>
+      <p className="mt-2 text-sm">Source · Architecture decision 12</p>
+      <Link className="mt-5 inline-block underline" href="/docs/compliance/get-started">Connect Desktop and record a decision</Link>
+    </figure>
+  );
   if (productId === "sync") return <EnvelopeBoundary />;
   if (productId === "desktop") return <WorkbenchStill step={2} />;
 

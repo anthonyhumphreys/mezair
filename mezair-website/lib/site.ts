@@ -4,6 +4,7 @@ import {
   Code2,
   Cpu,
   Factory,
+  FileCheck2,
   GitBranch,
   Compass,
   LockKeyhole,
@@ -39,7 +40,7 @@ export const hostedSignupNotice = "Hosting is invite-only until full public laun
 /** Agent providers Mezair Desktop can drive today (mezair-app/src/shared/agent-providers.ts). */
 export const desktopProviders = ["Codex", "Claude Code", "Grok Build", "Devin", "OpenAI", "Azure OpenAI", "LLMGateway"] as const;
 
-export type ProductId = "desktop" | "sync" | "registry" | "node-base" | "cloud";
+export type ProductId = "desktop" | "sync" | "compliance" | "registry" | "node-base" | "cloud";
 
 export type Product = {
   id: ProductId;
@@ -133,6 +134,30 @@ export const sync: Product = {
     { label: "Run your own backend", href: "/docs/sync/self-deploy" },
     { label: "Status and limits", href: "/docs/sync/status-and-limits" }
   ]
+};
+
+export const compliance: Product = {
+  id: "compliance",
+  title: "Mezair Compliance",
+  shortTitle: "Compliance",
+  repoName: "mezair-website/compliance/",
+  tagline: "Keep evidence alongside the decisions behind each project.",
+  description: "Start with a DPIA or security assurance framework. Record decisions from Desktop, connect an agent to a single project and review its findings before adding them to the evidence record.",
+  boundary: "Stores structured project data, evidence and versioned packs on the hosted service. You decide what to submit. Compliance does not certify your project.",
+  status: "Beta. Available separately or included with paid hosted Sync & Mesh. Check Billing for availability on your account.",
+  statusLabel: "Beta",
+  icon: FileCheck2,
+  href: "/docs/compliance",
+  startHref: "/compliance",
+  startLabel: "Open Compliance",
+  repoHref: `${repoTree}/mezair-website/compliance`,
+  command: "Open Mezair Compliance",
+  points: [
+    "See missing requirements in Desktop",
+    "Compare revisions and review sections after changes",
+    "Export a specific revision as a PDF"
+  ],
+  links: [{ label: "Connect a project", href: "/docs/compliance/get-started" }]
 };
 
 export const registry: Product = {
@@ -231,7 +256,7 @@ export const cloud: Product = {
 };
 
 /** Everything in the stack, in the order a newcomer meets it. */
-export const products: Product[] = [desktop, sync, registry, nodeBase, cloud];
+export const products: Product[] = [desktop, sync, compliance, registry, nodeBase, cloud];
 /** The independent tools beside Desktop. */
 export const companionProducts: Product[] = [registry, nodeBase, cloud];
 export const productById = new Map(products.map((product) => [product.id, product]));
@@ -240,6 +265,7 @@ export const accountNavItems = [
   { label: "Overview", href: "/account" },
   { label: "Workspace", href: "/account/workspace" },
   { label: "Dashboard", href: "/account/dashboard" },
+  { label: "Compliance", href: "/compliance" },
   { label: "Billing", href: "/account/billing" },
   { label: "Organisation", href: "/account/organizations" },
   { label: "Devices", href: "/account/devices" },
@@ -300,7 +326,7 @@ export const agentEnvironments = [
 ] as const;
 
 export type Plan = {
-  id: "desktop" | "sync" | "team" | "self-host";
+  id: "desktop" | "sync" | "compliance" | "team" | "self-host";
   name: string;
   price: string;
   cadence: string;
@@ -342,6 +368,7 @@ export const plans: Plan[] = [
     summary: "Encrypted sync and Mesh jobs across your machines.",
     features: [
       "Everything in Desktop",
+      "Mezair Compliance project packs and evidence",
       "Encrypted sync of workspaces, templates, agents and settings",
       "Send jobs to your other machines with Mesh",
       "Hand a running session to another machine",
@@ -387,7 +414,7 @@ export const plans: Plan[] = [
 export const pricingFaqs = [
   {
     q: "Is Mezair Desktop really free?",
-    a: "Yes. The desktop app is free and open source, with no account needed for local use. The self-hosted Sync & Mesh backend is free too; you cover your own infrastructure. You pay Mezair only when we host the backend for you. Model providers bill you separately."
+    a: "Yes. The desktop app is free and open source, with no account needed for local use. The self-hosted Sync & Mesh backend is free too; you cover your own infrastructure. Hosted Sync & Mesh and standalone Compliance are paid subscriptions. Model providers bill you separately."
   },
   {
     q: "Can I use my Claude Code subscription?",

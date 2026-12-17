@@ -1565,6 +1565,10 @@ const api: MezairAPI = {
   },
 
   compliance: {
+    project: (workspaceId: string, token?: string) => ipcRenderer.invoke('compliance:project', workspaceId, token),
+    disconnect: (workspaceId: string) => ipcRenderer.invoke('compliance:disconnect', workspaceId),
+    evidence: (workspaceId: string, input: import('../shared/compliance-project').ComplianceEvidence) => ipcRenderer.invoke('compliance:evidence', workspaceId, input),
+    open: (destination: 'projects' | 'billing' | 'audit', projectId?: string) => ipcRenderer.invoke('compliance:open', destination, projectId),
     generate: (repoId: string, docType: ComplianceDocType) =>
       ipcRenderer.invoke('compliance:generate', repoId, docType),
     list: (repoId: string) => ipcRenderer.invoke('compliance:list', repoId),

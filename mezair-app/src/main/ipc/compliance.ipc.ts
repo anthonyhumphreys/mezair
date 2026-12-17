@@ -1,3 +1,9 @@
+import {
+  complianceProject,
+  disconnectComplianceProject,
+  openCompliance,
+  submitComplianceEvidence,
+} from '../services/compliance-project.service.js';
 import { ipcMain, BrowserWindow } from 'electron';
 import type { ComplianceDocType } from '../../shared/types.js';
 import {
@@ -14,6 +20,18 @@ function sendToRenderer(channel: string, payload: unknown): void {
 }
 
 export function registerComplianceHandlers(): void {
+  ipcMain.handle('compliance:project', (_, workspaceId, token) =>
+    complianceProject(workspaceId, token),
+  );
+  ipcMain.handle('compliance:disconnect', (_, workspaceId) =>
+    disconnectComplianceProject(workspaceId),
+  );
+  ipcMain.handle('compliance:evidence', (_, workspaceId, evidence) =>
+    submitComplianceEvidence(workspaceId, evidence),
+  );
+  ipcMain.handle('compliance:open', (_, destination, projectId) =>
+    openCompliance(destination, projectId),
+  );
   ipcMain.handle(
     'compliance:generate',
     async (_event, repoId: string, docType: ComplianceDocType) => {

@@ -7,6 +7,7 @@ import {
   upsertSubscriptionFromStripe,
 } from '../src/hosted/billing';
 import {
+  handleBillingOverview,
   handleOrganizationSeatChange,
   handleOrganizationSeatConfirm,
   handleOrganizationSeatQuote,
@@ -237,6 +238,26 @@ afterEach(async () => {
 });
 
 describe('hosted team seat billing', () => {
+  it('includes Compliance for a funded team seat and removes access on release', async () => {
+    const fixture = await createTeamFixture();
+    const seat = makeId('seat');
+    const now = Date.now();
+    const overview = () => invoke(handleBillingOverview, { ...fixture.identity });
+    expect((await overview()).body['complianceAccess']).toBeNull();
+    await hostedDb()
+      .prepare(
+        "INSERT INTO hosted_team_seat_assignments (id, organization_id, billing_account_id, state, created_at, updated_at) VALUES (?, ?, ?, 'assigned', ?, ?)",
+      )
+      .bind(seat, fixture.organizationId, fixture.accountId, now, now)
+      .run();
+    expect((await overview()).body['complianceAccess']).toBe('sync');
+    await hostedDb()
+      .prepare("UPDATE hosted_team_seat_assignments SET state = 'released' WHERE id = ?")
+      .bind(seat)
+      .run();
+    expect((await overview()).body['complianceAccess']).toBeNull();
+  });
+
   it('rejects stale seat quote, confirm, and change requests without contacting Stripe', async () => {
     const fixture = await createTeamFixture();
     const common = {

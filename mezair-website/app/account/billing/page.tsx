@@ -1,3 +1,4 @@
+import { selectComplianceWorkspace } from "../compliance-actions";
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -9,7 +10,7 @@ import { formatDate, hostedFailureMessage, loadAccountContext, tryHosted } from 
 import { getBilling } from "@/lib/hosted";
 import type { HostedIdentity } from "@/lib/hosted/types";
 
-export const metadata: Metadata = { title: "Hosted Sync & Mesh billing | Mezair" };
+export const metadata: Metadata = { title: "Billing | Mezair" };
 
 export default async function BillingPage() {
   const ctx = await loadAccountContext();
@@ -25,19 +26,37 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
       billing.data.entitlement.reason === "preview-ended");
   const canCheckout = billing.ok && billing.data.lifecycle === "active" && billing.data.checkoutAvailable;
 
+  const standalone = billing.ok ? billing.data.complianceSubscription : null;
+  const subscribed = standalone && !["canceled", "incomplete_expired"].includes(standalone.status);
   return (
     <div className="grid gap-6">
       <header className="grid gap-2">
         <h1 className="text-3xl font-semibold tracking-[-0.02em]">
-          {needsSubscription ? "Set up hosted Sync & Mesh" : "Hosted Sync & Mesh"}
+          Billing
         </h1>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          {needsSubscription
-            ? "Set up a subscription here, then connect your devices from Mezair."
+          {needsSubscription && !standalone
+            ? "Choose standalone Compliance or hosted Sync & Mesh. Only Sync & Mesh requires device setup."
             : <>Manage your hosted access and subscription. View <Link href="/pricing" className="underline underline-offset-4">pricing</Link>.</>}
         </p>
       </header>
 
+      {billing.ok && <Card id="compliance">
+        <CardHeader>
+          <CardTitle><Link href="/docs/compliance">Mezair Compliance · Beta</Link></CardTitle>
+          <CardDescription>Keep project evidence, review audit findings and export versioned packs. Included with paid hosted Sync &amp; Mesh or available separately.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 text-sm">
+          {standalone && <p>Standalone · {standalone.status} · billed per {standalone.interval}{standalone.cancelAtPeriodEnd ? " · ends after this period" : ""}</p>}
+          {billing.data.complianceAccess === "sync" && <p>Included with your Sync &amp; Mesh subscription.{subscribed && " Manage your separate subscription below to avoid paying twice."}</p>}
+          {!process.env.COMPLIANCE_DATABASE_URL ? <p>The Compliance workspace is unavailable on this deployment.</p> : billing.data.complianceAccess ? <form action={selectComplianceWorkspace}>
+            <button className="underline" type="submit">Open personal Compliance workspace</button>
+            {billing.data.complianceTeamId && <button name="workspace" value={"team:" + billing.data.complianceTeamId} type="submit" className="ml-4 underline">Open team workspace</button>}
+          </form> : !subscribed && canCheckout && billing.data.complianceIntervals?.length ?
+            <BillingActions hasStripeCustomer={false} checkoutAvailable complianceIntervals={billing.data.complianceIntervals} /> :
+            <p>{subscribed ? "Waiting for payment confirmation." : "Standalone checkout is currently unavailable."}</p>}
+        </CardContent>
+      </Card>}
       <Card>
         <CardHeader>
           <div className="flex items-start justify-between gap-3">
@@ -116,12 +135,12 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
       {billing.ok ? (
         <Card>
           <CardHeader>
-            <CardTitle>{needsSubscription && billing.data.subscription === null ? "Choose a plan" : "Personal subscription"}</CardTitle>
+            <CardTitle>Personal Sync &amp; Mesh</CardTitle>
             <CardDescription>
               {billing.data.subscription === null
                 ? canCheckout
                   ? "Choose monthly or annual billing. You can enter a beta promotion code in Stripe Checkout."
-                  : "You don’t have a personal subscription."
+                  : "You don’t have a personal Sync & Mesh subscription."
                 : "Manage your Mezair-hosted Sync & Mesh subscription."}
             </CardDescription>
           </CardHeader>
@@ -165,7 +184,7 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
                 (!["canceled", "incomplete_expired"].includes(billing.data.subscription.status) ||
                   billing.data.entitlement.fundedBy === "personal")}
               hasStripeCustomer={
-                billing.data.subscription !== null || billing.data.pendingCheckout !== null
+                !!standalone || billing.data.subscription !== null || billing.data.pendingCheckout !== null
               }
             />
             {needsSubscription && !canCheckout ? (

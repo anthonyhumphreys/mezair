@@ -82,17 +82,21 @@ const DISPLAY_NAME_MAX = 80;
 export async function createCheckoutAction(
   interval: HostedBillingInterval,
   organizationId?: string,
-  seats?: number
+  seats?: number,
+  product: "sync" | "compliance" = "sync"
 ): Promise<ActionResult<HostedCheckoutResult>> {
   const identity = await requireIdentity();
   if (!identity) return NOT_CONFIGURED;
+  if (product === "compliance" && (!process.env.COMPLIANCE_DATABASE_URL || organizationId !== undefined)) {
+    return { ok: false, message: "Standalone Compliance is unavailable." };
+  }
   if ((interval !== "month" && interval !== "year") ||
     (organizationId !== undefined && (!/^[A-Za-z0-9_-]{1,255}$/.test(organizationId) ||
       !Number.isSafeInteger(seats) || seats! < 5 || seats! > 50))) {
     return { ok: false, message: "Choose a billing interval and 5 to 50 team seats." };
   }
   try {
-    return { ok: true, data: await createCheckout(identity, interval, organizationId, seats) };
+    return { ok: true, data: await createCheckout(identity, interval, organizationId, seats, product) };
   } catch (error) { return fail(error); }
 }
 

@@ -53,6 +53,14 @@ export const docsProducts = [
     repoName: "mezair-app/ + mezair-cloud/"
   },
   {
+    id: "compliance",
+    label: "Mezair Compliance",
+    shortLabel: "Compliance",
+    href: "/docs/compliance",
+    folder: "compliance",
+    repoName: "mezair-website/compliance/"
+  },
+  {
     id: "cloud",
     label: "Mezair Cloud",
     shortLabel: "Cloud",

@@ -85,6 +85,10 @@ export interface HostedBillingOverview {
   /** Backend-authoritative environment gate for personal checkout. */
   checkoutAvailable: boolean;
   subscription: HostedSubscription | null;
+  complianceTeamId?: string | null;
+  complianceAccess?: "sync" | "standalone" | null;
+  complianceSubscription?: HostedSubscription | null;
+  complianceIntervals?: HostedBillingInterval[];
   personalSubscription?: HostedSubscription | null;
   teamSponsorship: HostedTeamSponsorship | null;
   pendingCheckout: HostedPendingCheckout | null;

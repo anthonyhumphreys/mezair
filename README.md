@@ -7,7 +7,7 @@ Monorepo for the Mezair projects. Each project is an independent workspace with 
 | [`mezair-app/`](mezair-app/)           | Mezair Desktop — Electron app for repo-aware developer workflows, plus the Expo mobile companion (`mobile/`), Remotion video project (`video/`), and Raycast extension (`raycast/`). |
 | [`mezair-cloud/`](mezair-cloud/)       | Mezair Cloud — agent-ready, portable TypeScript application platform with typed runtime capabilities and deployment adapters.                                                        |
 | [`mezair-registry/`](mezair-registry/) | Mezair Registry — npm registry gateway with package risk analysis and deterministic dependency policy, plus the Mezair Node Base hardened devcontainer image.                        |
-| [`mezair-website/`](mezair-website/)   | Public website and documentation for all Mezair projects (Next.js, deployed to Vercel).                                                                                              |
+| [`mezair-website/`](mezair-website/)   | Public website, account portal and [Mezair Compliance](mezair-website/compliance/README.md) (Next.js on Vercel).                                                                                              |
 
 ## Working in this repo
 

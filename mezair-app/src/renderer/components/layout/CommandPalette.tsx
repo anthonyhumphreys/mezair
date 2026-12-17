@@ -726,6 +726,16 @@ export function CommandPalette({
         action: () => go('/db-insights'),
       },
       {
+        id: 'act-compliance-project',
+        label: 'Open Mezair Compliance',
+        description: 'Connect a project, check requirements and record evidence.',
+        section: 'Actions',
+        icon: <Shield size={16} />,
+        feature: 'compliance',
+        keywords: ['audit', 'evidence', 'DPIA', 'framework', 'compliance', 'library'],
+        action: () => go(libraryPath({ kind: 'compliance' })),
+      },
+      {
         id: 'act-create-diagram',
         label: 'Create Architecture Diagram',
         description: 'Open the diagram tool in the Library.',

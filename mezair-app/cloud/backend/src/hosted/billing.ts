@@ -1,7 +1,7 @@
 // stripe_subscriptions is a verbatim provider mirror: webhook upserts
 // overwrite the Stripe-owned fields (status, period end, cancel flag)
 // wholesale because event order is not guaranteed and reconciliation is
-// the repair path. Two columns are our own bookkeeping and survive every
+// the repair path. Within one plan, payment history survives each
 // upsert: has_paid_invoice only ever moves 0 -> 1 (recordInvoicePaid),
 // and first_failed_renewal_at sticks at the FIRST failed renewal so
 // Stripe retry attempts can never restart the grace clock.
@@ -277,9 +277,9 @@ export async function upsertStripeCustomer(
 
 /**
  * Last-writer-wins mirror of a Stripe subscription object. Stripe-owned
- * fields are overwritten with the event's values; our bookkeeping columns
- * (has_paid_invoice, first_failed_renewal_at) are deliberately absent
- * from the UPDATE so an event can never unset them. Stripe timestamps
+ * fields are overwritten with the event's values. Payment and renewal
+ * history resets on plan changes so an invoice for one product cannot
+ * fund the other. Stripe timestamps
  * arrive in seconds and are stored in milliseconds.
  */
 export async function upsertSubscriptionFromStripe(
@@ -315,6 +315,9 @@ export async function upsertSubscriptionFromStripe(
          stripe_subscription_item_id = excluded.stripe_subscription_item_id,
          seat_quantity = excluded.seat_quantity,
          status = excluded.status,
+         has_paid_invoice = CASE WHEN plan_key = excluded.plan_key THEN has_paid_invoice ELSE 0 END,
+         paid_through = CASE WHEN plan_key = excluded.plan_key THEN paid_through ELSE NULL END,
+         first_failed_renewal_at = CASE WHEN plan_key = excluded.plan_key THEN first_failed_renewal_at ELSE NULL END,
          plan_key = excluded.plan_key,
          interval = excluded.interval,
          current_period_end = excluded.current_period_end,
@@ -346,13 +349,32 @@ export async function upsertSubscriptionFromStripe(
 }
 
 /** Match provider prices only to the deployment's explicit, allowlisted catalog. */
+export function compliancePrice(env: Env, interval: BillingInterval): string | undefined {
+  const price =
+    interval === 'year' ? env.STRIPE_PRICE_COMPLIANCE_ANNUAL : env.STRIPE_PRICE_COMPLIANCE_MONTHLY;
+  if (
+    !price ||
+    !/^price_[A-Za-z0-9_]+$/.test(price) ||
+    [
+      env.STRIPE_PRICE_SYNC_MONTHLY,
+      env.STRIPE_PRICE_SYNC_ANNUAL,
+      env.STRIPE_PRICE_TEAM_MONTHLY,
+      env.STRIPE_PRICE_TEAM_ANNUAL,
+    ].includes(price) ||
+    env.STRIPE_PRICE_COMPLIANCE_MONTHLY === env.STRIPE_PRICE_COMPLIANCE_ANNUAL
+  )
+    return undefined;
+  return price;
+}
+
 export function hostedPlanForPrice(
   env: Env,
   priceId: string,
   interval: string | null | undefined,
   quantity: number | null,
-): 'sync_personal' | 'sync_team' | 'unsupported' {
+): 'sync_personal' | 'sync_team' | 'compliance' | 'unsupported' {
   if (interval !== 'month' && interval !== 'year') return 'unsupported';
+  if (quantity === 1 && priceId === compliancePrice(env, interval)) return 'compliance';
   const personalPrice =
     interval === 'year' ? env.STRIPE_PRICE_SYNC_ANNUAL : env.STRIPE_PRICE_SYNC_MONTHLY;
   const teamPrice =
@@ -669,14 +691,15 @@ export async function setBillingMeta(db: D1Database, key: string, value: string)
 export async function latestSubscriptionForAccount(
   db: D1Database,
   billingAccountId: string,
+  plan: 'sync_personal' | 'compliance' = 'sync_personal',
 ): Promise<StripeSubscriptionRow | null> {
   return db
     .prepare(
       `SELECT * FROM stripe_subscriptions
-       WHERE billing_account_id = ? AND organization_id IS NULL
+       WHERE billing_account_id = ? AND organization_id IS NULL AND plan_key = ?
        ORDER BY verified_at DESC, updated_at DESC LIMIT 1`,
     )
-    .bind(billingAccountId)
+    .bind(billingAccountId, plan)
     .first<StripeSubscriptionRow>();
 }
 
@@ -836,38 +859,67 @@ export async function getEntitlementSnapshot(
   now: number,
   limits: HostedLimits,
   billingUnavailable: boolean,
-): Promise<{ entitlement: HostedEntitlement; paidThrough: number | null }> {
+): Promise<{
+  entitlement: HostedEntitlement;
+  complianceAccess: 'sync' | 'standalone' | null;
+  complianceTeamId: string | null;
+  paidThrough: number | null;
+}> {
   const { results } = await db
     .prepare(
       `SELECT * FROM stripe_subscriptions WHERE billing_account_id = ? AND organization_id IS NULL`,
     )
     .bind(billingAccount.id)
     .all<StripeSubscriptionRow>();
-  const subscriptions: HostedSubscriptionState[] = results.map((row) => ({
-    planKey: 'sync_personal',
-    status: row.status as HostedSubscriptionState['status'],
-    hasPaidInvoice: row.has_paid_invoice === 1 && row.plan_key === 'sync_personal',
-    paidThrough: row.paid_through ?? 0,
-    failedRenewalAt: row.first_failed_renewal_at,
-    cancelAtPeriodEnd: row.cancel_at_period_end === 1,
-    verifiedAt: row.verified_at,
-  }));
+  const forProduct = (plan: 'sync_personal' | 'compliance'): HostedSubscriptionState[] =>
+    results
+      .filter((row) => row.plan_key === plan)
+      .map((row) => ({
+        planKey: 'sync_personal',
+        status: row.status as HostedSubscriptionState['status'],
+        hasPaidInvoice: row.has_paid_invoice === 1,
+        paidThrough: row.paid_through ?? 0,
+        failedRenewalAt: row.first_failed_renewal_at,
+        cancelAtPeriodEnd: row.cancel_at_period_end === 1,
+        verifiedAt: row.verified_at,
+      }));
   const team = await findActiveTeamBillingForUser(db, billingAccount.id);
-  const entitlement = evaluateHostedEntitlement({
+  const policy = {
     now,
     lifecycle: billingAccount.lifecycle,
     previewEligible: false,
     betaAccessUntil: await betaAccessUntil(db, billingAccount.id),
     revision: Math.max(0, billingAccount.updated_at),
     limits,
-    subscriptions,
+    subscriptions: forProduct('sync_personal'),
     sponsorship: team,
     billingUnavailable,
     renewalGraceDays: RENEWAL_GRACE_DAYS,
     outageGraceHours: OUTAGE_GRACE_HOURS,
+  };
+  const entitlement = evaluateHostedEntitlement(policy);
+  // Reuse the paid-period and grace rules, never expose the standalone
+  // evaluation as a Sync entitlement or inherit a legacy preview grant.
+  const standalone = evaluateHostedEntitlement({
+    ...policy,
+    sponsorship: null,
+    betaAccessUntil: null,
+    subscriptions: forProduct('compliance'),
   });
+  // A longer personal term can win Sync funding while a team seat is also paid.
+  const complianceTeamId =
+    team === null
+      ? null
+      : evaluateHostedEntitlement({
+          ...policy,
+          betaAccessUntil: null,
+          subscriptions: [],
+        }).organizationId;
+  const bundled = entitlement.fundedBy === 'personal' || complianceTeamId !== null;
   return {
     entitlement,
+    complianceTeamId,
+    complianceAccess: bundled ? 'sync' : standalone.fundedBy === 'personal' ? 'standalone' : null,
     paidThrough: entitlement.accessUntil === null ? null : Date.parse(entitlement.accessUntil),
   };
 }

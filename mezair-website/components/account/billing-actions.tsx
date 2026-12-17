@@ -13,11 +13,12 @@ import type { HostedReconcileResult } from "@/lib/hosted/types";
 
 type Pending = "portal" | "reconcile" | "checkout" | null;
 
-export function BillingActions({ hasStripeCustomer, checkoutAvailable = false, hasSubscription = false }: {
+export function BillingActions({ complianceIntervals, hasStripeCustomer, checkoutAvailable = false, hasSubscription = false }: {
+  complianceIntervals?: ("month" | "year")[];
   hasStripeCustomer: boolean; checkoutAvailable?: boolean; hasSubscription?: boolean;
 }) {
   const router = useRouter();
-  const [interval, setInterval] = useState<"month" | "year">("month");
+  const [interval, setInterval] = useState<"month" | "year">(complianceIntervals?.[0] ?? "month");
   const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(null);
   const [reconciled, setReconciled] = useState<HostedReconcileResult | null>(null);
@@ -49,13 +50,15 @@ export function BillingActions({ hasStripeCustomer, checkoutAvailable = false, h
               <span className="sr-only">Billing interval</span>
               <select aria-label="Billing interval" className="min-h-11 rounded-md border bg-background px-3" value={interval}
                 onChange={(event) => setInterval(event.target.value as "month" | "year")} disabled={pending !== null}>
-                <option value="month">£8.99 monthly</option>
-                <option value="year">£89.90 annually</option>
+                {complianceIntervals ? complianceIntervals.map(item => <option key={item} value={item}>{item === "month" ? "Monthly" : "Annual"}</option>) : <>
+                  <option value="month">£8.99 monthly</option>
+                  <option value="year">£89.90 annually</option>
+                </>}
               </select>
             </label>
-            <Button disabled={pending !== null} onClick={() => void run("checkout", () => createCheckoutAction(interval),
+            <Button disabled={pending !== null} onClick={() => void run("checkout", () => createCheckoutAction(interval, undefined, undefined, complianceIntervals ? "compliance" : "sync"),
               (data) => window.location.assign(data.checkoutUrl))}>
-              {pending === "checkout" ? "Opening checkout…" : "Subscribe to hosted Sync & Mesh"}
+              {pending === "checkout" ? "Opening checkout…" : complianceIntervals ? "Review Compliance price in Stripe" : "Subscribe to hosted Sync & Mesh"}
             </Button>
           </>
         ) : null}
@@ -73,7 +76,7 @@ export function BillingActions({ hasStripeCustomer, checkoutAvailable = false, h
             {pending === "portal" ? "Opening…" : "Manage subscription"}
           </Button>
         ) : null}
-        <Button
+        {!complianceIntervals && <Button
           type="button"
           variant="ghost"
           disabled={pending !== null}
@@ -85,7 +88,7 @@ export function BillingActions({ hasStripeCustomer, checkoutAvailable = false, h
           }
         >
           {pending === "reconcile" ? "Refreshing…" : "Refresh billing"}
-        </Button>
+        </Button>}
       </div>
       {error ? (
         <p role="alert" className="text-sm text-destructive">

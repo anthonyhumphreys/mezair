@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostedEntitlement } from '../../contract/entitlements';
 import { getOrCreateAdmittedBillingAccount } from '../src/hosted/admission';
-import { getEntitlement } from '../src/hosted/billing';
+import { getEntitlement, getEntitlementSnapshot, hostedPlanForPrice } from '../src/hosted/billing';
 import type { HostedIdentity } from '../src/hosted/identity';
 import { DEFAULT_HOSTED_LIMITS, PREVIEW_END_MS } from '../src/hosted/policy';
 import { handleHostedRequest } from '../src/hosted/routes';
@@ -39,6 +39,7 @@ const ENV_DEFAULTS: Record<string, string> = {
   HOSTED_BILLING_ENVIRONMENT: 'staging',
   HOSTED_CHECKOUT_ENABLED: 'true',
   HOSTED_ALLOW_EARLY_CHECKOUT: '',
+  STRIPE_PRICE_COMPLIANCE_MONTHLY: '',
   STRIPE_PRICE_SYNC_MONTHLY: 'price_test_monthly',
   STRIPE_PRICE_SYNC_ANNUAL: 'price_test_annual',
   HOSTED_CHECKOUT_SUCCESS_URL: 'https://example.test/checkout/success',
@@ -630,36 +631,79 @@ describe('invoice webhooks', () => {
     return { account, subscriptionId, customerId };
   }
 
-  it('activates a fully discounted subscription when Stripe confirms the invoice is paid', async () => {
-    const identity = makeIdentity(`invoice-refetch-${crypto.randomUUID()}`);
-    const account = await getOrCreateBillingAccount(hostedDb(), identity);
-    const customerId = `cus_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
-    const subscriptionId = `sub_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
-    await insertStripeCustomer(account.id, customerId);
-    const invoice = modernInvoice(subscriptionId, {
-      billing_reason: 'subscription_create',
-      amount_due: 0,
-      amount_paid: 0,
+  it('separates paid Compliance from Sync, including expired and unpaid records', async () => {
+    const { account, subscriptionId } = await seedSubscription({ hasPaidInvoice: 1 });
+    const snapshot = (now = Date.now()) =>
+      getEntitlementSnapshot(hostedDb(), account, now, DEFAULT_HOSTED_LIMITS, false);
+    expect((await snapshot()).complianceAccess).toBe('sync');
+    env.STRIPE_PRICE_COMPLIANCE_MONTHLY = 'price_compliance';
+    expect(hostedPlanForPrice(env, 'price_compliance', 'month', 1)).toBe('compliance');
+    expect(hostedPlanForPrice(env, 'price_compliance', 'year', 1)).toBe('unsupported');
+    expect(hostedPlanForPrice(env, 'price_compliance', 'month', 2)).toBe('unsupported');
+    await hostedDb()
+      .prepare(
+        "UPDATE stripe_subscriptions SET plan_key = 'compliance' WHERE stripe_subscription_id = ?",
+      )
+      .bind(subscriptionId)
+      .run();
+    expect(await snapshot()).toMatchObject({
+      complianceAccess: 'standalone',
+      entitlement: { capabilities: { syncWrite: false, meshSubmit: false } },
     });
-    const provider = stripeSubscription(customerId, {
-      id: subscriptionId,
-      latest_invoice: { id: invoice.id, status: 'paid' },
-    });
-    await stubStripe('GET', `/v1/subscriptions/${subscriptionId}`, provider);
-    await stubStripe('GET', `/v1/subscriptions/${subscriptionId}`, provider);
-
-    const result = await postWebhook(
-      stripeEvent(`evt_${crypto.randomUUID()}`, 'invoice.paid', invoice),
-    );
-
-    expect(result.status).toBe(200);
-    const row = await subscriptionRow(subscriptionId);
-    expect(row?.['status']).toBe('active');
-    expect(row?.['stripe_subscription_item_id']).toBe(`si_${subscriptionId}`);
-    expect(row?.['paid_seat_quantity']).toBe(1);
-    expect(row?.['paid_through']).toBe(row?.['current_period_end']);
-    expect(row?.['has_paid_invoice']).toBe(1);
+    expect((await snapshot(Date.now() + 31 * DAY)).complianceAccess).toBeNull();
+    await hostedDb()
+      .prepare(
+        'UPDATE stripe_subscriptions SET has_paid_invoice = 0 WHERE stripe_subscription_id = ?',
+      )
+      .bind(subscriptionId)
+      .run();
+    expect((await snapshot()).complianceAccess).toBeNull();
   });
+
+  it.each(['sync', 'standalone'])(
+    'activates %s access after a fully discounted paid invoice',
+    async (product) => {
+      if (product === 'standalone') {
+        env.STRIPE_PRICE_SYNC_MONTHLY = 'price_other';
+        env.STRIPE_PRICE_COMPLIANCE_MONTHLY = MONTHLY_PRICE;
+      }
+      const identity = makeIdentity(`invoice-refetch-${crypto.randomUUID()}`);
+      const account = await getOrCreateBillingAccount(hostedDb(), identity);
+      const customerId = `cus_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
+      const subscriptionId = `sub_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
+      await insertStripeCustomer(account.id, customerId);
+      const invoice = modernInvoice(subscriptionId, {
+        billing_reason: 'subscription_create',
+        amount_due: 0,
+        amount_paid: 0,
+      });
+      const provider = stripeSubscription(customerId, {
+        id: subscriptionId,
+        latest_invoice: { id: invoice.id, status: 'paid' },
+      });
+      await stubStripe('GET', `/v1/subscriptions/${subscriptionId}`, provider);
+      await stubStripe('GET', `/v1/subscriptions/${subscriptionId}`, provider);
+
+      const result = await postWebhook(
+        stripeEvent(`evt_${crypto.randomUUID()}`, 'invoice.paid', invoice),
+      );
+
+      expect(result.status).toBe(200);
+      const row = await subscriptionRow(subscriptionId);
+      expect(row?.['status']).toBe('active');
+      expect(row?.['stripe_subscription_item_id']).toBe(`si_${subscriptionId}`);
+      expect(row?.['paid_seat_quantity']).toBe(1);
+      const overview = await signedHostedPost('/internal/hosted/billing', { ...identity });
+      expect(overview.body).toMatchObject({
+        complianceAccess: product,
+        entitlement: {
+          capabilities: { syncWrite: product === 'sync', meshSubmit: product === 'sync' },
+        },
+      });
+      expect(row?.['paid_through']).toBe(row?.['current_period_end']);
+      expect(row?.['has_paid_invoice']).toBe(1);
+    },
+  );
 
   it('marks has_paid_invoice and clears a recorded renewal failure', async () => {
     const { account, subscriptionId, customerId } = await seedSubscription({
@@ -871,7 +915,9 @@ describe('internal billing routes', () => {
     expect(overview.body).toMatchObject({
       subscription: null,
       entitlement: {
-        state: 'restricted', source: 'none', fundedBy: 'none',
+        state: 'restricted',
+        source: 'none',
+        fundedBy: 'none',
         capabilities: { syncWrite: false, meshSubmit: false },
       },
     });
@@ -883,8 +929,27 @@ describe('internal billing routes', () => {
   });
 
   it.each([
-    { interval: 'month', priceId: MONTHLY_PRICE, amount: 899, stage: 'staging', key: 'sk_test_fake' },
-    { interval: 'year', priceId: ANNUAL_PRICE, amount: 8990, stage: 'staging', key: 'rk_test_fake' },
+    {
+      interval: 'month',
+      priceId: 'price_compliance',
+      amount: 500,
+      stage: 'staging',
+      key: 'sk_test_fake',
+    },
+    {
+      interval: 'month',
+      priceId: MONTHLY_PRICE,
+      amount: 899,
+      stage: 'staging',
+      key: 'sk_test_fake',
+    },
+    {
+      interval: 'year',
+      priceId: ANNUAL_PRICE,
+      amount: 8990,
+      stage: 'staging',
+      key: 'rk_test_fake',
+    },
     {
       interval: 'month',
       priceId: MONTHLY_PRICE,
@@ -897,6 +962,8 @@ describe('internal billing routes', () => {
     async ({ interval, priceId, amount, stage, key }) => {
       env.HOSTED_BILLING_ENVIRONMENT = stage;
       env.STRIPE_SECRET_KEY = key;
+      env.STRIPE_PRICE_COMPLIANCE_MONTHLY = 'price_compliance';
+      const planKey = priceId === 'price_compliance' ? 'compliance' : 'sync_personal';
       const identity = makeIdentity(`paid-checkout-${crypto.randomUUID()}`);
       const account = await admittedAccount(identity);
       const customerId = `cus_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -919,10 +986,11 @@ describe('internal billing routes', () => {
       const checkout = await signedHostedPost('/internal/hosted/checkout', {
         ...identity,
         interval,
+        planKey,
       });
       expect(checkout.status).toBe(200);
       expect(checkout.body).toEqual({ checkoutUrl: 'https://checkout.stripe.com/test', sessionId });
-      const calls = await (await fetch(`${STRIPE_API}/__stripe-stub/calls`)).json() as {
+      const calls = (await (await fetch(`${STRIPE_API}/__stripe-stub/calls`)).json()) as {
         calls: { method: string; path: string; params: Record<string, string> }[];
       };
       expect(calls.calls.find((call) => call.path === '/v1/checkout/sessions')).toMatchObject({
@@ -939,7 +1007,8 @@ describe('internal billing routes', () => {
         url: 'https://checkout.stripe.com/test',
       });
       expect(
-        (await signedHostedPost('/internal/hosted/checkout', { ...identity, interval })).body,
+        (await signedHostedPost('/internal/hosted/checkout', { ...identity, interval, planKey }))
+          .body,
       ).toEqual(checkout.body);
     },
   );

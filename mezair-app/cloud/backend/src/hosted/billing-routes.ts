@@ -15,6 +15,8 @@ import { isRecord, rpcErrorResponse } from '../rpc';
 import { getOrCreateAdmittedBillingAccount } from './admission';
 import {
   audit,
+  compliancePrice,
+  getEntitlementSnapshot,
   findActiveTeamBillingForUser,
   getBillingAccountIdByCustomer,
   getBillingOwnerByCustomer,
@@ -902,6 +904,7 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
     (body['interval'] !== 'month' && body['interval'] !== 'year') ||
     (body['planKey'] !== undefined &&
       body['planKey'] !== 'sync_personal' &&
+      body['planKey'] !== 'compliance' &&
       body['planKey'] !== 'sync_team')
   ) {
     return rpcErrorResponse(undefined, 'malformed-request');
@@ -943,9 +946,24 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
   if (orgId !== null && (await activeOrganizationOwner(db, orgId, identityFrom(body))) === null) {
     return rpcErrorResponse(undefined, 'forbidden', { reason: 'organization-owner-required' });
   }
+  if (planKey === 'compliance') {
+    const snapshot = await getEntitlementSnapshot(
+      db,
+      account,
+      now,
+      resolveHostedLimits(env),
+      false,
+    );
+    if (snapshot.complianceAccess)
+      return rpcErrorResponse(undefined, 'conflict', { reason: 'subscription-exists' });
+  }
   const existing =
     orgId === null
-      ? await latestSubscriptionForAccount(db, account.id)
+      ? await latestSubscriptionForAccount(
+          db,
+          account.id,
+          planKey === 'compliance' ? 'compliance' : 'sync_personal',
+        )
       : await latestSubscriptionForOrganization(db, orgId);
   if (
     existing !== null &&
@@ -980,13 +998,15 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
     await markCheckoutExpired(db, pending.stripe_session_id);
   }
   const priceId =
-    planKey === 'sync_team'
-      ? interval === 'year'
-        ? env.STRIPE_PRICE_TEAM_ANNUAL
-        : env.STRIPE_PRICE_TEAM_MONTHLY
-      : interval === 'year'
-        ? env.STRIPE_PRICE_SYNC_ANNUAL
-        : env.STRIPE_PRICE_SYNC_MONTHLY;
+    planKey === 'compliance'
+      ? compliancePrice(env, interval)
+      : planKey === 'sync_team'
+        ? interval === 'year'
+          ? env.STRIPE_PRICE_TEAM_ANNUAL
+          : env.STRIPE_PRICE_TEAM_MONTHLY
+        : interval === 'year'
+          ? env.STRIPE_PRICE_SYNC_ANNUAL
+          : env.STRIPE_PRICE_SYNC_MONTHLY;
   if (typeof priceId !== 'string' || priceId.length === 0)
     return rpcErrorResponse(undefined, 'unavailable');
   const price = parseStripePrice(
@@ -998,7 +1018,9 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
     price.id !== priceId ||
     !price.active ||
     price.currency !== 'gbp' ||
-    price.unit_amount !== expectedAmount ||
+    (planKey === 'compliance'
+      ? (price.unit_amount ?? 0) <= 0
+      : price.unit_amount !== expectedAmount) ||
     price.recurring?.interval !== interval ||
     price.recurring.interval_count !== 1 ||
     price.livemode !== (env.HOSTED_BILLING_ENVIRONMENT === 'production')
@@ -1025,7 +1047,7 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
   const session = parseStripeCheckoutSession(
     await stripeRequest(env, '/v1/checkout/sessions', {
       method: 'POST',
-      idempotencyKey: `checkout:${ownerKey}:${Math.floor(now / 3_600_000)}`,
+      idempotencyKey: `checkout:${ownerKey}:${planKey}:${Math.floor(now / 3_600_000)}`,
       params: {
         mode: 'subscription',
         allow_promotion_codes: true,
@@ -1486,7 +1508,7 @@ export async function handleBillingOverview(
     return rpcErrorResponse(undefined, 'not-found');
   }
   const now = Date.now();
-  const entitlement = await getEntitlement(
+  const { entitlement, complianceAccess, complianceTeamId } = await getEntitlementSnapshot(
     db,
     account,
     now,
@@ -1494,6 +1516,7 @@ export async function handleBillingOverview(
     !stripeConfigured(env),
   );
   const subscription = await latestSubscriptionForAccount(db, account.id);
+  const compliance = await latestSubscriptionForAccount(db, account.id, 'compliance');
   const pending = await latestOpenCheckout(db, account.id);
   const team = await findActiveTeamBillingForUser(db, account.id);
   const teamSubscription =
@@ -1514,6 +1537,18 @@ export async function handleBillingOverview(
     lifecycle: account.lifecycle,
     entitlement,
     checkoutAvailable: hostedCheckoutAvailable(env, now),
+    complianceAccess,
+    complianceTeamId,
+    complianceSubscription: compliance && {
+      planKey: compliance.plan_key,
+      interval: compliance.interval,
+      status: compliance.status,
+      currentPeriodEnd: compliance.current_period_end,
+      cancelAtPeriodEnd: compliance.cancel_at_period_end === 1,
+    },
+    complianceIntervals: hostedCheckoutAvailable(env, now)
+      ? (['month', 'year'] as const).filter((interval) => compliancePrice(env, interval))
+      : [],
     subscription: personalSubscription,
     personalSubscription,
     teamSponsorship:

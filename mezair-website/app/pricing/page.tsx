@@ -23,6 +23,7 @@ function planPrice(id: (typeof plans)[number]["id"]) {
 const bill = [
   { item: "Mezair Desktop", who: "Nobody. It's free and MIT licensed.", amount: "Free" },
   { item: "Hosted Sync & Mesh", who: "Mezair, once paid signup opens", amount: planPrice("sync") },
+  { item: "Mezair Compliance (Beta)", who: "Project packs, agent evidence, reviews and PDF exports", amount: "Included with paid hosted Sync & Mesh or sold separately through Billing" },
   { item: "Hosted Team", who: "Mezair, once paid signup opens", amount: planPrice("team") },
   { item: "Self-hosted Sync backend", who: "Your host, such as Cloudflare", amount: "No Mezair fee" },
   {

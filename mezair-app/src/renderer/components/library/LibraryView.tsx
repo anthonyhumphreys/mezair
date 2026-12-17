@@ -22,6 +22,7 @@ import { chatItemPath, libraryPath, type LibraryFilterKey } from '../../utils/si
 import { Button, IconButton, cx } from '../ui';
 import { EmptyState, InlineNotice } from '../layout/ViewScaffold';
 import { SharedLinksList } from '../share/SharedLinksList';
+import { ComplianceProjectPanel } from '../compliance/ComplianceProjectPanel';
 import { LibraryItemDetail } from './LibraryItemDetail';
 import {
   availableLibraryChips,
@@ -257,6 +258,9 @@ export function LibraryView() {
         ) : (
           <div className="flex h-full min-h-0">
             <div className="min-w-0 flex-1 overflow-auto">
+              {filter === 'compliance' && workspaceId && (
+                <ComplianceProjectPanel key={workspaceId} workspaceId={workspaceId} />
+              )}
               {error && (
                 <InlineNotice tone="error" className="m-5">
                   {error}

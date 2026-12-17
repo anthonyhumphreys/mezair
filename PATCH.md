@@ -862,6 +862,13 @@ disabled, with their own recurring price and entitlement. The amount and include
 usage must be defined before enabling checkout or execution. This compute is not
 included in the hosted Sync subscription.
 
+Mezair Compliance uses the same admitted WorkOS identity and Stripe customer.
+A confirmed standalone Compliance subscription grants only Compliance. Paid
+personal Sync and funded Team seats include Compliance under the same grace
+rules. Preview, checkout redirects and local project records grant no access.
+Every project credential is bound to one user and project, and rechecks hosted
+access and team membership. Keep the local Desktop generator independent.
+
 Owner modules: hosted admission/account/billing routes, website account and
 checkout surfaces, public signup copy and internal production deployment plan.
 Verify pending/unapproved signup denial, approved-but-unsubscribed restrictions,

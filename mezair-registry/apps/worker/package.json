@@ -24,7 +24,7 @@
     "@mezair/queue": "workspace:*",
     "@mezair/shared": "workspace:*",
     "@openai/codex": "0.147.0",
-    "semver": "^7.8.5"
+    "semver": "^7.8.6"
   },
   "devDependencies": {
     "@types/semver": "^7.8.0"

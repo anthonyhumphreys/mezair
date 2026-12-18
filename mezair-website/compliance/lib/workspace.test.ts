@@ -32,11 +32,8 @@ describe("Compliance workspace access", () => {
       complianceTeamId: null,
       complianceArchiveUntil: Date.now() + 86400000,
       complianceTeamArchiveUntil: Date.now() + 86400000,
-      teamSponsorship: {
-        organizationId: "org",
-        planKey: "sync_team",
-        status: "canceled",
-      } as NonNullable<HostedBillingOverview["teamSponsorship"]>,
+      complianceTeamArchiveId: "org",
+      teamSponsorship: null,
     };
     const pastTeam = {
       ...team,
@@ -54,15 +51,9 @@ describe("Compliance workspace access", () => {
     expect(archiveKey({ ...expired, complianceAccess: undefined })).toBeNull();
     expect(archiveKey(expired, "personal:other")).toBeNull();
     expect(archiveKey(expired, "team:org", pastTeam)).toBe("team:org");
-    expect(archiveKey({ ...expired, teamSponsorship: null }, "team:org", pastTeam)).toBeNull();
+    expect(archiveKey({ ...expired, complianceTeamArchiveId: null }, "team:org", pastTeam)).toBeNull();
     expect(archiveKey({ ...expired, complianceTeamId: "org" }, "team:org", pastTeam)).toBeNull();
-    expect(
-      archiveKey(
-        { ...expired, teamSponsorship: { ...expired.teamSponsorship, organizationId: "another" } },
-        "team:org",
-        pastTeam
-      )
-    ).toBeNull();
+    expect(archiveKey({ ...expired, complianceTeamArchiveId: "another" }, "team:org", pastTeam)).toBeNull();
     expect(
       archiveKey(expired, "team:org", { ...pastTeam, membership: { role: "member", seatAssigned: false } })
     ).toBeNull();

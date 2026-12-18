@@ -1,5 +1,6 @@
 import { workosCallbackBaseUrl } from "@/lib/deployment-env.js";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { visibleAudit } from "@/compliance/lib/project-visibility";
+import { and, asc, eq, getTableColumns, isNull } from "drizzle-orm";
 import { Bot, CheckCircle2, Clock3, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -16,9 +17,10 @@ export default async function AuditResultPage({ params }: { params: Promise<{ au
   const { auditId } = await params;
   const { organisation, readOnly } = await requireOrganisation();
   const [audit] = await getDb()
-    .select()
+    .select(getTableColumns(audits))
     .from(audits)
-    .where(and(eq(audits.id, auditId), eq(audits.organisationId, organisation.id)))
+    .leftJoin(projects, eq(audits.projectId, projects.id))
+    .where(and(eq(audits.id, auditId), visibleAudit(organisation.id)))
     .limit(1);
   if (!audit) notFound();
   const [findings, projectRows] = await Promise.all([

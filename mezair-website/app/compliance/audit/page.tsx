@@ -1,3 +1,4 @@
+import { visibleAudit } from "@/compliance/lib/project-visibility";
 import { desc, eq } from "drizzle-orm";
 import Link from "next/link";
 import { ArrowRight, Bot, Plus } from "lucide-react";
@@ -15,7 +16,7 @@ export default async function AuditModePage() {
     .select({ audit: audits, projectName: projects.name })
     .from(audits)
     .leftJoin(projects, eq(audits.projectId, projects.id))
-    .where(eq(audits.organisationId, organisation.id))
+    .where(visibleAudit(organisation.id))
     .orderBy(desc(audits.createdAt))
     .limit(50);
   return (

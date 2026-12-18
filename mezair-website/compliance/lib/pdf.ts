@@ -182,7 +182,9 @@ export async function createPackPdf(input: PackExportInput) {
   const pages = document.getPages();
   pages.forEach((item, index) => {
     item.drawText(
-      `Mezair Compliance | ${input.frameworkName} v${input.frameworkVersion} | revision ${input.revision}`,
+      safeText(
+        `Mezair Compliance | ${input.frameworkName} v${input.frameworkVersion} | revision ${input.revision}`
+      ),
       {
         x: margin,
         y: 34,

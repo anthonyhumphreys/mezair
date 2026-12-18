@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { activeProject, visibleAudit } from "./project-visibility";
+import { and, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 const identity = vi.hoisted(() => ({
@@ -25,7 +26,7 @@ import { DELETE as revokeDesktop } from "@/app/api/compliance/projects/[projectI
 import { enforceRateLimit } from "./rate-limit";
 import { requireOrganisation } from "./organisation";
 import { getDb } from "../db";
-import { organisations } from "../db/schema";
+import { audits, evidenceEvents, organisations, projects } from "../db/schema";
 import { GET as frameworks } from "@/app/api/compliance/frameworks/route";
 import { POST as create } from "@/app/api/compliance/projects/route";
 import { POST as issue, DELETE as revoke } from "@/app/api/compliance/projects/[projectId]/token/route";
@@ -198,6 +199,26 @@ it.skipIf(!process.env.COMPLIANCE_TEST_DATABASE_URL)(
         packs: [{ revision: 1, values: { processing_summary: "Customer support tickets" } }],
         audits: [{ status: "completed", findings: [{ status: "accepted" }] }],
       });
+      const orgId = (await requireOrganisation()).organisation.id;
+      const visible = async () => {
+        const auditRows = await getDb()
+          .select({ id: audits.id })
+          .from(audits)
+          .leftJoin(projects, eq(audits.projectId, projects.id))
+          .where(and(eq(audits.id, auditId), visibleAudit(orgId)));
+        const evidence = await getDb()
+          .select({ id: evidenceEvents.id })
+          .from(evidenceEvents)
+          .innerJoin(projects, eq(projects.id, evidenceEvents.projectId))
+          .where(and(eq(projects.id, projectId), activeProject(orgId)));
+        return [auditRows.length, evidence.length];
+      };
+      const before = await visible();
+      expect(before.every((count) => count > 0)).toBe(true);
+      await getDb().update(projects).set({ deletedAt: new Date() }).where(eq(projects.id, projectId));
+      expect(await visible()).toEqual([0, 0]);
+      await getDb().update(projects).set({ deletedAt: null }).where(eq(projects.id, projectId));
+      expect(await visible()).toEqual(before);
       billing.complianceAccess = null;
       billing.complianceArchiveUntil = Date.now() + 86400000;
       expect((await requireOrganisation()).membership.role).toBe("viewer");

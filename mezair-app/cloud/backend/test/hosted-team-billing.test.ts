@@ -255,8 +255,26 @@ describe('hosted team seat billing', () => {
       .prepare('UPDATE stripe_subscriptions SET paid_through = ? WHERE stripe_subscription_id = ?')
       .bind(now, fixture.subscriptionId)
       .run();
+    await hostedDb()
+      .prepare(
+        `INSERT INTO stripe_subscriptions
+      (stripe_subscription_id,stripe_customer_id,billing_account_id,organization_id,status,plan_key,interval,current_period_end,has_paid_invoice,verified_at,created_at,updated_at)
+      VALUES (?,?,?,?,'incomplete','sync_team','month',?,0,?,?,?)`,
+      )
+      .bind(
+        makeId('sub'),
+        fixture.customerId,
+        fixture.accountId,
+        fixture.organizationId,
+        now + 86400000,
+        now + 1,
+        now + 1,
+        now + 1,
+      )
+      .run();
     expect((await overview()).body).toMatchObject({
       complianceAccess: null,
+      complianceTeamArchiveId: fixture.organizationId,
       complianceArchiveUntil: now + 30 * 86_400_000,
       complianceTeamArchiveUntil: now + 30 * 86_400_000,
     });

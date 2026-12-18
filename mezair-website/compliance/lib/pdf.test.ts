@@ -22,6 +22,10 @@ function input(): PackExportInput {
 }
 
 describe("pack PDF export", () => {
+  it("exports non-Latin framework names in the heading and footer", async () => {
+    const pdf = await PDFDocument.load(await createPackPdf({ ...input(), frameworkName: "顧客データ" }));
+    expect(pdf.getPageCount()).toBeGreaterThan(0);
+  });
   it("includes every defined field without a character or line cap", () => {
     const exportInput = input();
     const sections = buildPackExportSections(exportInput);

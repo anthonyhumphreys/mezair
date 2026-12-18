@@ -1,4 +1,4 @@
-import { and, count, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/compliance/db";
 import {
@@ -11,7 +11,6 @@ import {
 } from "@/compliance/db/schema";
 import { apiRoute, readJson } from "@/compliance/lib/api";
 import { auditRecord } from "@/compliance/lib/audit";
-import { assertEntitled } from "@/compliance/lib/entitlements";
 import { requireOrganisationRole } from "@/compliance/lib/organisation";
 
 const inputSchema = z.object({
@@ -27,16 +26,6 @@ export const POST = apiRoute(
     const { organisation, userId } = await requireOrganisationRole("editor");
     if (organisation.id !== input.workspaceId) throw new Error("FORBIDDEN");
     const result = await getDb().transaction(async (tx) => {
-      const [usage] = await tx
-        .select({ value: count() })
-        .from(projects)
-        .where(and(eq(projects.organisationId, organisation.id), isNull(projects.deletedAt)));
-      assertEntitled({
-        entitlement: organisation.entitlement,
-        trialEndsAt: organisation.trialEndsAt,
-        meter: "projects",
-        usage: usage.value,
-      });
       const versions = await tx
         .select({ id: frameworkVersions.id })
         .from(frameworkVersions)

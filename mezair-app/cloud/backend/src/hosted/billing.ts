@@ -12,6 +12,7 @@ import {
   DEFAULT_HOSTED_LIMITS,
   evaluateHostedEntitlement,
   isPaidTerm,
+  hasPaidHistory,
   type HostedSubscriptionState,
 } from './policy';
 import type { StripeSubscription } from './stripe';
@@ -478,6 +479,15 @@ export async function markSubscriptionDeleted(
   return results[0]?.meta.changes === 1;
 }
 
+// Session and subscription webhooks can arrive in either order. Older completed
+// sessions predate the subscription column and must not block a new purchase.
+const pendingCheckout = `(status = 'open' OR (status = 'complete'
+  AND organization_id IS NULL AND stripe_subscription_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM stripe_subscriptions s
+    WHERE s.stripe_subscription_id = checkout_sessions.stripe_subscription_id
+      AND s.billing_account_id = checkout_sessions.billing_account_id
+      AND s.organization_id IS NULL)))`;
+
 export async function recordCheckoutSession(
   db: D1Database,
   stripeSessionId: string,
@@ -498,9 +508,13 @@ export async function recordCheckoutSession(
        WHERE (? IS NULL OR EXISTS (
          SELECT 1 FROM hosted_organizations WHERE id = ? AND status = 'active'
        )) AND NOT EXISTS (
-         SELECT 1 FROM checkout_sessions WHERE status = 'open'
+         SELECT 1 FROM checkout_sessions WHERE ${pendingCheckout}
           AND ((? IS NULL AND organization_id IS NULL AND billing_account_id = ?) OR organization_id = ?)
        )
+       AND (? IS NOT NULL OR NOT EXISTS (
+         SELECT 1 FROM stripe_subscriptions WHERE billing_account_id = ? AND organization_id IS NULL
+          AND (status NOT IN ('canceled', 'incomplete_expired') OR paid_through > ?)
+       ))
        ON CONFLICT(stripe_session_id) DO NOTHING`,
     )
     .bind(
@@ -516,6 +530,9 @@ export async function recordCheckoutSession(
       organizationId,
       billingAccountId,
       organizationId,
+      organizationId,
+      billingAccountId,
+      now,
     )
     .run();
   if (result.meta.changes === 1) return true;
@@ -546,13 +563,14 @@ export async function markCheckoutComplete(
   db: D1Database,
   stripeSessionId: string,
   now: number,
+  subscriptionId: string | null,
 ): Promise<boolean> {
   const result = await db
     .prepare(
-      `UPDATE checkout_sessions SET status = 'complete', completed_at = ?
+      `UPDATE checkout_sessions SET status = 'complete', completed_at = ?, stripe_subscription_id = ?
        WHERE stripe_session_id = ? AND status = 'open'`,
     )
-    .bind(now, stripeSessionId)
+    .bind(now, subscriptionId, stripeSessionId)
     .run();
   return result.meta.changes === 1;
 }
@@ -578,7 +596,7 @@ export async function latestOpenCheckout(
   return db
     .prepare(
       `SELECT * FROM checkout_sessions
-       WHERE billing_account_id = ? AND organization_id IS NULL AND status = 'open'
+       WHERE billing_account_id = ? AND organization_id IS NULL AND ${pendingCheckout}
        ORDER BY created_at DESC LIMIT 1`,
     )
     .bind(billingAccountId)
@@ -741,6 +759,7 @@ export interface ActiveTeamBilling {
 export async function findActiveTeamBillingForUser(
   db: D1Database,
   billingAccountId: string,
+  archiveAt?: number,
 ): Promise<ActiveTeamBilling | null> {
   const assignment = await db
     .prepare(
@@ -763,7 +782,19 @@ export async function findActiveTeamBillingForUser(
       seat_created_at: number;
     }>();
   if (assignment === null) return null;
-  const subscription = await latestSubscriptionForOrganization(db, assignment.organization_id);
+  // A new unpaid checkout must not displace the last paid term for archive reads.
+  const subscription =
+    archiveAt === undefined
+      ? await latestSubscriptionForOrganization(db, assignment.organization_id)
+      : await db
+          .prepare(
+            `SELECT * FROM stripe_subscriptions
+        WHERE organization_id = ? AND plan_key = 'sync_team' AND has_paid_invoice = 1
+          AND paid_through <= ? AND paid_through > ?
+        ORDER BY paid_through DESC, verified_at DESC LIMIT 1`,
+          )
+          .bind(assignment.organization_id, archiveAt, archiveAt - 30 * 86_400_000)
+          .first<StripeSubscriptionRow>();
   if (subscription === null || subscription.has_paid_invoice !== 1) return null;
   const seatRank = await db
     .prepare(
@@ -796,7 +827,6 @@ export async function findActiveTeamBillingForUser(
       verifiedAt: subscription.verified_at,
     },
   ];
-  /* Only the latest mirrored team plan determines seat capacity and access. */
   return {
     organizationId: assignment.organization_id,
     organizationName: assignment.organization_name,
@@ -926,7 +956,21 @@ export async function getEntitlementSnapshot(
     );
   const teamEnd = paidEnd(team?.subscriptions ?? []);
   const syncEnd = Math.max(paidEnd(policy.subscriptions), teamEnd);
-  const standaloneEnd = paidEnd(forProduct('compliance'));
+  const standalone = forProduct('compliance');
+  const standaloneEnd = paidEnd(standalone);
+  const archivedTeam =
+    teamEnd > now || policy.lifecycle !== 'active'
+      ? null
+      : await findActiveTeamBillingForUser(db, billingAccount.id, now);
+  const historyEnd = (rows: readonly HostedSubscriptionState[]) =>
+    rows.reduce(
+      (end, row) =>
+        policy.lifecycle === 'active' && hasPaidHistory(row, now) && row.paidThrough <= now
+          ? Math.max(end, row.paidThrough)
+          : end,
+      0,
+    );
+  const teamExpiry = historyEnd(archivedTeam?.subscriptions ?? []);
   const archiveUntil = (end: number) => {
     const until = end + 30 * 86_400_000;
     return end > 0 && end <= now && now < until ? until : null;
@@ -935,9 +979,14 @@ export async function getEntitlementSnapshot(
     entitlement,
     complianceTeamId: team && teamEnd > now ? team.organizationId : null,
     complianceAccess: syncEnd > now ? 'sync' : standaloneEnd > now ? 'standalone' : null,
-    complianceArchiveUntil: archiveUntil(Math.max(syncEnd, standaloneEnd)),
-    complianceTeamArchiveUntil: archiveUntil(teamEnd),
-    complianceTeamArchiveId: team?.organizationId ?? null,
+    complianceArchiveUntil:
+      Math.max(syncEnd, standaloneEnd) > now
+        ? null
+        : archiveUntil(
+            Math.max(historyEnd(policy.subscriptions), historyEnd(standalone), teamExpiry),
+          ),
+    complianceTeamArchiveUntil: archiveUntil(teamExpiry),
+    complianceTeamArchiveId: archivedTeam?.organizationId ?? null,
     paidThrough: entitlement.accessUntil === null ? null : Date.parse(entitlement.accessUntil),
   };
 }

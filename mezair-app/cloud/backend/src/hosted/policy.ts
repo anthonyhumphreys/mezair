@@ -49,13 +49,19 @@ export interface HostedPolicyInput {
   outageGraceHours: number;
 }
 
-export function isPaidTerm(subscription: HostedSubscriptionState, now: number): boolean {
+export function hasPaidHistory(subscription: HostedSubscriptionState, now: number): boolean {
   return (
     subscription.hasPaidInvoice &&
     [subscription.paidThrough, subscription.verifiedAt].every(
       (value) => Number.isSafeInteger(value) && value > 0 && value <= MAX_DATE_MS,
     ) &&
-    subscription.verifiedAt <= now &&
+    subscription.verifiedAt <= now
+  );
+}
+
+export function isPaidTerm(subscription: HostedSubscriptionState, now: number): boolean {
+  return (
+    hasPaidHistory(subscription, now) &&
     ['active', 'past_due', 'canceled'].includes(subscription.status)
   );
 }

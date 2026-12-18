@@ -870,7 +870,10 @@ Every project credential is bound to one user and project, and rechecks hosted
 access and team membership. Keep the local Desktop generator independent.
 A previously authorised workspace remains readable and exportable for 30 days from
 paid expiry only for the same active account and, for shared work, a retained
-assigned seat. A revoked seat or closed team must lose access immediately.
+assigned seat. Failed renewals and unpaid replacement checkouts do not
+shorten this window. A revoked seat or closed team must lose access immediately.
+Keep personal checkout blocked after completion until the matching subscription
+is recorded, including when the Stripe events arrive out of order.
 Desktop credentials and external MCP tokens revoke independently. Limit
 agent access to explicitly linked repositories and require a user decision
 for each local agent submission. Upgrading a standalone personal plan to

@@ -87,6 +87,7 @@ export interface HostedBillingOverview {
   subscription: HostedSubscription | null;
   complianceTeamId?: string | null;
   complianceArchiveUntil?: number | null;
+  complianceTeamArchiveId?: string | null;
   complianceTeamArchiveUntil?: number | null;
   complianceAccess?: "sync" | "standalone" | null;
   complianceSubscription?: HostedSubscription | null;

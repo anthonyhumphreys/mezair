@@ -19,10 +19,8 @@ export function archiveKey(billing: HostedBillingOverview, key?: string, team?: 
     team.status === "active" &&
     !team.billingRecoveryOnly &&
     team.membership.seatAssigned &&
-    // The organisation summary clears planKey on expiry. The billing
-    // overview still identifies a previously paid, assigned team seat.
-    billing.teamSponsorship?.organizationId === team.id &&
-    billing.teamSponsorship.planKey === "sync_team" &&
+    // A pending replacement subscription is independent of the archived paid seat.
+    billing.complianceTeamArchiveId === team.id &&
     billing.complianceTeamId !== team.id
   )
     return key;

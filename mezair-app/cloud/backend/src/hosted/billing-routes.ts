@@ -175,7 +175,8 @@ async function processStripeEvent(db: D1Database, env: Env, event: StripeEvent):
           session.customer,
         );
       }
-      await markCheckoutComplete(db, session.id, now);
+      if (checkoutRow.organization_id === null && !session.subscription) return false;
+      await markCheckoutComplete(db, session.id, now, session.subscription);
       await audit(db, account.id, 'checkout.completed', {
         eventId: event.id,
         sessionId: session.id,
@@ -1055,6 +1056,8 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
       ? await latestOpenCheckout(db, account.id)
       : await latestOpenOrganizationCheckout(db, orgId);
   if (pending !== null) {
+    if (pending.status === 'complete')
+      return rpcErrorResponse(undefined, 'conflict', { reason: 'checkout-in-progress' });
     const session = parseStripeCheckoutSession(
       await stripeRequest(
         env,
@@ -1630,8 +1633,8 @@ export async function handleBillingOverview(
     complianceAccess,
     complianceTeamId,
     complianceArchiveUntil,
-    complianceTeamArchiveUntil:
-      team?.organizationId === complianceTeamArchiveId ? complianceTeamArchiveUntil : null,
+    complianceTeamArchiveUntil,
+    complianceTeamArchiveId,
     complianceSubscription: compliance && {
       planKey: compliance.plan_key,
       interval: compliance.interval,

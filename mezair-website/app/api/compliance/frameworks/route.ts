@@ -1,10 +1,9 @@
-import { and, count, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/compliance/db";
 import { auditEvents, frameworkTemplates, frameworkVersions } from "@/compliance/db/schema";
 import { apiRoute, readJson } from "@/compliance/lib/api";
 import { auditRecord } from "@/compliance/lib/audit";
-import { assertEntitled } from "@/compliance/lib/entitlements";
 import { frameworkDefinitionSchema } from "@/compliance/lib/framework";
 import { requireOrganisationRole } from "@/compliance/lib/organisation";
 
@@ -46,16 +45,6 @@ export const POST = apiRoute(
     const { organisation, userId } = await requireOrganisationRole("admin");
     if (organisation.id !== input.workspaceId) throw new Error("FORBIDDEN");
     const created = await getDb().transaction(async (tx) => {
-      const [usage] = await tx
-        .select({ value: count() })
-        .from(frameworkTemplates)
-        .where(eq(frameworkTemplates.organisationId, organisation.id));
-      assertEntitled({
-        entitlement: organisation.entitlement,
-        trialEndsAt: organisation.trialEndsAt,
-        meter: "customFrameworks",
-        usage: usage.value,
-      });
       const [template] = await tx
         .insert(frameworkTemplates)
         .values({

@@ -8,7 +8,10 @@ legacy Clerk database or import provider credentials from that project.
 
 ## Deploy and verify
 
-1. Deploy the Worker with billing and the signed compliance-retention route.
+1. Apply hosted billing migrations through `0010_checkout_subscription.sql`
+   before deploying the Worker with billing and the signed compliance-retention route.
+   This additive column keeps completed personal checkouts pending until the
+   corresponding subscription arrives.
    Keep the existing checkout and signup gates. Check both billing and
    retention with the matching signed website channel before enabling the UI.
 2. Set MEZAIR_STAGING_COMPLIANCE_DATABASE_URL or

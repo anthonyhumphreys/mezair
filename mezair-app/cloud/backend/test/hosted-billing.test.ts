@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostedEntitlement } from '../../contract/entitlements';
 import { getOrCreateAdmittedBillingAccount } from '../src/hosted/admission';
-import { getEntitlement, getEntitlementSnapshot, hostedPlanForPrice } from '../src/hosted/billing';
+import {
+  getEntitlement,
+  getEntitlementSnapshot,
+  hostedPlanForPrice,
+  latestOpenCheckout,
+  recordCheckoutSession,
+} from '../src/hosted/billing';
 import type { HostedIdentity } from '../src/hosted/identity';
 import { DEFAULT_HOSTED_LIMITS, PREVIEW_END_MS } from '../src/hosted/policy';
 import { handleHostedRequest } from '../src/hosted/routes';
@@ -414,6 +420,17 @@ describe('checkout.session.completed', () => {
       .first<Record<string, unknown>>();
     expect(session?.['status']).toBe('complete');
     expect(session?.['completed_at']).toBeTypeOf('number');
+    expect((await latestOpenCheckout(hostedDb(), account.id))?.stripe_session_id).toBe(sessionId);
+    expect(
+      await recordCheckoutSession(
+        hostedDb(),
+        'cs_other',
+        account.id,
+        'compliance',
+        'month',
+        Date.now() + 3600000,
+      ),
+    ).toBe(false);
 
     const customer = await hostedDb()
       .prepare('SELECT * FROM stripe_customers WHERE billing_account_id = ?')
@@ -434,6 +451,15 @@ describe('checkout.session.completed', () => {
       source: 'none',
       reason: 'subscription-required',
     });
+    const mirror = await postWebhook(
+      stripeEvent(
+        `evt_${crypto.randomUUID()}`,
+        'customer.subscription.created',
+        stripeSubscription(customerId, { id: 'sub_new_1' }),
+      ),
+    );
+    expect(mirror.status).toBe(200);
+    expect(await latestOpenCheckout(hostedDb(), account.id)).toBeNull();
   });
 
   it('expires an open checkout session on checkout.session.expired', async () => {
@@ -663,6 +689,10 @@ describe('invoice webhooks', () => {
       complianceArchiveUntil: end + 30 * DAY,
       complianceTeamArchiveUntil: null,
     });
+    await hostedDb()
+      .prepare("UPDATE stripe_subscriptions SET status = 'unpaid' WHERE stripe_subscription_id = ?")
+      .bind(subscriptionId)
+      .run();
     expect((await snapshot(end + 30 * DAY - 1)).complianceArchiveUntil).toBe(end + 30 * DAY);
     expect((await snapshot(end + 30 * DAY)).complianceArchiveUntil).toBeNull();
     await hostedDb()

@@ -1,3 +1,4 @@
+import { activeProject } from "@/compliance/lib/project-visibility";
 import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/compliance/db";
 import { evidenceEvents, projects } from "@/compliance/db/schema";
@@ -11,7 +12,7 @@ export default async function EvidencePage() {
     .select({ event: evidenceEvents, project: projects })
     .from(evidenceEvents)
     .innerJoin(projects, eq(evidenceEvents.projectId, projects.id))
-    .where(eq(projects.organisationId, organisation.id))
+    .where(activeProject(organisation.id))
     .orderBy(desc(evidenceEvents.createdAt))
     .limit(100);
   return (

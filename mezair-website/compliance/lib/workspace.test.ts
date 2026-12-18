@@ -30,6 +30,8 @@ describe("Compliance workspace access", () => {
       ...billing,
       complianceAccess: null,
       complianceTeamId: null,
+      complianceArchiveUntil: Date.now() + 86400000,
+      complianceTeamArchiveUntil: Date.now() + 86400000,
       teamSponsorship: {
         organizationId: "org",
         planKey: "sync_team",
@@ -42,6 +44,12 @@ describe("Compliance workspace access", () => {
       billing: { source: "none", planKey: null, status: "canceled" },
     } as HostedOrganization;
     expect(archiveKey(expired)).toBe("personal:bill");
+    expect(archiveKey({ ...expired, complianceArchiveUntil: undefined })).toBeNull();
+    expect(archiveKey({ ...expired, complianceArchiveUntil: Date.now() })).toBeNull();
+    expect(
+      archiveKey({ ...expired, complianceTeamArchiveUntil: Date.now() }, "team:org", pastTeam)
+    ).toBeNull();
+    expect(archiveKey({ ...expired, complianceTeamArchiveUntil: null }, "team:org", pastTeam)).toBeNull();
     expect(archiveKey({ ...expired, lifecycle: "deleting" })).toBeNull();
     expect(archiveKey({ ...expired, complianceAccess: undefined })).toBeNull();
     expect(archiveKey(expired, "personal:other")).toBeNull();

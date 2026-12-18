@@ -8,6 +8,7 @@ const identity = vi.hoisted(() => ({
 }));
 const billing = vi.hoisted(() => ({
   billingAccountId: crypto.randomUUID(),
+  complianceArchiveUntil: null as number | null,
   complianceAccess: "standalone" as string | null,
   lifecycle: "active",
 }));
@@ -198,6 +199,7 @@ it.skipIf(!process.env.COMPLIANCE_TEST_DATABASE_URL)(
         audits: [{ status: "completed", findings: [{ status: "accepted" }] }],
       });
       billing.complianceAccess = null;
+      billing.complianceArchiveUntil = Date.now() + 86400000;
       expect((await requireOrganisation()).membership.role).toBe("viewer");
       expect((await issue(new Request(url, { method: "POST" }), context)).status).toBe(403);
       expect(await (await native()).json()).toMatchObject({ readOnly: true, canReview: false });
@@ -213,6 +215,18 @@ it.skipIf(!process.env.COMPLIANCE_TEST_DATABASE_URL)(
         params: Promise.resolve({ packId }),
       });
       expect(browserPdf.headers.get("content-type")).toBe("application/pdf");
+      billing.complianceArchiveUntil = Date.now();
+      await expect(requireOrganisation()).rejects.toThrow("FORBIDDEN");
+      expect([401, 403]).toContain((await native()).status);
+      expect([401, 403]).toContain((await native({ action: "export", packId, revision: 1 })).status);
+      expect(
+        (
+          await exportPdf(new Request(url, { method: "POST" }), {
+            params: Promise.resolve({ packId }),
+          })
+        ).status
+      ).toBe(403);
+      billing.complianceArchiveUntil = Date.now() + 86400000;
       expect((await revokeDesktop(new Request(url, { method: "DELETE" }), context)).status).toBe(200);
       expect((await native()).status).toBe(401);
       expect((await read()).status).toBe(403);

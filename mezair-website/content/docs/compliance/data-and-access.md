@@ -30,7 +30,7 @@ Desktop and MCP credentials expire after 30 days. Desktop stores its credential 
 
 ## Expiry and deletion
 
-When paid access and any applicable grace period end, you can still read and export previously accessed projects while your account and workspace membership remain valid. Edits and MCP access stop. Renew in Billing to resume editing.
+For 30 days from the end of your paid term, you can read existing projects and export PDFs while your account and workspace membership remain valid. Edits and MCP access stop at expiry. After 30 days, viewing and exports also stop. Renew in Billing to regain access. Expiry alone does not delete your projects.
 
 An owner can delete a project from the web workspace. Deletion revokes project connections and starts a 30-day restoration period. Restore it from **Projects** within that window and reconnect your clients. Daily cleanup purges expired projects and their hosted exports.
 

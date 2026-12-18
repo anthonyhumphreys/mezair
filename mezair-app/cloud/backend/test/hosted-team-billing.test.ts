@@ -252,10 +252,22 @@ describe('hosted team seat billing', () => {
       .run();
     expect((await overview()).body['complianceAccess']).toBe('sync');
     await hostedDb()
+      .prepare('UPDATE stripe_subscriptions SET paid_through = ? WHERE stripe_subscription_id = ?')
+      .bind(now, fixture.subscriptionId)
+      .run();
+    expect((await overview()).body).toMatchObject({
+      complianceAccess: null,
+      complianceArchiveUntil: now + 30 * 86_400_000,
+      complianceTeamArchiveUntil: now + 30 * 86_400_000,
+    });
+    await hostedDb()
       .prepare("UPDATE hosted_team_seat_assignments SET state = 'released' WHERE id = ?")
       .bind(seat)
       .run();
-    expect((await overview()).body['complianceAccess']).toBeNull();
+    expect((await overview()).body).toMatchObject({
+      complianceAccess: null,
+      complianceTeamArchiveUntil: null,
+    });
   });
 
   it('rejects stale seat quote, confirm, and change requests without contacting Stripe', async () => {

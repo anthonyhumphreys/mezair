@@ -26,7 +26,7 @@ export default async function ComplianceLayout({ children }: { children: React.R
     <div className="compliance-workspace">
       {readOnly && (
         <aside role="status" className="archive-notice">
-          Read-only workspace. You can still read projects and export PDFs.{" "}
+          Read-only workspace. You can read projects and export PDFs for 30 days from expiry.{" "}
           <a href="/account/billing#compliance">Renew to make changes</a>
         </aside>
       )}

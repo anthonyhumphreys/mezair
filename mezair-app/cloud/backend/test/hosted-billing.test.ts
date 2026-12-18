@@ -652,13 +652,26 @@ describe('invoice webhooks', () => {
       complianceAccess: 'standalone',
       entitlement: { capabilities: { syncWrite: false, meshSubmit: false } },
     });
-    expect((await snapshot(Date.now() + 31 * DAY)).complianceAccess).toBeNull();
+    const end = Date.now() + DAY;
+    await hostedDb()
+      .prepare('UPDATE stripe_subscriptions SET paid_through = ? WHERE stripe_subscription_id = ?')
+      .bind(end, subscriptionId)
+      .run();
+    expect((await snapshot(end - 1)).complianceAccess).toBe('standalone');
+    expect(await snapshot(end)).toMatchObject({
+      complianceAccess: null,
+      complianceArchiveUntil: end + 30 * DAY,
+      complianceTeamArchiveUntil: null,
+    });
+    expect((await snapshot(end + 30 * DAY - 1)).complianceArchiveUntil).toBe(end + 30 * DAY);
+    expect((await snapshot(end + 30 * DAY)).complianceArchiveUntil).toBeNull();
     await hostedDb()
       .prepare(
         'UPDATE stripe_subscriptions SET has_paid_invoice = 0 WHERE stripe_subscription_id = ?',
       )
       .bind(subscriptionId)
       .run();
+    expect((await snapshot(end)).complianceArchiveUntil).toBeNull();
     expect((await snapshot()).complianceAccess).toBeNull();
   });
 

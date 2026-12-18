@@ -274,8 +274,8 @@ export function ComplianceProjectPanel({
               </div>
               {project.readOnly && (
                 <InlineNotice tone="info" className="mb-4">
-                  Read-only access. You can still view projects and export PDFs. Renew in Billing to
-                  make changes.
+                  Read-only access. You can view projects and export PDFs for 30 days from expiry.
+                  Renew in Billing to make changes.
                 </InlineNotice>
               )}
               {project.legacy ? (

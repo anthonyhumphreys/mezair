@@ -5,8 +5,15 @@ import type { HostedBillingOverview, HostedOrganization } from "@/lib/hosted/typ
 export function archiveKey(billing: HostedBillingOverview, key?: string, team?: HostedOrganization) {
   if (billing.lifecycle !== "active" || billing.complianceAccess === undefined) return null;
   const personal = "personal:" + billing.billingAccountId;
-  if ((!key || key === personal) && billing.complianceAccess === null) return personal;
+  const now = Date.now();
   if (
+    (!key || key === personal) &&
+    billing.complianceAccess === null &&
+    (billing.complianceArchiveUntil ?? 0) > now
+  )
+    return personal;
+  if (
+    (billing.complianceTeamArchiveUntil ?? 0) > now &&
     team &&
     key === "team:" + team.id &&
     team.status === "active" &&

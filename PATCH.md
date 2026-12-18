@@ -864,12 +864,12 @@ included in the hosted Sync subscription.
 
 Mezair Compliance uses the same admitted WorkOS identity and Stripe customer.
 A confirmed standalone Compliance subscription grants only Compliance. Paid
-personal Sync and funded Team seats include Compliance under the same grace
-rules. Preview, checkout redirects and local project records grant no access.
+personal Sync and funded Team seats include Compliance until paid expiry,
+independent of Sync renewal grace. Preview, checkout redirects and local project records grant no access.
 Every project credential is bound to one user and project, and rechecks hosted
 access and team membership. Keep the local Desktop generator independent.
-A previously authorised workspace remains readable and exportable after
-expiry only for the same active account and, for shared work, a retained
+A previously authorised workspace remains readable and exportable for 30 days from
+paid expiry only for the same active account and, for shared work, a retained
 assigned seat. A revoked seat or closed team must lose access immediately.
 Desktop credentials and external MCP tokens revoke independently. Limit
 agent access to explicitly linked repositories and require a user decision

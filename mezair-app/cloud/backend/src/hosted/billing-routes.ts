@@ -1591,7 +1591,14 @@ export async function handleBillingOverview(
     return rpcErrorResponse(undefined, 'not-found');
   }
   const now = Date.now();
-  const { entitlement, complianceAccess, complianceTeamId } = await getEntitlementSnapshot(
+  const {
+    entitlement,
+    complianceAccess,
+    complianceTeamId,
+    complianceArchiveUntil,
+    complianceTeamArchiveUntil,
+    complianceTeamArchiveId,
+  } = await getEntitlementSnapshot(
     db,
     account,
     now,
@@ -1622,6 +1629,9 @@ export async function handleBillingOverview(
     checkoutAvailable: hostedCheckoutAvailable(env, now),
     complianceAccess,
     complianceTeamId,
+    complianceArchiveUntil,
+    complianceTeamArchiveUntil:
+      team?.organizationId === complianceTeamArchiveId ? complianceTeamArchiveUntil : null,
     complianceSubscription: compliance && {
       planKey: compliance.plan_key,
       interval: compliance.interval,

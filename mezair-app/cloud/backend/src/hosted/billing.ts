@@ -11,6 +11,7 @@ import { isRecord } from '../rpc';
 import {
   DEFAULT_HOSTED_LIMITS,
   evaluateHostedEntitlement,
+  isPaidTerm,
   type HostedSubscriptionState,
 } from './policy';
 import type { StripeSubscription } from './stripe';
@@ -876,6 +877,9 @@ export async function getEntitlementSnapshot(
   entitlement: HostedEntitlement;
   complianceAccess: 'sync' | 'standalone' | null;
   complianceTeamId: string | null;
+  complianceArchiveUntil: number | null;
+  complianceTeamArchiveUntil: number | null;
+  complianceTeamArchiveId: string | null;
   paidThrough: number | null;
 }> {
   const { results } = await db
@@ -911,28 +915,29 @@ export async function getEntitlementSnapshot(
     outageGraceHours: OUTAGE_GRACE_HOURS,
   };
   const entitlement = evaluateHostedEntitlement(policy);
-  // Reuse the paid-period and grace rules, never expose the standalone
-  // evaluation as a Sync entitlement or inherit a legacy preview grant.
-  const standalone = evaluateHostedEntitlement({
-    ...policy,
-    sponsorship: null,
-    betaAccessUntil: null,
-    subscriptions: forProduct('compliance'),
-  });
-  // A longer personal term can win Sync funding while a team seat is also paid.
-  const complianceTeamId =
-    team === null
-      ? null
-      : evaluateHostedEntitlement({
-          ...policy,
-          betaAccessUntil: null,
-          subscriptions: [],
-        }).organizationId;
-  const bundled = entitlement.fundedBy === 'personal' || complianceTeamId !== null;
+  // Compliance becomes read-only at paid expiry, even during Sync renewal grace.
+  const paidEnd = (rows: readonly HostedSubscriptionState[]) =>
+    rows.reduce(
+      (end, row) =>
+        policy.lifecycle === 'active' && isPaidTerm(row, now)
+          ? Math.max(end, row.paidThrough)
+          : end,
+      0,
+    );
+  const teamEnd = paidEnd(team?.subscriptions ?? []);
+  const syncEnd = Math.max(paidEnd(policy.subscriptions), teamEnd);
+  const standaloneEnd = paidEnd(forProduct('compliance'));
+  const archiveUntil = (end: number) => {
+    const until = end + 30 * 86_400_000;
+    return end > 0 && end <= now && now < until ? until : null;
+  };
   return {
     entitlement,
-    complianceTeamId,
-    complianceAccess: bundled ? 'sync' : standalone.fundedBy === 'personal' ? 'standalone' : null,
+    complianceTeamId: team && teamEnd > now ? team.organizationId : null,
+    complianceAccess: syncEnd > now ? 'sync' : standaloneEnd > now ? 'standalone' : null,
+    complianceArchiveUntil: archiveUntil(Math.max(syncEnd, standaloneEnd)),
+    complianceTeamArchiveUntil: archiveUntil(teamEnd),
+    complianceTeamArchiveId: team?.organizationId ?? null,
     paidThrough: entitlement.accessUntil === null ? null : Date.parse(entitlement.accessUntil),
   };
 }

@@ -221,7 +221,7 @@ export function useChatRunTarget(input: {
             accountId: runtime.auth.accountId,
             datasetEpoch: runtime.datasetEpoch,
             enrollmentId: runtime.auth.enrollmentId,
-            authState: runtime.auth.state,
+            authState: runtime.sessionExpired ? 'expired' : runtime.auth.state,
             needsIdentityReview: runtime.backendIdentityReviewRequired,
             recovering: runtime.recovering,
             meshHosts: runtime.meshHosts,

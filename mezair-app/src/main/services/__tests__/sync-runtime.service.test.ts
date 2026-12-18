@@ -68,6 +68,7 @@ import {
   initSyncRuntime,
   issueEnrollmentCode,
   onAppFocus,
+  onSessionExpiryChanged,
   onSystemResume,
   openHostedAccountPage,
   resolveHostedAccountUrl,
@@ -778,7 +779,8 @@ function fakeBackend(
       session.refreshToken = `rt-${crypto.randomUUID()}`;
       session.accessToken = `at-${crypto.randomUUID()}`;
       session.generation += 1;
-      session.accessExpiresAt = new Date(Date.now() + accessTtlMs).toISOString();
+      // An initially expired session should rotate to a usable access token.
+      session.accessExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
       refreshIndex.set(session.refreshToken, enrollmentId);
       accessIndex.set(session.accessToken, enrollmentId);
       return Response.json({
@@ -1241,6 +1243,7 @@ function fakeBackend(
     remoteChanges,
     calls,
     seedRemoteIdentity,
+    expireAccessTokens: () => accessIndex.clear(),
     compact: () => {
       retentionFloor = remoteSequence;
     },
@@ -2032,6 +2035,39 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(backend.calls.filter((c) => c.path === '/v1/session/refresh').length).toBeGreaterThan(0);
   });
 
+  it('retries a lost refresh response silently without sending the expired token', async () => {
+    const backend = fakeBackend({ accessTtlMs: 0 });
+    const fetchFn = backend.fetchFn;
+    let attempts = 0;
+    backend.fetchFn = async (input, init) => {
+      if (String(input).endsWith('/session/refresh') && ++attempts === 1) {
+        throw new Error('offline');
+      }
+      return fetchFn(input, init);
+    };
+    await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+    const enrollmentId = getRuntimeStatus().auth.enrollmentId;
+    expect(enrollmentId).toBeTruthy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      backend.calls.length = 0;
+      enableSync();
+      await requestSync();
+      await Promise.all([requestSync(), requestSync()]);
+      expect(attempts).toBe(1);
+      expect(backend.calls).toHaveLength(0);
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(attempts).toBe(2);
+      expect(backend.calls[0]?.path).toBe('/v1/session/refresh');
+      expect(getRuntimeStatus().auth.enrollmentId).toBe(enrollmentId);
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+      expect(Date.parse(getRuntimeStatus().auth.expiresAt!)).toBeGreaterThan(Date.now());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('issues a pairing code against the signed-in account', async () => {
     const backend = fakeBackend();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
@@ -2121,6 +2157,46 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(openExternal).toHaveBeenCalledExactlyOnceWith(WORKOS_BROWSER_SIGN_IN_URL);
     expect(listenLoopback).not.toHaveBeenCalled();
     expect(getRuntimeStatus().syncEnabled).toBe(false);
+  });
+
+  it('silently rotates a rejected access token even before its advertised expiry', async () => {
+    const backend = fakeBackend();
+    await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+    const enrollmentId = getRuntimeStatus().auth.enrollmentId!;
+    backend.expireAccessTokens();
+    enableSync();
+    await vi.waitFor(() => expect(backend.sessions.get(enrollmentId)?.generation).toBe(2));
+    await expect(listDevices()).resolves.toBeDefined();
+    expect(getRuntimeStatus()).toMatchObject({ sessionExpired: false, syncEnabled: true });
+    backend.expireAccessTokens();
+    await expect(requestSync()).rejects.toThrow();
+    expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(1);
+  });
+
+  it('resumes the same active account after WorkOS reauthentication without losing local work', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const openExternal = vi.fn(async (): Promise<void> => undefined);
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      fetchFn: workosFetch(backend),
+      openExternal,
+      createSocket: fakeSocketFactory().createSocket,
+    });
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
+    const first = await signInWithBrowser();
+    backend.sessions.delete(first.enrollmentId!);
+    enableSync();
+    const scope = activeSyncScope()!;
+    const queued = listOutboxRows(scope);
+    expect(queued.length).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(getRuntimeStatus().sessionExpired).toBe(true));
+    expect(listOutboxRows(scope)).toEqual(queued);
+    expect(openExternal).toHaveBeenCalledTimes(1);
+    const recovered = await signInWithBrowser();
+    expect(recovered.accountId).toBe(first.accountId);
+    expect(recovered.enrollmentId).not.toBe(first.enrollmentId);
+    expect(activeSyncScope()).toEqual(scope);
+    expect(getRuntimeStatus()).toMatchObject({ sessionExpired: false, syncEnabled: true });
+    await expect(listDevices()).resolves.toBeDefined();
   });
 
   it('can cancel WorkOS browser sign-in and retry without writing the cancelled session', async () => {
@@ -2369,9 +2445,25 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     enableSync();
     // Another device revoked this session server-side.
     backend.sessions.delete(snapshot.enrollmentId ?? '');
-    expect(getRuntimeStatus().sessionExpired).toBe(false);
-    await expect(requestSync()).rejects.toThrow();
-    expect(getRuntimeStatus().sessionExpired).toBe(true);
+    const changes = vi.fn();
+    const unsubscribe = onSessionExpiryChanged(changes);
+    try {
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+      await expect(requestSync()).rejects.toThrow();
+      expect(getRuntimeStatus()).toMatchObject({ sessionExpired: true, syncEnabled: false });
+      expect(changes.mock.calls).toEqual([[true]]);
+      const count = backend.calls.length;
+      onSystemResume();
+      onAppFocus();
+      await expect(requestSync()).rejects.toThrow('sign in again');
+      await expect(listDevices()).rejects.toThrow();
+      expect(backend.calls).toHaveLength(count);
+      expect(activeSyncScope()?.accountId).toBe('account-1');
+      await signOutSync();
+      expect(changes.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('exports a redacted diagnostics bundle with local rollups and remote stats', async () => {

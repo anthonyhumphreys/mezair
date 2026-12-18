@@ -765,7 +765,9 @@ export function SyncMeshSettingsPanel(): ReactNode {
           title="Sync activity"
           description="Current status for this device's encrypted Sync connection."
         >
-          {runtime?.syncEnabled === true ? (
+          {runtime?.sessionExpired ? (
+            <p className="text-sm text-text-secondary">Sync is paused until you sign in again.</p>
+          ) : runtime?.syncEnabled === true ? (
             <div className="space-y-2">
               <p className="text-sm text-text-secondary">
                 {runtime.connectionState === 'live'
@@ -788,11 +790,6 @@ export function SyncMeshSettingsPanel(): ReactNode {
               {runtime.recovering === true && (
                 <p className="text-xs text-warning">
                   Mezair is rebuilding this device's view of the account.
-                </p>
-              )}
-              {runtime.sessionExpired === true && (
-                <p className="text-xs text-error">
-                  This device's session expired. Sign in again to resume Sync.
                 </p>
               )}
               {runtime.lastError && <p className="text-xs text-error">{runtime.lastError}</p>}

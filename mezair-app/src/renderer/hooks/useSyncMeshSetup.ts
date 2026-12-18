@@ -124,7 +124,7 @@ export function useSyncMeshSetup({
         refreshCredentialStorage(),
       ]);
       const hosted =
-        runtimeNext.auth.state === 'signed-in'
+        runtimeNext.auth.state === 'signed-in' && !runtimeNext.sessionExpired
           ? await window.mezair.syncRuntime
               .refreshHostedEntitlement()
               .catch(() => runtimeNext.hosted)
@@ -137,7 +137,7 @@ export function useSyncMeshSetup({
       setAdoptionPreview(previewNext ?? []);
       setAdoptionPreviewAvailable(previewNext !== null);
       setConflicts(conflictsNext);
-      if (runtimeNext.auth.state === 'signed-in') {
+      if (runtimeNext.auth.state === 'signed-in' && !runtimeNext.sessionExpired) {
         const [devicesNext, securityNext] = await Promise.all([
           window.mezair.syncRuntime.listDevices().catch(() => []),
           window.mezair.syncRuntime.getDeviceSecurityStatus().catch(() => null),
@@ -182,6 +182,11 @@ export function useSyncMeshSetup({
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (preview || busy !== null) return;
+    return window.mezair.syncRuntime.onSessionExpiryChanged(() => void refresh());
+  }, [busy, preview, refresh]);
+
   // Keep connection and worker badges current without re-running the heavier
   // status/preview/entitlement/device load. This is deliberately visibility-
   // aware and best-effort: a stale badge is preferable to turning a transient
@@ -221,6 +226,7 @@ export function useSyncMeshSetup({
       !preview &&
       busy === null &&
       runtime !== null &&
+      !runtime.sessionExpired &&
       (runtime.syncEnabled || runtime.auth.state === 'signed-in');
     if (!shouldPoll) return undefined;
 
@@ -229,7 +235,7 @@ export function useSyncMeshSetup({
       runtimeRefreshSequence.current += 1;
       stop();
     };
-  }, [busy, preview, refreshRuntime, runtime?.auth.state, runtime?.syncEnabled]);
+  }, [busy, preview, refreshRuntime, runtime?.auth.state, runtime?.syncEnabled, runtime?.sessionExpired]);
 
   const handleDiscover = useCallback(async (): Promise<void> => {
     if (endpoint.trim() === '') return;

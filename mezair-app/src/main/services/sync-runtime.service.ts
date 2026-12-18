@@ -403,6 +403,10 @@ let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let sessionRefreshInFlight: { generation: number; promise: Promise<void> } | null = null;
 let lastError: string | null = null;
 let sessionExpired = false;
+let refreshRetryMs = 0;
+let forcedRotation: { generation: number; at: number } | null = null;
+const sessionExpiryListeners = new Set<(expired: boolean) => void>();
+
 let rpcOverride: SyncEngineRpc | undefined;
 /**
  * Live channel state. The socket only accelerates invalidation; the fallback
@@ -589,7 +593,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureMeshWorkerContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     const scope = currentScope();
     if (
       backend === null ||
@@ -633,7 +637,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureMeshObserverContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     if (
       backend === null ||
       fields === null ||
@@ -653,7 +657,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureMeshArtifactContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     const scope = currentScope();
     if (backend === null || token === null || !sessionBoundToBackend(backend, fields)) return null;
     return {
@@ -666,7 +670,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureArtifactShareContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     if (backend === null || token === null || !sessionBoundToBackend(backend, fields)) return null;
     return {
       apiUrl: apiUrlFor(backend),
@@ -679,7 +683,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureSkillRecommendationsContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     if (backend === null || token === null || !sessionBoundToBackend(backend, fields)) return null;
     return {
       apiUrl: apiUrlFor(backend),
@@ -693,7 +697,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureMeshHandoffContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     const scope = currentScope();
     if (
       backend === null ||
@@ -713,7 +717,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureRemoteChatContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     const scope = currentScope();
     if (
       backend === null ||
@@ -760,7 +764,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureMeshDispatchContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     const scope = currentScope();
     if (
       backend === null ||
@@ -791,7 +795,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   configureDashboardGrantContext(() => {
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
-    const token = auth?.getAccessToken() ?? null;
+    const token = runtimeAccessToken();
     const scope = currentScope();
     if (
       backend === null ||
@@ -985,7 +989,7 @@ function getMeshHostRuntimeContext(): MeshHostRuntimeContext | null {
   if (meshNetworkBlocked || isExecutionWorker()) return null;
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
-  const token = auth?.getAccessToken() ?? null;
+  const token = runtimeAccessToken();
   if (
     !isSyncEnabled() ||
     backend === null ||
@@ -1122,7 +1126,7 @@ function currentHostSessionRpcContext(): {
 } | null {
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
-  const accessToken = auth?.getAccessToken() ?? null;
+  const accessToken = runtimeAccessToken();
   const scope = currentScope();
   if (
     backend === null ||
@@ -2082,7 +2086,7 @@ export function resetSyncRuntimeForTests(): void {
   configureMeshManagedEndpointLifecycle(null);
   auth = null;
   lastError = null;
-  sessionExpired = false;
+  setSessionExpired(false);
   rpcOverride = undefined;
   devSpikeEnabled = false;
   fetchOverride = undefined;
@@ -2249,6 +2253,7 @@ async function prepareDeviceKeyBeforeConnect(): Promise<void> {
 }
 
 function isSyncEnabled(): boolean {
+  if (sessionExpired) return false;
   const backend = getActiveBackend();
   return (
     backend?.state === 'active' &&
@@ -2472,7 +2477,7 @@ export function spikeEnroll(input: SyncSpikeEnrollInput): SyncAuthPublicSnapshot
   };
   const snapshot = requireAuth().installDeviceSession(session, backend.id);
   meshNetworkBlocked = false;
-  sessionExpired = false;
+  setSessionExpired(false);
   return snapshot;
 }
 
@@ -2587,7 +2592,7 @@ export async function signInWithBrowser(): Promise<SyncAuthPublicSnapshot> {
     attempt.committed = true;
     runtimeGeneration += 1;
     retireDeferredSyncWork();
-    sessionExpired = false;
+    setSessionExpired(false);
     scheduleSessionRefresh();
     ensureCurrentEnrollment();
     pendingPairingRedemption = null;
@@ -2684,7 +2689,7 @@ export async function signInWithWorkOSDevice(
   if (!canCommit() || snapshot.state !== 'signed-in') {
     return snapshot;
   }
-  sessionExpired = false;
+  setSessionExpired(false);
   pendingPairingRedemption = null;
   if (startRuntime !== false) {
     scheduleSessionRefresh();
@@ -2911,7 +2916,7 @@ async function redeemEnrollmentCode(
     },
     backend.id,
   );
-  sessionExpired = false;
+  setSessionExpired(false);
   scheduleSessionRefresh();
   ensureCurrentEnrollment();
   if (pairing !== null) {
@@ -2976,7 +2981,7 @@ export async function issueEnrollmentCode(options?: {
     }
     throw new Error('This device session belongs to a different backend. Sign out first.');
   }
-  const token = requireAuth().getAccessToken();
+  const token = runtimeAccessToken();
   if (token === null) throw new Error('Sign in before issuing a pairing code.');
   const result = await postAuthRoute<EnrollmentCodeIssueResult>(
     { apiUrl: apiUrlFor(backend) },
@@ -3023,7 +3028,7 @@ export async function requestCloudEnvironment(
   input: RequestEnvironmentInput,
 ): Promise<RequestEnvironmentResult> {
   const backend = getActiveBackend() ?? pinnedBackend();
-  const token = requireAuth().getAccessToken();
+  const token = runtimeAccessToken();
   const scope = currentScope();
   const fields = requireAuth().getSessionScopeFields();
   if (
@@ -3062,7 +3067,7 @@ export async function requestCloudEnvironment(
 
 function currentProvisionerScope(): ProvisionerScope {
   const backend = getActiveBackend() ?? pinnedBackend();
-  const token = requireAuth().getAccessToken();
+  const token = runtimeAccessToken();
   const scope = currentScope();
   const fields = requireAuth().getSessionScopeFields();
   if (
@@ -3176,7 +3181,7 @@ async function accountRpc<R>(operation: string, params: unknown): Promise<R> {
     }
     throw new Error('This device session belongs to a different backend. Sign out first.');
   }
-  const token = service.getAccessToken();
+  const token = runtimeAccessToken();
   if (token === null) {
     throw new Error('Sign in first.');
   }
@@ -3290,7 +3295,7 @@ async function readOnlySyncPull(
   const backend = getActiveBackend() ?? pinnedBackend();
   const service = requireAuth();
   const fields = service.getSessionScopeFields();
-  const token = service.getAccessToken();
+  const token = runtimeAccessToken();
   if (
     backend === null ||
     token === null ||
@@ -3587,10 +3592,11 @@ export async function resetEncryptedSyncAccount(
     ) {
       resumeSyncAfterEnrollment();
     }
-    if (error instanceof BackendRpcError && !error.retryable && error.code === 'unauthenticated') {
-      sessionExpired = true;
+    if (sameSession && error instanceof BackendRpcError && error.code === 'unauthenticated') {
+      await runSessionRefresh(true);
+    } else {
+      scheduleSessionRefresh();
     }
-    scheduleSessionRefresh();
     throw error;
   }
   const active = currentScope();
@@ -3612,7 +3618,7 @@ export async function resetEncryptedSyncAccount(
   requireAuth().signOutLocal();
   disconnectBackend();
   syncLocalMeshHostListener();
-  sessionExpired = false;
+  setSessionExpired(false);
   lastError = null;
 }
 
@@ -3998,7 +4004,9 @@ function keyringOnboardingPolicyEnabled(security: SecurityView | null | undefine
 }
 
 async function runKeyringOnboardingCycle(options: { scheduleRetry?: boolean } = {}): Promise<void> {
-  if (isExecutionWorker() || keyringOnboardingRunning || !isSecretStorageAvailable()) return;
+  if (sessionExpired || isExecutionWorker() || keyringOnboardingRunning || !isSecretStorageAvailable()) {
+    return;
+  }
   keyringOnboardingRunning = true;
   const attemptAt = Date.now();
   let shouldRetry = false;
@@ -4157,7 +4165,7 @@ export function companionAdvertisementScopeKey(): string | null {
   if (
     backend === null ||
     fields === null ||
-    auth?.getAccessToken() == null ||
+    runtimeAccessToken() === null ||
     !sessionBoundToBackend(backend, fields)
   )
     return null;
@@ -4507,6 +4515,46 @@ export async function initiateSessionHandoff(
   return initiateHandoff({ sessionId, targetEnrollmentId, cloudAuthChoice });
 }
 
+export function onSessionExpiryChanged(listener: (expired: boolean) => void): () => void {
+  sessionExpiryListeners.add(listener);
+  return () => sessionExpiryListeners.delete(listener);
+}
+
+function setSessionExpired(expired: boolean): void {
+  refreshRetryMs = 0;
+  if (sessionExpired === expired) return;
+  sessionExpired = expired;
+  if (!expired) lastError = null;
+  for (const listener of sessionExpiryListeners) listener(expired);
+}
+
+/** Keep the local account and queued edits intact while fencing authenticated work. */
+function pauseForSignIn(): void {
+  if (sessionExpired) return;
+  setSessionExpired(true);
+  runtimeGeneration += 1;
+  retireDeferredSyncWork();
+  stopPolling();
+  clearSessionRefresh();
+  teardownLiveChannel();
+  stopMeshNetworkMonitoring();
+  meshHostPool?.stop();
+  meshWorkerOnSyncGone();
+  remoteChatOnGone();
+  stopHandoffRecovery();
+  meshObserverOnGone();
+  syncLocalMeshHostListener();
+}
+
+// Cached credentials are retained for rotation and sign-out. Never give a
+// background worker a token that has expired or whose refresh was rejected.
+function runtimeAccessToken(): string | null {
+  if (sessionExpired || !auth) return null;
+  const expiry = Date.parse(auth.getPublicSnapshot().expiresAt ?? '');
+  if (!Number.isFinite(expiry) || expiry <= Date.now()) return null;
+  return auth.getAccessToken();
+}
+
 /**
  * Schedules the next credential rotation shortly before the stored access
  * expiry. The refresh itself is serialized inside the auth service, and a
@@ -4514,6 +4562,8 @@ export async function initiateSessionHandoff(
  */
 function scheduleSessionRefresh(): void {
   clearSessionRefresh();
+  refreshRetryMs = 0;
+  if (sessionExpired) return;
   const snapshot = auth?.getPublicSnapshot() ?? null;
   if (snapshot?.state !== 'signed-in' || snapshot.expiresAt === null) {
     return;
@@ -4535,17 +4585,27 @@ function clearSessionRefresh(): void {
   }
 }
 
-function runSessionRefresh(): Promise<void> {
+function runSessionRefresh(force = false): Promise<void> {
+  if (sessionExpired) return Promise.resolve();
   const generation = runtimeGeneration;
   if (sessionRefreshInFlight?.generation === generation) return sessionRefreshInFlight.promise;
-  const promise = refreshRuntimeSession(generation).finally(() => {
+  // Poll, focus and socket events must not bypass a scheduled retry.
+  if (refreshRetryMs > 0 && refreshTimer !== null) return Promise.resolve();
+  // A newly rotated credential can also be rejected by a misconfigured
+  // backend. Bound the 401 -> refresh -> socket hello -> sync loop.
+  if (
+    force &&
+    forcedRotation?.generation === generation &&
+    Date.now() - forcedRotation.at < REFRESH_AHEAD_MS
+  ) return Promise.resolve();
+  const promise = refreshRuntimeSession(generation, force).finally(() => {
     if (sessionRefreshInFlight?.promise === promise) sessionRefreshInFlight = null;
   });
   sessionRefreshInFlight = { generation, promise };
   return promise;
 }
 
-async function refreshRuntimeSession(generation: number): Promise<void> {
+async function refreshRuntimeSession(generation: number, force: boolean): Promise<void> {
   const backend = pinnedBackend();
   const service = auth;
   if (!backend || !service || backend.identityReviewRequired) {
@@ -4559,13 +4619,15 @@ async function refreshRuntimeSession(generation: number): Promise<void> {
   try {
     const snapshot = await service.refreshSession(
       refreshAgainst(backend, fetchOverride),
-      REFRESH_AHEAD_MS,
+      force ? Number.POSITIVE_INFINITY : REFRESH_AHEAD_MS,
     );
     if (generation !== runtimeGeneration) {
       return;
     }
     if (snapshot.state === 'signed-in') {
-      sessionExpired = false;
+      if (force) forcedRotation = { generation, at: Date.now() };
+      if (force || refreshRetryMs > 0) lastError = null;
+      setSessionExpired(false);
       scheduleSessionRefresh();
       // The socket authenticates at connect time; rotate it onto the new token.
       if (
@@ -4576,23 +4638,35 @@ async function refreshRuntimeSession(generation: number): Promise<void> {
       }
     } else if (snapshot.state === 'signed-out') {
       // The service wiped the session (e.g. refresh-reuse detection).
-      sessionExpired = true;
+      pauseForSignIn();
     }
   } catch (error) {
     if (generation !== runtimeGeneration) {
       return;
     }
     lastError = error instanceof Error ? error.message : String(error);
-    if (error instanceof BackendRpcError && !error.retryable) {
-      // The refresh credential itself was rejected or revoked; polling cannot
-      // recover it — the user must sign in again.
-      sessionExpired = true;
+    if (
+      error instanceof BackendRpcError &&
+      !error.retryable &&
+      ['invalid-proof', 'refresh-reuse-detected', 'unauthenticated', 'forbidden'].includes(error.code)
+    ) {
+      pauseForSignIn();
+      return;
     }
-    // Transient refresh failures retry at the next poll tick's expiry check.
+    // The socket can stay live (no fallback poll). Retry even then, starting
+    // inside the broker's 30s replay grace if a rotation response was lost.
+    clearSessionRefresh();
+    refreshRetryMs = Math.min(refreshRetryMs * 2 || REFRESH_MIN_DELAY_MS, 60_000);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      if (generation === runtimeGeneration) void runSessionRefresh(force);
+    }, refreshRetryMs);
+    refreshTimer.unref?.();
   }
 }
 
 export function enableSync(): SyncRuntimeStatus {
+  if (sessionExpired) throw new Error('Sync session expired; sign in again.');
   const backend = pinnedBackend();
   if (!backend) {
     throw new Error('Pin a backend before enabling Sync.');
@@ -4685,7 +4759,7 @@ export async function signOutSync(): Promise<SyncRuntimeStatus> {
   stopHandoffRecovery();
   meshObserverOnGone();
   lastError = null;
-  sessionExpired = false;
+  setSessionExpired(false);
   pendingPairingRedemption = null;
   return getRuntimeStatus();
 }
@@ -4961,7 +5035,7 @@ function recordEntitlement(
 export async function refreshHostedEntitlement(): Promise<SyncHostedStatus | null> {
   const backend = getActiveBackend() ?? pinnedBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
-  const token = auth?.getAccessToken() ?? null;
+  const token = runtimeAccessToken();
   if (
     backend === null ||
     fields === null ||
@@ -5009,6 +5083,7 @@ function maybeRefreshHostedEntitlement(): void {
  * state is accepted from a URL; the backend remains the source of truth.
  */
 export function onAppFocus(): void {
+  if (sessionExpired) return;
   maybeRefreshHostedEntitlement();
   kickKeyringOnboardingPoll();
   meshNetworkMonitor?.sampleNow();
@@ -5072,7 +5147,7 @@ export async function exportSyncDiagnostics(): Promise<SyncDiagnostics> {
   });
   let remote: SyncRemoteAccountStats | null = null;
   const backend = getActiveBackend() ?? pinnedBackend();
-  const token = auth?.getAccessToken() ?? null;
+  const token = runtimeAccessToken();
   const fields = auth?.getSessionScopeFields() ?? null;
   if (
     backend !== null &&
@@ -5116,6 +5191,7 @@ export async function exportSyncDiagnostics(): Promise<SyncDiagnostics> {
 }
 
 export async function requestSync(): Promise<void> {
+  if (sessionExpired) throw new Error('Sync session expired; sign in again.');
   if (!isSyncEnabled()) return;
   // Refresh near-expiry credentials before they mid-flight a sync cycle.
   const snapshot = auth?.getPublicSnapshot() ?? null;
@@ -5131,7 +5207,7 @@ export async function requestSync(): Promise<void> {
   }
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
-  const token = auth?.getAccessToken() ?? null;
+  const token = runtimeAccessToken();
   if (!backend || !fields || token === null || !sessionBoundToBackend(backend, fields)) return;
   const allowLoopbackHttp = shouldAllowLoopbackHttp(backend.baseUrl);
   const paths = resolveBackendPaths(backend.baseUrl, backend.descriptor, { allowLoopbackHttp });
@@ -5152,7 +5228,7 @@ export async function requestSync(): Promise<void> {
     if (generation !== runtimeGeneration) return false;
     const active = getActiveBackend();
     const sessionFields = auth?.getSessionScopeFields() ?? null;
-    const activeToken = auth?.getAccessToken() ?? null;
+    const activeToken = runtimeAccessToken();
     return (
       active !== null &&
       !active.identityReviewRequired &&
@@ -5250,11 +5326,16 @@ export async function requestSync(): Promise<void> {
   } catch (error) {
     if (!guard()) return;
     lastError = error instanceof Error ? error.message : String(error);
-    if (error instanceof SyncEngineError && !error.retryable && error.code === 'unauthenticated') {
-      sessionExpired = true;
-    }
-    if (error instanceof BackendRpcError && !error.retryable && error.code === 'unauthenticated') {
-      sessionExpired = true;
+    if (
+      (error instanceof SyncEngineError || error instanceof BackendRpcError) &&
+      error.code === 'unauthenticated' &&
+      !error.retryable
+    ) {
+      // An access-token rejection alone is not evidence the device was revoked.
+      // Rotation reconnects the live channel, whose hello drives catch-up.
+      await runSessionRefresh(true);
+      const renewed = runtimeAccessToken();
+      if (generation === runtimeGeneration && renewed !== null && renewed !== token) return;
     }
     throw error;
   }
@@ -5281,6 +5362,7 @@ export function onBackendDisconnected(): void {
  * catch-up cycle. Generation-fenced inside like any other trigger.
  */
 export function onSystemResume(): void {
+  if (sessionExpired) return;
   if (isSyncEnabled()) {
     startMeshNetworkMonitoring();
     meshNetworkMonitor?.sampleNow(true);
@@ -5292,7 +5374,7 @@ export function onSystemResume(): void {
 }
 
 function startKeyringOnboardingPoll(): void {
-  if (isExecutionWorker()) return;
+  if (sessionExpired || isExecutionWorker()) return;
   if (isSyncEnabled()) {
     stopKeyringOnboardingPoll();
     return;
@@ -5303,7 +5385,7 @@ function startKeyringOnboardingPoll(): void {
 }
 
 function kickKeyringOnboardingPoll(): void {
-  if (isSyncEnabled() || keyringOnboardingRunning) return;
+  if (sessionExpired || isSyncEnabled() || keyringOnboardingRunning) return;
   if (Date.now() - lastKeyringOnboardingAttemptAt < 30_000) return;
   if (keyringOnboardingTimer !== null) {
     clearTimeout(keyringOnboardingTimer);
@@ -5314,6 +5396,7 @@ function kickKeyringOnboardingPoll(): void {
 
 function scheduleKeyringOnboardingPoll(): void {
   if (
+    sessionExpired ||
     isSyncEnabled() ||
     keyringOnboardingTimer !== null ||
     auth?.getPublicSnapshot().state !== 'signed-in'
@@ -5429,7 +5512,7 @@ function connectLiveChannel(): void {
   }
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
-  const token = auth?.getAccessToken() ?? null;
+  const token = runtimeAccessToken();
   if (!backend || token === null || !sessionBoundToBackend(backend, fields)) {
     liveState = 'offline';
     return;

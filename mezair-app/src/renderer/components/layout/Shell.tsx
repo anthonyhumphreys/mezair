@@ -6,6 +6,7 @@ import { SHORTCUTS, shortcutFor, shortcutMatches } from '../../utils/shortcuts';
 import { useChatNavigation } from '../../contexts/ChatContext';
 import { Sidebar } from './Sidebar';
 import { ErrorBoundary, DeferredLoadError } from './ErrorBoundary';
+import { SyncSessionBanner } from './SyncSessionBanner';
 import { StatusBar } from './StatusBar';
 import { WorkspaceCreator } from '../workspace/WorkspaceCreator';
 import { useWorkspace, repoIsMapped } from '../../contexts/WorkspaceContext';
@@ -269,6 +270,7 @@ export function Shell({ connectionStatus, userRole, cloudFeaturesEnabled }: Shel
             {reserveTitlebarSpace && (
               <div className="titlebar-drag absolute inset-x-0 top-0 z-10 h-3 shrink-0" />
             )}
+            <SyncSessionBanner />
             <div className="relative flex min-h-0 flex-1 flex-col">
               {editorFeatureEnabled && (editorMounted || showingEditor) && (
                 <div className={showingEditor ? 'flex min-h-0 min-w-0 flex-1 w-full' : 'hidden'}>

@@ -162,6 +162,26 @@ describe('managed endpoint availability', () => {
     vi.unstubAllEnvs();
   });
 
+  it('uses the discovered API path once for allocation and cleanup', async () => {
+    vi.stubEnv('MEZAIR_CLOUDFLARED_PATH', process.execPath);
+    const fetchBroker = vi.fn<typeof fetch>(async () => new Response('{}', { status: 503 }));
+    configureMeshManagedEndpointLifecycle({
+      enabled: () => true,
+      context: () => ({
+        apiUrl: 'https://backend.example.test/custom/v1/',
+        accessToken: 'test-account-token',
+      }),
+      fetch: fetchBroker,
+    });
+
+    await startManagedEndpointForHost(assignment);
+
+    expect(fetchBroker.mock.calls.map(([url]) => url)).toEqual([
+      'https://backend.example.test/custom/v1/mesh/hosts/machine-host/endpoint',
+      'https://backend.example.test/custom/v1/mesh/hosts/machine-host/endpoint',
+    ]);
+  });
+
   it('does not contact the broker or launch a connector when explicitly disabled', async () => {
     vi.stubEnv('MEZAIR_MESH_MANAGED_ENDPOINTS', 'false');
     const fetchBroker = vi.fn<typeof fetch>();
@@ -170,7 +190,7 @@ describe('managed endpoint availability', () => {
     configureMeshManagedConnector({ spawn, pathExists });
     configureMeshManagedEndpointLifecycle({
       context: () => ({
-        apiUrl: 'https://backend.example.test',
+        apiUrl: 'https://backend.example.test/v1',
         accessToken: 'test-account-token',
       }),
       fetch: fetchBroker,
@@ -235,7 +255,7 @@ describe('managed endpoint availability', () => {
     const fetchBroker = vi.fn<typeof fetch>(async () => new Response('{}'));
     configureMeshManagedEndpointLifecycle({
       context: () => ({
-        apiUrl: 'https://backend.example.test',
+        apiUrl: 'https://backend.example.test/v1',
         accessToken: 'test-account-token',
       }),
       fetch: fetchBroker,

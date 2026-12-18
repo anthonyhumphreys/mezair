@@ -1015,6 +1015,11 @@ const api: MezairAPI = {
     endRemoteChat: (id) => ipcRenderer.invoke('sync-runtime:remote-chat-end', { id }),
 
     status: () => ipcRenderer.invoke('sync-runtime:status'),
+    onSessionExpiryChanged: (callback) => {
+      const handler = (_event: Electron.IpcRendererEvent, expired: boolean) => callback(expired);
+      ipcRenderer.on('sync-runtime:session-expiry-changed', handler);
+      return () => ipcRenderer.removeListener('sync-runtime:session-expiry-changed', handler);
+    },
     listCloudProviderConnections: (): Promise<CloudEnvironmentProviderConnection[]> =>
       ipcRenderer.invoke('sync-runtime:cloud-provider-connections-list'),
     addCloudProviderConnection: (input: {
@@ -1218,6 +1223,7 @@ const api: MezairAPI = {
 
   workspace: {
     list: () => ipcRenderer.invoke('workspace:list'),
+    logoCandidates: (id: string) => ipcRenderer.invoke('workspace:logo-candidates', id),
     activityFeed: () => ipcRenderer.invoke('workspace:activity-feed'),
     get: (id: string) => ipcRenderer.invoke('workspace:get', id),
     getPreferences: (id: string) => ipcRenderer.invoke('workspace:get-preferences', id),

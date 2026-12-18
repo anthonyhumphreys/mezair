@@ -45,6 +45,7 @@ export interface ManagedConnectorStatus {
 }
 
 export interface MeshManagedEndpointContext {
+  /** Resolved API root, including the version advertised by discovery. */
   apiUrl: string;
   accessToken: string;
 }
@@ -599,7 +600,7 @@ export async function startManagedEndpointForHost(input: {
       };
     }
     const requestId = randomUUID();
-    const endpointUrl = `${baseUrl}/v1/mesh/hosts/${encodeURIComponent(input.machineId)}/endpoint`;
+    const endpointUrl = `${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/endpoint`;
     type AllocationPayload = {
       allocation?: {
         state?: unknown;
@@ -645,7 +646,7 @@ export async function startManagedEndpointForHost(input: {
     }
     const allocationGeneration = allocation.allocationGeneration as number;
     acquiredAllocationGeneration = allocationGeneration;
-    const credentialResponse = await fetchImpl(`${baseUrl}/v1/mesh/hosts/${encodeURIComponent(input.machineId)}/connector-token`, {
+    const credentialResponse = await fetchImpl(`${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/connector-token`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${context.accessToken}`,
@@ -731,7 +732,7 @@ async function postManagedEndpointRelease(
   input: { machineId: string; endpointGeneration: string },
   allocationGeneration?: number,
 ): Promise<void> {
-  await fetchImpl(`${baseUrl}/v1/mesh/hosts/${encodeURIComponent(input.machineId)}/endpoint`, {
+  await fetchImpl(`${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/endpoint`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${context.accessToken}`,
@@ -752,7 +753,7 @@ async function postManagedEndpointPresence(
   input: { machineId: string; endpointGeneration: string },
   allocationGeneration: number,
 ): Promise<void> {
-  await fetchImpl(`${baseUrl}/v1/mesh/hosts/${encodeURIComponent(input.machineId)}/presence`, {
+  await fetchImpl(`${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/presence`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${context.accessToken}`,

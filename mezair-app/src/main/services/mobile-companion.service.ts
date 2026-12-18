@@ -414,8 +414,9 @@ interface MeshHostOwner {
 
 function currentMeshHostOwner(): MeshHostOwner | null {
   const scope = activeSyncScope();
-  const auth = getRuntimeStatus().auth;
+  const { auth, sessionExpired } = getRuntimeStatus();
   if (
+    sessionExpired ||
     scope === null ||
     auth.state !== 'signed-in' ||
     auth.accountId === null ||

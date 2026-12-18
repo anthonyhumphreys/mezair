@@ -46,6 +46,7 @@ import type {
 } from '../../shared/types.js';
 import { scanForReposAsync, cancelScan } from '../services/repo-scan.service.js';
 import { ensureGateTemplates } from '../services/lifecycle.service.js';
+import { findWorkspaceLogos } from '../services/workspace-logo.service.js';
 import { getWorkspaceActivityFeed } from '../services/workspace-activity.service.js';
 import { enqueueIndexJobs } from '../services/repo-index-queue.service.js';
 import { onWorkspaceSyncSelectionChanged } from '../services/sync-runtime.service.js';
@@ -73,6 +74,12 @@ export function registerWorkspaceHandlers(options: WorkspaceHandlersOptions = {}
       console.error('[Workspace IPC] Error listing workspaces:', err);
       throw err;
     }
+  });
+
+  ipcMain.handle('workspace:logo-candidates', (_event, id: string) => {
+    if (typeof id !== 'string' || !id) throw new Error('Workspace ID required');
+    const { repos } = getWorkspace(id);
+    return findWorkspaceLogos(repos.map((repo) => repo.path));
   });
 
   ipcMain.handle('workspace:activity-feed', () => {

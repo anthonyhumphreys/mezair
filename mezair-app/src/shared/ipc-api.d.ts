@@ -1035,6 +1035,7 @@ export interface MezairAPI {
     endRemoteChat: (id: string) => Promise<RemoteChatRecord>;
 
     status: () => Promise<SyncRuntimeStatus>;
+    onSessionExpiryChanged: (callback: (expired: boolean) => void) => () => void;
     listCloudProviderConnections: () => Promise<CloudEnvironmentProviderConnection[]>;
     addCloudProviderConnection: (input: {
       provider: EnvironmentProviderId;
@@ -1245,6 +1246,7 @@ export interface MezairAPI {
 
   workspace: {
     list: () => Promise<WorkspaceSummary[]>;
+    logoCandidates: (id: string) => Promise<string[]>;
     activityFeed: () => Promise<WorkspaceActivitySummary[]>;
     get: (id: string) => Promise<WorkspaceWithRepos>;
     getPreferences: (id: string) => Promise<WorkspacePreferences | null>;

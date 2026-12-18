@@ -482,7 +482,7 @@ export function SyncConnectionSetup({
     !identityReviewRequired &&
     !setup.statusLoading &&
     !setup.isBusy &&
-    (hostedOrLocal || setup.authModes.includes('oidc-pkce'));
+    (hostedOrLocal || setup.authModes.includes('oidc-pkce') || setup.authModes.includes('workos-device'));
   const showSecurity =
     setup.signedIn &&
     setup.credentialStorage.isReady &&

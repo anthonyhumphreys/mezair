@@ -5,6 +5,7 @@ import { useWorkspace, repoIsMapped } from '../../../contexts/WorkspaceContext';
 import { useRepoIndex } from '../../../contexts/RepoIndexContext';
 import { AddRepositoriesDialog } from '../../shared/AddRepositoriesDialog';
 import { RemoveRepoDialog } from '../../repos/RemoveRepoDialog';
+import { WorkspaceLogoEditor } from '../../workspace/WorkspaceLogo';
 import { SettingsLink } from '../../shared/SettingsLink';
 import { Button, SegmentedControl } from '../../ui';
 import { useSettingsContext } from '../SettingsContext';
@@ -174,6 +175,13 @@ export function WorkspaceCategory() {
               if (event.key === 'Enter') event.currentTarget.blur();
             }}
             className="w-full rounded-md border border-border bg-bg-primary px-3 py-1.5 text-sm text-text-primary placeholder:text-text-tertiary focus:border-accent focus:outline-none"
+          />
+        </div>
+        <div className="space-y-2">
+          <p className="text-sm text-text-secondary">Sidebar logo</p>
+          <WorkspaceLogoEditor
+            key={activeWorkspace.id}
+            workspace={{ ...activeWorkspace, repoCount: repos.length }}
           />
         </div>
       </SettingsPanel>

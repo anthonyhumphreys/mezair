@@ -507,18 +507,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     async (repoIds: string[]) => {
       if (!activeWorkspace) return;
       await window.mezair.workspace.addRepos(activeWorkspace.id, repoIds);
-      await loadActiveWorkspace(activeWorkspace.id);
+      await Promise.all([loadWorkspaces(), loadActiveWorkspace(activeWorkspace.id)]);
     },
-    [activeWorkspace, loadActiveWorkspace],
+    [activeWorkspace, loadActiveWorkspace, loadWorkspaces],
   );
 
   const removeRepos = useCallback(
     async (repoIds: string[]) => {
       if (!activeWorkspace) return;
       await window.mezair.workspace.removeRepos(activeWorkspace.id, repoIds);
-      await loadActiveWorkspace(activeWorkspace.id);
+      await Promise.all([loadWorkspaces(), loadActiveWorkspace(activeWorkspace.id)]);
     },
-    [activeWorkspace, loadActiveWorkspace],
+    [activeWorkspace, loadActiveWorkspace, loadWorkspaces],
   );
 
   const refreshWorkspaces = useCallback(async () => {

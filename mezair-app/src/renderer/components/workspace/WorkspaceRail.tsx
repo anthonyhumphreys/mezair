@@ -4,6 +4,7 @@ import {
   Download,
   ExternalLink,
   FolderGit2,
+  Image,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -13,7 +14,18 @@ import type { WorkspaceActivityStatus, WorkspaceSummary } from '../../../shared/
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { WorkspaceBootstrapPanel } from './WorkspaceBootstrapPanel';
 import { WorkspaceSetupPanel } from './WorkspaceSetupPanel';
-import { ConfirmDialog, IconButton, Menu, MenuItem, MenuSeparator, PromptDialog, cx } from '../ui';
+import { WorkspaceLogo, WorkspaceLogoEditor, setLogoPreference } from './WorkspaceLogo';
+import {
+  Button,
+  Dialog,
+  ConfirmDialog,
+  IconButton,
+  Menu,
+  MenuItem,
+  MenuSeparator,
+  PromptDialog,
+  cx,
+} from '../ui';
 
 interface WorkspaceRailProps {
   compact: boolean;
@@ -59,6 +71,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
     deleteWorkspace,
     refreshWorkspaces,
   } = useWorkspace();
+  const [editingLogo, setEditingLogo] = useState<WorkspaceSummary | null>(null);
   const [renaming, setRenaming] = useState<WorkspaceSummary | null>(null);
   const [deleting, setDeleting] = useState<WorkspaceSummary | null>(null);
   const [panelWorkspace, setPanelWorkspace] = useState<WorkspaceSummary | null>(null);
@@ -102,77 +115,209 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
     setPanelKind(kind);
   };
 
-  const activeItem = useRef<HTMLButtonElement>(null);
+  const rowActions = (workspace: WorkspaceSummary, active: boolean) => (
+    <>
+      {!active && (
+        <MenuItem icon={<Check size={14} />} onSelect={() => void switchWorkspace(workspace.id)}>
+          Switch to workspace
+        </MenuItem>
+      )}
+      <MenuItem icon={<Pencil size={14} />} onSelect={() => setRenaming(workspace)}>
+        Rename…
+      </MenuItem>
+      <MenuItem
+        icon={<ExternalLink size={14} />}
+        onSelect={() => void window.mezair.workspace.openInNewWindow(workspace.id)}
+      >
+        Open in new window
+      </MenuItem>
+      <MenuItem icon={<Image size={14} />} onSelect={() => setEditingLogo(workspace)}>
+        Change logo…
+      </MenuItem>
+      {workspace.definitionState === 'needs-setup' && (
+        <MenuItem icon={<FolderGit2 size={14} />} onSelect={() => openPanel(workspace, 'setup')}>
+          Set up checkouts…
+        </MenuItem>
+      )}
+      {pendingBootstrapIds.has(workspace.id) && (
+        <MenuItem icon={<Rocket size={14} />} onSelect={() => openPanel(workspace, 'bootstrap')}>
+          Review setup recipe…
+        </MenuItem>
+      )}
+      <MenuItem
+        icon={<Download size={14} />}
+        onSelect={() => void window.mezair.workspace.exportVSCodeWorkspace(workspace.id)}
+      >
+        Export VS Code workspace
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem destructive onSelect={() => setDeleting(workspace)}>
+        Delete workspace…
+      </MenuItem>
+    </>
+  );
+
+  const dialogs = (
+    <>
+      {editingLogo && (
+        <Dialog
+          open
+          size="sm"
+          title="Workspace logo"
+          description={editingLogo.name}
+          onClose={() => setEditingLogo(null)}
+          footer={<Button onClick={() => setEditingLogo(null)}>Done</Button>}
+        >
+          <div className="mt-4">
+            <WorkspaceLogoEditor workspace={editingLogo} />
+          </div>
+        </Dialog>
+      )}
+      {/* WS6/J6: themed rename prompt replaces window.prompt. */}
+      <PromptDialog
+        open={renaming !== null}
+        title="Rename workspace"
+        label="Workspace name"
+        defaultValue={renaming?.name ?? ''}
+        confirmLabel="Rename"
+        onSubmit={(name) => {
+          if (renaming && name !== renaming.name) {
+            void updateWorkspace(renaming.id, { name });
+          }
+          setRenaming(null);
+        }}
+        onCancel={() => setRenaming(null)}
+      />
+
+      <DeleteWorkspaceDialog
+        workspace={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={async (id) => {
+          setDeleting(null);
+          await deleteWorkspace(id);
+          try {
+            setLogoPreference(id, null);
+          } catch {
+            // Local storage may be unavailable.
+          }
+        }}
+      />
+
+      {panelKind === 'bootstrap' && panelWorkspace && (
+        <WorkspaceBootstrapPanel
+          workspaceId={panelWorkspace.id}
+          workspaceName={panelWorkspace.name}
+          onClose={() => {
+            setPanelKind(null);
+            setPanelWorkspace(null);
+          }}
+        />
+      )}
+      {panelKind === 'setup' && panelWorkspace && (
+        <WorkspaceSetupPanel
+          workspaceId={panelWorkspace.id}
+          workspaceName={panelWorkspace.name}
+          onClose={() => {
+            setPanelKind(null);
+            setPanelWorkspace(null);
+          }}
+          onChanged={() => void refreshWorkspaces()}
+        />
+      )}
+    </>
+  );
+
+  const compactRail = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (compact) activeItem.current?.scrollIntoView({ block: 'nearest' });
+    if (compact)
+      compactRail.current
+        ?.querySelector('[aria-current="true"]')
+        ?.scrollIntoView({ block: 'nearest' });
   }, [activeWorkspace?.id, compact, workspaces.length]);
 
   if (compact) {
     return (
-      <div
-        role="group"
-        aria-label="Switch workspace"
-        className="flex max-h-[clamp(5.5rem,calc(100dvh-34rem),12rem)] flex-col items-center gap-1.5 overflow-y-auto overscroll-contain py-1"
-      >
-        {workspaces.map((workspace) => {
-          const active = workspace.id === activeWorkspace?.id;
-          const activity = activityByWorkspace.get(workspace.id);
-          return (
-            <button
-              key={workspace.id}
-              ref={active ? activeItem : undefined}
-              type="button"
-              onClick={() => {
-                if (!active) void switchWorkspace(workspace.id);
-              }}
-              onContextMenu={(event) => {
-                // Compact rail has no room for a per-row menu — right-click
-                // switches to the workspace so its actions stay reachable.
-                event.preventDefault();
-                if (!active) void switchWorkspace(workspace.id);
-              }}
-              className={cx(
-                'titlebar-no-drag relative grid h-9 w-9 shrink-0 place-items-center rounded-lg text-xs font-semibold transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
-                active
-                  ? 'bg-accent text-bg-primary'
-                  : 'bg-bg-tertiary text-text-secondary hover:text-text-primary',
-              )}
-              title={
-                activity
-                  ? `${workspace.name} — ${workspaceBadgeLabel(activity.status, activity.count)}`
-                  : workspace.name
-              }
-              aria-label={
-                activity
-                  ? `Switch to ${workspace.name}. ${workspaceBadgeLabel(activity.status, activity.count)}`
-                  : `Switch to ${workspace.name}`
-              }
-              aria-current={active ? 'true' : undefined}
-            >
-              {workspace.name.slice(0, 2).toUpperCase()}
-              {activity && (
-                <span
-                  className={cx(
-                    'absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-bg-secondary',
-                    STATUS_DOT[activity.status],
-                  )}
-                  aria-hidden="true"
-                />
-              )}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={onCreateNew}
-          className="titlebar-no-drag grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-dashed border-border text-text-tertiary transition-colors hover:border-accent/50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          title="New workspace"
-          aria-label="New workspace"
+      <>
+        <div
+          ref={compactRail}
+          role="group"
+          aria-label="Switch workspace"
+          className="flex max-h-[clamp(5.5rem,calc(100dvh-34rem),12rem)] scroll-py-1 flex-col items-center gap-1.5 overflow-y-auto overscroll-contain py-1 scrollbar-none"
         >
-          <Plus size={14} />
-        </button>
-      </div>
+          {workspaces.map((workspace) => {
+            const active = workspace.id === activeWorkspace?.id;
+            const activity = activityByWorkspace.get(workspace.id);
+            return (
+              <Menu
+                key={workspace.id}
+                label={`${workspace.name} actions`}
+                align="start"
+                className="shrink-0"
+                trigger={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    onClick={() => {
+                      if (!active) void switchWorkspace(workspace.id);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      props.onClick();
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        props.onClick();
+                      }
+                    }}
+                    className={cx(
+                      'titlebar-no-drag relative grid h-9 w-9 shrink-0 place-items-center rounded-lg text-xs font-semibold transition-colors',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
+                      active
+                        ? 'bg-accent text-bg-primary'
+                        : 'bg-bg-tertiary text-text-secondary hover:text-text-primary',
+                    )}
+                    title={
+                      activity
+                        ? `${workspace.name} — ${workspaceBadgeLabel(activity.status, activity.count)}`
+                        : workspace.name
+                    }
+                    aria-label={
+                      activity
+                        ? `Switch to ${workspace.name}. ${workspaceBadgeLabel(activity.status, activity.count)}`
+                        : `Switch to ${workspace.name}`
+                    }
+                    aria-current={active ? 'true' : undefined}
+                  >
+                    <WorkspaceLogo workspace={workspace} />
+                    {activity && (
+                      <span
+                        className={cx(
+                          'absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-bg-secondary',
+                          STATUS_DOT[activity.status],
+                        )}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                )}
+              >
+                {rowActions(workspace, active)}
+              </Menu>
+            );
+          })}
+          <button
+            type="button"
+            onClick={onCreateNew}
+            className="titlebar-no-drag grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-dashed border-border text-text-tertiary transition-colors hover:border-accent/50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            title="New workspace"
+            aria-label="New workspace"
+          >
+            <Plus size={14} />
+          </button>
+        </div>
+        {dialogs}
+      </>
     );
   }
 
@@ -228,7 +373,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
                     active ? 'bg-accent text-bg-primary' : 'bg-bg-tertiary text-text-secondary',
                   )}
                 >
-                  {workspace.name.slice(0, 2).toUpperCase()}
+                  <WorkspaceLogo workspace={workspace} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-xs font-medium">{workspace.name}</span>
@@ -279,51 +424,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
                     />
                   )}
                 >
-                  {!active && (
-                    <MenuItem
-                      icon={<Check size={14} />}
-                      onSelect={() => void switchWorkspace(workspace.id)}
-                    >
-                      Switch to workspace
-                    </MenuItem>
-                  )}
-                  <MenuItem icon={<Pencil size={14} />} onSelect={() => setRenaming(workspace)}>
-                    Rename…
-                  </MenuItem>
-                  <MenuItem
-                    icon={<ExternalLink size={14} />}
-                    onSelect={() => void window.mezair.workspace.openInNewWindow(workspace.id)}
-                  >
-                    Open in new window
-                  </MenuItem>
-                  {workspace.definitionState === 'needs-setup' && (
-                    <MenuItem
-                      icon={<FolderGit2 size={14} />}
-                      onSelect={() => openPanel(workspace, 'setup')}
-                    >
-                      Set up checkouts…
-                    </MenuItem>
-                  )}
-                  {pendingBootstrapIds.has(workspace.id) && (
-                    <MenuItem
-                      icon={<Rocket size={14} />}
-                      onSelect={() => openPanel(workspace, 'bootstrap')}
-                    >
-                      Review setup recipe…
-                    </MenuItem>
-                  )}
-                  <MenuItem
-                    icon={<Download size={14} />}
-                    onSelect={() =>
-                      void window.mezair.workspace.exportVSCodeWorkspace(workspace.id)
-                    }
-                  >
-                    Export VS Code workspace
-                  </MenuItem>
-                  <MenuSeparator />
-                  <MenuItem destructive onSelect={() => setDeleting(workspace)}>
-                    Delete workspace…
-                  </MenuItem>
+                  {rowActions(workspace, active)}
                 </Menu>
               </div>
             </div>
@@ -331,52 +432,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
         })}
       </div>
 
-      {/* WS6/J6: themed rename prompt replaces window.prompt. */}
-      <PromptDialog
-        open={renaming !== null}
-        title="Rename workspace"
-        label="Workspace name"
-        defaultValue={renaming?.name ?? ''}
-        confirmLabel="Rename"
-        onSubmit={(name) => {
-          if (renaming && name !== renaming.name) {
-            void updateWorkspace(renaming.id, { name });
-          }
-          setRenaming(null);
-        }}
-        onCancel={() => setRenaming(null)}
-      />
-
-      <DeleteWorkspaceDialog
-        workspace={deleting}
-        onClose={() => setDeleting(null)}
-        onDeleted={async (id) => {
-          setDeleting(null);
-          await deleteWorkspace(id);
-        }}
-      />
-
-      {panelKind === 'bootstrap' && panelWorkspace && (
-        <WorkspaceBootstrapPanel
-          workspaceId={panelWorkspace.id}
-          workspaceName={panelWorkspace.name}
-          onClose={() => {
-            setPanelKind(null);
-            setPanelWorkspace(null);
-          }}
-        />
-      )}
-      {panelKind === 'setup' && panelWorkspace && (
-        <WorkspaceSetupPanel
-          workspaceId={panelWorkspace.id}
-          workspaceName={panelWorkspace.name}
-          onClose={() => {
-            setPanelKind(null);
-            setPanelWorkspace(null);
-          }}
-          onChanged={() => void refreshWorkspaces()}
-        />
-      )}
+      {dialogs}
     </div>
   );
 }

@@ -12,7 +12,7 @@ import {
 import { isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { isReasoningEffort } from '../../shared/codex-models.js';
 import { setMeshMaximumPermissionMode } from '../services/mesh-worker.service.js';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import { cancelHostedSyncSignIn, connectHostedSync } from '../services/sync-setup.service.js';
 import {
   approveDashboardGrant,
@@ -31,6 +31,7 @@ import {
   getMeshApprovals,
   getMeshJob,
   getRuntimeStatus,
+  onSessionExpiryChanged,
   getManagedEnvironmentLimits,
   getDeviceSecurityStatus,
   getSessionMeshState,
@@ -211,6 +212,13 @@ export function registerSyncRuntimeHandlers(): void {
     return endRemoteChat(requiredText(payload, 'id'));
   });
 
+  onSessionExpiryChanged((expired) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('sync-runtime:session-expiry-changed', expired);
+      }
+    }
+  });
   ipcMain.handle('sync-runtime:status', () => getRuntimeStatus());
 
   ipcMain.handle('sync-runtime:cloud-provider-connections-list', () =>

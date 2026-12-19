@@ -89,10 +89,28 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          test -f "Mezair Setup $(node -p "require('../package.json').version").exe"
-          test -f "Mezair $(node -p "require('../package.json').version").exe"
-          test -f latest.yml
-          sha256sum ./*.exe ./*.blockmap ./latest.yml > SHA256SUMS-windows-x64
+          # GitHub replaces spaces with dots. Use the same names in the
+          # build artifact, updater metadata, and checksums before publishing.
+          version="$(node -p "require('../package.json').version")"
+          mv "Mezair Setup $version.exe" "Mezair.Setup.$version.exe"
+          mv "Mezair Setup $version.exe.blockmap" "Mezair.Setup.$version.exe.blockmap"
+          mv "Mezair $version.exe" "Mezair.$version.exe"
+          node --input-type=module - "$version" <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          const version = process.argv[2];
+          const installer = `Mezair.Setup.${version}.exe`;
+          const metadata = readFileSync('latest.yml', 'utf8').replaceAll(
+            `Mezair-Setup-${version}.exe`, installer
+          );
+          const digest = createHash('sha512').update(readFileSync(installer)).digest('base64');
+          const lines = metadata.split(/\r?\n/).map(line => line.trim());
+          for (const entry of [`path: ${installer}`, `- url: ${installer}`, `sha512: ${digest}`]) {
+            if (!lines.includes(entry)) throw new Error('Windows update metadata does not match the installer');
+          }
+          writeFileSync('latest.yml', metadata);
+          NODE
+          sha256sum -b ./*.exe ./*.blockmap ./latest.yml > SHA256SUMS-windows-x64
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
@@ -117,16 +135,5 @@ jobs:
               --title "Mezair ${GITHUB_REF_NAME}" --generate-notes \
               || gh release view "${GITHUB_REF_NAME}" >/dev/null
           fi
-          # GitHub replaces spaces with dots in uploaded asset names. The Actions
-          # artifact above keeps its original manifest; match the public downloads here.
-          node --input-type=module <<'NODE'
-          import { readFileSync, writeFileSync } from 'node:fs';
-          const manifest = 'dist/SHA256SUMS-windows-x64';
-          const checksums = readFileSync(manifest, 'utf8').replace(
-            /^([a-f0-9]{64} \*)(.+)$/gm,
-            (_, prefix, filename) => prefix + filename.replaceAll(' ', '.')
-          );
-          writeFileSync(manifest, checksums);
-          NODE
           gh release upload "${GITHUB_REF_NAME}" \
             dist/*.exe dist/*.blockmap dist/latest.yml dist/SHA256SUMS-windows-x64 --clobber

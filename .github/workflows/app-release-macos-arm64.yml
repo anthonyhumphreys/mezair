@@ -10,14 +10,10 @@ on:
         description: "Release tag matching package.json version. Existing tags must point to the selected workflow commit; missing tags are created there."
         required: false
         type: string
-      macos_signing:
-        description: "Select signed notarized output only when the mezair-production environment has Apple credentials configured."
-        required: true
-        type: choice
-        options:
-          - unsigned
-          - signed-notarized
-        default: unsigned
+      verify_only:
+        description: "Sign, notarize and verify without creating a tag or publishing a release."
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -37,13 +33,10 @@ jobs:
     environment: mezair-production
 
     env:
-      GH_TOKEN: ${{ github.token }}
       MEZAIR_DEPLOYMENT_ENV: production
       MEZAIR_POSTHOG_PROJECT_TOKEN: ${{ vars.MEZAIR_POSTHOG_PROJECT_TOKEN }}
       MEZAIR_POSTHOG_HOST: ${{ vars.MEZAIR_POSTHOG_HOST }}
       MEZAIR_PRODUCTION_HOSTED_BACKEND_URL: ${{ vars.MEZAIR_PRODUCTION_HOSTED_BACKEND_URL }}
-      MEZAIR_MACOS_SIGNING_MODE: ${{ inputs.macos_signing || 'unsigned' }}
-      # Auto-update publication stays parked until Developer ID signing is available.
       MEZAIR_UPDATE_ORIGIN: ""
 
     steps:
@@ -51,6 +44,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check release scope
         id: release_scope
@@ -106,7 +100,7 @@ jobs:
           cache-dependency-path: mezair-app/pnpm-lock.yaml
 
       - name: Resolve release tag and build commit
-        if: steps.release_scope.outputs.should_release == 'true'
+        if: steps.release_scope.outputs.should_release == 'true' && (github.event_name == 'push' || !inputs.verify_only)
         id: release
         shell: bash
         env:
@@ -126,14 +120,8 @@ jobs:
         if: steps.release_scope.outputs.should_release == 'true'
         run: pnpm install --frozen-lockfile
 
-      - name: Build unsigned macOS Apple Silicon artifacts
-        if: steps.release_scope.outputs.should_release == 'true' && inputs.macos_signing != 'signed-notarized'
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: pnpm run dist:mac:arm64
-
       - name: Build signed and notarized macOS Apple Silicon artifacts
-        if: steps.release_scope.outputs.should_release == 'true' && inputs.macos_signing == 'signed-notarized'
+        if: steps.release_scope.outputs.should_release == 'true'
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -174,9 +162,10 @@ jobs:
           )
 
       - name: Create or update GitHub Release
-        if: steps.release_scope.outputs.should_release == 'true'
+        if: steps.release.outputs.tag != ''
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           APP_RELEASE_TAG: ${{ steps.release.outputs.tag }}
           APP_RELEASE_NAME: ${{ steps.release.outputs.name }}
           APP_RELEASE_TAG_EXISTED: ${{ steps.release.outputs.tag_exists }}
@@ -214,25 +203,12 @@ jobs:
               > "${changelog_file}"
           fi
 
-          if [[ "${MEZAIR_MACOS_SIGNING_MODE}" == "signed-notarized" ]]; then
-            printf '%s\n' \
-              'Signed and notarized macOS Apple Silicon build.' \
-              '' \
-              'Verify the downloaded installer against Mezair-macos-arm64.sha256 before opening it.' \
-              'Automatic updates remain disabled.' \
-              > "${notes_file}"
-          else
-            printf '%s\n' \
-              'Unsigned internal macOS Apple Silicon build. This build is not notarized.' \
-              '' \
-              'macOS Gatekeeper may block the app after download. For private testing only, verify the checksum first, install it, then remove quarantine:' \
-              '' \
-              '```bash' \
-              'xattr -dr com.apple.quarantine /Applications/Mezair.app' \
-              '```' \
-              'Automatic updates remain disabled.' \
-              > "${notes_file}"
-          fi
+          printf '%s\n' \
+            'Signed and notarized macOS Apple Silicon build.' \
+            '' \
+            'Verify the downloaded installer against Mezair-macos-arm64.sha256 before opening it.' \
+            'Automatic updates remain disabled.' \
+            > "${notes_file}"
 
           printf '\n## Changelog\n\n' >> "${notes_file}"
           cat "${changelog_file}" >> "${notes_file}"

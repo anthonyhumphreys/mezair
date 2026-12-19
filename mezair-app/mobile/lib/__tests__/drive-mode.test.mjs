@@ -58,7 +58,7 @@ async function fixture() {
     './mezair-api': {
       requestEncryptedCompanionOperation: async (_, op, params) => {
         calls.push({ op, params });
-        return scope.result;
+        return typeof scope.result === 'function' ? scope.result(params) : scope.result;
       },
     },
   };
@@ -72,7 +72,9 @@ async function fixture() {
     (key) => adapters[key],
     async (url, options) => {
       calls.push({ url, options });
-      return new Response(JSON.stringify(scope.direct));
+      return new Response(
+        JSON.stringify(typeof scope.direct === 'function' ? scope.direct(url) : scope.direct),
+      );
     },
   );
   const bridge = module.exports;
@@ -95,7 +97,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 test('Mesh returns counts only, rejects mismatched workspaces and never falls back to HTTP', async () => {
   const f = await fixture();
   f.scope.result = { ...status, title: 'private', recentNotes: ['secret'] };
-  await f.enableDrive(connection, 'ws', 'Studio', true);
+  await f.enableDrive(connection, ['ws'], { workspaceId: 'ws', alias: 'Studio' });
   assert.deepEqual(f.scope.settings, { revision: 'revision', alias: 'Studio', notes: true });
   f.emit(turn);
   await tick();
@@ -117,8 +119,8 @@ test('Mesh returns counts only, rejects mismatched workspaces and never falls ba
 test('denied setup, disabled notes, stale revisions and cancellation do not submit notes', async () => {
   const f = await fixture();
   f.scope.result = { ...status, canSave: false };
-  await assert.rejects(f.enableDrive(connection, 'ws', '', true));
-  await f.enableDrive(connection, 'ws', '', false);
+  await assert.rejects(f.enableDrive(connection, ['ws'], { workspaceId: 'ws', alias: '' }));
+  await f.enableDrive(connection, ['ws']);
   f.emit(write);
   await tick();
   f.emit({ ...write, revision: 'stale' });
@@ -128,7 +130,7 @@ test('denied setup, disabled notes, stale revisions and cancellation do not subm
   f.emit({ cancel: turn.requestId });
   await tick();
   assert.equal(f.scope.replies.length, 2);
-  await f.checkDriveSelection(connection, 'other');
+  await f.checkDriveSelection({ ...connection, id: 'other' });
   assert.equal(await f.driveSetup(), null);
   assert.ok(f.scope.calls.every((c) => c.op === 'read.carplay-snapshot'));
   f.stop();
@@ -137,7 +139,7 @@ test('denied setup, disabled notes, stale revisions and cancellation do not subm
 test('a lost or mismatched acknowledgement is never replayed and switching hosts fences late responses', async () => {
   const f = await fixture();
   f.scope.result = status;
-  await f.enableDrive(connection, 'ws', '', true);
+  await f.enableDrive(connection, ['ws'], { workspaceId: 'ws', alias: '' });
   f.scope.result = {
     id: 'wrong',
     body: 'hello',
@@ -167,7 +169,10 @@ test('a lost or mismatched acknowledgement is never replayed and switching hosts
 test('a paired device sends the exact destination and confirmation, then validates the returned note', async () => {
   const f = await fixture();
   f.scope.direct = status;
-  await f.enableDrive({ ...connection, authMode: 'paired', token: 'test' }, 'ws', '', true);
+  await f.enableDrive({ ...connection, authMode: 'paired', token: 'test' }, ['ws'], {
+    workspaceId: 'ws',
+    alias: '',
+  });
   f.scope.direct = {
     id: 'note',
     body: 'hello',
@@ -186,5 +191,102 @@ test('a paired device sends the exact destination and confirmation, then validat
     voice: { id: 'note', expiresAt: write.expiresAt },
   });
   assert.deepEqual(f.scope.replies[0].value, { saved: true });
+  f.stop();
+});
+
+test('reports all workspaces once, independently of the optional notes destination', async () => {
+  const f = await fixture();
+  f.scope.result = ({ workspaceId }) => ({
+    ...status,
+    workspaceId,
+    canSave: workspaceId === 'studio',
+    title: 'private',
+  });
+  await f.enableDrive(connection, ['studio', 'home', 'studio']);
+  assert.equal(f.scope.settings.notes, false);
+  assert.deepEqual(
+    f.scope.calls.map((c) => c.params.workspaceId),
+    ['home', 'studio'],
+  );
+  f.emit(turn);
+  await tick();
+  assert.deepEqual(f.scope.replies[0].value, {
+    running: 6,
+    desktop: 2,
+    blocked: 4,
+    pending: 8,
+    canSave: false,
+  });
+  await assert.rejects(f.enableDrive(connection, [], undefined));
+  await assert.rejects(f.enableDrive(connection, ['home'], { workspaceId: 'missing', alias: '' }));
+  await assert.rejects(
+    f.enableDrive(connection, ['studio', 'home'], { workspaceId: 'home', alias: '' }),
+  );
+  await f.enableDrive(connection, ['studio', 'home'], { workspaceId: 'studio', alias: 'Studio' });
+  await f.checkDriveSelection({ ...connection, baseUrl: 'https://alternate' });
+  f.emit(turn);
+  await tick();
+  assert.equal(f.scope.replies[1].value.canSave, true);
+  f.scope.result = {
+    id: 'note',
+    body: 'hello',
+    workspaceId: 'studio',
+    createdAt: 'now',
+    source: 'carplay',
+    status: 'open',
+  };
+  f.emit(write);
+  await tick();
+  assert.equal(f.scope.calls.at(-1).params.workspaceId, 'studio');
+  assert.equal(f.scope.replies.at(-1).value.saved, true);
+  const removing = f.syncDriveWorkspaces(connection, ['home', 'other']);
+  // A Settings read started in the same render must wait for the roster write.
+  const settings = await f.driveSetup();
+  await removing;
+  assert.equal(settings.notes, false);
+  assert.equal(settings.workspaceId, undefined);
+  await f.syncDriveWorkspaces(connection, ['home', 'studio']);
+  assert.equal((await f.driveSetup()).notes, false);
+  f.emit(write);
+  await tick();
+  assert.equal(f.scope.replies.at(-1).value.failure, 'denied');
+  assert.equal(f.scope.calls.filter((c) => c.op === 'command.carplay-note').length, 1);
+  f.stop();
+});
+
+test('a wrong workspace in one reply withholds totals and cannot fall back to paired HTTP', async () => {
+  const f = await fixture();
+  f.scope.result = ({ workspaceId }) => ({ ...status, workspaceId });
+  await f.enableDrive(connection, ['ws', 'other']);
+  f.scope.result = status;
+  f.emit(turn);
+  await tick();
+  assert.deepEqual(f.scope.replies[0].value, { failure: 'denied' });
+  assert.ok(f.scope.calls.every((c) => c.op === 'read.carplay-snapshot'));
+  f.stop();
+});
+
+test('paired updates use the live workspace roster, never another host or an old single-workspace grant', async () => {
+  const f = await fixture();
+  const paired = { ...connection, authMode: 'paired', token: 'test' };
+  f.scope.direct = (url) => ({
+    ...status,
+    workspaceId: new URL(url).searchParams.get('workspaceId'),
+  });
+  await f.enableDrive(paired, ['ws']);
+  await f.syncDriveWorkspaces({ ...paired, token: 'different' }, ['other']);
+  assert.deepEqual((await f.driveSetup()).workspaceIds, ['ws']);
+  await f.syncDriveWorkspaces(paired, ['ws', 'added']);
+  f.emit(turn);
+  await tick();
+  assert.equal(f.scope.replies[0].value.running, 6);
+  const legacy = { ...(await f.driveSetup()), workspaceIds: undefined, workspaceId: 'ws' };
+  f.scope.store.set('mezair.drive.setup.v2', JSON.stringify(legacy));
+  await f.syncDriveWorkspaces(paired, ['ws', 'added']);
+  f.emit(turn);
+  await tick();
+  assert.equal(f.scope.replies[1].value.running, 3);
+  await f.checkDriveSelection({ ...paired, token: 'rotated' });
+  assert.equal(await f.driveSetup(), null);
   f.stop();
 });

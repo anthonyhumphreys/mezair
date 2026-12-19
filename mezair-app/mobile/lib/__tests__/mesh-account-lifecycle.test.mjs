@@ -222,3 +222,43 @@ test('sign-out clears an already-writing refresh after both secure-store writes 
     delete globalThis.__meshAccountWrite;
   }
 });
+
+test('concurrent host discovery and roster refresh rotate one single-use credential', async () => {
+  seed();
+  const originalFetch = globalThis.fetch;
+  let rotations = 0;
+  const old = await account.getAccountConnection();
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/session/refresh')) {
+      rotations++;
+      await tick();
+      return response({ ...session('old'), accessToken: 'rotated' });
+    }
+    if (init.headers.Authorization !== 'Bearer rotated')
+      return Response.json({ error: { code: 'unauthenticated' } }, { status: 401 });
+    if (url.endsWith('/mesh/hosts')) return response({ v: 2, hosts: [] });
+    return response({ result: { devices: [] } });
+  };
+  try {
+    const [hosts, devices] = await Promise.all([account.listMeshMachineHosts(), account.listAccountDevices()]);
+    assert.deepEqual(hosts, []);
+    assert.deepEqual(devices, { devices: [] });
+    assert.equal((await account.refreshAccountSession(old)).session.accessToken, 'rotated');
+    assert.equal(rotations, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.__meshAccountStore;
+  }
+});
+
+test('an incompatible roster is distinct from an empty account', async () => {
+  seed();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => response({ v: 2, hosts: [{ online: true }] });
+  try {
+    await assert.rejects(account.listMeshMachineHosts(), /No compatible Mesh hosts/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete globalThis.__meshAccountStore;
+  }
+});

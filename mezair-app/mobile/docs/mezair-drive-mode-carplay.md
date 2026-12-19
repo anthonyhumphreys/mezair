@@ -5,9 +5,9 @@ The [voice plan](carplay-voice-plan.md) covers interaction and pilot acceptance.
 
 ## Set up while parked
 
-1. Pair the iPhone with a Mac running a compatible version of Mezair. In Settings, choose
-   the active host and pin one workspace under CarPlay Drive Mode.
-2. Optionally allow note capture and choose an alias to hear before each confirmation.
+1. Connect the iPhone to a Mac running Mezair 0.8.6 or later through your account or QR.
+   In Settings, open CarPlay Drive Mode. Status includes all workspaces on the active Mac.
+2. For optional note capture, choose a destination and optionally give it a spoken name.
    Anyone in the vehicle can hear responses and confirm a draft.
 3. Enable Drive Mode, allow microphone and speech access and try a voice update. Recognition
    requires local English support. The parked sample only reads status.
@@ -29,16 +29,20 @@ failures clear those counts. The App Group no longer holds a Drive token or snap
 
 Enabling Drive Mode makes the selected pairing or the current account session available in
 device-only Keychain storage after the first unlock. Turning it off restores unlocked-only
-account storage and deletes the Drive pairing copy. Switching hosts or workspaces clears setup.
-Only a workspace with full repository visibility can supply voice counts. Account notes require
-the steer tier. The host rechecks workspace and confirmation before persisting a note.
+account storage and deletes the Drive pairing copy. Switching hosts clears setup. Changing
+workspaces on your phone leaves Drive Mode and the note destination alone. If your previous
+setup covered one workspace, turn Drive Mode off and on again to include all workspaces.
+Removing the destination from the live roster disables notes. Account notes require Control
+(the steer tier). The host rechecks workspace and confirmation before persisting a note.
 
 ## Host API
 
 Voice uses only these operations. The other companion and Siri controls are separate.
 
 - Status uses `GET /api/carplay/voice?workspaceId=…` or `read.carplay-snapshot` with
-  `voice: 1` and an explicit workspace ID.
+  `voice: 1` and an explicit workspace ID for each workspace in the last live overview.
+  The companion reads up to four at a time. Each needs full repository visibility.
+  If any response fails validation, the companion withholds the total.
 - Saving uses `POST /api/carplay/notes` or `command.carplay-note` with the pinned workspace,
   exact body, source and a short-lived confirmation ID. The note ID deduplicates callbacks.
 

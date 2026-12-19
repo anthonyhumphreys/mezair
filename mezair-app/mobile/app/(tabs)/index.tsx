@@ -25,7 +25,7 @@ import { agentProviderLabel } from '../../../src/shared/agent-providers';
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
 export default function HomeScreen() {
-  const { connection, overview, loading, refresh, error, usingCachedOverview, openOnDesktop } =
+  const { accountHosts, connection, overview, loading, refresh, error, usingCachedOverview, openOnDesktop } =
     useCompanion();
   const openThread = useOpenThread();
   const { attention, running, recent } = overview
@@ -62,13 +62,25 @@ export default function HomeScreen() {
         <View style={styles.welcome}>
           <MaterialIcons name="devices" size={36} color={colors.subtle} />
           <Text accessibilityRole="header" style={styles.welcomeTitle}>
-            Take your workspace with you
+            {accountHosts.signedIn ? 'Connect to your Mac' : 'Take your workspace with you'}
           </Text>
           <Text style={styles.body}>
-            Check on agents, review approvals, and pick up a thread from your phone.
+            {accountHosts.signedIn
+              ? accountHosts.message
+              : 'Sign in with the same account as your Mac, or pair directly by QR code.'}
           </Text>
-          <ActionButton label="Pair your Mac" onPress={() => router.push('/(tabs)/settings')} />
-          <Text style={styles.detail}>Open mobile pairing in Mezair on your Mac to connect.</Text>
+          {accountHosts.signedIn && (
+            <ActionButton
+              label={accountHosts.checking ? 'Checking devices…' : 'Refresh devices'}
+              disabled={accountHosts.checking}
+              onPress={() => void accountHosts.refresh()}
+            />
+          )}
+          <ActionButton
+            label={accountHosts.signedIn ? 'Connection settings' : 'Sign in or pair'}
+            variant={accountHosts.signedIn ? 'secondary' : 'primary'}
+            onPress={() => router.push('/(tabs)/settings')}
+          />
         </View>
       ) : (
         <>

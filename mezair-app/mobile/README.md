@@ -38,7 +38,11 @@ The desktop app must have Settings -> Devices & system -> Mobile Companion enabl
 
 For hosted Sync & Mesh, open **Settings → Mezair account → Sign in with WorkOS**.
 Complete the browser sign-in and return to the companion. Use the same WorkOS
-account as Desktop. A staging build can set
+account as Desktop. The companion finds Macs through Mesh. On first connection choose a
+permission under **Settings → Devices → Account device access** on the Mac. View is enough
+to read status. The phone retries pending approval while in the foreground for a minute.
+Tap **Refresh devices** to check again. Existing QR pairings stay selected until you choose
+another connection. A staging build can set
 `EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=staging`. For a compatible self-hosted
 backend, choose **Use a self-hosted backend** and use a code from its administrator.
 

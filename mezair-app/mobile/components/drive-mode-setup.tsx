@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Linking, Switch, Text, TextInput, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useIsFocused } from 'expo-router';
 import { useCompanion } from '@/contexts/companion-context';
 import { disableDrive, driveBridge, driveSetup, enableDrive } from '@/lib/drive-mode-bridge';
 import {
@@ -14,26 +14,33 @@ import {
 } from './companion-ui';
 
 export function DriveModeSetup() {
-  const { connection, overview, selectedWorkspaceId, selectWorkspace, usingCachedOverview } =
-    useCompanion();
+  const { connection, overview, usingCachedOverview, error } = useCompanion();
+  const [noteId, setNoteId] = useState<string>();
+  const [legacy, setLegacy] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [alias, setAlias] = useState('');
   const [notes, setNotes] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [trying, setTrying] = useState(false);
   const [message, setMessage] = useState('');
-  const workspace = overview?.workspaces.find((w) => w.id === selectedWorkspaceId);
-  const refresh = useCallback(() => {
+  const workspaces = overview?.workspaces ?? [];
+  const rosterKey = JSON.stringify(workspaces.map((w) => w.id).sort());
+  const workspace = workspaces.find((w) => w.id === noteId);
+  const available = !!workspaces.length && !usingCachedOverview && !error;
+  const focused = useIsFocused();
+  useEffect(() => {
+    if (!focused) return;
     let current = true;
     void driveSetup()
       .then((setup) => {
         if (!current) return;
         setMessage('');
-        const ready =
-          !!setup &&
-          setup.connection.id === connection?.id &&
-          setup.workspaceId === selectedWorkspaceId;
+        const ready = !!setup && setup.connection.id === connection?.id;
         setEnabled(ready);
+        setLegacy(ready && !setup.workspaceIds);
+        setNoteId(ready ? setup.workspaceId : undefined);
+        setChoosing(false);
         setAlias(ready ? setup.alias : '');
         setNotes(ready && setup.notes);
       })
@@ -44,8 +51,7 @@ export function DriveModeSetup() {
       current = false;
       driveBridge?.stopSample();
     };
-  }, [connection, selectedWorkspaceId]);
-  useFocusEffect(refresh);
+  }, [connection, focused, rosterKey]);
   const setup = async () => {
     setBusy(true);
     setMessage('');
@@ -54,9 +60,15 @@ export function DriveModeSetup() {
         await disableDrive();
         setNotes(false);
         setAlias('');
+        setNoteId(undefined);
+        setLegacy(false);
         setEnabled(false);
-      } else if (connection && workspace) {
-        await enableDrive(connection, workspace.id, alias.trim(), notes);
+      } else if (connection && available && (!notes || workspace)) {
+        await enableDrive(
+          connection,
+          workspaces.map((w) => w.id),
+          notes && workspace ? { workspaceId: workspace.id, alias: alias.trim() } : undefined,
+        );
         setEnabled(true);
       }
     } catch (error) {
@@ -64,7 +76,7 @@ export function DriveModeSetup() {
         error instanceof Error &&
           /^(Allow |Drive Mode needs|On-device |This host allows)/.test(error.message)
           ? error.message
-          : 'Couldn’t connect. Check the workspace and update Mezair on your Mac.',
+          : 'Check your connection and make sure your Mac is running Mezair 0.8.6 or later.',
       );
     } finally {
       setBusy(false);
@@ -89,8 +101,14 @@ export function DriveModeSetup() {
       {enabled ? (
         <>
           <Text style={bodyStyle}>
-            {workspace?.name} · {notes ? 'Status and confirmed notes' : 'Status only'}
+            {legacy ? (workspace?.name ?? 'One workspace') : 'All workspaces'} ·{' '}
+            {notes && workspace ? `Notes to ${workspace.name}` : 'Status only'}
           </Text>
+          {legacy && (
+            <Text style={subtleStyle}>
+              Turn Drive Mode off and back on to include all workspaces.
+            </Text>
+          )}
           <Text style={subtleStyle}>
             {trying
               ? 'Ask “What needs my attention?” after the cue. Say “stop” to finish.'
@@ -105,18 +123,14 @@ export function DriveModeSetup() {
       ) : (
         <>
           <Text style={bodyStyle}>
-            Set up while parked. Choose a workspace on the active Mac. Changing your selection turns
-            Drive Mode off.
+            Hear counts across all workspaces on this Mac. Switching workspaces on your phone won’t
+            interrupt Drive Mode.
           </Text>
-          {overview?.workspaces.map((w) => (
-            <ActionButton
-              key={w.id}
-              label={(w.id === selectedWorkspaceId ? '✓ ' : '') + w.name}
-              variant={w.id === selectedWorkspaceId ? 'success' : 'secondary'}
-              disabled={busy || w.id === selectedWorkspaceId}
-              onPress={() => void selectWorkspace(w.id)}
-            />
-          ))}
+          {!available && (
+            <Text style={subtleStyle}>
+              Connect to a Mac with at least one workspace to get started.
+            </Text>
+          )}
           <Text style={subtleStyle}>
             English speech stays on this iPhone. Anyone in the car can ask for counts. Enabling
             Drive Mode lets Mezair use{' '}
@@ -129,22 +143,51 @@ export function DriveModeSetup() {
               accessibilityLabel="Allow confirmed notes"
               value={notes}
               disabled={busy}
-              onValueChange={setNotes}
+              onValueChange={(value) => {
+                setNotes(value);
+                setChoosing(false);
+                setAlias('');
+                setNoteId(value && workspaces.length === 1 ? workspaces[0].id : undefined);
+              }}
             />
           </View>
           {notes && (
             <>
               <Text style={subtleStyle}>
-                Passengers could hear and confirm drafts. Only confirmed text is sent to Workspace
-                Notes. Give this workspace a short spoken name if you want.
+                Choose where to save notes. Passengers can hear and confirm drafts.
               </Text>
+              <ActionButton
+                label={
+                  choosing
+                    ? 'Close list'
+                    : workspace
+                      ? `Save notes to ${workspace.name}`
+                      : 'Choose where to save notes'
+                }
+                variant="secondary"
+                disabled={busy}
+                onPress={() => setChoosing(!choosing)}
+              />
+              {choosing &&
+                workspaces.map((w) => (
+                  <ActionButton
+                    key={w.id}
+                    label={w.name}
+                    variant={w.id === noteId ? 'success' : 'secondary'}
+                    onPress={() => {
+                      if (noteId !== w.id) setAlias('');
+                      setNoteId(w.id);
+                      setChoosing(false);
+                    }}
+                  />
+                ))}
               <TextInput
                 style={inputStyle}
                 value={alias}
                 maxLength={24}
                 editable={!busy}
                 accessibilityLabel="Spoken workspace name"
-                placeholder="Workspace"
+                placeholder="Spoken name (optional)"
                 placeholderTextColor={companionColors.subtle}
                 onChangeText={(text) => setAlias(text.replace(/[^a-zA-Z0-9 '-]/g, ''))}
               />
@@ -155,7 +198,7 @@ export function DriveModeSetup() {
       <ActionButton
         label={busy ? 'Updating…' : enabled ? 'Turn off Drive Mode' : 'Enable Drive Mode'}
         variant={enabled ? 'secondary' : 'primary'}
-        disabled={busy || (!enabled && (!workspace || usingCachedOverview))}
+        disabled={busy || (!enabled && (!available || (notes && !workspace) || choosing))}
         onPress={() => void setup()}
       />
       {message ? (

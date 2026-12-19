@@ -423,6 +423,16 @@ Object.assign(window, {
     content.prepend(spacer);
     const dock = document.querySelector<HTMLElement>('.chat-composer-dock')!;
     const draftBox = dock.querySelector('textarea')!;
+    draftBox.focus();
+    const surface = getComputedStyle(dock.querySelector('.chat-composer-surface')!);
+    check(
+      matchMedia('(forced-colors: active)').matches || surface.outlineStyle === 'none',
+      'Focus should light the composer edge without a second outline',
+    );
+    check(
+      getComputedStyle(dock, '::before').pointerEvents === 'none',
+      'The transcript fade must pass input through to the conversation',
+    );
     const atEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1;
     const clearsDock = () =>
       turns().at(-1)!.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top;

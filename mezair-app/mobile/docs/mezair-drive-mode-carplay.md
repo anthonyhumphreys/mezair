@@ -4,6 +4,9 @@ Mezair Drive Mode is a constrained companion surface for supervising agents whil
 It is for awareness, interruption, safe delegation, and capture. It is not a mobile version of the
 desktop app.
 
+The [CarPlay voice experience plan](carplay-voice-plan.md) covers the proposed conversation,
+locked-phone operation and rollout. The sections below describe the current implementation.
+
 ## What CarPlay Can Do
 
 - Show grouped status for approvals, sessions, and items needing desktop review.

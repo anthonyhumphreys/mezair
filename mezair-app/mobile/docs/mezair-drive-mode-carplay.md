@@ -83,9 +83,22 @@ Both flags are optional. The app should continue to build without either flag.
 
 ## Entitlements
 
-Real CarPlay use may require Apple entitlement approval for the app identifier before it works on
-device or outside local/simulator experimentation. The native plugin only adds the scene delegate and
-template structure when enabled; entitlement approval remains an Apple provisioning requirement.
+Mezair Ltd uses Apple's [Voice Based Conversation entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.carplay-voice-based-conversation)
+on the iPhone App ID `dev.mezair.app.mobile.companion` (team `8JKS2SZ3MY`).
+Drive Mode runs in the iPhone app. Watch and widgets share its App Group and keep their own
+signing settings.
+
+For a CarPlay development build on an iPhone, use an iOS App Development profile named
+`Mezair Companion CarPlay Development`. Generate it for the phone App ID after enabling
+CarPlay Voice Based Conversation and App Groups. Include the development certificate for
+the Mac doing the build and the registered test iPhone. Download the profile into Xcode.
+Keep signing files outside the repository.
+
+With `MEZAIR_ENABLE_CARPLAY=true`, prebuild adds
+`com.apple.developer.carplay-voice-based-conversation` to the phone's entitlements and selects
+that profile for Debug on physical iPhones. Simulator builds do not use the device profile.
+For distribution, follow [Apple's manual provisioning instructions](https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development)
+and select a matching distribution profile for Release. The development profile cannot sign a release.
 
 ## Testing
 
@@ -94,14 +107,16 @@ Recommended checks:
 ```bash
 pnpm test -- src/shared/__tests__/companion-policy.test.ts
 pnpm test -- src/main/services/__tests__/mobile-companion-carplay.service.test.ts
+node --test mobile/plugins/__tests__/carplay.test.mjs
 pnpm --dir mobile typecheck
 pnpm --dir mobile lint
 ```
 
-For native experiments, prebuild with the flags:
+Run prebuild again when switching modes, even if the iOS project already exists.
 
 ```bash
-MEZAIR_ENABLE_CARPLAY=true MEZAIR_ENABLE_SIRI_SHORTCUTS=true pnpm --dir mobile ios
+MEZAIR_ENABLE_CARPLAY=true pnpm --dir mobile exec expo prebuild --platform ios
+pnpm --dir mobile ios --device
 ```
 
 When CarPlay is enabled the Expo app publishes the paired host connection and latest Drive snapshot
@@ -115,4 +130,6 @@ and Siri/CarPlay source generation remain testable without runtime CarPlay attac
 - Pause currently interrupts active turns rather than persisting a separate paused-session state.
 - The native CarPlay scene is intentionally shallow and limited to status, approval detail, pause,
   decline, review-later, and handover actions.
-- Full CarPlay runtime verification depends on Apple entitlement and simulator/device availability.
+- Apple's [voice-based conversation category](https://developer.apple.com/documentation/carplay/voice-based-conversation)
+  calls for a way to start a conversation on the main template. The current list interface lacks that
+  entry point. Keep Drive Mode opt-in until the voice experience is built and tested in CarPlay.

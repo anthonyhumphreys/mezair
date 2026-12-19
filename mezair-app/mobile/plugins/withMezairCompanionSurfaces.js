@@ -1,4 +1,5 @@
 const {
+  IOSConfig,
   withDangerousMod,
   withEntitlementsPlist,
   withInfoPlist,
@@ -120,7 +121,7 @@ function withMezairCompanionSurfaces(config) {
     }
     setWatchBuildSettings(
       project,
-      watchTarget.uuid,
+      watchTarget.target,
       bundleId,
       appVersion,
       appBuildNumber,
@@ -154,7 +155,7 @@ function withMezairCompanionSurfaces(config) {
     }
     setWidgetBuildSettings(
       project,
-      widgetTarget.uuid,
+      widgetTarget.target,
       bundleId,
       appVersion,
       appBuildNumber,
@@ -246,22 +247,26 @@ function setAppBridgeBuildSettings(project, iosBundleId, appBuildNumber) {
   }
 }
 
+// Existing targets can still have the previous bundle ID during an incremental prebuild.
+function targetBuildSettings(project, target) {
+  return IOSConfig.XcodeUtils.getBuildConfigurationsForListId(
+    project,
+    target.buildConfigurationList,
+  ).map(([, config]) => config.buildSettings);
+}
+
 function setWatchBuildSettings(
   project,
-  targetUuid,
+  target,
   iosBundleId,
   appVersion,
   appBuildNumber,
   appleTeamId,
 ) {
-  const target = project.pbxNativeTargetSection()[targetUuid];
-  if (target) target.productType = '"com.apple.product-type.application"';
+  target.productType = '"com.apple.product-type.application"';
 
-  const watchBundleId = `${iosBundleId}${WATCH_BUNDLE_SUFFIX}`;
-  for (const [, config] of Object.entries(project.pbxXCBuildConfigurationSection())) {
-    if (!config || !config.buildSettings) continue;
-    const settings = config.buildSettings;
-    if (!buildSettingEquals(settings.PRODUCT_BUNDLE_IDENTIFIER, watchBundleId)) continue;
+  for (const settings of targetBuildSettings(project, target)) {
+    settings.PRODUCT_BUNDLE_IDENTIFIER = `"${iosBundleId}${WATCH_BUNDLE_SUFFIX}"`;
     setAutomaticSigning(settings, appleTeamId);
     settings.ASSETCATALOG_COMPILER_APPICON_NAME = 'AppIcon';
     settings.CODE_SIGN_ENTITLEMENTS = `${WATCH_TARGET_NAME}/${WATCH_TARGET_NAME}.entitlements`;
@@ -281,17 +286,14 @@ function setWatchBuildSettings(
 
 function setWidgetBuildSettings(
   project,
-  targetUuid,
+  target,
   iosBundleId,
   appVersion,
   appBuildNumber,
   appleTeamId,
 ) {
-  const widgetBundleId = `${iosBundleId}${WIDGET_BUNDLE_SUFFIX}`;
-  for (const [, config] of Object.entries(project.pbxXCBuildConfigurationSection())) {
-    if (!config || !config.buildSettings) continue;
-    const settings = config.buildSettings;
-    if (!buildSettingEquals(settings.PRODUCT_BUNDLE_IDENTIFIER, widgetBundleId)) continue;
+  for (const settings of targetBuildSettings(project, target)) {
+    settings.PRODUCT_BUNDLE_IDENTIFIER = `"${iosBundleId}${WIDGET_BUNDLE_SUFFIX}"`;
     setAutomaticSigning(settings, appleTeamId);
     settings.ASSETCATALOG_COMPILER_APPICON_NAME = 'AppIcon';
     settings.CODE_SIGN_ENTITLEMENTS = `${WIDGET_TARGET_NAME}/${WIDGET_TARGET_NAME}.entitlements`;

@@ -1,7 +1,17 @@
-const { withDangerousMod, withInfoPlist, withXcodeProject } = require('@expo/config-plugins');
+const {
+  IOSConfig,
+  withDangerousMod,
+  withEntitlementsPlist,
+  withInfoPlist,
+  withXcodeProject,
+} = require('@expo/config-plugins');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
+const CARPLAY_ENTITLEMENT = 'com.apple.developer.carplay-voice-based-conversation';
+const CARPLAY_PROFILE = '"Mezair Companion CarPlay Development"';
+const DEVICE_PROFILE = '"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]"';
+const DEVICE_SIGNING = '"CODE_SIGN_STYLE[sdk=iphoneos*]"';
 const GROUP_NAME = 'MezairDriveMode';
 const CARPLAY_DELEGATE = `${GROUP_NAME}/MezairDriveSceneDelegate.swift`;
 const BRIDGE_SWIFT = `${GROUP_NAME}/MezairDriveModeBridge.swift`;
@@ -12,7 +22,12 @@ function withMezairDriveModeCarPlay(config) {
   const carPlayEnabled = process.env.MEZAIR_ENABLE_CARPLAY === 'true';
   const shortcutsEnabled = process.env.MEZAIR_ENABLE_SIRI_SHORTCUTS === 'true';
 
-  if (!carPlayEnabled && !shortcutsEnabled) return config;
+  // Expo can reuse an existing native project when a flag changes.
+  config = withEntitlementsPlist(config, (config) => {
+    if (carPlayEnabled) config.modResults[CARPLAY_ENTITLEMENT] = true;
+    else delete config.modResults[CARPLAY_ENTITLEMENT];
+    return config;
+  });
 
   config = withInfoPlist(config, (config) => {
     if (carPlayEnabled) {
@@ -29,6 +44,17 @@ function withMezairDriveModeCarPlay(config) {
           ],
         },
       };
+    } else {
+      const manifest = config.modResults.UIApplicationSceneManifest;
+      const scenes = manifest?.UISceneConfigurations;
+      if (
+        scenes?.CPTemplateApplicationSceneSessionRoleApplication?.some(
+          (scene) => scene.UISceneConfigurationName === 'Mezair Drive',
+        )
+      ) {
+        delete scenes.CPTemplateApplicationSceneSessionRoleApplication;
+        manifest.UIApplicationSupportsMultipleScenes = false;
+      }
     }
     return config;
   });
@@ -37,7 +63,7 @@ function withMezairDriveModeCarPlay(config) {
     'ios',
     async (config) => {
       const bundleId = config.ios?.bundleIdentifier;
-      if (!bundleId) return config;
+      if (!bundleId || (!carPlayEnabled && !shortcutsEnabled)) return config;
       await writeDriveModeSources(
         config.modRequest.platformProjectRoot,
         carPlayEnabled,
@@ -50,21 +76,35 @@ function withMezairDriveModeCarPlay(config) {
 
   return withXcodeProject(config, (config) => {
     const project = config.modResults;
-    const bundleId = config.ios?.bundleIdentifier;
-    if (!bundleId) return config;
+    if (!carPlayEnabled && !shortcutsEnabled && !project.pbxGroupByName(GROUP_NAME)) return config;
 
-    const appTarget = getApplicationTarget(project, bundleId);
-    if (!appTarget) return config;
-
+    // The embedded Watch app is also an application target. Only sign the phone manually.
+    const [uuid, target] = IOSConfig.Target.findNativeTargetByName(
+      project,
+      config.modRequest.projectName,
+    );
     const group = ensureGroup(project, GROUP_NAME);
-    if (carPlayEnabled) {
-      addSourceFileIfMissing(project, CARPLAY_DELEGATE, appTarget.uuid, group.uuid);
-      addSourceFileIfMissing(project, BRIDGE_SWIFT, appTarget.uuid, group.uuid);
-      addSourceFileIfMissing(project, BRIDGE_OBJC, appTarget.uuid, group.uuid);
+    for (const file of [CARPLAY_DELEGATE, BRIDGE_SWIFT, BRIDGE_OBJC]) {
+      if (carPlayEnabled) addSourceFileIfMissing(project, file, uuid, group.uuid);
+      else if (project.hasFile(file)) project.removeSourceFile(file, { target: uuid }, group.uuid);
     }
-    if (shortcutsEnabled)
-      addSourceFileIfMissing(project, SHORTCUTS_FILE, appTarget.uuid, group.uuid);
-    setSwiftBuildSettings(project, bundleId);
+    if (shortcutsEnabled) addSourceFileIfMissing(project, SHORTCUTS_FILE, uuid, group.uuid);
+
+    for (const [, build] of IOSConfig.XcodeUtils.getBuildConfigurationsForListId(
+      project,
+      target.buildConfigurationList,
+    )) {
+      const settings = build.buildSettings;
+      if (carPlayEnabled || shortcutsEnabled) settings.SWIFT_VERSION ??= '5.0';
+      if (build.name !== 'Debug') continue;
+      if (carPlayEnabled) {
+        settings[DEVICE_SIGNING] = 'Manual';
+        settings[DEVICE_PROFILE] = CARPLAY_PROFILE;
+      } else if (settings[DEVICE_PROFILE] === CARPLAY_PROFILE) {
+        delete settings[DEVICE_PROFILE];
+        delete settings[DEVICE_SIGNING];
+      }
+    }
     return config;
   });
 }
@@ -78,18 +118,6 @@ function ensureGroup(project, groupName) {
   return project.addPbxGroup([], groupName, groupName, '"<group>"');
 }
 
-function getApplicationTarget(project, iosBundleId) {
-  for (const [uuid, target] of Object.entries(project.pbxNativeTargetSection())) {
-    if (!target || uuid.endsWith('_comment')) continue;
-    if (target.productType !== '"com.apple.product-type.application"') continue;
-    const configurations = Object.values(project.pbxXCBuildConfigurationSection()).filter(
-      (config) => config?.buildSettings?.PRODUCT_BUNDLE_IDENTIFIER === `"${iosBundleId}"`,
-    );
-    if (configurations.length > 0) return { uuid, target };
-  }
-  return project.getFirstTarget?.() ?? null;
-}
-
 function addSourceFileIfMissing(project, filePath, targetUuid, groupUuid) {
   if (project.hasFile(filePath)) return;
   project.addSourceFile(filePath, { target: targetUuid }, groupUuid);
@@ -99,16 +127,12 @@ function getAppGroupIdentifier(iosBundleId) {
   return `group.${iosBundleId}`;
 }
 
-function setSwiftBuildSettings(project, iosBundleId) {
-  for (const [, config] of Object.entries(project.pbxXCBuildConfigurationSection())) {
-    if (!config || !config.buildSettings) continue;
-    const settings = config.buildSettings;
-    if (settings.PRODUCT_BUNDLE_IDENTIFIER !== `"${iosBundleId}"`) continue;
-    settings.SWIFT_VERSION = settings.SWIFT_VERSION ?? '5.0';
-  }
-}
-
-async function writeDriveModeSources(iosRoot, carPlayEnabled, shortcutsEnabled, appGroupIdentifier) {
+async function writeDriveModeSources(
+  iosRoot,
+  carPlayEnabled,
+  shortcutsEnabled,
+  appGroupIdentifier,
+) {
   const root = path.join(iosRoot, GROUP_NAME);
   await fs.mkdir(root, { recursive: true });
   if (carPlayEnabled) {

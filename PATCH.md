@@ -1425,3 +1425,23 @@ install. The test streams a local archive into a fresh cache and verifies both
 a successful install and rejection of a bad checksum. Also build the Electron
 native modules. Remove the patch when the installed rebuild tool supports
 tar 8 on the project's supported Node versions.
+
+### C21: Private hosted Mesh MCP job status pilot
+
+Owner project: `mezair-app/cloud/backend`
+
+The hosted-only connector is opt-in and bound to the configured HTTPS origin,
+one registered public OAuth client and an exact callback. An operator provisions
+a one-time setup credential for a grant assigned to an active account generation
+and one workspace. The connector exchanges S256-bound authorization codes for
+short-lived resource-specific tokens. Store credential hashes, check expiration,
+grant revocation and account lifecycle on every authenticated request, and keep
+connector credentials separate from WorkOS, device credentials and account keys.
+
+The Streamable HTTP endpoint offers only `job.list` and `job.get`. The worker
+forwards the verified grant's scope to the account coordinator, which filters
+on the stored workspace ID and returns job ID, stored state, update time and
+human-attention and expired-lease flags. Reads preserve job lifecycle and
+approvals. An expired lease leaves the last recorded state visible, including
+an outstanding cancellation. A job needs an explicit workspace ID to appear
+in the connector's view.

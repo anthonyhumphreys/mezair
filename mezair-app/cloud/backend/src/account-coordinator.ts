@@ -1450,6 +1450,15 @@ export class AccountCoordinator extends DurableObject<Env> {
       // begins/continues the retryable purge; it is safe to re-invoke.
       return Response.json(await this.deleteAccountData());
     }
+    if (url.pathname === '/internal/mcp/jobs' && request.method === 'POST') {
+      const input: unknown = await request.json().catch(() => null);
+      try {
+        return this.readMcpJobStatus(input);
+      } catch (error) {
+        if (isRpcFailure(error)) return rpcErrorResponse(undefined, error.code);
+        return rpcErrorResponse(undefined, 'unavailable');
+      }
+    }
     if (url.pathname === '/internal/deletion-status' && request.method === 'POST') {
       return Response.json(this.deletionStatus());
     }
@@ -5087,6 +5096,57 @@ export class AccountCoordinator extends DurableObject<Env> {
       targetEnrollmentId: chosen.enrollmentId,
       explanation: `auto: least-loaded of ${eligible.length} eligible live worker(s)`,
     };
+  }
+
+  /** Connector reads are account- and workspace-scoped and never advance job state. */
+  private readMcpJobStatus(input: unknown): Response {
+    if (this.readMetaOrNull('deletion_state') !== null) {
+      return rpcErrorResponse(undefined, 'forbidden');
+    }
+    if (
+      !isRecord(input) ||
+      !isBoundedId(input.accountId) ||
+      !isBoundedId(input.workspaceId) ||
+      (input.name !== 'job.get' && input.name !== 'job.list')
+    ) {
+      return rpcErrorResponse(undefined, 'malformed-request');
+    }
+    const jobId = input.name === 'job.get' ? parseJobIdParams(input.args).jobId : undefined;
+    const limit = jobId === undefined ? parseJobListParams(input.args).limit : 1;
+    const rows = this.ctx.storage.sql.exec<{
+      job_id: string;
+      state: string;
+      updated_at: number;
+      lease_expires_at: number | null;
+    }>(
+      `SELECT jobs.job_id, jobs.state, jobs.updated_at, attempts.lease_expires_at
+         FROM jobs
+         LEFT JOIN attempts ON attempts.attempt_id = jobs.active_attempt_id
+           AND attempts.job_id = jobs.job_id
+           AND attempts.state IN ('claimed', 'preparing', 'running', 'stopping')
+         WHERE jobs.account_id = ?
+           AND CASE WHEN json_valid(jobs.input_manifest)
+                    THEN json_extract(jobs.input_manifest, '$.inputs.workspaceId') END = ?
+           ${jobId === undefined ? '' : 'AND jobs.job_id = ?'}
+         ORDER BY jobs.created_at DESC, jobs.job_id ASC LIMIT ?`,
+      input.accountId,
+      input.workspaceId,
+      ...(jobId === undefined ? [] : [jobId]),
+      limit,
+    ).toArray();
+    const now = Date.now();
+    const jobs = rows.map((row) => {
+      const workerContactLost = row.lease_expires_at !== null && row.lease_expires_at <= now;
+      return {
+        jobId: row.job_id,
+        state: row.state,
+        updatedAt: new Date(row.updated_at).toISOString(),
+        needsAttention: row.state === 'awaiting-approval' || row.state === 'unknown-outcome' || workerContactLost,
+        workerContactLost,
+      };
+    });
+    if (jobId === undefined) return Response.json({ jobs });
+    return jobs.length ? Response.json({ job: jobs[0] }) : rpcErrorResponse(undefined, 'not-found');
   }
 
   /** `job.get`: job summary plus its attempts, fence-ordered. */

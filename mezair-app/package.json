@@ -25,6 +25,7 @@
     "daemon": "node scripts/build-daemon.mjs && node dist-daemon/mezair-daemon.mjs",
     "dist:mac:arm64": "node scripts/dist.mjs --mac dmg zip --arm64 --publish never --brand=mezair",
     "dist:mac:arm64:mezair": "node scripts/dist.mjs --mac dmg zip --arm64 --publish never --brand=mezair",
+    "dist:mac:arm64:mezair:signed": "bash scripts/build-macos-arm64-mezair-notarized.sh --sign-only",
     "dist:mac:arm64:mezair:notarized": "bash scripts/build-macos-arm64-mezair-notarized.sh",
     "preview": "electron-vite preview",
     "activation:report": "node scripts/activation-report.mjs",

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -300,10 +301,89 @@ test('rechecks a newly created tag before allowing subsequent asset upload', () 
 test('the workflow resolves the tag before build and verifies it before clobber upload', () => {
   const workflow = readFileSync(workflowPath, 'utf8');
   const resolveIndex = workflow.indexOf('Resolve release tag and build commit');
-  const buildIndex = workflow.indexOf('Build unsigned macOS Apple Silicon artifacts');
+  const buildIndex = workflow.indexOf('pnpm run dist:mac:arm64:mezair:notarized');
   const verifyIndex = workflow.indexOf('ensure-app-release-target.sh');
   const uploadIndex = workflow.indexOf('gh release upload');
   assert.ok(resolveIndex >= 0 && resolveIndex < buildIndex);
-  assert.ok(verifyIndex >= 0 && verifyIndex < uploadIndex);
+  assert.ok(buildIndex < verifyIndex && verifyIndex < uploadIndex);
   assert.match(workflow, /gh release upload "\$\{release_tag\}" \"\$\{assets\[@\]\}" --clobber/);
+});
+
+test('macOS releases always sign, while manual verification skips tag creation and publication', () => {
+  const workflow = readFileSync(workflowPath, 'utf8');
+  assert.match(workflow, /verify_only:[\s\S]*?type: boolean\s+default: true/);
+  assert.match(workflow, /github.event_name == 'push' \|\| !inputs.verify_only\)\s+id: release/);
+  assert.match(workflow, /Create or update GitHub Release\s+if: steps.release.outputs.tag != ''/);
+  assert.doesNotMatch(workflow, /macos_signing|unsigned|xattr|run: pnpm run dist:mac:arm64\s/i);
+  assert.match(workflow, /environment: mezair-production/);
+  const signingStep = workflow.split('Build signed and notarized')[1].split('      - name:')[0];
+  for (const name of [
+    'CSC_LINK',
+    'CSC_KEY_PASSWORD',
+    'APPLE_API_KEY_BASE64',
+    'APPLE_API_KEY_ID',
+    'APPLE_API_ISSUER',
+  ]) {
+    assert.ok(signingStep.includes(name + ': ${{ secrets.' + name + ' }}'));
+  }
+});
+
+test('signing checks the team, app ID and ticket and cleans up the notary key on failure', () => {
+  withTempDir((directory) => {
+    const script = 'build-macos-arm64-mezair-notarized.sh';
+    const scripts = path.join(directory, 'scripts');
+    mkdirSync(scripts);
+    writeFileSync(
+      path.join(scripts, script),
+      readFileSync(path.resolve(scriptDirectory, '../../mezair-app/scripts', script)),
+    );
+    const mock = (name, body) =>
+      writeFileSync(path.join(directory, name), '#!/bin/bash\nset -eu\n' + body + '\n', {
+        mode: 0o755,
+      });
+    mock('uname', 'if [[ "$1" == -s ]]; then echo Darwin; else echo arm64; fi');
+    for (const bin of ['pnpm', 'hdiutil', 'unzip', 'spctl']) mock(bin, 'exit 0');
+    mock('xcrun', 'if [[ "$1" == stapler ]]; then test "$TICKET" == valid; fi');
+    mock(
+      'codesign',
+      'printf "%s\\n" "Authority=Developer ID Application: Test" "TeamIdentifier=$TEAM" "Identifier=$BUNDLE"',
+    );
+    mock(
+      'node',
+      `
+      [[ "$*" == *"-c.forceCodeSigning=true"* && "$*" == *"-c.mac.notarize=true"* ]]
+      [[ "$CSC_NAME" == "(8JKS2SZ3MY)" && "$(cat "$APPLE_API_KEY")" == fixture ]]
+      mkdir -p dist/mac-arm64/Mezair.app
+      touch dist/Mezair-1-arm64.dmg dist/Mezair-1-arm64-mac.zip
+    `,
+    );
+    const run = (overrides) => {
+      const result = spawnSync('bash', [path.join(scripts, script)], {
+        encoding: 'utf8',
+        env: {
+          PATH: directory + path.delimiter + process.env.PATH,
+          TMPDIR: directory,
+          SKIP_PNPM_INSTALL: '1',
+          CSC_LINK: 'fixture',
+          CSC_KEY_PASSWORD: 'fixture',
+          APPLE_API_KEY_BASE64: Buffer.from('fixture').toString('base64'),
+          APPLE_API_KEY_ID: 'fixture',
+          APPLE_API_ISSUER: 'fixture',
+          TEAM: '8JKS2SZ3MY',
+          BUNDLE: 'dev.mezair.app.desktop',
+          TICKET: 'valid',
+          ...overrides,
+        },
+      });
+      assert.ok(!readdirSync(directory).some((name) => name.startsWith('mezair-notary-key.')));
+      return result;
+    };
+    const valid = run();
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.match(run({ CSC_KEY_PASSWORD: '' }).stderr, /Missing: CSC_KEY_PASSWORD/);
+    assert.match(run({ APPLE_API_ISSUER: '' }).stderr, /Missing: APPLE_API_ISSUER/);
+    assert.match(run({ TEAM: 'wrong' }).stderr, /Unexpected Apple signing team/);
+    assert.match(run({ BUNDLE: 'wrong' }).stderr, /Unexpected desktop bundle ID/);
+    assert.notEqual(run({ TICKET: 'missing' }).status, 0);
+  });
 });

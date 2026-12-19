@@ -106,7 +106,7 @@ try {
     '--publish',
     'never',
     `-c.productName=${productName}`,
-    `-c.appId=dev.anthonyhumphreys.mezair.preview.pr${pr}.h${headSha}`,
+    `-c.appId=dev.mezair.app.desktop.preview.pr${pr}.h${headSha}`,
     `-c.directories.output=${output}`,
     ...(platform === 'darwin' ? ['-c.mac.identity=null'] : []),
   ]);

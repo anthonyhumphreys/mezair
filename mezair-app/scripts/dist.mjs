@@ -10,7 +10,7 @@ const repoRoot = path.resolve(__dirname, '..');
 const brands = {
   mezair: {
     productName: 'Mezair',
-    appId: 'dev.anthonyhumphreys.mezair',
+    appId: 'dev.mezair.app.desktop',
     copyright: 'AnthonyHumphreys.dev',
     macIcon: 'resources/mezair.icns',
     pngIcon: 'resources/mezair.png',

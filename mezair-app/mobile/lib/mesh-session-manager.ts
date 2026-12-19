@@ -23,7 +23,12 @@ export interface MobileMeshConnection {
   readonly isOpen: boolean;
   readonly streamCursor: MobileMeshCursor | null;
   readonly replayComplete: boolean;
-  request(operation: string, payload: unknown, requestId?: string): Promise<unknown>;
+  request(
+    operation: string,
+    payload: unknown,
+    requestId?: string,
+    signal?: AbortSignal,
+  ): Promise<unknown>;
   close(): void;
 }
 export interface MobileMeshStatus {
@@ -136,7 +141,12 @@ export class MobileMeshSessionManager {
   async get(id: string): Promise<{
     readonly host: MeshMachineHost;
     readonly route: MeshMachineRoute;
-    request(operation: string, payload: unknown, requestId?: string): Promise<unknown>;
+    request(
+      operation: string,
+      payload: unknown,
+      requestId?: string,
+      signal?: AbortSignal,
+    ): Promise<unknown>;
     subscribe(handlers: MobileMeshHandlers): () => void;
   }> {
     await this.checkScope();
@@ -156,9 +166,9 @@ export class MobileMeshSessionManager {
         if (entry.active === null) throw failure();
         return entry.active.connection.route;
       },
-      request: (operation, payload, requestId) =>
+      request: (operation, payload, requestId, signal) =>
         this.entries.get(id) === entry
-          ? this.request(id, operation, payload, requestId)
+          ? this.request(id, operation, payload, requestId, signal)
           : Promise.reject(failure('authorization-unavailable')),
       subscribe: (handlers) => {
         if (this.entries.get(id) !== entry) throw failure('authorization-unavailable');
@@ -203,6 +213,7 @@ export class MobileMeshSessionManager {
     operation: string,
     payload: unknown,
     requestId?: string,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     await this.checkScope();
     const entry = this.entry(id);
@@ -219,7 +230,8 @@ export class MobileMeshSessionManager {
       if (owner === null) throw failure();
       owner.requests += 1;
       try {
-        const result = await owner.connection.request(operation, payload, requestId);
+        if (signal?.aborted) throw failure('machine-route-cancelled');
+        const result = await owner.connection.request(operation, payload, requestId, signal);
         await this.checkScope();
         if (
           generation !== this.generation ||

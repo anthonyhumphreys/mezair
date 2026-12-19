@@ -57,7 +57,7 @@ import {
   subscribeToWatchRequests,
   type WatchRequestEvent,
 } from '@/lib/widget-bridge';
-import { publishDriveModeState } from '@/lib/drive-mode-bridge';
+import { checkDriveSelection, disableDrive, subscribeDrive } from '@/lib/drive-mode-bridge';
 import { createRefreshQueue, sessionEnded } from '@/lib/mesh-refresh';
 import { startMobileMeshNetworkMonitor } from '@/lib/mesh-network';
 import {
@@ -120,6 +120,7 @@ interface CompanionContextValue {
 const CompanionContext = createContext<CompanionContextValue | null>(null);
 
 export function CompanionProvider({ children }: { children: ReactNode }) {
+  useEffect(subscribeDrive, []);
   const [connection, setConnection] = useState<CompanionConnection | null>(null);
   const [connections, setConnections] = useState<CompanionConnection[]>([]);
   const [overview, setOverview] = useState<MobileOverview | null>(null);
@@ -194,7 +195,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         setLive(false);
         publishPairedHostSnapshot(null, connections.length);
         void clearLiveActivitySnapshot();
-        void publishDriveModeState(null);
         return;
       }
 
@@ -204,7 +204,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         if (requestId !== overviewRequestIdRef.current) return;
         applyOverview(nextOverview);
         void saveCachedOverview(connection.id, nextOverview);
-        void publishDriveModeState(connection);
       } catch (err) {
         if (requestId !== overviewRequestIdRef.current) return;
         setError(err instanceof Error ? err.message : 'Unable to reach Mezair on your Mac.');
@@ -233,6 +232,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       .catch(() => null)
       .then((workspaceId) => {
         if (cancelled) return;
+        void checkDriveSelection(connection, workspaceId).catch(() => undefined);
         selectedWorkspaceIdRef.current = workspaceId;
         setSelectedWorkspaceId(workspaceId);
         void refresh(workspaceId);
@@ -248,6 +248,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     async (workspaceId: string) => {
       if (!connection) return;
       setLoading(true);
+      if (workspaceId !== selectedWorkspaceIdRef.current) await disableDrive();
       selectedWorkspaceIdRef.current = workspaceId;
       setSelectedWorkspaceId(workspaceId);
       await Promise.all([
@@ -262,6 +263,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const followDesktopWorkspace = useCallback(async () => {
     if (!connection) return;
+    await disableDrive();
     setLoading(true);
     selectedWorkspaceIdRef.current = null;
     setSelectedWorkspaceId(null);
@@ -314,6 +316,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       const payload = parsePairingPayload(rawQrPayload);
+      await disableDrive();
       const nextConnection = await pairWithDesktop(payload, deviceName);
       const state = await loadConnectionState();
       setConnections(state.connections);
@@ -332,6 +335,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       nextConnection: Pick<CompanionConnection, 'baseUrl' | 'token' | 'deviceName'> &
         Partial<CompanionConnection>,
     ) => {
+      await disableDrive();
       await saveConnection(nextConnection);
       const state = await loadConnectionState();
       const activeConnection =
@@ -363,7 +367,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         await clearWidgetSnapshot();
       }
       await clearLiveActivitySnapshot();
-      await publishDriveModeState(null);
     },
     [connection, connections.length],
   );
@@ -381,6 +384,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         : activeConnection,
     );
     if (activeConnection?.id !== connection?.id) {
+      await disableDrive();
       await resetHostState(activeConnection, state.connections.length);
     } else {
       await publishConnectionWidgetSnapshot(activeConnection, state.connections.length);
@@ -389,6 +393,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const selectHost = useCallback(
     async (connectionId: string) => {
+      await disableDrive();
       const nextConnection = await activateConnection(connectionId);
       const state = await loadConnectionState();
       setConnections(state.connections);
@@ -400,6 +405,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const forgetHost = useCallback(
     async (connectionId: string) => {
+      if (connection?.id === connectionId) await disableDrive();
       const nextState = await removeConnection(connectionId);
       const activeConnection =
         nextState.connections.find((candidate) => candidate.id === nextState.activeConnectionId) ??
@@ -413,6 +419,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   );
 
   const disconnect = useCallback(async () => {
+    await disableDrive();
     await clearConnection();
     const state = await loadConnectionState();
     const activeConnection =

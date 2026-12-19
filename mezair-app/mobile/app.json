@@ -9,8 +9,8 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "dev.anthonyhumphreys.mezair.app.companion",
-      "appleTeamId": "43W273J2TJ",
+      "bundleIdentifier": "dev.mezair.app.mobile.companion",
+      "appleTeamId": "8JKS2SZ3MY",
       "buildNumber": "5",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Connect securely to your Mezair hosts on your local network.",
@@ -21,7 +21,7 @@
       }
     },
     "android": {
-      "package": "dev.anthonyhumphreys.mezair.mobile",
+      "package": "dev.mezair.app.mobile.companion",
       "versionCode": 5,
       "adaptiveIcon": {
         "backgroundColor": "#f8f7f4",

@@ -43,11 +43,27 @@ export function listWorkspaceNotes(workspaceId?: string, includeReviewed = false
 }
 
 export function createWorkspaceNote(input: WorkspaceNoteCreateInput): WorkspaceNote {
+  return insertNote(input, randomUUID());
+}
+
+// Serialized on the main thread. The primary key persists across restarts and
+// also prevents two desktop processes from inserting the same confirmation.
+export function saveConfirmedDriveNote(id: string, workspaceId: string, body: string) {
+  const row = getDb().prepare('SELECT * FROM workspace_notes WHERE id = ?').get(id) as
+    WorkspaceNoteRow | undefined;
+  if (row) {
+    if (row.source !== 'carplay' || row.workspace_id !== workspaceId || row.body !== body)
+      throw new Error('Confirmation was already used.');
+    return { note: mapWorkspaceNote(row), created: false };
+  }
+  return { note: insertNote({ workspaceId, body, source: 'carplay' }, id), created: true };
+}
+
+function insertNote(input: WorkspaceNoteCreateInput, id: string): WorkspaceNote {
   const body = input.body.trim();
   if (!body) throw new Error('Workspace note body is required.');
 
   const now = new Date().toISOString();
-  const id = randomUUID();
   getDb()
     .prepare(
       `INSERT INTO workspace_notes

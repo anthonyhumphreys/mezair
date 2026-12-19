@@ -12,7 +12,8 @@ import {
   loadAccountContext,
   tryHosted
 } from "@/lib/account";
-import { getAccount, getEntitlement, listDevices } from "@/lib/hosted";
+import { getAccount, getBilling, listDevices } from "@/lib/hosted";
+import { complianceDatabaseUrl } from "@/compliance/lib/config";
 import type { HostedIdentity } from "@/lib/hosted/types";
 
 export const metadata = { title: "Account overview | Mezair" };
@@ -27,10 +28,10 @@ export default async function AccountOverviewPage() {
       <header className="grid gap-1">
         <h1 className="text-3xl font-semibold tracking-[-0.02em]">Account</h1>
         <p className="text-sm text-muted-foreground">
-          Your sign-in, Sync &amp; Mesh status, and paired devices.
+          Your sign-in, Compliance projects, Sync &amp; Mesh access and paired devices.
         </p>
         <Link href="/account/billing" className="mt-2 w-fit text-sm font-medium underline underline-offset-4">
-          Manage hosted Sync &amp; Mesh
+          Manage subscriptions
         </Link>
       </header>
 
@@ -66,12 +67,14 @@ export default async function AccountOverviewPage() {
 }
 
 async function OverviewData({ identity }: { identity: HostedIdentity }) {
-  const [account, entitlement, devices] = await Promise.all([
+  const [account, billing, devices] = await Promise.all([
     tryHosted(() => getAccount(identity)),
-    tryHosted(() => getEntitlement(identity)),
+    tryHosted(() => getBilling(identity)),
     tryHosted(() => listDevices(identity))
   ]);
 
+  const entitlement = billing.ok ? { ok: true as const, data: billing.data.entitlement } : billing;
+  const compliance = billing.ok && billing.data.complianceAccess;
   const noAccount = !account.ok && account.code === "not-found";
   const needsSubscription = entitlement.ok &&
     (entitlement.data.reason === "subscription-required" || entitlement.data.reason === "preview-ended");
@@ -84,6 +87,30 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
             ? <Link href="/account/workspace">Open workspace <ArrowRight aria-hidden="true" /></Link>
             : <Link href="/account/devices">Connect your first machine <ArrowRight aria-hidden="true" /></Link>}
         </Button>
+      )}
+      {billing.ok && billing.data.lifecycle === "active" && billing.data.complianceAccess !== undefined && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Mezair Compliance · Beta</CardTitle>
+            <CardDescription>
+              {compliance === "sync"
+                ? "Included with your hosted Sync & Mesh subscription."
+                : compliance === "standalone"
+                  ? "Your standalone subscription includes Compliance projects, reviews and PDF exports."
+                  : "Available on its own or with a hosted Sync & Mesh subscription."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-center gap-4 text-sm">
+            {compliance && complianceDatabaseUrl() && (
+              <Button asChild size="sm">
+                <Link href="/compliance">Open Compliance <ArrowRight aria-hidden="true" /></Link>
+              </Button>
+            )}
+            <Link href="/account/billing#compliance" className="underline underline-offset-4">
+              {compliance ? "Manage access and workspaces" : "View plans and previous projects"}
+            </Link>
+          </CardContent>
+        </Card>
       )}
       <Card>
         <CardHeader>
@@ -106,7 +133,7 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
               {needsSubscription ? (
                 <Button asChild size="sm" className="w-fit">
                   <Link href="/account/billing">
-                    Set up your subscription
+                    {compliance === "standalone" ? "Upgrade to Sync & Mesh" : "View Sync & Mesh plans"}
                     <ArrowRight data-icon="inline-end" aria-hidden="true" />
                   </Link>
                 </Button>

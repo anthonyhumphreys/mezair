@@ -35,8 +35,9 @@ export function DeleteDataCard() {
       <CardHeader>
         <CardTitle>Delete hosted data</CardTitle>
         <CardDescription>
-          Schedules deletion of the hosted account and its synced state. Devices are signed out;
-          purge runs in bounded passes on the backend. Local data on your machines is not touched.
+          Schedules deletion of your hosted account, synced state and personal Compliance workspace.
+          Cancel personal subscriptions in Billing first. Devices are signed out. The daily Compliance
+          cleanup removes personal projects and exports. Shared team projects and files on your machines stay in place.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

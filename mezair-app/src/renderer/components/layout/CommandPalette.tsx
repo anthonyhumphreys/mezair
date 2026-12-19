@@ -332,6 +332,7 @@ function navigationIconForPath(path: string): React.ReactNode {
     '/db-insights': <Database size={16} />,
     [NOTES_PATH]: <NotebookPen size={16} />,
     [LIBRARY_PATH]: <Library size={16} />,
+    '/compliance': <Shield size={16} />,
     '/governance': <Landmark size={16} />,
     '/settings': <Settings size={16} />,
     '/diagnostics': <Activity size={16} />,

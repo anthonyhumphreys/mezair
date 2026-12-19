@@ -44,6 +44,8 @@ declare namespace Cloudflare {
     STRIPE_API_BASE?: string;
     STRIPE_PRICE_SYNC_MONTHLY?: string;
     STRIPE_PRICE_SYNC_ANNUAL?: string;
+    STRIPE_PRICE_COMPLIANCE_MONTHLY?: string;
+    STRIPE_PRICE_COMPLIANCE_ANNUAL?: string;
     STRIPE_PRICE_TEAM_MONTHLY?: string;
     STRIPE_PRICE_TEAM_ANNUAL?: string;
     HOSTED_BILLING_ENVIRONMENT?: 'staging' | 'production';

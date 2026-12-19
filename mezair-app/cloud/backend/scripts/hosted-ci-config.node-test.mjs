@@ -255,7 +255,7 @@ function prepareProductionWorkflow(values) {
   const directory = mkdtempSync(join(tmpdir(), 'hosted-ci-production-'));
   try {
     mkdirSync(join(directory, 'scripts'));
-    for (const script of ['hosted-ci-config.mjs', 'staging-config.mjs', 'hosted-deploy.mjs']) {
+    for (const script of ['hosted-ci-config.mjs', 'staging-config.mjs', 'hosted-deploy.mjs', 'checkout-prices.mjs']) {
       copyFileSync(new URL(script, import.meta.url), join(directory, 'scripts', script));
     }
     copyFileSync(

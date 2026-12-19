@@ -9,6 +9,7 @@ import {
   Settings,
   GitFork,
   Landmark,
+  ShieldCheck,
   Globe,
   GitBranch,
   SquareTerminal,
@@ -85,6 +86,7 @@ const NAV_ICONS: Record<string, ReactNode> = {
   '/cloud': <Cloud size={18} />,
   [NOTES_PATH]: <NotebookPen size={18} />,
   [LIBRARY_PATH]: <Library size={18} />,
+  '/compliance': <ShieldCheck size={18} />,
   '/governance': <Landmark size={18} />,
   // Demoted tools (palette + pinnable).
   '/browser': <Globe size={18} />,

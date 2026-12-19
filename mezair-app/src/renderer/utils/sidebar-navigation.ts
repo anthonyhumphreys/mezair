@@ -232,6 +232,13 @@ export const TOOL_NAV_GROUPS: SidebarToolGroupDefinition[] = [
     label: 'Governance',
     items: [
       {
+        path: '/compliance',
+        label: 'Compliance',
+        description: 'Project packs, audit findings and evidence.',
+        feature: 'compliance',
+        keywords: ['audit', 'evidence', 'DPIA', 'framework', 'compliance'],
+      },
+      {
         path: '/governance',
         label: 'Lifecycle',
         description: 'Governance gates and lifecycle status.',
@@ -374,7 +381,6 @@ export const LEGACY_PINNED_NAV_REPLACEMENTS: Readonly<Record<string, string | nu
   '/docs': LIBRARY_PATH,
   '/adrs': LIBRARY_PATH,
   '/diagrams': LIBRARY_PATH,
-  '/compliance': LIBRARY_PATH,
   '/security': null,
   '/dependencies': null,
   '/cicd': null,
@@ -630,9 +636,6 @@ export function resolveLegacyRoute(
       break;
     case 'docs':
       target = libraryPath({ kind: 'doc' });
-      break;
-    case 'compliance':
-      target = libraryPath({ kind: 'compliance' });
       break;
     case 'library':
       target = libraryPath();

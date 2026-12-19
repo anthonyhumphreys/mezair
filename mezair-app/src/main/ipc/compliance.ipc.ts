@@ -1,4 +1,16 @@
+import {
+  complianceProject,
+  cancelComplianceConnection,
+  complianceAction,
+  connectComplianceProject,
+  exportCompliancePack,
+  setComplianceRepos,
+  disconnectComplianceProject,
+  openCompliance,
+  submitComplianceEvidence,
+} from '../services/compliance-project.service.js';
 import { ipcMain, BrowserWindow } from 'electron';
+import { complianceSuggestions } from '../services/compliance-suggestions.service.js';
 import type { ComplianceDocType } from '../../shared/types.js';
 import {
   generateComplianceDoc,
@@ -14,6 +26,28 @@ function sendToRenderer(channel: string, payload: unknown): void {
 }
 
 export function registerComplianceHandlers(): void {
+  ipcMain.handle('compliance:connect', (_, workspaceId) => connectComplianceProject(workspaceId));
+  ipcMain.handle('compliance:cancel', (_, workspaceId) => cancelComplianceConnection(workspaceId));
+  ipcMain.handle('compliance:repos', (_, workspaceId, ids) => setComplianceRepos(workspaceId, ids));
+  ipcMain.handle('compliance:suggestions', (_, workspaceId) => complianceSuggestions(workspaceId));
+  ipcMain.handle('compliance:action', (_, workspaceId, input) =>
+    complianceAction(workspaceId, input),
+  );
+  ipcMain.handle('compliance:export', (_, workspaceId, projectId, packId, revision) =>
+    exportCompliancePack(workspaceId, projectId, packId, revision),
+  );
+  ipcMain.handle('compliance:project', (_, workspaceId, token) =>
+    complianceProject(workspaceId, token),
+  );
+  ipcMain.handle('compliance:disconnect', (_, workspaceId) =>
+    disconnectComplianceProject(workspaceId),
+  );
+  ipcMain.handle('compliance:evidence', (_, workspaceId, evidence) =>
+    submitComplianceEvidence(workspaceId, evidence),
+  );
+  ipcMain.handle('compliance:open', (_, destination, projectId) =>
+    openCompliance(destination, projectId),
+  );
   ipcMain.handle(
     'compliance:generate',
     async (_event, repoId: string, docType: ComplianceDocType) => {

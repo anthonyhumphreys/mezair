@@ -87,6 +87,11 @@ const FactoriesView = lazy(() =>
 const DojoView = lazy(() =>
   import('./components/dojo/DojoView').then((module) => ({ default: module.DojoView })),
 );
+const ComplianceProjectView = lazy(() =>
+  import('./components/compliance/ComplianceProjectPanel').then((module) => ({
+    default: module.ComplianceProjectView,
+  })),
+);
 const GovernanceView = lazy(() =>
   import('./components/governance/GovernanceView').then((module) => ({
     default: module.GovernanceView,
@@ -191,7 +196,6 @@ const LEGACY_REDIRECT_PATHS = [
   '/adrs',
   '/diagrams/*',
   '/docs',
-  '/compliance',
   '/library',
   '/meeting-notes',
   '/workspace-notes',
@@ -757,6 +761,17 @@ function AppContent() {
                             <Suspense fallback={<SplashScreen label="Loading workflows" />}>
                               <WorkflowsView />
                             </Suspense>
+                          </ErrorBoundary>
+                        </WorkspaceGate>,
+                      )}
+                    />
+                    <Route
+                      path="/compliance"
+                      element={guard(
+                        'compliance',
+                        <WorkspaceGate>
+                          <ErrorBoundary>
+                            <ComplianceProjectView />
                           </ErrorBoundary>
                         </WorkspaceGate>,
                       )}

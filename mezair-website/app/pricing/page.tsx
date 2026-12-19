@@ -11,7 +11,7 @@ import { hostedSignupNotice, individualMonthlyPrice, plans, pricingFaqs } from "
 export const metadata: Metadata = pageMetadata({
   title: "Pricing | Mezair",
   description:
-    `The Mezair app is free. Sync & Mesh is free on a backend you run, or ${individualMonthlyPrice} a month for one person and £12 per member for teams if Mezair hosts it.`,
+    `Desktop is free. Standalone Compliance costs ${planPrice("compliance")}. Paid hosted Sync & Mesh starts at ${individualMonthlyPrice} a month and includes Compliance.`,
   path: "/pricing"
 });
 
@@ -23,6 +23,7 @@ function planPrice(id: (typeof plans)[number]["id"]) {
 const bill = [
   { item: "Mezair Desktop", who: "Nobody. It's free and MIT licensed.", amount: "Free" },
   { item: "Hosted Sync & Mesh", who: "Mezair, once paid signup opens", amount: planPrice("sync") },
+  { item: "Mezair Compliance (Beta)", who: "Project packs, agent evidence, reviews and PDF exports", amount: planPrice("compliance") + " or included with paid Sync & Mesh" },
   { item: "Hosted Team", who: "Mezair, once paid signup opens", amount: planPrice("team") },
   { item: "Self-hosted Sync backend", who: "Your host, such as Cloudflare", amount: "No Mezair fee" },
   {

@@ -48,6 +48,16 @@ jobs:
   validate:
     name: Typecheck and build
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
 
     steps:
       - name: Checkout
@@ -73,6 +83,14 @@ jobs:
 
       - name: Test deployment environment isolation
         run: pnpm test:deployment-env
+
+      - name: Test Compliance
+        env:
+          COMPLIANCE_DATABASE_URL: postgres://postgres:ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+        run: |
+          pnpm compliance:migrate
+          pnpm compliance:seed
+          COMPLIANCE_TEST_DATABASE_URL="$COMPLIANCE_DATABASE_URL" pnpm test:compliance
 
       - name: Test browser workspace credentials
         run: pnpm test:browser-workspace

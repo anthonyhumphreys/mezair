@@ -15,6 +15,7 @@ import migration0006 from '../migrations/hosted-billing/0006_beta_codes.sql?raw'
 import migration0007 from '../migrations/hosted-billing/0007_factories.sql?raw';
 import migration0008 from '../migrations/hosted-billing/0008_skill_recommendations.sql?raw';
 import migration0009 from '../migrations/hosted-billing/0009_factory_issue_ids.sql?raw';
+import migration0010 from '../migrations/hosted-billing/0010_checkout_subscription.sql?raw';
 
 const MIGRATIONS: { id: string; sql: string }[] = [
   { id: '0001_init', sql: migration0001 },
@@ -26,6 +27,7 @@ const MIGRATIONS: { id: string; sql: string }[] = [
   { id: '0007_factories', sql: migration0007 },
   { id: '0008_skill_recommendations', sql: migration0008 },
   { id: '0009_factory_issue_ids', sql: migration0009 },
+  { id: '0010_checkout_subscription', sql: migration0010 },
 ];
 
 function statementsOf(sql: string): string[] {

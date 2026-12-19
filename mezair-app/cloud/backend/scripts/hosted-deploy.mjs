@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { createHash } from 'node:crypto';
+import { compliancePriceIssues } from './checkout-prices.mjs';
 
 export const BACKEND_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_MANIFEST = join(BACKEND_DIR, '.wrangler', 'hosted-targets.json');
@@ -515,6 +516,8 @@ export function validateCheckoutVars(config, environment) {
   const vars = config.vars ?? {};
   if (!['true', 'false'].includes(vars.HOSTED_CHECKOUT_ENABLED))
     throw new HostedDeployError(`${environment} HOSTED_CHECKOUT_ENABLED must be true or false.`);
+  const priceIssues = compliancePriceIssues(vars);
+  if (priceIssues.length) throw new HostedDeployError(`${environment} ${priceIssues.join(', ')}.`);
   if (vars.HOSTED_CHECKOUT_ENABLED !== 'true') return;
   for (const name of [
     'STRIPE_PRICE_SYNC_MONTHLY',

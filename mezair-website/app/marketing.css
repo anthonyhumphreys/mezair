@@ -416,7 +416,7 @@ html:has(.cine) {
 
 @media (min-width: 1280px) {
   .cine .plans {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
 
@@ -433,6 +433,8 @@ html:has(.cine) {
 }
 
 @media (min-width: 768px) and (max-width: 1279px) {
+  .cine .plan:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
   .cine .plan:nth-child(2) {
     border-top: 0;
   }
@@ -444,6 +446,7 @@ html:has(.cine) {
 
 @media (min-width: 1280px) {
   .cine .plan {
+    padding-inline: clamp(1rem, 1.5vw, 1.75rem);
     border-top: 0;
   }
 

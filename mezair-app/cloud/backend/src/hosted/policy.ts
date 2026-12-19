@@ -49,6 +49,23 @@ export interface HostedPolicyInput {
   outageGraceHours: number;
 }
 
+export function hasPaidHistory(subscription: HostedSubscriptionState, now: number): boolean {
+  return (
+    subscription.hasPaidInvoice &&
+    [subscription.paidThrough, subscription.verifiedAt].every(
+      (value) => Number.isSafeInteger(value) && value > 0 && value <= MAX_DATE_MS,
+    ) &&
+    subscription.verifiedAt <= now
+  );
+}
+
+export function isPaidTerm(subscription: HostedSubscriptionState, now: number): boolean {
+  return (
+    hasPaidHistory(subscription, now) &&
+    ['active', 'past_due', 'canceled'].includes(subscription.status)
+  );
+}
+
 export function evaluateHostedEntitlement(input: HostedPolicyInput): HostedEntitlement {
   const { now, limits } = input;
   if (
@@ -94,15 +111,7 @@ export function evaluateHostedEntitlement(input: HostedPolicyInput): HostedEntit
       subscription,
       organizationId: input.sponsorship!.organizationId,
     })),
-  ].filter(
-    ({ subscription }) =>
-      subscription.hasPaidInvoice &&
-      [subscription.paidThrough, subscription.verifiedAt].every(
-        (value) => Number.isSafeInteger(value) && value > 0 && value <= MAX_DATE_MS,
-      ) &&
-      subscription.verifiedAt <= now &&
-      ['active', 'past_due', 'canceled'].includes(subscription.status),
-  );
+  ].filter(({ subscription }) => isPaidTerm(subscription, now));
   const paid = candidates
     .filter(({ subscription }) => subscription.paidThrough > now)
     .sort((left, right) => right.subscription.paidThrough - left.subscription.paidThrough)[0];

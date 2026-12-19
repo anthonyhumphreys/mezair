@@ -9,6 +9,7 @@ import { workflowToolProvider } from '../../agent-tools/workflow-tools.js';
 import { factoryToolProvider } from '../../agent-tools/factory-tools.js';
 import { delegationToolProvider } from '../../agent-tools/delegation-tools.js';
 import { questionToolProvider } from '../../agent-tools/question-tools.js';
+import { complianceToolProvider } from '../../agent-tools/compliance-tools.js';
 import { browserToolProvider } from '../../agent-tools/browser-tools.js';
 import { buildSurfaceGuide } from '../../surfaces/guide.js';
 import {
@@ -29,6 +30,7 @@ let unregisterWorkflowTools: (() => void) | undefined;
 let unregisterFactoryTools: (() => void) | undefined;
 let unregisterDelegationTools: (() => void) | undefined;
 let unregisterQuestionTools: (() => void) | undefined;
+let unregisterComplianceTools: (() => void) | undefined;
 let unregisterBrowserTools: (() => void) | undefined;
 let lastError: string | undefined;
 
@@ -49,6 +51,7 @@ export function startAgentMcpEndpoint(): Promise<AgentMcpEndpointState | undefin
   unregisterFactoryTools ??= registerAgentToolProvider(factoryToolProvider);
   unregisterDelegationTools ??= registerAgentToolProvider(delegationToolProvider);
   unregisterQuestionTools ??= registerAgentToolProvider(questionToolProvider);
+  unregisterComplianceTools ??= registerAgentToolProvider(complianceToolProvider);
   unregisterBrowserTools ??= registerAgentToolProvider(browserToolProvider);
   startup = startAgentMcpServer({
     serverVersion: app.getVersion(),
@@ -96,6 +99,8 @@ export async function stopAgentMcpEndpoint(): Promise<void> {
   unregisterDelegationTools = undefined;
   unregisterQuestionTools?.();
   unregisterQuestionTools = undefined;
+  unregisterComplianceTools?.();
+  unregisterComplianceTools = undefined;
   unregisterBrowserTools?.();
   unregisterBrowserTools = undefined;
   await current?.close();

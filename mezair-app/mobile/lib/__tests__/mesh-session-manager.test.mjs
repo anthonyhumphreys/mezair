@@ -684,3 +684,18 @@ test('host revocation fences an already-resolved response while the account scop
     }
   }
 });
+
+test('Mesh remains dialable while the Sync socket is offline, only with advertised routes', async () => {
+  const f = fixture();
+  try {
+    f.setRoster([{ ...host(), online: false, routes: [] }]);
+    await assert.rejects(f.manager.get('host'));
+    assert.equal(f.connections.length, 0);
+    f.setRoster([{ ...host(), online: false }]);
+    f.manager.reset();
+    await f.manager.get('host');
+    assert.equal(f.connections.length, 1);
+  } finally {
+    f.manager.reset();
+  }
+});

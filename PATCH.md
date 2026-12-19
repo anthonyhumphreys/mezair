@@ -732,6 +732,15 @@ or admission ticket, use bounded concurrency/deadlines and reserve prompt fallba
 capacity. Authenticate one candidate per host at a time with fresh session keys;
 close late and abandoned results. No new transport protocol or subnet scanning.
 
+Prefer Wi-Fi and other routable private addresses over temporary IPv4 link-local
+addresses when generating pairing codes. Never redirect a saved pairing token.
+Mobile reports a connection only after a live overview. It retries empty Mesh
+discovery in the foreground and can use fresh, authenticated routes during Sync
+socket gaps. The account device roster is informational only. If a previous
+enrollment still owns the installation's machine ID, a confirmed broker conflict
+allows the current enrollment to advertise a distinct ID with a new endpoint
+generation, preserving the QR identity, existing trust checks and access policy.
+
 Drive Mode reuses the companion's authenticated transport. New opt-ins aggregate
 counts across the active host's workspaces, using the last live roster and
 validating each scoped response. Withhold incomplete totals. Older single-workspace

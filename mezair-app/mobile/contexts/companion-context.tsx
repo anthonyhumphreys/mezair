@@ -80,6 +80,7 @@ interface CompanionContextValue {
   overview: MobileOverview | null;
   selectedWorkspaceId: string | null;
   usingCachedOverview: boolean;
+  hostStatus: 'connecting' | 'connected' | 'unreachable';
   threads: MobileChatThreadSummary[];
   selectedThreadId: string | null;
   loadedThread: { threadId: string; messages: ChatMessage[] } | null;
@@ -132,6 +133,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const [connections, setConnections] = useState<CompanionConnection[]>([]);
   const [overview, setOverview] = useState<MobileOverview | null>(null);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
+  const [hostStatus, setHostStatus] = useState<CompanionContextValue['hostStatus']>('connecting');
   const [usingCachedOverview, setUsingCachedOverview] = useState(false);
   const [threads, setThreads] = useState<MobileChatThreadSummary[]>([]);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
@@ -185,6 +187,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     setThreads(nextOverview.threads);
     setLastUpdatedAt(nextOverview.generatedAt);
     setUsingCachedOverview(cached);
+    if (!cached) setHostStatus('connected');
     void publishWidgetSnapshot(nextOverview);
     void publishLiveActivitySnapshot(nextOverview);
   }, []);
@@ -206,7 +209,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      setError(null);
       try {
         const nextOverview = await fetchOverview(connection, workspaceId);
         if (requestId !== overviewRequestIdRef.current) return;
@@ -218,10 +220,12 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
             if (lastDriveRoster.current === roster) lastDriveRoster.current = null;
           });
         }
+        setError(null);
         applyOverview(nextOverview);
         void saveCachedOverview(connection.id, nextOverview);
       } catch (err) {
         if (requestId !== overviewRequestIdRef.current) return;
+        setHostStatus('unreachable');
         setError(err instanceof Error ? err.message : 'Unable to reach Mezair on your Mac.');
         if (!overviewRef.current) {
           const cached = await loadCachedOverview(connection.id);
@@ -330,6 +334,9 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       overviewRequestIdRef.current++;
       overviewRef.current = null;
       lastDriveRoster.current = null;
+      setError(null);
+      setHostStatus('connecting');
+      setUsingCachedOverview(false);
       setOverview(null);
       setThreads([]);
       focusedThread.current = null;
@@ -413,7 +420,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     }
   }, [connection?.id, resetHostState]);
 
-  const accountHosts = useAccountHosts(Boolean(connection), refreshConnections);
+  const accountHosts = useAccountHosts(
+    Boolean(connection) && hostStatus === 'connected',
+    refreshConnections,
+  );
 
   const selectHost = useCallback(
     async (connectionId: string) => {
@@ -729,6 +739,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       overview,
       selectedWorkspaceId,
       usingCachedOverview,
+      hostStatus,
       threads,
       selectedThreadId,
       loadedThread,
@@ -775,6 +786,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       pendingThreadId,
       selectedWorkspaceId,
       usingCachedOverview,
+      hostStatus,
       pairFromQr,
       refresh,
       resolve,

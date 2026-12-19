@@ -70,7 +70,7 @@ function fixture(hosts = [host]) {
 test('WorkOS host becomes active on approval without a QR code or presence RPC', async () => {
   const f = fixture([
     host,
-    { ...host, enrollmentId: 'offline', online: false },
+    { ...host, enrollmentId: 'offline', online: false, routes: [] },
     { ...host, enrollmentId: 'phone' },
   ]);
   f.scope.connect = async () => {
@@ -97,9 +97,15 @@ test('approving a second Mac on retry preserves the active Mac', async () => {
     if (id === 'studio') throw new f.MeshMachineRequestError('approval-required');
     return { route: { url } };
   };
-  assert.deepEqual((await f.discover()).map((item) => item.outcome), ['ready', 'approval-required']);
+  assert.deepEqual(
+    (await f.discover()).map((item) => item.outcome),
+    ['ready', 'approval-required'],
+  );
   f.scope.connect = async () => ({ route: { url } });
-  assert.deepEqual((await f.discover()).map((item) => item.outcome), ['ready', 'ready']);
+  assert.deepEqual(
+    (await f.discover()).map((item) => item.outcome),
+    ['ready', 'ready'],
+  );
   const state = await f.loadConnectionState();
   assert.equal(state.activeConnectionId, 'acct:mac');
   assert.equal(state.connections.length, 2);
@@ -126,4 +132,46 @@ test('sign-out while a session is opening cannot save the late host', async () =
   };
   assert.deepEqual(await f.discover(), []);
   assert.equal(await f.loadConnection(), null);
+});
+
+test('Sync socket loss does not mask a working Mesh route', async () => {
+  const f = fixture([{ ...host, online: false }]);
+  const hosts = await f.discover();
+  assert.equal(hosts[0].outcome, 'ready');
+  assert.equal(f.needsDiscoveryRetry(hosts), false);
+  assert.equal((await f.loadConnection()).id, 'acct:mac');
+});
+
+test('empty rosters and temporary failures retry without repeatedly requesting denied access', () => {
+  const { needsDiscoveryRetry, isTemporaryPairing } = fixture();
+  assert.ok(needsDiscoveryRetry([]));
+  for (const outcome of ['approval-required', 'offline', 'route-unavailable']) {
+    assert.ok(needsDiscoveryRetry([{ outcome }]));
+  }
+  assert.equal(needsDiscoveryRetry([{ outcome: 'denied' }]), false);
+  assert.equal(needsDiscoveryRetry([{ outcome: 'ready' }, { outcome: 'offline' }]), false);
+  assert.equal(isTemporaryPairing('http://169.254.16.59:47631'), true);
+  assert.equal(isTemporaryPairing(url), false);
+  assert.equal(isTemporaryPairing('invalid'), false);
+});
+
+test('only other enrolled devices appear, with no usable addresses or credentials', () => {
+  const { otherAccountDevices } = fixture();
+  const devices = otherAccountDevices(
+    'phone',
+    [
+      { enrollmentId: 'phone' },
+      { enrollmentId: 'also-me', self: true },
+      { enrollmentId: 'deleted', revoked: true },
+      { enrollmentId: 'old', trustState: 'revoked' },
+      { enrollmentId: 'temp', enrollmentClass: 'ephemeral' },
+      { enrollmentId: 'studio', displayName: 'Studio', trustState: 'pending' },
+      { enrollmentId: 'mac', displayName: 'Mac', identityPub: 'private-to-roster' },
+    ],
+    [{ enrollmentId: 'mac', online: true, endpoints: [{ url }] }],
+  );
+  assert.deepEqual(devices, [
+    { enrollmentId: 'studio', displayName: 'Studio', detail: 'Waiting for device trust' },
+    { enrollmentId: 'mac', displayName: 'Mac', detail: 'Online in Sync · Mesh unavailable' },
+  ]);
 });

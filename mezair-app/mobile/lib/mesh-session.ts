@@ -1241,7 +1241,7 @@ export async function connectMeshMachineHost(
   account: NonNullable<Awaited<ReturnType<typeof getAccountConnection>>>,
   options: MobileMeshConnectOptions = {},
 ): Promise<MeshMachineSessionConnection> {
-  if (!host.online || !host.operations.includes('read.snapshot')) {
+  if (!host.operations.includes('read.snapshot')) {
     throw new MeshMachineRequestError('machine-protocol-upgrade-required');
   }
   safeAccountApiUrl(account.apiUrl);

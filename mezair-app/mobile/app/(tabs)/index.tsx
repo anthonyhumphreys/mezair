@@ -25,21 +25,36 @@ import { agentProviderLabel } from '../../../src/shared/agent-providers';
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
 export default function HomeScreen() {
-  const { accountHosts, connection, overview, loading, refresh, error, usingCachedOverview, openOnDesktop } =
-    useCompanion();
+  const {
+    accountHosts,
+    connection,
+    hostStatus,
+    overview,
+    loading,
+    refresh,
+    error,
+    usingCachedOverview,
+    openOnDesktop,
+  } = useCompanion();
   const openThread = useOpenThread();
   const { attention, running, recent } = overview
     ? homeSummary(overview)
     : { attention: [], running: [], recent: [] };
   const workspace = overview?.activeWorkspace;
-  const stale = Boolean(error || usingCachedOverview);
+  const stale = Boolean(error || usingCachedOverview || hostStatus === 'unreachable');
+  const retry = () => {
+    void refresh();
+    if (accountHosts.signedIn && !accountHosts.checking) void accountHosts.refresh();
+  };
 
   return (
     <ScrollView
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
       refreshControl={
-        connection ? <RefreshControl refreshing={loading} onRefresh={refresh} /> : undefined
+        connection ? (
+          <RefreshControl refreshing={loading} onRefresh={stale ? retry : refresh} />
+        ) : undefined
       }
       contentContainerStyle={[scrollContentStyle, styles.content]}
     >
@@ -93,11 +108,7 @@ export default function HomeScreen() {
               <Text style={styles.body}>
                 {error || 'Reconnect to your Mac to get the latest activity.'}
               </Text>
-              <ActionButton
-                label="Retry connection"
-                variant="secondary"
-                onPress={() => void refresh()}
-              />
+              <ActionButton label="Retry connection" variant="secondary" onPress={retry} />
               <Pressable
                 accessibilityRole="button"
                 onPress={() => router.navigate('/(tabs)/settings')}

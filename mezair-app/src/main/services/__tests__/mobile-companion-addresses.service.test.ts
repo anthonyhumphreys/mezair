@@ -79,8 +79,18 @@ describe('mobile companion advertised base URL', () => {
     mockCompanionSettings();
   });
 
-  it('prefers a LAN address over Tailscale when both are available', async () => {
+  it('pairs on Wi-Fi before Tailscale or a temporary cable address', async () => {
     mockedNetworkInterfaces.mockReturnValue({
+      en11: [
+        {
+          address: '169.254.16.59',
+          family: 'IPv4',
+          internal: false,
+          netmask: '255.255.0.0',
+          mac: '00:00:00:00:00:00',
+          cidr: '169.254.16.59/16',
+        },
+      ],
       en0: [
         {
           address: '192.168.1.148',

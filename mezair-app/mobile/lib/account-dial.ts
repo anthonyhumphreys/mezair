@@ -1,4 +1,7 @@
 import { MESH_MACHINE_PROTOCOL_VERSION } from '../../cloud/contract/machine';
+import type { DeviceSummary } from '../../cloud/contract/auth';
+import type { DevicePresenceEntry } from '../../cloud/contract/companion';
+import { isLinkLocalIPv4 } from '../../cloud/contract/machine-route-policy';
 import { listMeshMachineHosts, type AccountConnection } from './mezair-account';
 import { saveAccountConnection } from './mezair-api';
 import {
@@ -22,6 +25,54 @@ export interface DialedHost {
   outcome: DialOutcome;
 }
 
+export function isTemporaryPairing(baseUrl: string): boolean {
+  try {
+    return isLinkLocalIPv4(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Informational only. The roster cannot grant access or supply a dial target. */
+export function otherAccountDevices(
+  self: string,
+  devices: DeviceSummary[],
+  presence: DevicePresenceEntry[] = [],
+) {
+  const status = new Map(presence.map((entry) => [entry.enrollmentId, entry]));
+  return devices
+    .filter(
+      (device) =>
+        !device.self &&
+        device.enrollmentId !== self &&
+        !status.get(device.enrollmentId)?.self &&
+        !device.revoked &&
+        device.trustState !== 'revoked' &&
+        device.enrollmentClass !== 'ephemeral',
+    )
+    .map(({ enrollmentId, displayName, trustState }) => ({
+      enrollmentId,
+      displayName: displayName?.trim() || undefined,
+      detail:
+        trustState === 'pending'
+          ? 'Waiting for device trust'
+          : status.get(enrollmentId)?.online
+            ? 'Online in Sync · Mesh unavailable'
+            : status.has(enrollmentId)
+              ? 'Offline in Sync'
+              : 'Registered · Mesh unavailable',
+    }));
+}
+
+export function needsDiscoveryRetry(hosts: DialedHost[]): boolean {
+  return (
+    hosts.length === 0 ||
+    hosts.some((host) => host.outcome === 'approval-required') ||
+    (!hosts.some((host) => host.outcome === 'ready') &&
+      hosts.some((host) => host.outcome === 'offline' || host.outcome === 'route-unavailable'))
+  );
+}
+
 /**
  * Discovers hosts through the HTTPS broker, then verifies a ticket-bound direct
  * session. It deliberately never probes a companion REST endpoint with the
@@ -38,10 +89,7 @@ export async function dialAccountHosts(
     if (signal.aborted) break;
     if (host.enrollmentId === account.session.enrollmentId) continue;
     const displayName = `Mezair host ${host.machineId.slice(0, 8)}`;
-    if (!host.online) {
-      results.push({ enrollmentId: host.enrollmentId, displayName, outcome: 'offline' });
-      continue;
-    }
+    // "online" tracks the Sync socket. Direct Mesh routes have their own expiry.
     if (
       host.protocolVersion !== MESH_MACHINE_PROTOCOL_VERSION ||
       !host.capabilities.includes('machine.session/2') ||
@@ -56,7 +104,11 @@ export async function dialAccountHosts(
       continue;
     }
     if (meshMachineRouteCandidates(host).length === 0) {
-      results.push({ enrollmentId: host.enrollmentId, displayName, outcome: 'route-unavailable' });
+      results.push({
+        enrollmentId: host.enrollmentId,
+        displayName,
+        outcome: host.online ? 'route-unavailable' : 'offline',
+      });
       continue;
     }
     try {
@@ -126,4 +178,4 @@ export function hostGuidance(outcome: DialOutcome): string {
 }
 
 export const noHostsMessage =
-  'No Macs found. Open Mezair on your Mac and check that Sync & Mesh is connected to the same account. Then refresh devices.';
+  'Waiting for a Mac to share a Mesh connection. On your Mac, check device trust in Sync & Mesh, then refresh devices here.';

@@ -46,6 +46,11 @@ export function isMeshSharedAddress(value: string): boolean {
   );
 }
 
+/** A link-local interface (often an iPhone cable) can disappear between pairings. */
+export function isLinkLocalIPv4(value: string): boolean {
+  return /^169\.254\.\d+\.\d+$/.test(canonicalHostname(value));
+}
+
 function isPrivateHostname(value: string): boolean {
   const hostname = canonicalHostname(value);
   if (isMeshLoopbackHost(hostname) || hostname.endsWith('.local')) return true;
@@ -80,6 +85,7 @@ function hasConservativeLanHint(route: RoutePreference): boolean {
       !url.hash &&
       url.pathname === '/' &&
       isPrivateHostname(url.hostname) &&
+      !isLinkLocalIPv4(url.hostname) &&
       !isMeshLoopbackHost(url.hostname) &&
       !isMeshSharedAddress(url.hostname)
     );

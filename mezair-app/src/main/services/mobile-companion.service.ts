@@ -117,6 +117,7 @@ import {
   verifyDashboardMachineBootstrapProof,
 } from './dashboard-grant.service.js';
 import { isMeshMachineEndpointEnabled } from './mesh-machine-endpoint.service.js';
+import { BackendRpcError } from './sync-backend-client.service.js';
 import {
   startManagedEndpointForHost,
   stopManagedEndpointForHost,
@@ -417,6 +418,15 @@ interface MeshHostOwner {
   identityKey: string;
 }
 
+// A prior enrollment can still own the installation ID after signing in again.
+// Leave its record and the QR identity alone. Reuse the same alternate ID on
+// each confirmed conflict, without rotating identities on transient errors.
+let conflictedOwner: string | null = null;
+
+function meshOwnerKey(scope: SyncScope, enrollmentId: string, instanceId: string): string {
+  return JSON.stringify([scope.backendId, scope.accountId, enrollmentId, instanceId]);
+}
+
 function currentMeshHostOwner(): MeshHostOwner | null {
   const scope = activeSyncScope();
   const { auth, sessionExpired } = getRuntimeStatus();
@@ -429,7 +439,10 @@ function currentMeshHostOwner(): MeshHostOwner | null {
     auth.accountId !== scope.accountId
   )
     return null;
-  const machineId = ensureMobileCompanionSettings().instance_id;
+  const instanceId = ensureMobileCompanionSettings().instance_id;
+  const ownerKey = meshOwnerKey(scope, auth.enrollmentId, instanceId);
+  const machineId =
+    conflictedOwner === ownerKey ? createHash('sha256').update(ownerKey).digest('hex') : instanceId;
   return {
     scope,
     hostEnrollmentId: auth.enrollmentId,
@@ -574,11 +587,12 @@ async function reconcileMeshHostEndpointRuntime(): Promise<void> {
     meshHostPrivateServer = makeMeshHostSessionServer(meshHostSessionService, { kind: 'private' });
   }
 
+  // The broker needs the private host advertisement before it can allocate ingress.
+  if (identityChanged) void advertiseCompanionPresence();
   const previousManagedOrigin = meshManagedOrigin;
   if (meshManagedIngressServer === null) await startManagedMeshIngress();
   refreshMeshHostStatus();
-  if (identityChanged || previousManagedOrigin !== meshManagedOrigin)
-    void advertiseCompanionPresence();
+  if (previousManagedOrigin !== meshManagedOrigin) void advertiseCompanionPresence();
 }
 
 async function startManagedMeshIngress(): Promise<void> {
@@ -868,7 +882,37 @@ const companionAdvertisementPublisher = new LatestMeshAdvertisementPublisher({
       endpoints: currentCompanionEndpoints(),
     });
   },
-  publish: (payload, scope) => publishCompanionAdvertisement(payload, scope),
+  publish: async (payload, scope) => {
+    try {
+      await publishCompanionAdvertisement(payload, scope);
+    } catch (error) {
+      const machine = payload.machine;
+      if (
+        error instanceof BackendRpcError &&
+        error.code === 'conflict' &&
+        error.details?.reason === 'machine-id-already-advertised' &&
+        machine !== undefined
+      ) {
+        await meshHostLifecyclePromise;
+        const owner = currentMeshHostOwner();
+        if (
+          serverRunning &&
+          meshHostLifecycleTimer !== null &&
+          machine.endpointGeneration === meshHostEndpointGeneration &&
+          scope === companionAdvertisementScopeKey() &&
+          owner &&
+          owner.identityKey === meshHostIdentityKey &&
+          owner.hostEnrollmentId === machine.hostEnrollmentId &&
+          machine.machineId === ensureMobileCompanionSettings().instance_id
+        ) {
+          conflictedOwner = meshOwnerKey(owner.scope, owner.hostEnrollmentId, machine.machineId);
+          // Reconcile the listener and generation together before publishing again.
+          await syncMeshHostEndpointRuntime();
+        }
+      }
+      throw error;
+    }
+  },
 });
 
 async function advertiseCompanionPresence(): Promise<void> {
@@ -1013,8 +1057,7 @@ function getPairedDeviceCount(): number {
 function selectPairingBaseUrl(settings: MobileCompanionSettingsRow): string {
   const addresses = getAdvertisedAddresses(settings.port);
   return (
-    addresses.find((address) => address.kind === 'lan')?.url ??
-    addresses.find((address) => address.kind === 'tailscale')?.url ??
+    addresses.find((address) => address.kind !== 'loopback')?.url ??
     `http://127.0.0.1:${settings.port}`
   );
 }

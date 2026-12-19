@@ -1,4 +1,5 @@
 import type { NetworkInterfaceInfo } from 'node:os';
+import { meshMachineRouteRank } from '../../../../cloud/contract/machine-route-policy.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LatestMeshAdvertisementPublisher,
@@ -21,6 +22,24 @@ function address(value: string, internal = false): NetworkInterfaceInfo {
 afterEach(() => vi.useRealTimers());
 
 describe('Mesh interface observation', () => {
+  it('prefers Wi-Fi and private routes over temporary cable addresses, including old LAN hints', () => {
+    const cable = { en11: [address('169.254.16.59')] };
+    const hosts = (interfaces: Record<string, NetworkInterfaceInfo[]>) =>
+      meshAdvertisedInterfaces(47631, interfaces).map(({ endpoint }) => endpoint.host);
+    const vpn = { utun6: [address('100.64.1.2')] };
+    expect(hosts({ ...cable, ...vpn, en0: [address('192.168.1.2')] })).toEqual([
+      '192.168.1.2',
+      '100.64.1.2',
+      '169.254.16.59',
+      '127.0.0.1',
+    ]);
+    expect(hosts({ ...cable, ...vpn })[0]).toBe('100.64.1.2');
+    expect(hosts(cable)[0]).toBe('169.254.16.59');
+    const rank = (ip: string) =>
+      meshMachineRouteRank({ kind: 'private', networkKind: 'lan', url: `http://${ip}:47631` });
+    expect(rank('192.168.1.2')).toBeLessThan(rank('169.254.16.59'));
+  });
+
   it('ignores OS ordering and duplicate entries but observes addresses and netmasks', () => {
     const first = { en0: [address('192.168.1.2')], utun3: [address('100.64.1.2')] };
     expect(meshNetworkFingerprint(first)).toBe(

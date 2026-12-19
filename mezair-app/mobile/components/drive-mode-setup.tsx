@@ -14,7 +14,7 @@ import {
 } from './companion-ui';
 
 export function DriveModeSetup() {
-  const { connection, overview, usingCachedOverview, error } = useCompanion();
+  const { connection, overview, usingCachedOverview, error, hostStatus } = useCompanion();
   const [noteId, setNoteId] = useState<string>();
   const [legacy, setLegacy] = useState(false);
   const [choosing, setChoosing] = useState(false);
@@ -27,7 +27,8 @@ export function DriveModeSetup() {
   const workspaces = overview?.workspaces ?? [];
   const rosterKey = JSON.stringify(workspaces.map((w) => w.id).sort());
   const workspace = workspaces.find((w) => w.id === noteId);
-  const available = !!workspaces.length && !usingCachedOverview && !error;
+  const available =
+    hostStatus === 'connected' && !!workspaces.length && !usingCachedOverview && !error;
   const focused = useIsFocused();
   useEffect(() => {
     if (!focused) return;
@@ -94,7 +95,7 @@ export function DriveModeSetup() {
       setTrying(false);
     }
   };
-  if (!driveBridge || !connection) return null;
+  if (!driveBridge || !connection || (!enabled && hostStatus === 'unreachable')) return null;
   return (
     <Panel>
       <Text style={titleStyle}>CarPlay Drive Mode</Text>

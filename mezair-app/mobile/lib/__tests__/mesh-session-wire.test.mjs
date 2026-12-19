@@ -28,9 +28,9 @@ const result = await build({
           loader: 'js',
           contents:
             path === 'expo/fetch'
-              ? 'export const fetch = globalThis.fetch;'
+              ? 'export const fetch = (...args) => globalThis.fetch(...args);'
               : path === 'account'
-                ? 'export const getAccountConnection = async () => null; export const listMeshMachineHosts = async () => [];'
+                ? 'export const getAccountConnection = async () => globalThis.__account ?? null; export const listMeshMachineHosts = async () => globalThis.__hosts ?? [];'
                 : `
       import { randomBytes, randomUUID, createCipheriv, createDecipheriv } from 'node:crypto';
       export { randomUUID };
@@ -58,7 +58,12 @@ const result = await build({
     },
   ],
 });
-const { MeshMachineSessionConnection, isUsableMeshMachineRoute } = await import(
+const {
+  MeshMachineSessionConnection,
+  isUsableMeshMachineRoute,
+  getMeshMachineSession,
+  mobileMeshSessions,
+} = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
 );
 
@@ -74,6 +79,7 @@ const { meshMachineFrameAssociatedData, meshMachineTrafficKeyDerivation } = awai
 );
 const host = {
   enrollmentId: 'host',
+  protocolVersion: 2,
   machineId: 'machine',
   endpointGeneration: 'generation',
   capabilities: ['machine.session/2', 'machine.stream/1', 'machine.stream-handoff/1'],
@@ -87,6 +93,61 @@ const route = {
   endpointGeneration: host.endpointGeneration,
   reachableUntil: '2099-01-01T00:00:00Z',
 };
+
+test('a stored WorkOS or self-hosted API base keeps its path through Mesh admission', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.__hosts = [{ ...host, online: true, routes: [route] }];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, authorization: init.headers.authorization });
+    if (url.endsWith('/info')) {
+      return Response.json({
+        ...host,
+        hostEnrollmentId: host.enrollmentId,
+        transport: { socketPath: '/api/machine/v2/sessions/socket' },
+      });
+    }
+    return Response.json({ code: 'approval-required' }, { status: 403 });
+  };
+  try {
+    for (const base of ['https://broker.test/v1', 'https://broker.test/custom/v1/']) {
+      mobileMeshSessions.reset();
+      calls.length = 0;
+      globalThis.__account = {
+        apiUrl: base,
+        session: {
+          accountId: 'account',
+          enrollmentId: 'phone',
+          datasetEpoch: '1',
+          accessToken: 'test',
+        },
+      };
+      await assert.rejects(getMeshMachineSession('host'), /approval-required/);
+      assert.deepEqual(calls, [
+        { url: route.url + '/api/machine/v2/info', authorization: undefined },
+        {
+          url: base.replace(/\/$/, '') + '/mesh/hosts/machine/admission-tickets',
+          authorization: 'Bearer test',
+        },
+      ]);
+    }
+    for (const base of [
+      'http://broker.test/v1',
+      'https://user@broker.test/v1',
+      'https://broker.test/v1?bad',
+      'https://broker.test/v1#bad',
+    ]) {
+      globalThis.__account.apiUrl = base;
+      await assert.rejects(getMeshMachineSession('host'), /account-api-requires-https/);
+    }
+    assert.equal(calls.length, 2);
+  } finally {
+    mobileMeshSessions.reset();
+    globalThis.fetch = original;
+    delete globalThis.__account;
+    delete globalThis.__hosts;
+  }
+});
 
 function peer({ replayComplete = true } = {}) {
   const token = randomBytes(32);

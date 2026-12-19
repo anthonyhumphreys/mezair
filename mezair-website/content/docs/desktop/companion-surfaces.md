@@ -28,7 +28,7 @@ They are not a replacement for the desktop workspace. Full diffs, terminal work,
 
 ## CarPlay pilot
 
-In a CarPlay-enabled build on iOS 26.4 or later, choose the host and workspace under **Settings → CarPlay Drive Mode** while parked. Allow the microphone and on-device English speech recognition. Enabling this feature permits use of your pairing or account session while the phone is locked after its first unlock. Anyone in the car can hear the answers.
+On iOS 26.4 or later, connect a CarPlay-enabled build to a Mac running Mezair 0.8.6 or later. While parked, enable **Settings → CarPlay Drive Mode**. Status covers all workspaces on the active Mac. Choose a destination only if you want to save notes. Switching workspaces on your phone leaves that destination unchanged. Allow the microphone and on-device English speech recognition. Enabling this feature permits use of your pairing or account session while the phone is locked after its first unlock. Anyone in the car can hear the answers.
 
 Select **Talk to Mezair** and ask “What needs my attention?” after the cue. If you enabled note capture, say “Take a note”, listen to the read-back and say “save it” or “cancel”. Anyone nearby could confirm a draft. “Stop” ends the conversation. Review approvals and interrupt work on your Mac.
 
@@ -40,7 +40,9 @@ Settings lists paired devices with their client type and last-seen state. Revoke
 
 ## Account-connected mode
 
-Local pairing is not the only route in. The mobile companion can enroll against your Sync & Mesh account and then dial enrolled devices directly, useful when the desktop is reachable through the backend but not on the same network. The Raycast extension has an account-connected mode for the same kind of reach.
+Sign in with WorkOS on your phone using the same account as Desktop. Keep Mezair open on your Mac. The companion looks for reachable Macs automatically. On first connection, open **Settings → Devices → Account device access** on the Mac and choose the access level for your phone. **View** is enough for status. Saving a voice note requires **Control**. Tap **Refresh devices** on the phone if you’re still waiting. If you already use QR pairing, select **Connect** beside the account host to switch to Mesh.
+
+The Raycast extension also supports account connections.
 
 In account mode, the native mobile app uses [LAN-first Mesh routes](/docs/sync/lan-first-routes), in beta. It tries the host's LAN address first and moves a live session to a better route only after the replacement has authenticated and caught up, without resending commands. The QR-paired companion connection described above keeps its own address preference.
 

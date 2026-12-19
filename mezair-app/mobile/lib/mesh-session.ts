@@ -210,11 +210,13 @@ function safeAccountApiUrl(value: string): URL {
     url.username !== '' ||
     url.password !== '' ||
     url.search !== '' ||
-    url.hash !== '' ||
-    !url.pathname.endsWith('/')
+    url.hash !== ''
   ) {
     throw new MeshMachineRequestError('account-api-requires-https');
   }
+  // WorkOS discovers /v1 and self-hosted enrollment strips trailing slashes.
+  // Resolve ticket paths beneath the verified API prefix, never at the origin root.
+  if (!url.pathname.endsWith('/')) url.pathname += '/';
   return url;
 }
 

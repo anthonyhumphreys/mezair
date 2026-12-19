@@ -57,8 +57,14 @@ import {
   subscribeToWatchRequests,
   type WatchRequestEvent,
 } from '@/lib/widget-bridge';
-import { checkDriveSelection, disableDrive, subscribeDrive } from '@/lib/drive-mode-bridge';
+import {
+  checkDriveSelection,
+  disableDrive,
+  subscribeDrive,
+  syncDriveWorkspaces,
+} from '@/lib/drive-mode-bridge';
 import { createRefreshQueue, sessionEnded } from '@/lib/mesh-refresh';
+import { useAccountHosts } from '@/hooks/use-account-hosts';
 import { startMobileMeshNetworkMonitor } from '@/lib/mesh-network';
 import {
   loadCachedOverview,
@@ -68,6 +74,7 @@ import {
 } from '@/lib/companion-cache';
 
 interface CompanionContextValue {
+  accountHosts: ReturnType<typeof useAccountHosts>;
   connection: CompanionConnection | null;
   connections: CompanionConnection[];
   overview: MobileOverview | null;
@@ -182,6 +189,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     void publishLiveActivitySnapshot(nextOverview);
   }, []);
 
+  const lastDriveRoster = useRef<string | null>(null);
   const refresh = useCallback(
     async (workspaceIdOverride?: string | null) => {
       const workspaceId =
@@ -203,6 +211,14 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         const nextOverview = await fetchOverview(connection, workspaceId);
         if (requestId !== overviewRequestIdRef.current) return;
         applyOverview(nextOverview);
+        const ids = nextOverview.workspaces.map((workspace) => workspace.id).sort();
+        const roster = JSON.stringify([connection.id, ids]);
+        if (lastDriveRoster.current !== roster) {
+          lastDriveRoster.current = roster;
+          void syncDriveWorkspaces(connection, ids).catch(() => {
+            if (lastDriveRoster.current === roster) lastDriveRoster.current = null;
+          });
+        }
         void saveCachedOverview(connection.id, nextOverview);
       } catch (err) {
         if (requestId !== overviewRequestIdRef.current) return;
@@ -232,7 +248,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       .catch(() => null)
       .then((workspaceId) => {
         if (cancelled) return;
-        void checkDriveSelection(connection, workspaceId).catch(() => undefined);
+        void checkDriveSelection(connection).catch(() => undefined);
         selectedWorkspaceIdRef.current = workspaceId;
         setSelectedWorkspaceId(workspaceId);
         void refresh(workspaceId);
@@ -248,7 +264,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     async (workspaceId: string) => {
       if (!connection) return;
       setLoading(true);
-      if (workspaceId !== selectedWorkspaceIdRef.current) await disableDrive();
       selectedWorkspaceIdRef.current = workspaceId;
       setSelectedWorkspaceId(workspaceId);
       await Promise.all([
@@ -263,7 +278,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const followDesktopWorkspace = useCallback(async () => {
     if (!connection) return;
-    await disableDrive();
     setLoading(true);
     selectedWorkspaceIdRef.current = null;
     setSelectedWorkspaceId(null);
@@ -311,48 +325,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     return startMobileMeshNetworkMonitor();
   }, [connection?.authMode]);
 
-  const pairFromQr = useCallback(async (rawQrPayload: string, deviceName: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const payload = parsePairingPayload(rawQrPayload);
-      await disableDrive();
-      const nextConnection = await pairWithDesktop(payload, deviceName);
-      const state = await loadConnectionState();
-      setConnections(state.connections);
-      setConnection(nextConnection);
-      await publishConnectionWidgetSnapshot(nextConnection, state.connections.length);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Pairing failed.');
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const setManualConnection = useCallback(
-    async (
-      nextConnection: Pick<CompanionConnection, 'baseUrl' | 'token' | 'deviceName'> &
-        Partial<CompanionConnection>,
-    ) => {
-      await disableDrive();
-      await saveConnection(nextConnection);
-      const state = await loadConnectionState();
-      const activeConnection =
-        state.connections.find((candidate) => candidate.id === state.activeConnectionId) ?? null;
-      setConnections(state.connections);
-      setConnection(activeConnection);
-      await publishConnectionWidgetSnapshot(activeConnection, state.connections.length);
-    },
-    [],
-  );
-
   const resetHostState = useCallback(
-    async (
-      nextConnection: CompanionConnection | null = connection,
-      nextConnectionCount = connections.length,
-    ) => {
+    async (nextConnection: CompanionConnection | null, nextConnectionCount: number) => {
+      overviewRequestIdRef.current++;
       overviewRef.current = null;
+      lastDriveRoster.current = null;
       setOverview(null);
       setThreads([]);
       focusedThread.current = null;
@@ -368,13 +345,56 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       }
       await clearLiveActivitySnapshot();
     },
-    [connection, connections.length],
+    [],
+  );
+
+  const pairFromQr = useCallback(
+    async (rawQrPayload: string, deviceName: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const payload = parsePairingPayload(rawQrPayload);
+        await disableDrive();
+        await pairWithDesktop(payload, deviceName);
+        const state = await loadConnectionState();
+        const nextConnection =
+          state.connections.find((candidate) => candidate.id === state.activeConnectionId) ?? null;
+        setConnections(state.connections);
+        setConnection(nextConnection);
+        await resetHostState(nextConnection, state.connections.length);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Pairing failed.');
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [resetHostState],
+  );
+
+  const setManualConnection = useCallback(
+    async (
+      nextConnection: Pick<CompanionConnection, 'baseUrl' | 'token' | 'deviceName'> &
+        Partial<CompanionConnection>,
+    ) => {
+      await disableDrive();
+      await saveConnection(nextConnection);
+      const state = await loadConnectionState();
+      const activeConnection =
+        state.connections.find((candidate) => candidate.id === state.activeConnectionId) ?? null;
+      setConnections(state.connections);
+      setConnection(activeConnection);
+      await resetHostState(activeConnection, state.connections.length);
+    },
+    [resetHostState],
   );
 
   const refreshConnections = useCallback(async () => {
     const state = await loadConnectionState();
     const activeConnection =
       state.connections.find((candidate) => candidate.id === state.activeConnectionId) ?? null;
+    const changed = activeConnection?.id !== connection?.id;
+    if (changed) await disableDrive();
     setConnections(state.connections);
     setConnection((current) =>
       current !== null &&
@@ -383,13 +403,14 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         ? current
         : activeConnection,
     );
-    if (activeConnection?.id !== connection?.id) {
-      await disableDrive();
+    if (changed) {
       await resetHostState(activeConnection, state.connections.length);
     } else {
       await publishConnectionWidgetSnapshot(activeConnection, state.connections.length);
     }
   }, [connection?.id, resetHostState]);
+
+  const accountHosts = useAccountHosts(Boolean(connection), refreshConnections);
 
   const selectHost = useCallback(
     async (connectionId: string) => {
@@ -699,6 +720,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
+      accountHosts,
       connection,
       connections,
       overview,
@@ -734,6 +756,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       openOnDesktop,
     }),
     [
+      accountHosts,
       connection,
       connections,
       consumePendingThread,

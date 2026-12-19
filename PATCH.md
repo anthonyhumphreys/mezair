@@ -732,10 +732,14 @@ or admission ticket, use bounded concurrency/deadlines and reserve prompt fallba
 capacity. Authenticate one candidate per host at a time with fresh session keys;
 close late and abandoned results. No new transport protocol or subnet scanning.
 
-Drive Mode reuses the companion's authenticated transport. A workspace-pinned
-voice request must never downgrade from Mesh to direct HTTP. Cancel unsent
-turns before transmission and never replay an unacknowledged note. Only an
-explicit opt-in permits locked-phone access after the first device unlock.
+Drive Mode reuses the companion's authenticated transport. New opt-ins aggregate
+counts across the active host's workspaces, using the last live roster and
+validating each scoped response. Withhold incomplete totals. Older single-workspace
+grants stay narrow until renewed. Phone navigation must neither disable Drive
+Mode nor redirect confirmed notes. Only notes require a fixed destination.
+Never downgrade from Mesh to direct HTTP. Cancel unsent turns before transmission
+and never replay an unacknowledged note. Only explicit opt-in permits locked-phone
+access after the first device unlock.
 
 Desktop/daemon and native mobile own stable consumers across active, preparing
 and draining connections. Only hosts advertising `machine.stream-handoff/1` can
@@ -953,7 +957,10 @@ the WorkOS AuthKit issuer. Keep the complete browser verification URL in main,
 bind enrollment to the reviewed backend, and preserve opt-in for Sync and Mesh.
 The mobile companion shares that flow and checks the issuer and public client
 against its build-selected hosted backend before opening WorkOS. Account proof
-goes only to that HTTPS broker. Codes remain available for self-hosted setup.
+goes only to that HTTPS broker. Preserve its API prefix when resolving Mesh
+admission routes with or without a trailing slash. Discover hosts independently
+of device labels, surface the Mac's approval requirement and keep direct pairings
+separate. Codes remain available for self-hosted setup.
 Custom OIDC browser sign-in retains the loopback PKCE contract. Older Desktop
 builds need the loopback port wildcard on their matching WorkOS application.
 Use one shared backend compatibility identifier in the discovery descriptor and

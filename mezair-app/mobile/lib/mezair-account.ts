@@ -44,6 +44,7 @@ const HOSTED_SIGN_IN = {
   },
 } as const;
 let accountGeneration = 0;
+let refreshing: { generation: number; promise: Promise<AccountConnection> } | undefined;
 let accountUnavailable = false;
 let accountWrites: Promise<unknown> = Promise.resolve();
 
@@ -364,10 +365,27 @@ export async function enrollWithCode(
  * Rotates the device session through `session/refresh`. The presented
  * refresh token is single-use — the rotated pair replaces it in storage.
  */
-export async function refreshAccountSession(): Promise<AccountConnection | null> {
+export async function refreshAccountSession(
+  rejected?: AccountConnection,
+): Promise<AccountConnection | null> {
   const generation = accountGeneration;
   const connection = await getAccountConnection();
   if (!connection) return null;
+  if (rejected && mobileMeshAccountScope(rejected) !== mobileMeshAccountScope(connection))
+    return null;
+  // Host discovery and the active session can encounter the same expiry together.
+  if (rejected && rejected.session.accessToken !== connection.session.accessToken) return connection;
+  if (refreshing?.generation === generation) return refreshing.promise;
+  const promise = rotateSession(connection, generation);
+  refreshing = { generation, promise };
+  try {
+    return await promise;
+  } finally {
+    if (refreshing?.promise === promise) refreshing = undefined;
+  }
+}
+
+async function rotateSession(connection: AccountConnection, generation: number) {
   const session = (await fetchJson(routeUrl(connection.apiUrl, 'session/refresh'), {
     body: {
       refreshToken: connection.session.refreshToken,
@@ -423,7 +441,7 @@ export async function accountRpc<R>(operation: string, params: unknown): Promise
       throw error;
     }
   }
-  const refreshed = await refreshAccountSession();
+  const refreshed = await refreshAccountSession(connection);
   if (!refreshed) {
     throw new AccountRpcError('unauthenticated', false, 'Sign in to your Mezair account first.');
   }
@@ -459,14 +477,18 @@ export async function listMeshMachineHosts(signal?: AbortSignal): Promise<MeshMa
     ) {
       throw new AccountRpcError('unavailable', true, 'The Mesh host list was malformed.');
     }
-    return result.hosts.filter(isMeshMachineHost);
+    const hosts = result.hosts.filter(isMeshMachineHost);
+    if (result.hosts.length && !hosts.length) {
+      throw new AccountRpcError('unavailable', true, 'No compatible Mesh hosts in the response.');
+    }
+    return hosts;
   };
   try {
     return await request(connection);
   } catch (error) {
     if (!(error instanceof AccountRpcError) || error.code !== 'unauthenticated') throw error;
   }
-  const refreshed = await refreshAccountSession();
+  const refreshed = await refreshAccountSession(connection);
   if (!refreshed) {
     throw new AccountRpcError('unauthenticated', false, 'Sign in to your Mezair account first.');
   }

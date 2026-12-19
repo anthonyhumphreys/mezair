@@ -8,7 +8,9 @@ import { createDriveNote, fetchDriveVoiceStatus } from './drive-mode-api';
 
 interface Setup {
   revision: string;
-  workspaceId: string;
+  // Older opt-ins only covered workspaceId. Never silently broaden them.
+  workspaceIds?: string[];
+  workspaceId?: string;
   connection: CompanionConnection;
   scope: string | null;
   notes: boolean;
@@ -66,36 +68,84 @@ export function disableDrive() {
   return update(clear);
 }
 
+function sameHost(previous: CompanionConnection, connection: CompanionConnection) {
+  return (
+    previous.id === connection.id &&
+    (previous.authMode ?? 'paired') === (connection.authMode ?? 'paired') &&
+    previous.enrollmentId === connection.enrollmentId &&
+    previous.token === connection.token &&
+    (connection.authMode === 'account' || previous.baseUrl === connection.baseUrl)
+  );
+}
+
+async function saveSetup(setup: Setup) {
+  await SecureStore.setItemAsync(key, JSON.stringify(setup), {
+    keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+  });
+}
+
+// Desktop 0.8.6 authorizes counts per workspace. Limit concurrent reads and
+// withhold the entire answer if any scoped read fails or returns the wrong ID.
+async function readStatus(setup: Setup, signal: AbortSignal) {
+  const ids = setup.workspaceIds ?? (setup.workspaceId ? [setup.workspaceId] : []);
+  if (!ids.length) throw new Error('Drive Mode needs an available workspace.');
+  const totals = { running: 0, blocked: 0, pending: 0, desktop: 0, canSave: false };
+  for (let index = 0; index < ids.length; index += 4) {
+    if (signal.aborted) throw new Error('Drive request cancelled.');
+    const counts = await Promise.all(
+      ids.slice(index, index + 4).map((id) => fetchDriveVoiceStatus(setup.connection, id, signal)),
+    );
+    for (const status of counts) {
+      for (const field of ['running', 'blocked', 'pending', 'desktop'] as const) {
+        totals[field] += status[field];
+        if (!Number.isSafeInteger(totals[field])) throw new Error('Invalid Drive count.');
+      }
+      if (setup.notes && status.workspaceId === setup.workspaceId) totals.canSave = status.canSave;
+    }
+  }
+  return totals;
+}
+
 export function enableDrive(
   connection: CompanionConnection,
-  workspaceId: string,
-  alias: string,
-  notes: boolean,
+  workspaces: string[],
+  destination?: { workspaceId: string; alias: string },
 ) {
   return update(async (version) => {
-    if (!driveBridge || !workspaceId) throw new Error('Choose a workspace first.');
-    const message = await driveBridge.prepare();
-    if (message) throw new Error(message);
+    const workspaceIds = [...new Set(workspaces)].sort();
+    if (!driveBridge || !workspaceIds.length || workspaceIds.some((id) => !id?.trim()))
+      throw new Error('Drive Mode needs an available workspace.');
+    if (destination && !workspaceIds.includes(destination.workspaceId))
+      throw new Error('Drive Mode needs an available workspace for notes.');
     const account = connection.authMode === 'account' ? await getAccountConnection() : null;
     if (connection.authMode === 'account' && !account)
       throw new Error('Sign in to your account first.');
     const scope = account ? mobileMeshAccountScope(account) : null;
+    const revision = Crypto.randomUUID();
+    const notes = Boolean(destination);
+    const alias = destination?.alias ?? '';
+    const setup: Setup = {
+      revision,
+      workspaceIds,
+      workspaceId: destination?.workspaceId,
+      scope,
+      connection,
+      notes,
+      alias,
+    };
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
-    const status = await fetchDriveVoiceStatus(connection, workspaceId, controller.signal).finally(
-      () => clearTimeout(timeout),
-    );
+    const status = await readStatus(setup, controller.signal).finally(() => clearTimeout(timeout));
     if (notes && !status.canSave)
       throw new Error('This host allows status only. Turn off note capture.');
-    if (version !== generation) throw new Error('The selected host or workspace changed.');
-    const revision = Crypto.randomUUID();
-    const setup: Setup = { revision, workspaceId, scope, connection, notes, alias };
+    if (version !== generation) throw new Error('The selected host changed.');
+    const message = await driveBridge.prepare();
+    if (message) throw new Error(message);
+    if (version !== generation) throw new Error('The selected host changed.');
     try {
       await setDriveAccountAccess(scope);
-      await SecureStore.setItemAsync(key, JSON.stringify(setup), {
-        keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
-      });
-      if (version !== generation) throw new Error('The selected host or workspace changed.');
+      await saveSetup(setup);
+      if (version !== generation) throw new Error('The selected host changed.');
       await driveBridge.configure({ revision, alias, notes });
     } catch (error) {
       await clear();
@@ -104,23 +154,36 @@ export function enableDrive(
   });
 }
 
-export async function checkDriveSelection(
-  connection: CompanionConnection,
-  workspaceId: string | null,
-) {
+export async function checkDriveSelection(connection: CompanionConnection) {
   if (!driveBridge) return;
   const setup = await driveSetup();
-  if (!setup) return;
-  const previous = setup.connection;
-  if (
-    workspaceId !== setup.workspaceId ||
-    previous.id !== connection.id ||
-    previous.authMode !== connection.authMode ||
-    previous.enrollmentId !== connection.enrollmentId ||
-    previous.token !== connection.token ||
-    previous.baseUrl !== connection.baseUrl
-  )
-    await disableDrive();
+  if (setup && !sameHost(setup.connection, connection)) await disableDrive();
+}
+
+// Only a fresh overview from this host can change the set used on locked launch.
+// A removed notes destination is never replaced with the current workspace.
+export function syncDriveWorkspaces(connection: CompanionConnection, workspaceIds: string[]) {
+  if (!driveBridge) return Promise.resolve();
+  const action = updating.then(async () => {
+    const setup = await driveSetup();
+    if (!setup?.workspaceIds || !sameHost(setup.connection, connection)) return;
+    const ids = [...new Set(workspaceIds)].sort();
+    if (JSON.stringify(ids) === JSON.stringify(setup.workspaceIds)) return;
+    ++generation;
+    active?.controller.abort();
+    setup.workspaceIds = ids;
+    setup.revision = Crypto.randomUUID();
+    if (!setup.workspaceId || !ids.includes(setup.workspaceId)) {
+      setup.notes = false;
+      setup.alias = '';
+      delete setup.workspaceId;
+    }
+    await saveSetup(setup);
+    const { revision, alias, notes } = setup;
+    await driveBridge?.configure({ revision, alias, notes });
+  });
+  updating = action.catch(() => undefined);
+  return action;
 }
 
 async function dispatch(turn: Turn, signal: AbortSignal) {
@@ -132,15 +195,8 @@ async function dispatch(turn: Turn, signal: AbortSignal) {
     if (!account || scope !== mobileMeshAccountScope(account)) return { failure: 'denied' };
   }
   if (signal.aborted) return { failure: 'denied' };
-  if (turn.body === undefined) {
-    const { running, blocked, pending, desktop, canSave } = await fetchDriveVoiceStatus(
-      connection,
-      workspaceId,
-      signal,
-    );
-    return { running, blocked, pending, desktop, canSave: setup.notes && canSave };
-  }
-  if (!setup.notes || !turn.id || !turn.expiresAt || turn.expiresAt <= Date.now())
+  if (turn.body === undefined) return readStatus(setup, signal);
+  if (!setup.notes || !workspaceId || !turn.id || !turn.expiresAt || turn.expiresAt <= Date.now())
     return { failure: 'denied' };
   await createDriveNote(
     connection,

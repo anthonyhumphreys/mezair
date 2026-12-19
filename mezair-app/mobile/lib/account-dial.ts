@@ -1,8 +1,5 @@
 import { MESH_MACHINE_PROTOCOL_VERSION } from '../../cloud/contract/machine';
-import {
-  getAccountConnection,
-  listMeshMachineHosts,
-} from './mezair-account';
+import { listMeshMachineHosts, type AccountConnection } from './mezair-account';
 import { saveAccountConnection } from './mezair-api';
 import {
   getMeshMachineSession,
@@ -11,6 +8,7 @@ import {
 } from './mesh-session';
 
 export type DialOutcome =
+  | 'offline'
   | 'ready'
   | 'approval-required'
   | 'denied'
@@ -22,7 +20,6 @@ export interface DialedHost {
   enrollmentId: string;
   displayName: string;
   outcome: DialOutcome;
-  detail?: string;
 }
 
 /**
@@ -31,15 +28,20 @@ export interface DialedHost {
  * account bearer; account credentials are used only for broker discovery and
  * admission-ticket issuance.
  */
-export async function dialAccountHosts(): Promise<DialedHost[]> {
-  const account = await getAccountConnection();
-  if (!account) return [];
-
-  const hosts = await listMeshMachineHosts();
+export async function dialAccountHosts(
+  account: AccountConnection,
+  signal: AbortSignal,
+): Promise<DialedHost[]> {
+  const hosts = await listMeshMachineHosts(signal);
   const results: DialedHost[] = [];
   for (const host of hosts) {
-    if (host.enrollmentId === account.session.enrollmentId || !host.online) continue;
+    if (signal.aborted) break;
+    if (host.enrollmentId === account.session.enrollmentId) continue;
     const displayName = `Mezair host ${host.machineId.slice(0, 8)}`;
+    if (!host.online) {
+      results.push({ enrollmentId: host.enrollmentId, displayName, outcome: 'offline' });
+      continue;
+    }
     if (
       host.protocolVersion !== MESH_MACHINE_PROTOCOL_VERSION ||
       !host.capabilities.includes('machine.session/2') ||
@@ -50,7 +52,6 @@ export async function dialAccountHosts(): Promise<DialedHost[]> {
         enrollmentId: host.enrollmentId,
         displayName,
         outcome: 'protocol-mismatch',
-        detail: 'The host does not expose the current encrypted Mesh session protocol.',
       });
       continue;
     }
@@ -60,43 +61,69 @@ export async function dialAccountHosts(): Promise<DialedHost[]> {
     }
     try {
       const session = await getMeshMachineSession(host.enrollmentId);
+      if (signal.aborted) break;
       const routeUrl = session.route.url;
-      await saveAccountConnection({
-        id: `acct:${host.enrollmentId}`,
-        baseUrl: routeUrl,
-        deviceName: displayName,
-        enrollmentId: host.enrollmentId,
-        requiresHostApproval: false,
-      });
+      await saveAccountConnection(
+        {
+          id: `acct:${host.enrollmentId}`,
+          baseUrl: routeUrl,
+          deviceName: displayName,
+          enrollmentId: host.enrollmentId,
+          requiresHostApproval: false,
+        },
+        signal,
+      );
       results.push({ enrollmentId: host.enrollmentId, displayName, outcome: 'ready' });
     } catch (error) {
-      const code = error instanceof MeshMachineRequestError ? error.code : 'machine-route-unavailable';
-      const outcome: DialOutcome =
-        code === 'approval-required'
-          ? 'approval-required'
-          : code === 'device-denied'
-            ? 'denied'
-            : code === 'machine-protocol-upgrade-required' || code === 'machine-protocol-mismatch'
-              ? 'protocol-mismatch'
-              : code === 'machine-route-unavailable'
-                ? 'route-unavailable'
-                : 'authorization-unavailable';
+      const code =
+        error instanceof MeshMachineRequestError ? error.code : 'machine-route-unavailable';
       results.push({
         enrollmentId: host.enrollmentId,
         displayName,
-        outcome,
-        detail:
-          outcome === 'approval-required'
-            ? 'Waiting for this device to be approved on the host.'
-            : outcome === 'denied'
-              ? 'The host denied this device in its local trust policy.'
-              : outcome === 'protocol-mismatch'
-                ? 'The host does not expose the current encrypted Mesh session protocol.'
-                : outcome === 'route-unavailable'
-                  ? 'The host is online but its advertised Mesh route could not be reached.'
-                  : 'The host could not authorize a Mesh session. Check account trust and enrollment settings.',
+        outcome: dialFailure(code),
       });
     }
   }
   return results;
 }
+
+function dialFailure(code: string): DialOutcome {
+  switch (code) {
+    case 'approval-required':
+      return 'approval-required';
+    case 'device-denied':
+      return 'denied';
+    case 'machine-protocol-upgrade-required':
+    case 'machine-protocol-mismatch':
+      return 'protocol-mismatch';
+    case 'machine-route-unavailable':
+    case 'route-unavailable':
+    case 'machine-route-timeout':
+    case 'Network request failed':
+      return 'route-unavailable';
+    default:
+      return 'authorization-unavailable';
+  }
+}
+
+export function hostGuidance(outcome: DialOutcome): string {
+  switch (outcome) {
+    case 'approval-required':
+      return 'On your Mac, open Settings → Devices → Account device access and choose View, Approve or Control for this phone. Then refresh devices here.';
+    case 'offline':
+      return 'Open Mezair on this Mac, then refresh devices.';
+    case 'denied':
+      return 'Access denied. Review Account device access on this Mac.';
+    case 'protocol-mismatch':
+      return 'Update Mezair on this Mac to connect over Mesh.';
+    case 'route-unavailable':
+      return 'Mac unreachable. Check your network and allow local network access for Mezair.';
+    case 'authorization-unavailable':
+      return 'Check device access and Sync & Mesh on this Mac, then refresh devices.';
+    case 'ready':
+      return 'Encrypted Mesh connection ready';
+  }
+}
+
+export const noHostsMessage =
+  'No Macs found. Open Mezair on your Mac and check that Sync & Mesh is connected to the same account. Then refresh devices.';

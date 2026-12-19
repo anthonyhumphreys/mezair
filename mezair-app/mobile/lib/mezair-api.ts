@@ -170,7 +170,8 @@ export async function saveConnection(
   const existingConnection = state.connections.find(
     (candidate) =>
       candidate.id === normalized.id ||
-      trimBaseUrl(candidate.baseUrl) === trimBaseUrl(normalized.baseUrl),
+      (candidate.authMode === normalized.authMode &&
+        trimBaseUrl(candidate.baseUrl) === trimBaseUrl(normalized.baseUrl)),
   );
   const nextConnection = {
     ...normalized,
@@ -194,8 +195,10 @@ export async function saveConnection(
 export async function saveAccountConnection(
   connection: Pick<CompanionConnection, 'id' | 'baseUrl' | 'deviceName' | 'enrollmentId'> &
     Partial<CompanionConnection>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const state = await loadConnectionState();
+  if (signal?.aborted) return;
   const normalized = normalizeConnection({ ...connection, token: '', authMode: 'account' });
   const existing = state.connections.find((candidate) => candidate.id === normalized.id);
   const nextConnection = {

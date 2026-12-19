@@ -3,8 +3,8 @@
 **Proposed first release** · iPhone companion · CarPlay Voice Based Conversation
 
 A driver should be able to ask what needs attention, ask a follow-up and leave a note for later
-without reading the screen or unlocking the phone. Start with one paired Mac and one workspace
-chosen on the iPhone before the drive. Keep the feature opt-in behind `MEZAIR_ENABLE_CARPLAY`.
+without reading the screen or unlocking the phone. Use all workspaces on the active Mac for status.
+Choose a destination on the iPhone only for optional notes. Keep the feature opt-in behind `MEZAIR_ENABLE_CARPLAY`.
 
 ## A typical drive
 
@@ -61,7 +61,7 @@ Follow the
 for the iOS 26.4 minimum, voice-first launch, microphone indicator and audio-session rules. Preserve
 the regular phone app on older iOS versions.
 
-1. **Set up while parked.** On the iPhone, select the paired host and workspace, enable Drive Mode,
+1. **Set up while parked.** On the iPhone, connect to the Mac, enable Drive Mode,
    review what can be spoken aloud, grant microphone and speech permissions and try a sample
    question. Support
    [locked-phone operation](https://developer.apple.com/design/human-interface-guidelines/carplay)
@@ -116,8 +116,8 @@ in the parked setup. Discard recordings, transcripts and unconfirmed notes after
 from logs and analytics. Only the confirmed note goes to the host.
 
 **Answer from known facts.** Start with a small set of intents and deterministic responses grounded
-in the latest Drive snapshot. Filter to the selected workspace at the host. If a matching workspace
-cannot be verified, withhold the summary. Keep only short-lived references to the current workspace,
+in the latest Drive snapshot. Check each workspace on the host and sum its counts once. If any
+workspace cannot be verified, withhold the summary. Keep only short-lived references to the current workspace,
 request or session for follow-ups. Use counts by default. If the user opts in, use short user-chosen
 aliases. Never read raw thread titles, approval text, file paths, code, existing notes or secrets
 aloud. Read back only the driver’s current draft for confirmation. If natural-language coverage
@@ -125,10 +125,10 @@ needs a model, limit it to proposing a typed intent with no tools or agent acces
 locally. Never let model output authorize a write.
 
 **Treat disconnection as a normal case.** Refresh at the start of a turn. If the host is offline,
-allow only cached counts scoped to the same authenticated host and workspace from the last 60
+allow only cached counts scoped to the same authenticated host and workspace set from the last 60
 seconds. Say “As of 30 seconds ago, two sessions were running.” With older data say “I can’t reach
 your Mac. Try again later.” Never use cached data after a permission failure. Ask one clarification
-if the workspace or target is ambiguous. Clear context on host or workspace changes, sign-out or
+if the workspace or target is ambiguous. Clear context on host or roster changes, sign-out or
 unpairing. Require a live host and a matching workspace for notes. A timeout after submission means
 “I couldn’t confirm that was saved.” Never replay automatically. Add a host-enforced idempotency key
 before allowing retries.

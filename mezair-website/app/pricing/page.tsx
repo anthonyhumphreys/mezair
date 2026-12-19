@@ -6,12 +6,12 @@ import { Button } from "@/components/ui/button";
 import { SiteFooter } from "@/components/site/footer";
 import { SiteHeader } from "@/components/site/header";
 import { pageMetadata } from "@/lib/metadata";
-import { hostedSignupNotice, plans, pricingFaqs } from "@/lib/site";
+import { hostedSignupNotice, individualMonthlyPrice, plans, pricingFaqs } from "@/lib/site";
 
 export const metadata: Metadata = pageMetadata({
   title: "Pricing | Mezair",
   description:
-    "The Mezair app is free. Sync & Mesh is free on a backend you run, or £8.99 a month for one person and £12 per member for teams if Mezair hosts it.",
+    `The Mezair app is free. Sync & Mesh is free on a backend you run, or ${individualMonthlyPrice} a month for one person and £12 per member for teams if Mezair hosts it.`,
   path: "/pricing"
 });
 

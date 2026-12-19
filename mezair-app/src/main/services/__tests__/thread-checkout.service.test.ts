@@ -14,8 +14,10 @@ vi.mock('../../db/database.js', () => ({ getDb: () => db }));
 vi.mock('electron', () => ({ app: { getPath: () => state.userData } }));
 vi.mock('../llm.service.js', () => ({ callLlm: vi.fn() }));
 import {
+  attachFirstThreadRepo,
   createChatThread,
   getChatThread,
+  listChatThreads,
   updateChatThread,
   deleteChatThread,
 } from '../chat-persistence.service.js';
@@ -25,6 +27,16 @@ import {
   listCheckoutOptions,
   copyThreadCheckouts,
 } from '../thread-checkout.service.js';
+import { connectRepoPath } from '../repo-connect.service.js';
+import {
+  getFullStatus,
+  getLog,
+  getRecentCommits,
+  getCurrentBranch,
+  stageFiles,
+  unstageFiles,
+  commitChanges,
+} from '../git.service.js';
 import { upsertChatArtifact } from '../chat-artifact.service.js';
 
 let root: string;
@@ -81,6 +93,92 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('optional thread checkouts', () => {
+  it('connects, pins and reviews a new repo before and after its first commit', async () => {
+    const fresh = fs.realpathSync(fs.mkdtempSync(path.join(root, 'fresh-')));
+    git(fresh, 'init', '-b', 'trunk');
+    git(fresh, 'config', 'user.name', 'Checkout tests');
+    git(fresh, 'config', 'user.email', 'checkout@example.test');
+    git(fresh, 'config', 'commit.gpgsign', 'false');
+    const connected = await connectRepoPath(fresh);
+    expect(connected).toMatchObject({
+      status: 'connected',
+      defaultBranch: 'trunk',
+      branchCount: 0,
+      lastCommitMessage: undefined,
+    });
+    expect(await getCurrentBranch(fresh)).toBe('trunk');
+    expect(await getLog(fresh)).toEqual([]);
+    expect(await getRecentCommits(fresh)).toEqual([]);
+    const repoId = connected.id;
+    const selected = createChatThread({ personaId: 'coder', repoIds: [repoId] });
+    await validateThreadCheckouts(selected.id, [repoId]);
+    expect(getChatThread(selected.id)?.checkouts?.[0]).toMatchObject({
+      branch: 'trunk',
+      baseCommit: '',
+      owned: false,
+    });
+    await expect(
+      selectThreadCheckout({
+        threadId: selected.id,
+        repoId,
+        mode: 'worktree',
+        baseBranch: 'trunk',
+        branchName: 'feature',
+      }),
+    ).rejects.toThrow('first commit');
+    await selectThreadCheckout({ threadId: selected.id, repoId, mode: 'existing', path: fresh });
+    fs.writeFileSync(path.join(fresh, 'first.txt'), 'start');
+    await stageFiles(fresh, ['first.txt']);
+    await unstageFiles(fresh, ['first.txt']);
+    expect((await getFullStatus(fresh)).files[0].status).toBe('untracked');
+    await stageFiles(fresh, ['first.txt']);
+    await commitChanges(fresh, 'feat: first');
+    await validateThreadCheckouts(selected.id, [repoId]);
+    expect(getChatThread(selected.id)?.checkouts?.[0].baseCommit).toBe(
+      git(fresh, 'rev-parse', 'HEAD'),
+    );
+    expect((await getLog(fresh))[0].message).toBe('feat: first');
+    expect((await getRecentCommits(fresh))[0].message).toBe('feat: first');
+  });
+
+  it('does not treat missing commit objects as an unborn checkout', async () => {
+    fs.writeFileSync(path.join(repo, '.git/refs/heads/main'), '1'.repeat(40) + '\n');
+    await expect(validateThreadCheckouts(thread().id, ['source'])).rejects.toThrow();
+    await expect(getLog(repo)).rejects.toThrow();
+  });
+
+  it('locks the checkout for system messages even with an empty visible conversation', () => {
+    const created = thread();
+    expect(created.checkoutLocked).toBe(false);
+    db.prepare(
+      "INSERT INTO chat_messages (id, thread_id, role, content) VALUES ('system', ?, 'system', 'setup')",
+    ).run(created.id);
+    expect(getChatThread(created.id)).toMatchObject({ messageCount: 0, checkoutLocked: true });
+    expect(() => updateChatThread(created.id, { repoIds: [] })).toThrow('already started');
+  });
+
+  it('explicitly attaches a workspace repo to a previously repo-less thread only once', async () => {
+    const { id } = createChatThread({ workspaceId: 'workspace', personaId: 'coder', repoIds: [] });
+    db.prepare(
+      "INSERT INTO chat_sessions(id, thread_id, persona_id, started_at) VALUES ('old-session', ?, 'coder', 'now')",
+    ).run(id);
+    const reopened = { id, checkoutLocked: true, messageCount: 0, providerThreadId: undefined };
+    expect(getChatThread(id)).toMatchObject(reopened);
+    expect(listChatThreads('workspace')).toContainEqual(expect.objectContaining(reopened));
+    expect(() => updateChatThread(id, { repoIds: ['source'] })).toThrow('already started');
+    expect(() => attachFirstThreadRepo(id, 'workspace', 'foreign')).toThrow(
+      'no longer in this workspace',
+    );
+    db.prepare("UPDATE chat_threads SET attention_state = 'working' WHERE id = ?").run(id);
+    expect(() => attachFirstThreadRepo(id, 'workspace', 'source')).toThrow('idle');
+    db.prepare("UPDATE chat_threads SET attention_state = 'idle' WHERE id = ?").run(id);
+    const updated = attachFirstThreadRepo(id, 'workspace', 'source');
+    expect(updated).toMatchObject({ id, repoIds: ['source'], activeRepoId: 'source' });
+    await validateThreadCheckouts(id, ['source']);
+    await expect(validateThreadCheckouts(id, [])).rejects.toThrow('changed');
+    expect(() => attachFirstThreadRepo(id, 'workspace', 'source')).toThrow('without a repository');
+  });
+
   it('preserves the existing shared checkout by default', () => {
     const original = thread();
     expect(original.repoIds).toEqual(['source']);

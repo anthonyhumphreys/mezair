@@ -268,6 +268,7 @@ describe('buildSystemPrompt', () => {
       }),
     );
     expect(prompt).toContain('"templateName":"personas/mentor.md"');
+    expect(prompt).toContain('Mentor Repo · repoId: repo-1');
   });
 
   it('falls back to workspace-document guidance when no repos are attached', () => {

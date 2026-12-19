@@ -212,6 +212,7 @@ export function Field({
       </div>
       <input
         id={inputId}
+        data-setting={saveKey}
         type={type}
         autoComplete={type === 'password' ? 'off' : undefined}
         spellCheck={type === 'password' ? false : undefined}

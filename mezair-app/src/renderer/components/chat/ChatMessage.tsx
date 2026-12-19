@@ -58,6 +58,7 @@ import {
 import { displayCommand } from '../../utils/command-display';
 import { buildChatRequestTargetDomId, getChatQuestionTargetId } from './chat-run-outcome';
 import {
+  ChatRequestEvidence,
   ChatAssistantMessageActions,
   ChatAssistantMessageBody,
   ChatAssistantMessageFrame,
@@ -868,19 +869,11 @@ function ApprovalRequestEvent({ event }: { event: CodexEvent & { sessionId?: str
           <p id={titleId} className="text-sm font-medium text-text-primary">
             {title}
           </p>
-          {detail && (
-            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-bg-primary/60 p-3 font-mono text-xs leading-5 text-text-secondary">
-              {detail}
-            </pre>
-          )}
-          {isPermissions && event.toolInput && !toolInputSummary && (
-            <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-border-subtle bg-bg-primary/60 p-2 font-mono text-xs text-text-secondary">
-              {JSON.stringify(event.toolInput, null, 2)}
-            </pre>
-          )}
-          {event.approvalReason && (
-            <p className="mt-1 text-xs text-text-tertiary">{event.approvalReason}</p>
-          )}
+          <ChatRequestEvidence
+            action={detail}
+            reason={event.approvalReason}
+            parameters={event.toolInput}
+          />
           {event.approvalCwd && (
             <p className="mt-1 break-words text-xs text-text-secondary">In {event.approvalCwd}</p>
           )}
@@ -919,6 +912,9 @@ function ApprovalRequestEvent({ event }: { event: CodexEvent & { sessionId?: str
             ))
           ) : (
             <>
+              <p className="w-full text-xs text-text-secondary">
+                Session approval allows {sessionScope} until this agent session ends.
+              </p>
               {/* Neutral weight: approving is not the "safe" default, so it is not accent-filled. */}
               <button
                 type="button"

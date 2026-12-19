@@ -34,6 +34,7 @@ export const featureBeta = {
   label: "Beta"
 } as const;
 
+export const individualMonthlyPrice = "£8.99";
 export const hostedSignupNotice = "Hosting is invite-only until full public launch.";
 
 /** Agent providers Mezair Desktop can drive today (mezair-app/src/shared/agent-providers.ts). */
@@ -257,7 +258,7 @@ export const syncBackends = [
   {
     name: "Mezair-hosted",
     body: "We run the backend and keep it updated. Request access through the waitlist; once approved, choose a subscription. Production hosting is not available yet.",
-    cost: "From £8.99 a month"
+    cost: `From ${individualMonthlyPrice} a month`
   },
   {
     name: "Your Cloudflare account",
@@ -331,12 +332,12 @@ export const plans: Plan[] = [
       "Repos and chat history stored locally",
       "Open source under the MIT licence"
     ],
-    cta: { label: "Download for Mac", href: latestDesktopDmgUrl }
+    cta: { label: "Download for Mac · Apple silicon", href: latestDesktopDmgUrl }
   },
   {
     id: "sync",
     name: "Sync",
-    price: "£8.99",
+    price: individualMonthlyPrice,
     cadence: "a month",
     annual: "or £89.90 a year",
     summary: "Encrypted sync and Mesh jobs across your machines.",

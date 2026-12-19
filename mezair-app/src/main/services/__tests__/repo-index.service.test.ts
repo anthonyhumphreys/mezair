@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -47,10 +48,6 @@ vi.mock('../foundry.service.js', () => ({
 // repository-map-worker.service.js is intentionally NOT mocked: under Vitest
 // it runs the graph build inline (no bundled worker file exists), so mapRepo
 // exercises the real repository-map path end to end.
-
-vi.mock('../code-review-git.service.js', () => ({
-  getCurrentCommitSha: async () => 'deadbeef',
-}));
 
 vi.mock('../repobase.service.js', () => ({
   onRepoIndexed: mockOnRepoIndexed,
@@ -125,6 +122,21 @@ afterEach(() => {
 });
 
 describe('mapRepo (mapped tier)', () => {
+  it('maps an empty Git workspace with no commit or tracked files', async () => {
+    rmSync(repoDir, { recursive: true });
+    mkdirSync(repoDir);
+    execFileSync('git', ['init', '-q', '-b', 'trunk'], { cwd: repoDir });
+    await mapRepo(REPO_ID);
+    expect(
+      inMemoryDb.prepare('SELECT index_tier, file_count FROM repos WHERE id = ?').get(REPO_ID),
+    ).toMatchObject({ index_tier: 'mapped', file_count: 0 });
+    expect(
+      inMemoryDb
+        .prepare('SELECT indexed_commit_sha FROM repository_map_graphs WHERE repo_id = ?')
+        .get(REPO_ID),
+    ).toMatchObject({ indexed_commit_sha: null });
+  });
+
   it('produces a structural summary with no LLM calls', async () => {
     await mapRepo(REPO_ID);
 

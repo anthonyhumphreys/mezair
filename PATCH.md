@@ -435,6 +435,9 @@ remain isolated from OS file/protocol association registration.
 Status: active
 Owner project: `mezair-app`
 
+Keep editor drafts and selections local to the active workspace. Check all
+repository IDs against the owning workspace when saving or updating an automation.
+
 Replace the blanket automation publication ban with an explicit saved
 `allowRemotePublishing` choice. Existing definitions default to disabled.
 Publication requires repository writes and command execution, remains under
@@ -702,6 +705,9 @@ repository and issue number; canonical service references reject bare numbers,
 mismatched sources and pull requests. Search accepts `42` or `#42` within the
 selected connection and resolves them to canonical references. Scope cached
 results to connection/source and credential identity.
+Keep the configured Work Items default separate from the active workspace’s
+connection. Selecting a workspace must preserve that default. Use it when
+creating or adopting a workspace without a selected connection.
 Explicit review/share publication revalidates its target, retains the existing
 pre-publication connection guard and does not retry ambiguous writes. This
 connector does not expand C8's factory intake or organisation source permissions.
@@ -1229,6 +1235,17 @@ Composer drafts include workspace identity, and renderer-owned recovery survives
 route unmounts and checks both normal and work-item destinations. Completed
 optional prefills cannot resurrect removed files or prevent sending. Temporary
 navigation invalidates earlier normal-thread creation requests.
+
+A shared checkout can be selected and used before its first commit. Keep its
+branch and path pinned with an empty base commit until a commit exists. An
+isolated worktree still requires a committed base. Indexing alone never grants
+a running session repository access. Allow explicit first attachment to an
+idle local workspace conversation with no previous checkout only after retiring
+its provider session. Check workspace membership and retain the thread history.
+Any stored session or message locks normal checkout selection, even when
+an interrupted first send left no visible messages or provider ID. Reopened
+threads in that state still offer explicit first attachment.
+Review context resolves names and paths only within the session's pinned IDs.
 
 The combined model/run-settings panel retains keyboard focus when a run starts
 and replaces model selection with locked-state settings. Opening it while busy

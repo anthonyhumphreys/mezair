@@ -80,7 +80,7 @@ export function buildSystemPrompt(
         repoName: 'Workspace documents and requirements',
         primaryLanguage: 'Unknown',
         architectureDescription:
-          'No repositories are attached to this workspace yet. Work from uploaded documentation, governance files, and the user conversation.',
+          'No repositories are attached to this thread. Work from uploaded documentation, governance files, and the user conversation.',
         conventions:
           'No AGENTS.md is available yet. Be explicit about assumptions and avoid claiming repo-backed facts you cannot inspect.',
         moduleSummaries: 'No modules analysed yet.',
@@ -94,6 +94,7 @@ export function buildSystemPrompt(
 
   // Gather context from all repos
   const repoContexts: string[] = [];
+  const toolRepos: string[] = [];
   let firstRepoName = '';
   let firstPrimaryLanguage = 'Unknown';
   let firstArchitecture = 'No architecture analysis available yet. Run indexing first.';
@@ -173,6 +174,7 @@ export function buildSystemPrompt(
       allModules = moduleSummaries;
     }
 
+    toolRepos.push(`- ${repoRow.name} · repoId: ${repoId}`);
     // Build per-repo context block
     const overview = summaryRow?.overview ?? 'Not indexed yet.';
     const structuralNote =
@@ -217,7 +219,13 @@ export function buildSystemPrompt(
     dbInsightsSummary,
   };
 
-  return withSurfaceGuide(renderPersonaPrompt(persona, variables));
+  return withSurfaceGuide(
+    [
+      renderPersonaPrompt(persona, variables),
+      '## Repository IDs for Mezair tools',
+      ...toolRepos,
+    ].join('\n'),
+  );
 }
 
 export function buildScaffoldSystemPrompt(personaId: string, rootPath: string): string {

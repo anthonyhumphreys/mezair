@@ -38,7 +38,10 @@ export function ChatAttentionSlot({
   const others = items.filter((item) => item !== selected);
 
   return (
-    <div className={`${COMPOSER_ALIGNED} space-y-1.5`} data-testid="chat-attention-slot">
+    <div
+      className={`${COMPOSER_ALIGNED} space-y-1.5 rounded-xl bg-bg-primary`}
+      data-testid="chat-attention-slot"
+    >
       {selected && (
         <section aria-label="Needs your attention" className="min-w-0">
           {selected.node}

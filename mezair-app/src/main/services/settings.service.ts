@@ -458,6 +458,7 @@ export function getSettings(): AppSettings {
     adoPat: decryptSecret(row.ado_pat, 'settings.adoPat'),
     workItemProvider: (row.work_item_provider as WorkItemProvider | 'none') ?? 'ado',
     workItemConnections,
+    defaultWorkItemConnectionId: configuredActiveWorkItemConnectionId,
     activeWorkItemConnectionId,
     linearApiKey: decryptSecret(row.linear_api_key, 'settings.linearApiKey'),
     linearTeamId: row.linear_team_id ?? undefined,
@@ -721,7 +722,7 @@ export function updateSettings(partial: Partial<AppSettings>): void {
     values.push(connections.length > 0 ? encryptSecret(JSON.stringify(connections)) : null);
   }
   if (partial.activeWorkItemConnectionId !== undefined) {
-    if (current.activeWorkItemConnectionId !== partial.activeWorkItemConnectionId) {
+    if (current.defaultWorkItemConnectionId !== partial.activeWorkItemConnectionId) {
       db.prepare('DELETE FROM work_items_cache').run();
     }
     setClauses.push('active_work_item_connection_id = ?');

@@ -67,9 +67,34 @@ beforeEach(() => {
        ) VALUES (?, ?, ?, NULL, 'main', 'indexed', 0, 1, datetime('now'), datetime('now'))`,
     )
     .run('repo-1', 'orders-service', '/tmp/orders-service');
+  inMemoryDb.exec("INSERT INTO workspace_repos VALUES ('ws-1', 'repo-1', datetime('now'))");
 });
 
 describe('automation persistence', () => {
+  it('checks membership against the owning workspace on create and update after A → B → A', () => {
+    inMemoryDb.exec(`
+      INSERT INTO workspaces (id, name, created_at, updated_at) VALUES ('ws-2', 'B', 'now', 'now');
+      INSERT INTO repos (id, name, path) VALUES ('repo-2', 'B', '/tmp/b');
+      INSERT INTO workspace_repos VALUES ('ws-2', 'repo-2', 'now');
+    `);
+    const input = {
+      name: 'Draft',
+      personaId: 'coder',
+      prompt: 'Review',
+      repoIds: ['repo-1'],
+      scheduleCron: '0 9 * * 1-5',
+      timezone: 'UTC',
+      enabled: false,
+      allowRepoWrite: false,
+      allowCommandRun: false,
+    };
+    const a = createAutomationRecord('ws-1', input, null);
+    const b = createAutomationRecord('ws-2', { ...input, repoIds: ['repo-2'] }, null);
+    expect(() => createAutomationRecord('ws-1', b, null)).toThrow('no longer in this workspace');
+    expect(() => updateAutomationRecord(a.id, b, null)).toThrow('no longer in this workspace');
+    expect(listAutomations('ws-1')).toEqual([a]);
+  });
+
   it('coalesces a completed launcher and its paused workflow into one decision', () => {
     const definition = createAutomationRecord(
       'ws-1',

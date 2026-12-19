@@ -188,8 +188,8 @@ function TranscriptContent({
             data-chat-transcript-content
             className={`mx-auto w-full max-w-[1040px] px-4 xl:px-6 ${
               centered
-                ? 'flex min-h-full flex-1 items-center justify-center py-6'
-                : 'flex flex-col pb-8 pt-6'
+                ? 'flex min-h-full flex-1 items-center justify-center pt-6'
+                : 'flex flex-col pt-6'
             }`}
           >
             <ChatPaneState
@@ -297,7 +297,7 @@ function TranscriptContent({
             type="button"
             aria-label="Jump to latest messages"
             onClick={onJumpToLatest}
-            className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary shadow-lg transition-colors hover:border-accent/40 hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+            className="chat-jump-latest absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary shadow-lg transition-colors hover:border-accent/40 hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
           >
             <ArrowDown size={13} />
             {busy ? 'Jump to the running turn' : 'Jump to latest'}

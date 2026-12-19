@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { RemoteRepo, WorkItemConnection } from '../../../shared/types';
@@ -17,6 +17,7 @@ import {
 // ---------------------------------------------------------------------------
 
 interface WorkspaceCreatorProps {
+  onCreating?: () => void;
   onCreated: (workspace: { id: string; name: string }) => void;
   onCancel?: () => void; // undefined when used in onboarding (can't cancel)
 }
@@ -36,7 +37,7 @@ type Phase = 'form' | 'working' | 'done';
  * primary, Clone is a tab, and Scaffold/Empty are secondary options. The
  * workspace name auto-fills from the first selected repo.
  */
-export function WorkspaceCreator({ onCreated, onCancel }: WorkspaceCreatorProps) {
+export function WorkspaceCreator({ onCreating, onCreated, onCancel }: WorkspaceCreatorProps) {
   const navigate = useNavigate();
   const { createWorkspace, refreshWorkspaces } = useWorkspace();
   const [name, setName] = useState('');
@@ -55,6 +56,7 @@ export function WorkspaceCreator({ onCreated, onCancel }: WorkspaceCreatorProps)
   const [selectedLocalPaths, setSelectedLocalPaths] = useState<Set<string>>(new Set());
   const [selectedRemoteRepos, setSelectedRemoteRepos] = useState<Set<string>>(new Set());
   const [remoteReposByUrl, setRemoteReposByUrl] = useState<Map<string, RemoteRepo>>(new Map());
+  const clonedPaths = useRef(new Map<string, string>());
   const [repoStatuses, setRepoStatuses] = useState<Record<string, string>>({});
   const [scaffoldParentPath, setScaffoldParentPath] = useState('');
   const [scaffoldFolderName, setScaffoldFolderName] = useState('');
@@ -70,9 +72,7 @@ export function WorkspaceCreator({ onCreated, onCancel }: WorkspaceCreatorProps)
       try {
         const s = await window.mezair.settings.get();
         setWorkItemConnections(s.workItemConnections);
-        setWorkItemConnectionId(
-          s.workItemConnections.length === 1 ? s.workItemConnections[0].id : '',
-        );
+        setWorkItemConnectionId(s.defaultWorkItemConnectionId ?? '');
         const itsmRole = s.userRole === 'itsm';
         setIsItsmRole(itsmRole);
         if (itsmRole) setMode('empty');
@@ -127,6 +127,7 @@ export function WorkspaceCreator({ onCreated, onCancel }: WorkspaceCreatorProps)
     // still leaves a usable workspace.
     let workspace;
     try {
+      onCreating?.();
       workspace = await createWorkspace({
         name: name.trim(),
         workItemConnectionId: workItemConnectionId || undefined,
@@ -162,76 +163,84 @@ export function WorkspaceCreator({ onCreated, onCancel }: WorkspaceCreatorProps)
       return;
     }
 
-    // Connect / clone into the created workspace with per-repo status.
-    const repoIds: string[] = [];
-    if (activeTab === 'local') {
-      for (const path of selectedLocalPaths) {
-        setRepoStatus(path, 'Connecting…');
-        try {
-          const repoInfo = await window.mezair.repo.connect(path);
-          repoIds.push(repoInfo.id);
-          setRepoStatus(path, 'Done — indexing in the background');
-        } catch (err) {
-          setRepoStatus(path, `Error: ${err instanceof Error ? err.message : 'connect failed'}`);
+    await connectRepositories(
+      workspace.id,
+      activeTab === 'local' ? selectedLocalPaths : selectedRemoteRepos,
+    );
+  };
+
+  const connectRepositories = async (workspaceId: string, sources: Set<string>) => {
+    setError(null);
+    setPhase('working');
+    const connected = new Map<string, string>();
+    try {
+      if (activeTab === 'local') {
+        for (const path of sources) {
+          setRepoStatus(path, 'Connecting…');
+          try {
+            const repoInfo = await window.mezair.repo.connect(path);
+            connected.set(path, repoInfo.id);
+            setRepoStatus(path, 'Adding…');
+          } catch (err) {
+            setRepoStatus(path, `Error: ${err instanceof Error ? err.message : 'connect failed'}`);
+          }
         }
-      }
-    } else {
-      const settings = await window.mezair.settings.get();
-      let targetDir: string | undefined = settings.defaultRepoPath;
-      if (!targetDir) {
-        const picked = await window.mezair.repo.selectDirectory();
-        if (!picked) {
-          setError('Workspace created. No clone destination chosen — repos were not added.');
-          setPhase('done');
-          return;
+      } else {
+        const settings = await window.mezair.settings.get();
+        let targetDir: string | undefined = settings.defaultRepoPath;
+        if (!targetDir) {
+          const picked = await window.mezair.repo.selectDirectory();
+          if (!picked) {
+            setError('Workspace created. No clone destination chosen — repos were not added.');
+            setPhase('done');
+            return;
+          }
+          targetDir = picked;
         }
-        targetDir = picked;
+
+        for (const cloneUrl of sources) {
+          const repoMeta = remoteReposByUrl.get(cloneUrl);
+          setRepoStatus(cloneUrl, 'Cloning…');
+          try {
+            const localPath =
+              clonedPaths.current.get(cloneUrl) ??
+              (await window.mezair.repo.clone(cloneUrl, targetDir, repoMeta?.provider ?? 'github'));
+            clonedPaths.current.set(cloneUrl, localPath);
+            const repoInfo = await window.mezair.repo.connect(localPath);
+            connected.set(cloneUrl, repoInfo.id);
+            setRepoStatus(cloneUrl, 'Adding…');
+          } catch (err) {
+            setRepoStatus(
+              cloneUrl,
+              `Error: ${err instanceof Error ? err.message : 'clone failed'}`,
+            );
+          }
+        }
       }
 
-      for (const cloneUrl of selectedRemoteRepos) {
-        const repoMeta = remoteReposByUrl.get(cloneUrl);
-        setRepoStatus(cloneUrl, 'Cloning…');
-        try {
-          const localPath = await window.mezair.repo.clone(
-            cloneUrl,
-            targetDir,
-            repoMeta?.provider ?? 'github',
-          );
-          const repoInfo = await window.mezair.repo.connect(localPath);
-          repoIds.push(repoInfo.id);
-          setRepoStatus(cloneUrl, 'Done — indexing in the background');
-        } catch (err) {
-          setRepoStatus(cloneUrl, `Error: ${err instanceof Error ? err.message : 'clone failed'}`);
-        }
-      }
-    }
-
-    if (repoIds.length > 0) {
-      try {
-        // Call the IPC directly — the context's addRepos closes over the
-        // *previous* activeWorkspace, which hasn't updated yet.
-        await window.mezair.workspace.addRepos(workspace.id, repoIds);
+      if (connected.size) {
+        await window.mezair.workspace.addRepos(workspaceId, [...connected.values()]);
+        for (const key of connected.keys()) setRepoStatus(key, 'Done — indexing in the background');
         await refreshWorkspaces();
-      } catch (err) {
-        setError(
-          `Workspace created, but adding repositories failed: ${
-            err instanceof Error ? err.message : 'unknown error'
-          }`,
-        );
+        if (exportVSCode) {
+          await window.mezair.workspace.exportVSCodeWorkspace(workspaceId).catch(() => undefined);
+        }
+      } else {
+        setError('Workspace created. Retry failed repositories or continue without them.');
       }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not add repositories';
+      setError(message);
+      setRepoStatuses((current) => {
+        const next = { ...current };
+        for (const key of sources) {
+          if (!next[key] || next[key] === 'Adding…') next[key] = `Error: ${message}`;
+        }
+        return next;
+      });
+    } finally {
+      setPhase('done');
     }
-
-    if (exportVSCode) {
-      await window.mezair.workspace.exportVSCodeWorkspace(workspace.id).catch(() => undefined);
-    }
-
-    const failures = Object.values(repoStatuses).filter((s) => s.startsWith('Error'));
-    if (repoIds.length === 0 && failures.length > 0) {
-      setError(
-        'Workspace created, but no repositories could be added. You can retry from the workspace.',
-      );
-    }
-    setPhase('done');
   };
 
   const finish = (id: string, workspaceName: string) => {
@@ -261,8 +270,13 @@ export function WorkspaceCreator({ onCreated, onCancel }: WorkspaceCreatorProps)
       {phase === 'done' ? (
         <div className="mt-4 space-y-3">
           <div className="flex items-center gap-2 text-sm text-text-primary">
-            <CheckCircle2 size={16} className="text-success" aria-hidden="true" />
-            Workspace “{createdWorkspace?.name}” is ready.
+            {hasFailures || error ? (
+              <XCircle size={16} className="text-warning" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 size={16} className="text-success" aria-hidden="true" />
+            )}
+            Workspace “{createdWorkspace?.name}”{' '}
+            {hasFailures || error ? 'needs attention.' : 'is ready.'}
           </div>
           {statusEntries.length > 0 && (
             <ul className="space-y-1 rounded-lg border border-border bg-bg-primary p-3 text-sm">
@@ -297,8 +311,27 @@ export function WorkspaceCreator({ onCreated, onCancel }: WorkspaceCreatorProps)
           </p>
           {error && <p className="text-sm text-error">{error}</p>}
           <div className="flex justify-end gap-2 pt-2">
+            {hasFailures && createdWorkspace && (
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  void connectRepositories(
+                    createdWorkspace.id,
+                    new Set(
+                      statusEntries
+                        .filter(([, status]) => status.startsWith('Error'))
+                        .map(([key]) => key),
+                    ),
+                  )
+                }
+              >
+                Retry failed repositories
+              </Button>
+            )}
             <Button variant="primary" onClick={closeDone}>
-              Open workspace
+              {statusEntries.some(([, status]) => status.startsWith('Done'))
+                ? 'Continue while indexing'
+                : 'Open workspace'}
             </Button>
           </div>
         </div>

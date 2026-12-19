@@ -315,3 +315,23 @@ test("local session clearing retains remembered machine trust but account cleari
   await store.clearAccount(accountScope);
   assert.equal(await store.loadTrust(accountScope, trust.trustId), null);
 });
+
+test("browser approvals keep commands, policy and origin separate across sessions", async () => {
+  const { approvalView, parseApproval } = await import("../components/workspace/approval.ts");
+  const request = parseApproval({
+    sessionId: "one", requestKey: "123", kind: "command", reason: "Verify changes",
+    command: "pnpm test", repoName: "Store", workspaceName: "Demo",
+    policy: { risk: "medium", requestedAction: "Run tests", requiresFullReview: false }
+  });
+  const view = approvalView(request, "Search");
+  assert.equal(view.command, "pnpm test");
+  assert.equal(view.detail, "Verify changes");
+  assert.equal(view.origin, "Demo · Store · Search");
+  assert.equal(view.risk, "medium");
+  assert.equal(view.scope, "Run tests");
+  assert.equal(view.reviewInDesktop, undefined);
+  assert.notEqual(view.id, approvalView({ ...request, sessionId: "two" }).id);
+  assert.ok(approvalView({ ...request, command: undefined }).reviewInDesktop);
+  assert.ok(approvalView(parseApproval({ ...request, policy: { requiresFullReview: true } })).reviewInDesktop);
+  assert.equal(parseApproval({ requestKey: "123" }), null);
+});

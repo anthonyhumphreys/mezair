@@ -7,6 +7,7 @@ import {
   resolveCompletedAssistantEntries,
   findPersonaForThread,
   planIntentToSnapshot,
+  threadHasStarted,
   threadBelongsToChatList,
   threadBelongsToWorkspace,
   upsertThreadForChatList,
@@ -715,6 +716,14 @@ function buildThread(overrides: Partial<ChatThread> = {}): ChatThread {
     ...overrides,
   };
 }
+
+it('keeps a repo-less conversation scoped when repositories finish indexing', () => {
+  expect(threadHasStarted(buildThread(), false)).toBe(false);
+  expect(threadHasStarted(buildThread({ checkoutLocked: true }), false)).toBe(true);
+  expect(threadHasStarted(buildThread(), true)).toBe(true);
+  expect(threadHasStarted(buildThread({ messageCount: 2 }), false)).toBe(true);
+  expect(threadHasStarted(buildThread({ providerThreadId: 'resume-me' }), false)).toBe(true);
+});
 
 describe('saved answer receipt', () => {
   it('restores one answered question at its original position with the saved answer', () => {

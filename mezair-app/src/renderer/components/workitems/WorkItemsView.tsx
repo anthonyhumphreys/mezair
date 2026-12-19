@@ -60,6 +60,19 @@ export function WorkItemsView() {
   const [selectedIterations, setSelectedIterations] = useState<string[]>([]);
   const [connections, setConnections] = useState<WorkItemConnection[]>([]);
   const [connectionId, setConnectionId] = useState('');
+  const [defaultId, setDefaultId] = useState<string>();
+  const filters = useRef(
+    new Map<
+      string,
+      {
+        iterationIds: string[];
+        iterationNames: string[];
+        tags: string[];
+        state: string;
+        query: string;
+      }
+    >(),
+  );
   const [filter, setFilter] = useState('');
   const [stateFilter, setStateFilter] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -78,6 +91,7 @@ export function WorkItemsView() {
     setSelectedId(undefined);
     setItems([]);
     setError(undefined);
+    filters.current.clear();
     setRepoId(activeRepos[0]?.id ?? activeWorkspace?.repos[0]?.id ?? '');
     setSelectedTags([]);
     setStateFilter('');
@@ -86,6 +100,7 @@ export function WorkItemsView() {
       .get()
       .then((settings) => {
         if (cancelled) return;
+        setDefaultId(settings.defaultWorkItemConnectionId);
         setConnections(settings.workItemConnections ?? []);
         setConnectionId(
           activeWorkspace?.preferences?.workitems.workItemConnectionId ??
@@ -130,17 +145,43 @@ export function WorkItemsView() {
     setBusy(true);
     request.current++;
     setSelectedId(undefined);
-    setItems([]);
+    filters.current.set(connectionId, {
+      iterationIds: selectedIterations,
+      iterationNames: selectedIterations.map(
+        (key) => iterations.find((i) => i.id === key)?.name ?? key,
+      ),
+      tags: selectedTags,
+      state: stateFilter,
+      query: filter,
+    });
+    const saved = filters.current.get(id);
     try {
       await updatePreferences({
-        workitems: { workItemConnectionId: id, iterationIds: [], iterationNames: [] },
+        workitems: {
+          workItemConnectionId: id,
+          iterationIds: saved?.iterationIds ?? [],
+          iterationNames: saved?.iterationNames ?? [],
+        },
       });
-      await window.mezair.settings.update({ activeWorkItemConnectionId: id });
-      setSelectedIterations([]);
-      setSelectedTags([]);
+      setItems([]);
+      setSelectedIterations(saved?.iterationIds ?? []);
+      setSelectedTags(saved?.tags ?? []);
+      setStateFilter(saved?.state ?? '');
+      setFilter(saved?.query ?? '');
       setConnectionId(id);
     } catch (err) {
       setError(presentSetupError(err, 'Something went wrong. Try again.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function makeDefault() {
+    setBusy(true);
+    try {
+      await window.mezair.settings.update({ activeWorkItemConnectionId: connectionId });
+      setDefaultId(connectionId);
+    } catch (err) {
+      setError(presentSetupError(err, 'Could not change the default connection.'));
     } finally {
       setBusy(false);
     }
@@ -219,6 +260,7 @@ export function WorkItemsView() {
         description="Choose the work, decide how to approach it, then review the evidence."
         actions={
           <>
+            <span className="text-xs text-text-secondary">This workspace</span>
             <select
               aria-label="Work item connection"
               value={connectionId}
@@ -233,6 +275,16 @@ export function WorkItemsView() {
                 </option>
               ))}
             </select>
+            {connection && connectionId !== defaultId && (
+              <button
+                className={button}
+                disabled={busy}
+                onClick={() => void makeDefault()}
+                title="Use for workspaces without a selected connection"
+              >
+                Make default
+              </button>
+            )}
             <button className={button} onClick={() => void load()} disabled={loading || busy}>
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
               Refresh

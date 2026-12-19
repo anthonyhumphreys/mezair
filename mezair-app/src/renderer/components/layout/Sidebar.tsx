@@ -407,7 +407,12 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={() => {
-                        if (automateRoute) navigate(automateRoute);
+                        if (compact) {
+                          handleCollapseToggle();
+                          setAutomateOpen(true);
+                        } else if (automateRoute) {
+                          navigate(automateRoute);
+                        }
                       }}
                       className={`titlebar-no-drag relative flex min-w-0 flex-1 items-center rounded-lg border py-2 text-sm font-medium transition-colors ${
                         automateActive
@@ -415,7 +420,8 @@ export function Sidebar({
                           : 'border-transparent text-text-secondary hover:bg-bg-tertiary hover:text-text-primary'
                       } ${compact ? 'justify-center px-2.5' : 'gap-3 px-3'}`}
                       aria-label="Automate"
-                      title="Automate"
+                      aria-expanded={compact ? false : undefined}
+                      title={compact ? 'Show automation tools' : 'Automate'}
                     >
                       <RadioTower size={19} />
                       {!compact && <span className="truncate">Automate</span>}
@@ -485,7 +491,7 @@ export function Sidebar({
                         : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary'
                     } ${compact ? 'justify-center px-2.5' : 'gap-3 px-3'}`}
                     aria-label="Tools"
-                    aria-expanded={toolsOpen}
+                    aria-expanded={!compact && toolsOpen}
                     title="Tools"
                   >
                     <Wrench size={19} />

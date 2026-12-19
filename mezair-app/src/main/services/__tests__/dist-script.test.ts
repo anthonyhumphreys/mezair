@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
+import { getBrand } from '../../../shared/branding';
 
 vi.mock('node:child_process', () => ({
   spawnSync: vi.fn(() => ({ status: 0 })),
@@ -34,9 +37,10 @@ describe('distribution config overrides', () => {
     expect(args.filter((arg) => arg.startsWith('-c.productName='))).toEqual([
       '-c.productName=Mezair',
     ]);
-    expect(args.filter((arg) => arg.startsWith('-c.appId='))).toEqual([
-      '-c.appId=dev.anthonyhumphreys.mezair',
-    ]);
+    const appId = getBrand().appId;
+    expect(appId).toBe('dev.mezair.app.desktop');
+    expect(parse(readFileSync('electron-builder.yml', 'utf8')).appId).toBe(appId);
+    expect(args.filter((arg) => arg.startsWith('-c.appId='))).toEqual([`-c.appId=${appId}`]);
   });
 
   it('passes a single scalar name and app ID for candidate previews', async () => {
@@ -48,13 +52,13 @@ describe('distribution config overrides', () => {
       '--publish',
       'never',
       '-c.productName=Mezair Preview PR 87 abcdef12',
-      '-c.appId=dev.mezair.preview.pr87',
+      '-c.appId=dev.mezair.app.desktop.preview.pr87',
     ]);
     expect(args.filter((arg) => arg.startsWith('-c.productName='))).toEqual([
       '-c.productName=Mezair Preview PR 87 abcdef12',
     ]);
     expect(args.filter((arg) => arg.startsWith('-c.appId='))).toEqual([
-      '-c.appId=dev.mezair.preview.pr87',
+      '-c.appId=dev.mezair.app.desktop.preview.pr87',
     ]);
     expect(args).toContain('-c.copyright=AnthonyHumphreys.dev');
   });

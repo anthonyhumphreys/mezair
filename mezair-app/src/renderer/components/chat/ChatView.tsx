@@ -22,6 +22,7 @@ import type {
 } from '../../../shared/types';
 import { ROLE_FEATURES, ROLE_RECOMMENDED_PERSONAS } from '../../../shared/types';
 import { ChatInput, type ChatSlashCommand } from './ChatInput';
+import { ChatComposerDock } from './shared/ChatComposerDock';
 import { ChatThreadRail } from './ChatThreadRail';
 import { WorkItemThreadRail } from './WorkItemThreadRail';
 import { ChatHeader } from './ChatHeader';
@@ -51,12 +52,13 @@ import { isEditableShortcutTarget } from '../../utils/keyboard';
 import { useChatErrorRecovery } from './useChatErrorRecovery';
 import { createChatTurnComposer } from './chat-turns';
 import { buildChatRequestTargetDomId, getPendingQuestionTarget } from './chat-run-outcome';
-import { useChatContext } from '../../contexts/ChatContext';
+import { threadHasStarted, useChatContext } from '../../contexts/ChatContext';
 import { useWorkspace, repoIsMapped } from '../../contexts/WorkspaceContext';
 import { WorkspaceReadinessStrip } from '../workspace/WorkspaceReadinessStrip';
 import { getStarterPrompts } from '../../utils/starter-prompts';
 import { DesignProvider } from '../../contexts/DesignContext';
 import { RepoSelector } from '../shared/RepoSelector';
+import { AttachThreadRepo, FirstCommitNotice } from './ThreadRepositoryNotice';
 import { ThreadCheckoutPicker } from './ThreadCheckoutPicker';
 import { GovernanceSelector } from '../shared/GovernanceSelector';
 import { extractFindings, type ExtractedFinding } from '../../utils/finding-parser';
@@ -186,6 +188,7 @@ export function ChatView({ userRole }: ChatViewProps) {
     loadEarlierHistory,
     threadViewSnapshot,
     setActiveRepos,
+    attachFirstRepo,
     chooseCheckout,
     selectThread,
     renameThread,
@@ -370,7 +373,16 @@ export function ChatView({ userRole }: ChatViewProps) {
     onWorkspaceDefaultChange: setWorkspaceAccessDefault,
   });
 
-  const handleSuggestionClick = requestChatAction;
+  const [temporaryStarter, setTemporaryStarter] = useState<{ id: string; text: string }>();
+  const handleSuggestionClick = useCallback(
+    (text: string) => {
+      const starter = { id: crypto.randomUUID(), text };
+      if (isTemporaryChat) setTemporaryStarter(starter);
+      else setComposerPrefill(starter);
+      setComposerFocusRequest((request) => request + 1);
+    },
+    [isTemporaryChat, setComposerPrefill],
+  );
 
   useChatRouteIntents({
     personas,
@@ -592,12 +604,6 @@ export function ChatView({ userRole }: ChatViewProps) {
     [activeThreadId, busy, requestChatAction],
   );
 
-  const { showJumpToLatest, jumpToLatest: handleJumpToLatest } = useChatScroll({
-    containerRef: messagesContainerRef,
-    scopeKey: activeThreadId ? `${activeWorkspace?.id ?? 'no-workspace'}:${activeThreadId}` : null,
-    contentVersion: entries,
-    contentReady: historyReady,
-  });
   const feedbackThreadRef = useRef(activeThreadId);
   feedbackThreadRef.current = activeThreadId;
   const handleComposeFeedback = useCallback(
@@ -683,6 +689,12 @@ export function ChatView({ userRole }: ChatViewProps) {
     ],
   );
   const runTarget = useChatRunTarget(runTargetInput);
+  const { showJumpToLatest, jumpToLatest: handleJumpToLatest } = useChatScroll({
+    containerRef: messagesContainerRef,
+    scopeKey: activeThreadId ? `${activeWorkspace?.id ?? 'no-workspace'}:${activeThreadId}` : null,
+    contentVersion: entries,
+    contentReady: historyReady && (!runTarget.record || isTemporaryChat),
+  });
   const personaColour = activePersona?.colour ?? 'var(--color-accent)';
   const targetSelect = useMemo(
     () => ({
@@ -821,12 +833,13 @@ export function ChatView({ userRole }: ChatViewProps) {
       activeWorkspace,
     ],
   );
+  const startedThread = threadHasStarted(activeThread, Boolean(session));
   const contextControls = useMemo(
     () =>
       scaffoldModeActive || isTemporaryChat ? null : (
         <>
-          {/* A started thread keeps its repositories and checkouts; start a new thread to change them. */}
-          {activeThread?.messageCount || session ? (
+          {/* Once attached, a started thread keeps its repositories and checkouts. */}
+          {startedThread ? (
             <span
               className="max-w-48 truncate px-1 text-xs text-text-secondary"
               title={activeRepos.map((repo) => repo.path).join('\n')}
@@ -847,7 +860,7 @@ export function ChatView({ userRole }: ChatViewProps) {
             key={activeThreadId ?? 'new'}
             repos={activeRepos}
             checkouts={activeThread?.checkouts ?? []}
-            disabled={busy || Boolean(session) || Boolean(activeThread?.messageCount)}
+            disabled={busy || startedThread}
             onChoose={chooseCheckout}
           />
           <GovernanceSelector
@@ -861,10 +874,9 @@ export function ChatView({ userRole }: ChatViewProps) {
       scaffoldModeActive,
       isTemporaryChat,
       activeRepos,
-      activeThread?.messageCount,
+      startedThread,
       activeThread?.checkouts,
       activeThreadId,
-      session,
       busy,
       chooseCheckout,
       selectedGovernanceDocs,
@@ -966,6 +978,27 @@ export function ChatView({ userRole }: ChatViewProps) {
   );
 
   const externalThreadId = activeThread?.externalAgentConnectionId ? activeThread.id : undefined;
+  const showRepoNotice =
+    historyReady &&
+    !isTemporaryChat &&
+    !scaffoldModeActive &&
+    !runTarget.remote &&
+    !externalThreadId &&
+    activeThread?.purpose !== 'side-question';
+  const canAttachRepo =
+    showRepoNotice &&
+    startedThread &&
+    activeThread?.workspaceId &&
+    activeThread.repoIds.length === 0 &&
+    repos.length > 0;
+  const firstCommitRepo =
+    showRepoNotice &&
+    activeRepos.length === 1 &&
+    activeRepos[0].branchCount === 0 &&
+    featureAvailability.repoFeaturesEnabled &&
+    ROLE_FEATURES[userRole].includes('git')
+      ? activeRepos[0]
+      : null;
   const [externalStatus, setExternalStatus] = useState<{
     threadId: string;
     interrupts: ExternalAgentThreadStatus['interrupts'];
@@ -1918,6 +1951,16 @@ export function ChatView({ userRole }: ChatViewProps) {
               onOpenWorkspace={() => navigate(WORKSPACE_REPOSITORIES_PATH)}
             />
           )}
+          {canAttachRepo ? (
+            <AttachThreadRepo
+              key={activeThread.id}
+              repos={repos}
+              busy={busy}
+              onAttach={attachFirstRepo}
+            />
+          ) : firstCommitRepo ? (
+            <FirstCommitNotice key={firstCommitRepo.id} repo={firstCommitRepo} busy={busy} />
+          ) : null}
           {runTarget.record && !isTemporaryChat ? (
             <RemoteThreadTranscript
               run={runTarget}
@@ -2016,124 +2059,132 @@ export function ChatView({ userRole }: ChatViewProps) {
             />
           )}
 
-          {/* One attention area above the composer: the most urgent item, then quiet status. */}
-          <ChatAttentionSlot items={attentionItems} status={composerStatus} />
-          {externalThreadId ? (
-            <>
-              <ExternalAgentInterrupts
-                key={externalThreadId}
-                interrupts={externalInterrupts}
-                busy={busy}
-                onAnswer={answerExternalAgent}
-              />
+          <ChatComposerDock
+            viewportKey={runTarget.record && !isTemporaryChat ? 'remote' : activeThreadId}
+          >
+            {/* One attention area above the composer: the most urgent item, then quiet status. */}
+            <ChatAttentionSlot items={attentionItems} status={composerStatus} />
+            {externalThreadId ? (
+              <>
+                <ExternalAgentInterrupts
+                  key={externalThreadId}
+                  interrupts={externalInterrupts}
+                  busy={busy}
+                  onAnswer={answerExternalAgent}
+                />
+                <ChatInput
+                  key={externalThreadId}
+                  onSend={handleChatInputSend}
+                  onStop={interrupt}
+                  disabled={chatInputDisabled || externalInterrupts.length > 0}
+                  busy={busy}
+                  personaColour={personaColour}
+                  allowAttachments={false}
+                  draftKey={composerDraftKey}
+                  setupSummary="External AG-UI agent"
+                  messagePlaceholder="Message the external agent…"
+                  focusRequest={composerFocusRequest}
+                  prefill={composerPrefill}
+                  onPrefillApplied={acknowledgePrefill}
+                  onPrefillTextApplied={markPrefillTextApplied}
+                />
+              </>
+            ) : (
               <ChatInput
-                key={externalThreadId}
                 onSend={handleChatInputSend}
-                onStop={interrupt}
-                disabled={chatInputDisabled || externalInterrupts.length > 0}
-                busy={busy}
+                followUpCapabilities={
+                  runTarget.remote ? undefined : session?.capabilities?.followUp
+                }
+                onFollowUp={runTarget.remote ? undefined : followUp}
+                sideQuestionAvailable={
+                  !isTemporaryChat &&
+                  !runTarget.remote &&
+                  !scaffoldModeActive &&
+                  !isWorkItemLayout &&
+                  session?.capabilities?.readOnlySession === true &&
+                  activeThread?.purpose !== 'side-question'
+                }
+                onSideQuestion={startSideQuestion}
+                destinationBlocked={destinationBlocked}
+                onStop={runTarget.remote ? stopRemote : interrupt}
+                disabled={
+                  chatInputDisabled ||
+                  pendingWorkflowAction !== null ||
+                  runTarget.record?.state === 'ended'
+                }
+                busy={runTarget.remote ? runTarget.busy : busy}
                 personaColour={personaColour}
-                allowAttachments={false}
-                draftKey={composerDraftKey}
-                setupSummary="External AG-UI agent"
-                messagePlaceholder="Message the external agent…"
+                model={runTarget.record?.model ?? model}
+                modelProvider={runTarget.record?.provider ?? modelProvider}
+                modelOptions={availableChatModelOptions}
+                modelPickerPreferences={modelPickerPreferences}
+                onModelChange={runTarget.record ? undefined : handleModelChange}
+                reasoningLevel={reasoningLevel}
+                reasoningOptions={reasoningOptions}
+                onReasoningChange={handleReasoningChange}
+                executionStrategy={executionStrategy}
+                onExecutionStrategyChange={runTarget.remote ? undefined : setExecutionStrategy}
+                codexMode={
+                  isTemporaryChat || isItsmPersona || activeThread?.purpose === 'side-question'
+                    ? 'read-only'
+                    : threadAccess.level
+                }
+                onCodexModeChange={
+                  scaffoldModeActive || isTemporaryChat
+                    ? undefined
+                    : (mode) =>
+                        handleAccessOptionSelect({
+                          level: mode,
+                          label: '',
+                          description: '',
+                          elevated: false,
+                        })
+                }
+                codexModeDisabled={
+                  threadAccess.changing ||
+                  (runTarget.remote ? runTarget.busy : busy) ||
+                  isTemporaryChat ||
+                  personaReadOnly ||
+                  isItsmPersona ||
+                  activeThread?.purpose === 'side-question'
+                }
+                accessOptions={accessOptions}
+                accessAppliedMode={accessAppliedMode}
+                accessRequestedMode={requestedAccessMode}
+                accessSelectionError={accessSelectionError}
+                onAccessOptionSelect={scaffoldModeActive ? undefined : handleAccessOptionSelect}
+                collaborationMode={runTarget.remote ? 'default' : collaborationMode}
+                onCollaborationModeChange={
+                  scaffoldModeActive || isTemporaryChat || runTarget.remote
+                    ? undefined
+                    : handleCollaborationChange
+                }
+                fastMode={fastMode}
+                fastModeAvailable={!runTarget.remote && fastModeTarget.available}
+                onFastModeChange={scaffoldModeActive || runTarget.remote ? undefined : setFastMode}
+                showSyntaxHint={isEmpty}
+                setupSummary={[activePersona?.name ?? 'Agent', destinationName].join(' · ')}
+                cloudExchange={cloudExchange}
+                cloudWorkspaceId={
+                  isTemporaryChat || scaffoldModeActive ? undefined : activeWorkspace?.id
+                }
+                leadingControls={composerLeadingControls}
+                contextControls={contextControls}
+                prefill={isTemporaryChat ? temporaryStarter : composerPrefill}
+                onPrefillApplied={
+                  isTemporaryChat ? () => setTemporaryStarter(undefined) : acknowledgePrefill
+                }
+                onPrefillTextApplied={isTemporaryChat ? undefined : markPrefillTextApplied}
+                draftKey={isTemporaryChat ? undefined : composerDraftKey}
+                allowAttachments={!isTemporaryChat}
+                mentionRepoIds={mentionRepoIds}
+                slashCommands={isTemporaryChat ? undefined : slashCommands}
                 focusRequest={composerFocusRequest}
-                prefill={composerPrefill}
-                onPrefillApplied={acknowledgePrefill}
-                onPrefillTextApplied={markPrefillTextApplied}
+                busyEnterAction={busyEnterAction}
+                contextUsage={runTarget.remote ? null : contextUsage}
               />
-            </>
-          ) : (
-            <ChatInput
-              onSend={handleChatInputSend}
-              followUpCapabilities={runTarget.remote ? undefined : session?.capabilities?.followUp}
-              onFollowUp={runTarget.remote ? undefined : followUp}
-              sideQuestionAvailable={
-                !isTemporaryChat &&
-                !runTarget.remote &&
-                !scaffoldModeActive &&
-                !isWorkItemLayout &&
-                session?.capabilities?.readOnlySession === true &&
-                activeThread?.purpose !== 'side-question'
-              }
-              onSideQuestion={startSideQuestion}
-              destinationBlocked={destinationBlocked}
-              onStop={runTarget.remote ? stopRemote : interrupt}
-              disabled={
-                chatInputDisabled ||
-                pendingWorkflowAction !== null ||
-                runTarget.record?.state === 'ended'
-              }
-              busy={runTarget.remote ? runTarget.busy : busy}
-              personaColour={personaColour}
-              model={runTarget.record?.model ?? model}
-              modelProvider={runTarget.record?.provider ?? modelProvider}
-              modelOptions={availableChatModelOptions}
-              modelPickerPreferences={modelPickerPreferences}
-              onModelChange={runTarget.record ? undefined : handleModelChange}
-              reasoningLevel={reasoningLevel}
-              reasoningOptions={reasoningOptions}
-              onReasoningChange={handleReasoningChange}
-              executionStrategy={executionStrategy}
-              onExecutionStrategyChange={runTarget.remote ? undefined : setExecutionStrategy}
-              codexMode={
-                isTemporaryChat || isItsmPersona || activeThread?.purpose === 'side-question'
-                  ? 'read-only'
-                  : threadAccess.level
-              }
-              onCodexModeChange={
-                scaffoldModeActive || isTemporaryChat
-                  ? undefined
-                  : (mode) =>
-                      handleAccessOptionSelect({
-                        level: mode,
-                        label: '',
-                        description: '',
-                        elevated: false,
-                      })
-              }
-              codexModeDisabled={
-                threadAccess.changing ||
-                (runTarget.remote ? runTarget.busy : busy) ||
-                isTemporaryChat ||
-                personaReadOnly ||
-                isItsmPersona ||
-                activeThread?.purpose === 'side-question'
-              }
-              accessOptions={accessOptions}
-              accessAppliedMode={accessAppliedMode}
-              accessRequestedMode={requestedAccessMode}
-              accessSelectionError={accessSelectionError}
-              onAccessOptionSelect={scaffoldModeActive ? undefined : handleAccessOptionSelect}
-              collaborationMode={runTarget.remote ? 'default' : collaborationMode}
-              onCollaborationModeChange={
-                scaffoldModeActive || isTemporaryChat || runTarget.remote
-                  ? undefined
-                  : handleCollaborationChange
-              }
-              fastMode={fastMode}
-              fastModeAvailable={!runTarget.remote && fastModeTarget.available}
-              onFastModeChange={scaffoldModeActive || runTarget.remote ? undefined : setFastMode}
-              showSyntaxHint={isEmpty}
-              setupSummary={[activePersona?.name ?? 'Agent', destinationName].join(' · ')}
-              cloudExchange={cloudExchange}
-              cloudWorkspaceId={
-                isTemporaryChat || scaffoldModeActive ? undefined : activeWorkspace?.id
-              }
-              leadingControls={composerLeadingControls}
-              contextControls={contextControls}
-              prefill={isTemporaryChat ? null : composerPrefill}
-              onPrefillApplied={acknowledgePrefill}
-              onPrefillTextApplied={markPrefillTextApplied}
-              draftKey={isTemporaryChat ? undefined : composerDraftKey}
-              allowAttachments={!isTemporaryChat}
-              mentionRepoIds={mentionRepoIds}
-              slashCommands={isTemporaryChat ? undefined : slashCommands}
-              focusRequest={composerFocusRequest}
-              busyEnterAction={busyEnterAction}
-              contextUsage={runTarget.remote ? null : contextUsage}
-            />
-          )}
+            )}
+          </ChatComposerDock>
         </div>
 
         {sidePanels}

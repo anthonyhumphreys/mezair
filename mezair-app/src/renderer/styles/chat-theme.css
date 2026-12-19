@@ -28,3 +28,96 @@
   --mezair-chat-persona-reviewer: #ffd166;
   --mezair-chat-persona-docs: #a78bfa;
 }
+
+/* The last message and its actions must clear the dock even at maximum scroll.
+   Scroll padding also keeps keyboard focus and scrollIntoView above the dock. */
+[data-chat-scroll-container] {
+  scroll-padding-block-end: calc(var(--chat-dock-height, 0px) + 1rem);
+}
+
+[data-chat-transcript-content] {
+  padding-block-end: calc(var(--chat-dock-height, 0px) + var(--chat-end-gap, 2rem));
+}
+
+.chat-jump-latest {
+  bottom: calc(var(--chat-dock-height, 0px) + 0.75rem);
+}
+
+.chat-composer-dock {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 20;
+  overscroll-behavior: contain;
+}
+
+.chat-composer-dock,
+.chat-composer-dock .chat-composer-frame {
+  pointer-events: none;
+}
+
+.chat-composer-dock.is-scrollable {
+  overflow-y: auto;
+  pointer-events: auto;
+  scroll-padding-block: 0.75rem;
+}
+
+.chat-composer-dock > div > :not(.chat-composer-frame),
+.chat-composer-dock .chat-composer-frame > div {
+  pointer-events: auto;
+}
+
+.chat-composer-dock .chat-composer-frame > div > :not(.chat-composer-surface) {
+  background-color: var(--color-bg-primary, var(--mezair-chat-bg-primary));
+}
+
+/* Shared Prompt Input shell. Keep the tint theme-relative and the opaque
+   fallback independent of blur support. Only the outer layer filters. */
+.chat-composer-surface,
+.command-palette-surface {
+  --floating-base: var(--color-bg-tertiary, var(--mezair-chat-bg-tertiary));
+  --floating-ink: var(--color-text-primary, var(--mezair-chat-text-primary));
+  --floating-edge: color-mix(in srgb, var(--floating-ink) 19%, transparent);
+  background-color: var(--floating-base);
+  box-shadow:
+    inset 0 1px var(--floating-edge),
+    0 8px 22px -10px rgb(0 0 0 / 32%);
+}
+
+.command-palette-surface {
+  --floating-base: var(--color-bg-elevated);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+    .chat-composer-surface,
+    .command-palette-surface {
+      background-color: color-mix(in srgb, var(--floating-base) 86%, transparent);
+      background-image: linear-gradient(
+        165deg,
+        color-mix(in srgb, var(--floating-ink) 7%, transparent),
+        transparent 55%
+      );
+      -webkit-backdrop-filter: blur(18px) saturate(135%);
+      backdrop-filter: blur(18px) saturate(135%);
+    }
+  }
+}
+
+.chat-composer-surface:focus-within,
+.chat-composer-surface.is-dragging {
+  outline: 2px solid color-mix(in srgb, var(--floating-ink) 64%, transparent);
+  outline-offset: 2px;
+}
+
+.chat-composer-surface.is-disabled {
+  background: var(--floating-base);
+  box-shadow: none;
+}
+
+@media (forced-colors: active) {
+  .chat-composer-surface:focus-within,
+  .chat-composer-surface.is-dragging {
+    outline-color: Highlight;
+  }
+}

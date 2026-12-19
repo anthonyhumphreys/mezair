@@ -141,12 +141,17 @@ const WorkflowsView = lazy(() =>
 function WorkspaceGate({ children }: { children: ReactNode }) {
   const { workspaces, loading, refreshWorkspaces } = useWorkspace();
 
+  // Creation refreshes the workspace list before clones and indexing finish.
+  // Keep the same creator mounted until its completion screen is dismissed.
+  const [creatingFirst, setCreatingFirst] = useState(false);
   if (loading) return <SplashScreen label="Loading workspace" />;
 
-  if (workspaces.length === 0) {
+  if (creatingFirst || workspaces.length === 0) {
     return (
       <WorkspaceCreator
+        onCreating={() => setCreatingFirst(true)}
         onCreated={async () => {
+          setCreatingFirst(false);
           // J9/3.3: mark onboarding complete — a relaunch skips the welcome
           // flow and lands on the workspace.
           await window.mezair.settings.update({ onboardingStep: 'done' }).catch(() => undefined);

@@ -116,7 +116,7 @@ export function useChatScroll({
 
   useLayoutEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || !contentReady) return;
 
     let frame = 0;
     const onScroll = () => {
@@ -147,6 +147,7 @@ export function useChatScroll({
       });
     };
 
+    // The transcript is keyed by thread. A stable ref can point to a new DOM node.
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       container.removeEventListener('scroll', onScroll);
@@ -154,11 +155,11 @@ export function useChatScroll({
       const state = scopeStateRef.current;
       if (state?.restored) persistPosition(state);
     };
-  }, [captureCurrentPosition, containerRef, persistPosition]);
+  }, [captureCurrentPosition, containerRef, contentReady, persistPosition, scopeKey]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
+    if (!container || !contentReady || typeof ResizeObserver === 'undefined') return;
 
     let frame = 0;
     const observer = new ResizeObserver(() => {
@@ -179,13 +180,13 @@ export function useChatScroll({
     });
     observer.observe(container);
     const content = container.querySelector('[data-chat-transcript-content]');
-    if (content) observer.observe(content);
+    if (content) observer.observe(content, { box: 'border-box' });
 
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [captureCurrentPosition, containerRef, persistPosition]);
+  }, [captureCurrentPosition, containerRef, contentReady, persistPosition, scopeKey]);
 
   const jumpToLatest = useCallback(() => {
     shouldStickToBottomRef.current = true;

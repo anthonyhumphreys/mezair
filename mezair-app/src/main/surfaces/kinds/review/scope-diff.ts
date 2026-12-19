@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { getDb } from '../../../db/database.js';
 import { AgentToolError, type AgentToolSessionContext } from '../../../agent-tools/dispatch.js';
+import { checkoutHead } from '../../../services/git-head.js';
 import { getCommitRangeDiff, resolveGitRef } from '../../../services/code-review-git.service.js';
 import { getPullRequestDiff } from '../../../services/pull-request-visualisation.service.js';
 import type { CodeReviewPullRequest } from '../../../../shared/types.js';
@@ -24,7 +25,6 @@ import type {
 } from '../../../../shared/surfaces/kinds/review/types.js';
 
 const execFileAsync = promisify(execFile);
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const SAFE_REF = /^[A-Za-z0-9_./@^~{}+-]+$/;
 
@@ -89,17 +89,13 @@ export async function loadWorkingTreeDiff(repoPath: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'mezair-review-'));
   try {
     const env = { GIT_INDEX_FILE: join(dir, 'index') };
-    let head = EMPTY_TREE;
-    try {
-      head = (await git(repoPath, ['rev-parse', '--verify', 'HEAD'])).trim() || EMPTY_TREE;
-    } catch {
-      // Unborn branch: diff against the empty tree.
-    }
-    if (head !== EMPTY_TREE) await git(repoPath, ['read-tree', head], env);
+    const head = await checkoutHead(repoPath);
+    if (head) await git(repoPath, ['read-tree', head], env);
     await git(repoPath, ['add', '-A', '--', '.', ':(exclude).mezair', ':(exclude)**/.mezair'], env);
     return await git(
       repoPath,
-      ['diff', '--cached', '--no-color', '--no-ext-diff', '-M', head],
+      // Without a revision, --cached uses Git's own empty tree on an unborn branch.
+      ['diff', '--cached', '--no-color', '--no-ext-diff', '-M', ...(head ? [head] : []), '--'],
       env,
     );
   } finally {

@@ -199,7 +199,7 @@ export function ProcessingCard({
             onClick={onToggle}
             aria-expanded={expanded}
             aria-controls={detailsId}
-            aria-label={`${expanded ? 'Collapse' : 'Expand'} processing details. ${labels[state]}`}
+            aria-label={`${expanded ? 'Collapse' : 'Expand'} processing details. ${labels[state]}${failed > 0 ? `. ${failed} failed attempt${failed === 1 ? '' : 's'}` : ''}`}
           >
             <span className="processing-state-mark">
               {Icon ? (
@@ -228,7 +228,11 @@ export function ProcessingCard({
                     action{actions === 1 ? '' : 's'}
                   </span>
                 )}
-                {failed > 0 && !successful && <span className="text-error">{failed} failed</span>}
+                {failed > 0 && (
+                  <span className={successful ? 'text-warning' : 'text-error'}>
+                    {failed} failed attempt{failed === 1 ? '' : 's'}
+                  </span>
+                )}
               </span>
               {compact ? <span className="sr-only">{detail}</span> : <StepTicker text={detail} />}
             </span>

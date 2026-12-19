@@ -270,10 +270,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       desiredWorkspaceIdRef.current,
     );
     if (shouldApply && select) {
-      await window.mezair.settings.update({
-        activeWorkspaceId: id,
-        activeWorkItemConnectionId: ws.preferences?.workitems.workItemConnectionId,
-      });
+      await window.mezair.settings.update({ activeWorkspaceId: id });
       shouldApply = shouldApplyWorkspaceLoad(
         loadVersion,
         activeWorkspaceLoadVersionRef.current,

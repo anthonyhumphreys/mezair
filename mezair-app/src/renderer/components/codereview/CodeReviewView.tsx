@@ -237,34 +237,6 @@ export function CodeReviewView() {
             <GitPullRequest size={16} className="text-accent" />
             Code Review
           </h2>
-
-          {/* Mode toggle */}
-          <div className="mt-3 flex rounded-lg bg-bg-tertiary p-0.5">
-            <button
-              onClick={() => setMode('quick_glance')}
-              disabled={running}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                mode === 'quick_glance'
-                  ? 'bg-accent text-accent-foreground shadow-sm'
-                  : 'text-text-secondary hover:text-text-primary'
-              } disabled:opacity-50`}
-            >
-              <Zap size={14} />
-              Quick Glance
-            </button>
-            <button
-              onClick={() => setMode('senior_dev')}
-              disabled={running}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
-                mode === 'senior_dev'
-                  ? 'bg-accent text-accent-foreground shadow-sm'
-                  : 'text-text-secondary hover:text-text-primary'
-              } disabled:opacity-50`}
-            >
-              <GraduationCap size={14} />
-              Senior Dev
-            </button>
-          </div>
         </div>
 
         {/* Scope selector */}
@@ -294,9 +266,36 @@ export function CodeReviewView() {
         {/* Review in chat (primary) or the built-in run for scopes without a diff */}
         {scopeReady && !running && pendingScope && (
           <div className="space-y-2 border-b border-border-subtle p-4">
+            {chatScope && <ReviewInChatButton scope={chatScope} size="md" className="w-full" />}
+            <p className="text-xs font-medium text-text-secondary">Built-in review mode</p>
+            <div className="mt-1 flex rounded-lg bg-bg-tertiary p-0.5">
+              <button
+                onClick={() => setMode('quick_glance')}
+                disabled={running}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
+                  mode === 'quick_glance'
+                    ? 'bg-accent text-accent-foreground shadow-sm'
+                    : 'text-text-secondary hover:text-text-primary'
+                } disabled:opacity-50`}
+              >
+                <Zap size={14} />
+                Quick Glance
+              </button>
+              <button
+                onClick={() => setMode('senior_dev')}
+                disabled={running}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${
+                  mode === 'senior_dev'
+                    ? 'bg-accent text-accent-foreground shadow-sm'
+                    : 'text-text-secondary hover:text-text-primary'
+                } disabled:opacity-50`}
+              >
+                <GraduationCap size={14} />
+                Senior Dev
+              </button>
+            </div>
             {chatScope ? (
               <>
-                <ReviewInChatButton scope={chatScope} size="md" className="w-full" />
                 <Button variant="ghost" size="sm" onClick={handleRunReview} className="w-full">
                   <Play size={13} aria-hidden="true" />
                   Run built-in {mode === 'quick_glance' ? 'Quick Glance' : 'Senior Dev Review'}

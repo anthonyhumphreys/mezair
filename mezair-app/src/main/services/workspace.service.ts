@@ -152,7 +152,7 @@ function adoptDefaultWorkItemConnection(preferences: WorkspacePreferences): Work
   if (preferences.workitems.workItemConnectionId) return preferences;
 
   const settings = getSettings();
-  const connectionId = settings.activeWorkItemConnectionId;
+  const connectionId = settings.defaultWorkItemConnectionId;
   if (!connectionId) return preferences;
 
   const workitems = { ...preferences.workitems, workItemConnectionId: connectionId };
@@ -272,7 +272,7 @@ export function createWorkspace(opts: WorkspaceCreateOptions): Workspace {
   const id = randomUUID();
   const repoIds = opts.repoIds ?? [];
   const settings = getSettings();
-  const workItemConnectionId = opts.workItemConnectionId ?? settings.activeWorkItemConnectionId;
+  const workItemConnectionId = opts.workItemConnectionId ?? settings.defaultWorkItemConnectionId;
   if (
     workItemConnectionId &&
     !settings.workItemConnections.some((connection) => connection.id === workItemConnectionId)

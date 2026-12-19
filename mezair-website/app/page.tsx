@@ -11,6 +11,7 @@ import {
   desktopProviders,
   githubRepositoryUrl,
   hostedSignupNotice,
+  individualMonthlyPrice,
   latestDesktopDmgUrl,
   releasesUrl
 } from "@/lib/site";
@@ -31,7 +32,7 @@ function DownloadButton() {
     <Button asChild size="lg">
       <Link href={latestDesktopDmgUrl}>
         <Download aria-hidden="true" />
-        Download for macOS
+        Mac download · Apple silicon
       </Link>
     </Button>
   );
@@ -88,10 +89,9 @@ export default function HomePage() {
               <span className="home-claim">One set of reins</span>
             </h1>
             <div className="home-hero-side">
-              <p className="home-byline">You connect the inference. We wrangle it.</p>
+              <p className="home-byline">Run coding agents side by side on your repositories.</p>
               <p className="home-body mt-3">
-                The free, open-source app for running the coding agents you already pay for, side by side. Your plans, no
-                markup.
+                Mezair Desktop is free and open source. Bring your existing plans and review changes in one place.
               </p>
               <div className="home-hero-actions">
                 <DownloadButton />
@@ -100,16 +100,15 @@ export default function HomePage() {
                     Read the source
                   </Link>
                   <Link href={releasesUrl} className="cine-link inline-flex min-h-11 items-center">
-                    Windows and Linux
+                    All downloads
                   </Link>
                 </div>
               </div>
               <p className="cine-fine home-hero-fine">
                 Sync &amp; Mesh across your machines: free to self-host, or{" "}
                 <Link href="/pricing" className="cine-link">
-                  £8.99 a month hosted
-                </Link>
-                .
+                  {individualMonthlyPrice} a month hosted
+                </Link> (invite-only beta).
               </p>
             </div>
           </div>
@@ -287,7 +286,7 @@ export default function HomePage() {
               <div className="home-offer-plan home-offer-plan--hosted">
                 <p className="home-offer-name">Hosted Sync &amp; Mesh</p>
                 <p className="home-offer-price">
-                  £8.99<span> a month</span>
+                  {individualMonthlyPrice}<span> a month</span>
                 </p>
                 <ul className="home-offer-points">
                   <li>We run the backend that keeps your machines in step and sends jobs between them.</li>

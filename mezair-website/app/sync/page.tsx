@@ -9,7 +9,7 @@ import { EnvelopeBoundary } from "@/components/site/envelope-boundary";
 import { SiteFooter } from "@/components/site/footer";
 import { SiteHeader } from "@/components/site/header";
 import { pageMetadata } from "@/lib/metadata";
-import { agentEnvironments, featureBeta, hostedSignupNotice, syncBackends } from "@/lib/site";
+import { agentEnvironments, featureBeta, hostedSignupNotice, individualMonthlyPrice, syncBackends } from "@/lib/site";
 
 export const metadata: Metadata = pageMetadata({
   title: "Sync & Mesh | Mezair",
@@ -79,7 +79,7 @@ export default function SyncPage() {
                 <p className="mt-4 text-[0.9375rem] leading-relaxed">
                   Free to self-host, or{" "}
                   <Link href="/pricing" className="cine-link">
-                    £8.99 a month
+                    {individualMonthlyPrice} a month
                   </Link>{" "}
                   hosted.
                 </p>

@@ -156,6 +156,7 @@ export interface ChatContextValue {
   shareArtifact: (artifactId: string) => Promise<ChatArtifact>;
   unshareArtifact: (artifactId: string) => Promise<ChatArtifact>;
   chatLayout: ChatLayout;
+  attachFirstRepo: (repo: RepoInfo) => Promise<void>;
   chooseCheckout: (
     input: Omit<import('../../shared/types').ThreadCheckoutInput, 'threadId'>,
   ) => Promise<void>;
@@ -284,6 +285,14 @@ export function useChatNavigation(): ChatNavigationValue {
   const ctx = useContext(ChatNavigationContext);
   if (!ctx) throw new Error('useChatNavigation must be used within <ChatProvider>');
   return ctx;
+}
+
+/** Once a conversation starts, even an empty selection is an explicit scope. */
+export function threadHasStarted(thread: ChatThread | null, hasSession: boolean): boolean {
+  return (
+    hasSession ||
+    Boolean(thread?.checkoutLocked || thread?.messageCount || thread?.providerThreadId)
+  );
 }
 
 export function ChatProvider({ children }: { children: ReactNode }) {
@@ -1174,6 +1183,41 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [flushPendingStreamEntry, persistAssistantForSession, forgetLiveSession],
   );
 
+  const attachFirstRepo = useCallback(
+    async (repo: RepoInfo) => {
+      const thread = activeThreadRef.current;
+      if (
+        busy ||
+        !thread?.workspaceId ||
+        thread.workspaceId !== activeWorkspace?.id ||
+        thread.repoIds.length
+      )
+        return;
+      const version = threadLoadVersionRef.current;
+      setError(null);
+      try {
+        // Retire the old bearer and flush its transcript before granting any repository access.
+        await stopThreadLiveSession(thread.id);
+        if (threadLoadVersionRef.current !== version || activeThreadRef.current?.id !== thread.id)
+          return;
+        const updated = await window.mezair.chat.attachFirstRepo(
+          thread.id,
+          thread.workspaceId,
+          repo.id,
+        );
+        applyThreadState(updated);
+        if (threadLoadVersionRef.current !== version || activeThreadRef.current?.id !== thread.id)
+          return;
+        setActiveReposState([repo]);
+        setActiveRepoState(repo);
+      } catch (reason) {
+        if (activeThreadRef.current?.id === thread.id)
+          setError(reason instanceof Error ? reason.message : 'Could not attach the repository.');
+      }
+    },
+    [activeWorkspace?.id, applyThreadState, busy, stopThreadLiveSession],
+  );
+
   const stopSessionLive = useCallback(
     async (sessionId: string) => {
       const threadId = findThreadIdForSession(sessionId);
@@ -1391,7 +1435,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         );
         return;
       }
-      if (threadRepos.length > 0) {
+      // Indexing changes workspace readiness, never a running conversation's grant.
+      if (
+        threadRepos.length > 0 ||
+        threadHasStarted(
+          activeThread,
+          Boolean(liveSessionsByThreadIdRef.current[activeThread.id]),
+        ) ||
+        activeThread.temporary ||
+        activeThread.externalAgentConnectionId
+      ) {
         const nextPrimary =
           threadRepos.find((repo) => repo.id === activeThread.activeRepoId) ??
           threadRepos[0] ??
@@ -1413,26 +1466,26 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    // Tiered indexing (§4.1): the mapped tier is enough for repo context —
-    // don't wait for the full enriched pass.
-    const indexed = repos.filter(repoIsMapped);
+    // A new chat can use its sole connected checkout while indexing is still running.
+    const defaults =
+      repos.length === 1 && repos[0].status !== 'error' ? repos : repos.filter(repoIsMapped);
     setActiveReposState((current) => {
-      if (current.length === 0 && indexed.length > 0) {
-        return indexed;
+      if (current.length === 0 && defaults.length > 0) {
+        return defaults;
       }
 
       const validRepos = current.filter((repo) =>
         repos.some((candidate) => candidate.id === repo.id),
       );
       if (validRepos.length !== current.length) {
-        return validRepos.length > 0 ? validRepos : indexed;
+        return validRepos.length > 0 ? validRepos : defaults;
       }
 
       return current;
     });
     setActiveRepoState((current) => {
-      if (!current) return indexed[0] ?? null;
-      return repos.find((repo) => repo.id === current.id) ?? indexed[0] ?? null;
+      if (!current) return defaults[0] ?? null;
+      return repos.find((repo) => repo.id === current.id) ?? defaults[0] ?? null;
     });
   }, [repos, scaffoldModeActive, activeThread]);
 
@@ -4205,6 +4258,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     stopSession: stopSessionLive,
     invalidateThreadAccess: stopThreadLiveSession,
     startNewSession,
+    attachFirstRepo,
     chooseCheckout,
     ensureChatThread,
     loadHistory: loadHistoryFn,

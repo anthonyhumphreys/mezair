@@ -67,8 +67,13 @@ describe('asynchronous review Git helpers', () => {
 
   it('falls back to a two-ref diff when branches have no merge base', async () => {
     git('checkout', '--orphan', 'unrelated');
-    git('commit', '-m', 'unrelated root');
     try {
+      expect(await listRecentCommits(repoPath)).toEqual([]);
+      expect(await getLatestCommitDiff(repoPath)).toEqual([]);
+      git('commit', '-m', 'unrelated root');
+      expect(await getLatestCommitDiff(repoPath)).toMatchObject([
+        { filePath: 'example.ts', status: 'added' },
+      ]);
       expect(await getBranchDiff(repoPath, 'main', 'unrelated')).toHaveLength(1);
     } finally {
       git('checkout', 'feature');

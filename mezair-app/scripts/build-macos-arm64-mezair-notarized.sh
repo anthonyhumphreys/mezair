@@ -106,17 +106,17 @@ prepare_api_key_from_base64() {
     return
   fi
 
-  local key_file
-  key_file="$(mktemp "${TMPDIR:-/tmp}/mezair-notary-key.XXXXXX.p8")"
-  printf '%s' "${APPLE_API_KEY_BASE64}" | base64 --decode >"${key_file}"
-  chmod 600 "${key_file}"
-  export APPLE_API_KEY="${key_file}"
-  TEMP_APPLE_API_KEY="${key_file}"
+  notary_key_dir="$(mktemp -d "${TMPDIR:-/tmp}/mezair-notary-key.XXXXXX")"
+  export APPLE_API_KEY="$notary_key_dir/AuthKey.p8"
+  (umask 077; printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode >"$APPLE_API_KEY")
+  unset APPLE_API_KEY_BASE64
 }
 
+notary_key_dir=""
 cleanup() {
-  if [[ -n "${TEMP_APPLE_API_KEY:-}" ]]; then
-    rm -f "${TEMP_APPLE_API_KEY}"
+  if [[ -n "$notary_key_dir" ]]; then
+    rm -f "$notary_key_dir/AuthKey.p8"
+    rmdir "$notary_key_dir"
   fi
 }
 trap cleanup EXIT
@@ -155,6 +155,7 @@ require_command xcrun
 
 if env_present CSC_LINK; then
   require_env_group "Developer ID certificate signing" CSC_LINK CSC_KEY_PASSWORD
+  export CSC_NAME="($team_id)"
 else
   if ! env_present CSC_NAME && [[ "${ALLOW_SIGNING_AUTO_DISCOVERY:-0}" != "1" ]]; then
     fail "Set CSC_LINK + CSC_KEY_PASSWORD, CSC_NAME or ALLOW_SIGNING_AUTO_DISCOVERY=1."
@@ -163,7 +164,7 @@ else
   signing_identities="$(security find-identity -v -p codesigning 2>/dev/null)" || fail "Could not inspect code-signing identities in the keychain."
   # Pin the actual certificate hash so a partial name cannot select another team.
   identity_hash="$(awk -v team="($team_id)" -v name="${CSC_NAME:-}" '
-    /"Developer ID Application: / && index($0, team) && index($0, name) { print $2; exit }
+    /"Developer ID Application: / && index($0, team) && (name == "" || index($0, name)) { print $2; exit }
   ' <<<"$signing_identities")"
   [[ -n "$identity_hash" ]] || fail "No matching Developer ID Application certificate for Mezair Ltd ($team_id) in the keychain."
   export CSC_NAME="$identity_hash"
@@ -179,8 +180,11 @@ if [[ "$notarize" == true ]]; then
   xcrun --find notarytool >/dev/null || fail "Xcode notarytool is not available. Install/select Xcode 13 or newer."
   xcrun --find stapler >/dev/null || fail "Xcode stapler is not available. Install/select Xcode command line tools."
   prepare_api_key_from_base64
-  if env_present APPLE_API_KEY && [[ ! -f "${APPLE_API_KEY}" ]]; then
-    fail "APPLE_API_KEY must point to an existing .p8 file."
+  if env_present APPLE_API_KEY && [[ ! -s "${APPLE_API_KEY}" ]]; then
+    fail "APPLE_API_KEY must point to a nonempty .p8 file."
+  fi
+  if env_present APPLE_TEAM_ID && [[ "$APPLE_TEAM_ID" != "$team_id" ]]; then
+    fail "APPLE_TEAM_ID must match Mezair Ltd ($team_id)."
   fi
   notary_method_count="$(count_completed_notary_methods)"
   if [[ "${notary_method_count}" -ne 1 ]]; then

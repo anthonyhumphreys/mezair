@@ -822,13 +822,16 @@ export function BrowserWorkspaceClient({
   }, [auth.scopes, ready, refresh, runCommand, selectedThreadId, sessions, workspaceId]);
 
   const decideApproval = useCallback(async (approvalId: string, decision: "accept" | "decline") => {
-    if (!workspaceId || !ready || !auth.scopes.includes("approve-action")) return;
+    if (!workspaceId || !ready || !grantKey || grantKey !== loadedGrantKey || !auth.scopes.includes("approve-action")) return;
+    const generation = workspaceGeneration.current;
     const approval = approvals.find((item) => approvalIdFor(item) === approvalId);
     if (!approval || (decision === "accept" && approvalView(approval).reviewInDesktop)) return;
     await runCommand({ operation: "chat.approve", workspaceId, payload: commandPayload("chat.approve", { sessionId: approval.sessionId, requestKey: approval.requestKey, decision }) });
+    if (generation !== workspaceGeneration.current) return;
     const next = await runCommand<unknown[]>({ operation: "chat.approvals.list", workspaceId, payload: commandPayload("chat.approvals.list", {}) });
+    if (generation !== workspaceGeneration.current || !next) return;
     setApprovals(listValue(next).map(parseApproval).filter((value): value is RawApproval => value !== null));
-  }, [approvals, auth.scopes, ready, runCommand, workspaceId]);
+  }, [approvals, auth.scopes, grantKey, loadedGrantKey, ready, runCommand, workspaceId]);
 
   const runWorkflow = useCallback(async (runId: string) => {
     if (!workspaceId || !ready || !auth.scopes.includes("submit-task")) return;

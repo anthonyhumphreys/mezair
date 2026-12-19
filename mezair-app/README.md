@@ -115,10 +115,21 @@ Run the matching command on its target platform. Pushing an `app-v<version>` tag
 builds and publishes all three platforms to the same GitHub Release. Windows
 also uploads the installer, portable executable, update metadata, and SHA-256
 checksums as the `mezair-windows-x64` Actions artifact. Windows builds are unsigned.
-The macOS tag build is unsigned and not notarized; its release assets include a
-SHA-256 manifest. A manual dispatch offers signed/notarized macOS packaging when
-Developer ID and Apple notarization credentials are configured. Automatic updates
-remain disabled for macOS.
+The macOS workflow requires a Mezair Ltd Developer ID signature, Gatekeeper
+acceptance and a stapled notarization ticket before uploading the DMG, ZIP and
+SHA-256 manifest. If signing fails, other platforms can still publish their assets.
+Automatic updates remain disabled for macOS.
+
+Configure the `mezair-production` GitHub environment with `CSC_LINK` (base64 of
+the Developer ID Application certificate and private key exported as a password-protected
+P12), `CSC_KEY_PASSWORD`, `APPLE_API_KEY_BASE64` (base64 of the App Store Connect
+team key's P8), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. Keep key files outside
+the checkout. Limit access to workflows that can use this environment.
+
+Run **Mezair App Release macOS Apple Silicon** manually from a trusted commit
+with **verify_only** enabled to test the full signing and notarization process
+without creating a tag or uploading release assets. Disable it only to publish
+the matching app version. Tag pushes always use the release path.
 
 ## Architecture
 

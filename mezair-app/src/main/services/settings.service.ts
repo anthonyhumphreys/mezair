@@ -94,6 +94,8 @@ interface SettingsRow {
   theme: string | null;
   custom_themes: string | null;
   user_role: string | null;
+  onboarding_step: AppSettings['onboardingStep'];
+  show_all_tools: number;
   active_workspace_id: string | null;
   github_pat: Buffer | null;
   github_username: string | null;
@@ -478,6 +480,8 @@ export function getSettings(): AppSettings {
     codeReviewQuickGlanceRubric: row.code_review_quick_glance_rubric ?? undefined,
     codeReviewSeniorDevRubric: row.code_review_senior_dev_rubric ?? undefined,
     userRole: (row.user_role as AppSettings['userRole']) ?? undefined,
+    onboardingStep: row.onboarding_step ?? 'welcome',
+    showAllTools: row.show_all_tools === 1,
     activeWorkspaceId: row.active_workspace_id ?? undefined,
     githubPat: decryptSecret(row.github_pat, 'settings.githubPat'),
     githubUsername: row.github_username ?? undefined,
@@ -768,6 +772,17 @@ export function updateSettings(partial: Partial<AppSettings>): void {
     setClauses.push('code_review_senior_dev_rubric = ?');
     values.push(partial.codeReviewSeniorDevRubric || null);
   }
+  if (partial.onboardingStep !== undefined) {
+    if (!['welcome', 'workspace', 'done'].includes(partial.onboardingStep)) {
+      throw new Error('Unknown onboarding step');
+    }
+    setClauses.push('onboarding_step = ?');
+    values.push(partial.onboardingStep);
+  }
+  if (partial.showAllTools !== undefined) {
+    setClauses.push('show_all_tools = ?');
+    values.push(partial.showAllTools === true ? 1 : 0);
+  }
   if (partial.userRole !== undefined) {
     setClauses.push('user_role = ?');
     values.push(partial.userRole || null);
@@ -952,7 +967,8 @@ export function resetOnboardingState(): void {
   try {
     const db = getDb();
     db.prepare(
-      'UPDATE settings SET user_role = NULL, active_workspace_id = NULL WHERE id = 1',
+      `UPDATE settings SET user_role = NULL, active_workspace_id = NULL,
+        onboarding_step = 'welcome', show_all_tools = 0 WHERE id = 1`,
     ).run();
     db.prepare('DELETE FROM workspace_preferences').run();
     db.prepare('DELETE FROM workspace_repos').run();

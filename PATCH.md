@@ -808,6 +808,8 @@ protocols, environment variables, paths, documentation and the shared horse-M
 artwork. The SVG in `branding/mezair-mark.svg` owns the mark geometry. Keep light
 and dark presentation, reduced motion and accessible live text intact.
 
+The desktop application identifier is `dev.mezair.app.desktop`. Mac release tags
+require team signing, Apple notarization and ticket verification before upload.
 The iPhone and Android identifiers are both `dev.mezair.app.mobile.companion`.
 Keep the CarPlay entitlement on the phone alone. Watch and widgets share the
 App Group and retain separate signing profiles.

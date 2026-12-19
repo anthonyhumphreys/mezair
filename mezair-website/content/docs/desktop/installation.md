@@ -31,7 +31,7 @@ Builds are attached to the `app-v*` releases in the [mezair repository](https://
 
 > **About signed builds**
 >
-> Check the release notes. They state whether that build is signed and notarised. Unsigned builds may be blocked by Gatekeeper. Follow the release note's quarantine-removal instruction only after verifying the checksum. Removing quarantine does not sign or notarise the app. Never use that step to make an unverified download appear safe.
+> Starting with 0.8.6, official macOS releases require Developer ID signing and Apple notarization. Check the release notes when using older builds. If Gatekeeper warns you about the download, verify the source and checksum before proceeding. The new application identifier may cause macOS to ask for permissions again.
 >
 > [Sponsoring Mezair on GitHub](https://github.com/sponsors/anthonyhumphreys) helps pay for the Apple Developer membership.
 

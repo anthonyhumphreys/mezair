@@ -30,7 +30,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { MezairMark } from "@/components/site/mezair-mark";
 import { ChatComposerDock } from "../../../mezair-app/src/renderer/components/chat/shared/ChatComposerDock";
-import { appendComposerPrefill } from "../../../mezair-app/src/renderer/components/chat/chat-composer-intent";
+import { appendComposerPrefill } from "../../../mezair-app/src/renderer/components/chat/shared/composer-prefill";
 import { ChatEmptyState } from "../../../mezair-app/src/renderer/components/chat/ChatEmptyState";
 import { WorkspaceStart } from "@/components/workspace/workspace-start";
 import { WorkspaceMessageContent } from "@/components/workspace/workspace-message-content";

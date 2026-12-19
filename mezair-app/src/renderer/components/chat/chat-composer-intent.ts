@@ -12,9 +12,7 @@ export function isCurrentComposerDraft(
   return submitted.draftKey === current.draftKey && submitted.revision === current.revision;
 }
 
-export function appendComposerPrefill(current: string, incoming: string): string {
-  return current.trim() ? `${current}\n\n${incoming}` : incoming;
-}
+export { appendComposerPrefill } from './shared/composer-prefill';
 
 export function getFollowUpFeedback(result: ChatFollowUpResult): {
   kind: 'success' | 'error';

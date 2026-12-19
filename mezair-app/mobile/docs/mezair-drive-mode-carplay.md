@@ -1,72 +1,46 @@
 # Mezair Drive Mode for CarPlay
 
-Mezair Drive Mode is a constrained companion surface for supervising agents while away from the desk.
-It is for awareness, interruption, safe delegation, and capture. It is not a mobile version of the
-desktop app.
+Drive Mode is an opt-in, English-language voice experience on iOS 26.4 or later.
+The [voice plan](carplay-voice-plan.md) covers interaction and pilot acceptance.
 
-The [CarPlay voice experience plan](carplay-voice-plan.md) covers the proposed conversation,
-locked-phone operation and rollout. The sections below describe the current implementation.
+## Set up while parked
 
-## What CarPlay Can Do
+1. Pair the iPhone with a Mac running a compatible version of Mezair. In Settings, choose
+   the active host and pin one workspace under CarPlay Drive Mode.
+2. Optionally allow note capture and choose an alias to hear before each confirmation.
+   Anyone in the vehicle can hear responses and confirm a draft.
+3. Enable Drive Mode, allow microphone and speech access and try a voice update. Recognition
+   requires local English support. The parked sample only reads status.
+4. On CarPlay, select **Talk to Mezair** and ask “What needs my attention?” after the cue.
+   Follow up with “How many are blocked?” Say “stop” to end or tap End at any time.
 
-- Show grouped status for approvals, sessions, and items needing desktop review.
-- Pause an individual session or pause all sessions. In the current implementation this maps to a
-  safe interrupt of active Codex turns.
-- Decline an approval.
-- Approve an approval only when the host policy classifies it as low risk, explicitly allows
-  CarPlay, and says no full review is required.
-- Mark approvals for later desktop review.
-- Capture parking-lot notes into Workspace Notes.
-- Ask the paired desktop host to prepare a handover.
+To save a thought, say “Take a note” and dictate up to 240 UTF-16 units. Use “replace that
+with…” to correct it. Say “save it” or “save note” after the read-back, or “cancel” to discard.
+Confirmation expires after 30 seconds. Check Workspace Notes if the host did not acknowledge
+a submission. Drive Mode never retries it automatically. It cannot approve work, run commands,
+interrupt agents, or start a handover.
 
-## What CarPlay Cannot Do
+## Connection and privacy
 
-CarPlay never exposes code diffs, logs, terminal output, arbitrary prompts, shell execution, merge
-actions, deployment actions, package publishing, migrations, secret changes, IAM changes, or
-destructive file/repo actions.
+The app uses encrypted Mesh for accounts and the authenticated HTTP API for direct pairings.
+The native scene exchanges only counts and confirmed drafts with the companion. Speech uses
+local recognition. Cached counts last at most one minute within a conversation. Permission
+failures clear those counts. The App Group no longer holds a Drive token or snapshot.
 
-Anything ambiguous, destructive, production-affecting, medium/high risk, or requiring context is
-shown as:
-
-```text
-Requires desktop review
-```
-
-## Policy Gate
-
-The policy lives in `src/shared/companion-policy.ts` and is enforced on the host API before approval
-resolution. Native UI state is not trusted as the safety boundary.
-
-The CarPlay approval rule is:
-
-- `allowedSurfaces` includes `carplay`
-- `risk` is `low`
-- `requiresFullReview` is `false`
-
-Unknown risk is treated as high risk. File changes require desktop review.
+Enabling Drive Mode makes the selected pairing or the current account session available in
+device-only Keychain storage after the first unlock. Turning it off restores unlocked-only
+account storage and deletes the Drive pairing copy. Switching hosts or workspaces clears setup.
+Only a workspace with full repository visibility can supply voice counts. Account notes require
+the steer tier. The host rechecks workspace and confirmation before persisting a note.
 
 ## Host API
 
-The paired companion server exposes narrow CarPlay endpoints under `/api/carplay` using the existing
-bearer token pairing model:
+Voice uses only these operations. The other companion and Siri controls are separate.
 
-- `GET /api/carplay`
-- `GET /api/carplay/approvals/:approvalId`
-- `POST /api/carplay/sessions/:sessionId/pause`
-- `POST /api/carplay/sessions/pause-all`
-- `POST /api/carplay/approvals/:approvalId/approve`
-- `POST /api/carplay/approvals/:approvalId/decline`
-- `POST /api/carplay/approvals/:approvalId/later`
-- `POST /api/carplay/notes`
-- `POST /api/carplay/handover`
-
-The event stream also emits companion events for sessions, approvals, notes, CarPlay actions, and
-handover preparation.
-
-## Workspace Notes
-
-Parking-lot dictation lands in Workspace Notes. The desktop surface is available in the app sidebar
-as `Workspace Notes`, where notes can be accepted or dismissed.
+- Status uses `GET /api/carplay/voice?workspaceId=…` or `read.carplay-snapshot` with
+  `voice: 1` and an explicit workspace ID.
+- Saving uses `POST /api/carplay/notes` or `command.carplay-note` with the pinned workspace,
+  exact body, source and a short-lived confirmation ID. The note ID deduplicates callbacks.
 
 ## Feature Flags
 
@@ -122,17 +96,14 @@ MEZAIR_ENABLE_CARPLAY=true pnpm --dir mobile exec expo prebuild --platform ios
 pnpm --dir mobile ios --device
 ```
 
-When CarPlay is enabled the Expo app publishes the paired host connection and latest Drive snapshot
-to the App Group. The CarPlay scene reads that state, refreshes `/api/carplay`, and invokes the same
-narrow host actions as the mobile wrapper. Use a simulator or local CarPlay-capable development setup
-where available. If entitlement support is missing, the JavaScript policy, host API, Workspace Notes,
-and Siri/CarPlay source generation remain testable without runtime CarPlay attachment.
+On macOS, also run the Swift dialogue tests and the mobile bridge tests from `mezair-app/`.
 
-## Known Limitations
+```bash
+swiftc mobile/plugins/drive/DriveConversation.swift mobile/plugins/__tests__/DriveConversationTests.swift -o /tmp/mezair-drive-tests
+/tmp/mezair-drive-tests
+node --test mobile/lib/__tests__/drive-mode.test.mjs
+```
 
-- Pause currently interrupts active turns rather than persisting a separate paused-session state.
-- The native CarPlay scene is intentionally shallow and limited to status, approval detail, pause,
-  decline, review-later, and handover actions.
-- Apple's [voice-based conversation category](https://developer.apple.com/documentation/carplay/voice-based-conversation)
-  calls for a way to start a conversation on the main template. The current list interface lacks that
-  entry point. Keep Drive Mode opt-in until the voice experience is built and tested in CarPlay.
+Before general release, verify a locked cold launch, microphone routing, incoming calls,
+Siri, reconnects, revoked access and lost acknowledgements on a parked CarPlay system
+with both pairing methods. Keep the feature opt-in until those checks pass.

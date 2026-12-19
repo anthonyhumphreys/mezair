@@ -47,10 +47,14 @@ test('enabling and disabling CarPlay keeps the app group and phone scene intact'
   });
   const scenes = info.UIApplicationSceneManifest.UISceneConfigurations;
   assert.equal(scenes.CPTemplateApplicationSceneSessionRoleApplication.length, 1);
+  assert.match(info.NSMicrophoneUsageDescription, /Drive Mode/);
+  assert.match(info.NSSpeechRecognitionUsageDescription, /iPhone/);
   const disabled = driveMods(false, true);
   assert.deepEqual(await apply(disabled.entitlements, caps), groups);
   await apply(disabled.infoPlist, info);
   assert.deepEqual(scenes, phone);
+  assert.equal(info.NSMicrophoneUsageDescription, undefined);
+  assert.equal(info.NSSpeechRecognitionUsageDescription, undefined);
 });
 
 test('only phone Debug uses the development profile, and disabling removes it', async () => {

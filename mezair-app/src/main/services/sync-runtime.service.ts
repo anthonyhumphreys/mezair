@@ -1412,6 +1412,19 @@ async function dispatchMeshHostOperationOnce(
       });
     }
     if (input.operation === 'read.carplay-snapshot') {
+      if (isRecord(payload) && 'voice' in payload) {
+        if (
+          payload['voice'] !== 1 ||
+          typeof payload['workspaceId'] !== 'string' ||
+          input.scope.repositoryIds.length
+        )
+          throw new Error('Drive requires access to a whole workspace.');
+        assertMeshWorkspaceAccess(input, payload['workspaceId']);
+        return companion.getDriveVoiceStatus(
+          payload['workspaceId'],
+          requireMeshEnrollmentPrincipal(input).tier === 'steer',
+        );
+      }
       return companion.getMeshCarPlaySnapshot();
     }
     if (input.operation === 'read.carplay-approval') {
@@ -1689,6 +1702,11 @@ async function dispatchMeshHostOperationOnce(
     ) {
       throw new Error('command.carplay-note requires a valid note.');
     }
+    if (
+      'voice' in payload &&
+      (typeof payload['workspaceId'] !== 'string' || input.scope.repositoryIds.length)
+    )
+      throw new Error('Drive requires an explicit, unrestricted workspace.');
     payload['workspaceId'] = requireMeshWorkspaceForMutation(
       input,
       typeof payload['workspaceId'] === 'string' ? payload['workspaceId'] : undefined,

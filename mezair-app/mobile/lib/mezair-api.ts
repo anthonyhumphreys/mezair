@@ -759,6 +759,7 @@ async function requestAccountMachine(
   connection: CompanionConnection,
   operation: MeshMachineOperation,
   payload: unknown,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const machine = await getMeshMachineSession(requireAccountHostEnrollment(connection));
   if (!machine.host.operations.includes(operation)) {
@@ -767,7 +768,8 @@ async function requestAccountMachine(
     );
   }
   try {
-    return await machine.request(operation, payload);
+    if (signal?.aborted) throw new Error('Drive request cancelled.');
+    return await machine.request(operation, payload, undefined, signal);
   } catch (error) {
     if (error instanceof Error && error.message === 'machine-request-uncertain') {
       throw new Error(
@@ -793,11 +795,12 @@ export function requestEncryptedCompanionOperation(
   connection: CompanionConnection,
   operation: MeshMachineOperation,
   payload: unknown,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   if (connection.authMode !== 'account') {
     throw new Error('An encrypted Mesh request requires an account-mode host connection.');
   }
-  return requestAccountMachine(connection, operation, payload);
+  return requestAccountMachine(connection, operation, payload, signal);
 }
 
 function mapChatThreads(value: unknown): MobileChatThreadSummary[] {

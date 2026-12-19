@@ -40,6 +40,7 @@ import {
   titleStyle,
 } from '@/components/companion-ui';
 import { useCompanion } from '@/contexts/companion-context';
+import { DriveModeSetup } from '@/components/drive-mode-setup';
 
 const subscribeMeshStatus = (listener: () => void) => mobileMeshSessions.onStatus(listener);
 
@@ -302,6 +303,8 @@ export default function SettingsScreen() {
           <EmptyState title="No host" body="Scan a pairing code or enter a token." />
         )}
       </Panel>
+
+      <DriveModeSetup />
 
       <Panel>
         <View style={panelHeaderStyle}>

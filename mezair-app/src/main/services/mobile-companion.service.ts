@@ -24,6 +24,7 @@ import QRCode from 'qrcode';
 import type {
   CarPlayApprovalRequest,
   CarPlayDriveSnapshot,
+  DriveVoiceStatus,
   CarPlayNoteRequest,
   CarPlaySessionSummary,
   ChatAttachment,
@@ -91,7 +92,11 @@ import {
   saveChatEntry,
 } from './chat-persistence.service.js';
 import { getCodexRegistrySnapshot } from './codex-registry.service.js';
-import { createWorkspaceNote, listWorkspaceNotes } from './workspace-notes.service.js';
+import {
+  createWorkspaceNote,
+  listWorkspaceNotes,
+  saveConfirmedDriveNote,
+} from './workspace-notes.service.js';
 import { listAgentRuns } from './agent-run.service.js';
 import {
   getItem as getLifecycleItem,
@@ -1129,6 +1134,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   if (pathParts[0] === 'api' && pathParts[1] === 'carplay') {
+    if (req.method === 'GET' && url.pathname === '/api/carplay/voice') {
+      res.setHeader('Cache-Control', 'no-store');
+      const canSave = authn.auth.kind === 'paired' || authn.auth.tier === 'steer';
+      sendJson(res, 200, getDriveVoiceStatus(url.searchParams.get('workspaceId') ?? '', canSave));
+      return;
+    }
     await handleCarPlayRequest(req, res, pathParts);
     return;
   }
@@ -1313,6 +1324,15 @@ async function handleCarPlayRequest(
 
   if (req.method === 'POST' && pathParts[2] === 'notes') {
     const body = await readJsonBody<CarPlayNoteRequest>(req);
+    if (body.voice !== undefined) {
+      const fresh = await authenticateRequest(req);
+      if (!fresh.ok || (fresh.auth.kind === 'enrollment' && fresh.auth.tier !== 'steer')) {
+        sendJson(res, 403, { error: 'Note access denied.' });
+        return;
+      }
+      sendJson(res, 201, createMeshCarPlayNote(body));
+      return;
+    }
     const note = createWorkspaceNote({
       workspaceId: body.workspaceId ?? getSettings().activeWorkspaceId ?? undefined,
       repo: body.repo,
@@ -1928,6 +1948,41 @@ export function resolveMobileActiveWorkspace(
   return undefined;
 }
 
+function requireDriveWorkspace(workspaceId: string | undefined): string {
+  if (
+    typeof workspaceId !== 'string' ||
+    !workspaceId.trim() ||
+    getWorkspace(workspaceId).id !== workspaceId
+  )
+    throw new Error('Choose an available Drive workspace.');
+  return workspaceId;
+}
+
+export function getDriveVoiceStatus(workspaceId: string, canSave: boolean): DriveVoiceStatus {
+  requireDriveWorkspace(workspaceId);
+  const sessions = listCompanionSessions().filter((s) => s.workspaceId === workspaceId);
+  const ids = new Set(sessions.map((s) => s.id));
+  const requests = new Set<string>();
+  const blocked = new Set<string>();
+  let desktop = 0;
+  for (const approval of listCompanionApprovals()) {
+    if (!ids.has(approval.sessionId)) continue;
+    const id = approvalId(approval.sessionId, approval.requestKey);
+    if (requests.has(id)) continue;
+    requests.add(id);
+    blocked.add(approval.sessionId);
+    if (buildApprovalPolicy(approval).requiresFullReview) desktop++;
+  }
+  return {
+    workspaceId,
+    canSave,
+    desktop,
+    pending: requests.size,
+    blocked: blocked.size,
+    running: sessions.filter((s) => s.status === 'busy' && !blocked.has(s.id)).length,
+  };
+}
+
 export function getCarPlayDriveSnapshot(): CarPlayDriveSnapshot {
   const overview = getMobileOverview();
   const approvals = listCarPlayApprovalRequests();
@@ -2044,6 +2099,34 @@ export function createMeshCarPlayNote(input: CarPlayNoteRequest) {
     (input.source !== 'carplay' && input.source !== 'siri')
   )
     throw new Error('CarPlay note request is invalid.');
+  if (input.voice !== undefined) {
+    const { id, expiresAt } = input.voice ?? {};
+    const now = Date.now();
+    if (
+      input.source !== 'carplay' ||
+      input.repo !== undefined ||
+      input.body.length > 240 ||
+      typeof id !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) ||
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt <= now ||
+      expiresAt > now + 30000
+    )
+      throw new Error('Invalid or expired Drive confirmation.');
+    const { note, created } = saveConfirmedDriveNote(
+      id,
+      requireDriveWorkspace(input.workspaceId),
+      input.body.trim(),
+    );
+    if (created)
+      pushCompanionNotification(
+        'notes',
+        'Captured note',
+        'A workspace note is ready for desktop review.',
+        note.source,
+      );
+    return note;
+  }
   const note = createWorkspaceNote({
     workspaceId: input.workspaceId ?? getSettings().activeWorkspaceId ?? undefined,
     repo: input.repo,

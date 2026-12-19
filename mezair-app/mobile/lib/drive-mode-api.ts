@@ -1,6 +1,7 @@
 import type {
   CarPlayApprovalRequest,
   CarPlayDriveSnapshot,
+  DriveVoiceStatus,
   CarPlayNoteRequest,
   CarPlaySessionSummary,
   CompanionSurface,
@@ -122,22 +123,68 @@ export async function markDriveApprovalForLater(
   );
 }
 
+export async function fetchDriveVoiceStatus(
+  connection: CompanionConnection,
+  workspaceId: string,
+  signal?: AbortSignal,
+): Promise<DriveVoiceStatus> {
+  const result =
+    connection.authMode === 'account'
+      ? await requestEncryptedCompanionOperation(
+          connection,
+          'read.carplay-snapshot',
+          { voice: 1, workspaceId },
+          signal,
+        )
+      : await fetchCarPlayJson<unknown>(
+          connection,
+          '/api/carplay/voice?workspaceId=' + encodeURIComponent(workspaceId),
+          { signal },
+        );
+  if (
+    !isRecord(result) ||
+    result.workspaceId !== workspaceId ||
+    typeof result.canSave !== 'boolean'
+  )
+    throw new Error('Drive workspace unavailable.');
+  const count = (value: unknown) => {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+      throw new Error('Invalid Drive count.');
+    return value;
+  };
+  return {
+    workspaceId,
+    canSave: result.canSave,
+    running: count(result.running),
+    pending: count(result.pending),
+    blocked: count(result.blocked),
+    desktop: count(result.desktop),
+  };
+}
+
 export async function createDriveNote(
   connection: CompanionConnection,
   note: CarPlayNoteRequest,
-): Promise<void> {
-  if (connection.authMode === 'account') {
-    const result = await requestEncryptedCompanionOperation(connection, 'command.carplay-note', {
-      ...note,
-      source: note.source ?? 'carplay',
-    });
-    mapWorkspaceNote(result);
-    return;
-  }
-  await fetchCarPlayJson(connection, '/api/carplay/notes', {
-    method: 'POST',
-    body: JSON.stringify({ ...note, source: note.source ?? 'carplay' }),
-  });
+  signal?: AbortSignal,
+): Promise<WorkspaceNote> {
+  const result =
+    connection.authMode === 'account'
+      ? await requestEncryptedCompanionOperation(connection, 'command.carplay-note', note, signal)
+      : await fetchCarPlayJson<unknown>(connection, '/api/carplay/notes', {
+          method: 'POST',
+          body: JSON.stringify(note),
+          signal,
+        });
+  const saved = mapWorkspaceNote(result);
+  if (
+    note.voice &&
+    (saved.id !== note.voice.id ||
+      saved.workspaceId !== note.workspaceId ||
+      saved.source !== 'carplay' ||
+      saved.body !== note.body.trim())
+  )
+    throw new Error('The host did not confirm this note.');
+  return saved;
 }
 
 export async function prepareDriveHandover(
@@ -333,6 +380,7 @@ async function fetchCarPlayJson<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
+  if (connection.authMode === 'account') throw new Error('Encrypted connection required.');
   const response = await fetch(`${connection.baseUrl}${path}`, {
     ...init,
     headers: {

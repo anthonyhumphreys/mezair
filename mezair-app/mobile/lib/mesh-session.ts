@@ -1023,13 +1023,19 @@ export class MeshMachineSessionConnection {
     }
   }
 
-  async request(operation: string, payload: unknown, requestId = randomId()): Promise<unknown> {
+  async request(
+    operation: string,
+    payload: unknown,
+    requestId = randomId(),
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     await this.readyPromise;
     if (!this.host.operations.includes(operation as MeshMachineOperation))
       throw new MeshMachineRequestError('machine-operation-unavailable', true);
     return this.control(
       { kind: 'request', requestId, operation: operation as MeshMachineOperation, payload },
       !operation.startsWith('read.'),
+      signal,
     );
   }
   subscribe(handlers: MeshMachineEventHandlers): () => void {
@@ -1049,7 +1055,11 @@ export class MeshMachineSessionConnection {
     this.terminate('retired');
   }
 
-  private control(payload: MeshMachineClientPayload, mutating = false): Promise<unknown> {
+  private control(
+    payload: MeshMachineClientPayload,
+    mutating = false,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     if (!this.isOpen)
       return Promise.reject(new MeshMachineRequestError('machine-session-closed', true));
     const id = payload.requestId;
@@ -1070,7 +1080,7 @@ export class MeshMachineSessionConnection {
       void this.outbound
         .run(
           async () => {
-            if (!this.isOpen || !this.pending.has(id))
+            if (signal?.aborted || !this.isOpen || !this.pending.has(id))
               throw new MeshMachineRequestError('machine-session-closed');
             const sequence = this.clientSequence;
             const envelope = await encryptFrame(this.clientToHostKey, payload, {
@@ -1082,7 +1092,7 @@ export class MeshMachineSessionConnection {
               requestId: id,
               sequence,
             });
-            if (!this.isOpen || !this.pending.has(id))
+            if (signal?.aborted || !this.isOpen || !this.pending.has(id))
               throw new MeshMachineRequestError('machine-session-closed');
             // A timed-out queued encryption must not consume a sequence that was never sent.
             this.clientSequence += 1;

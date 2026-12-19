@@ -1715,7 +1715,18 @@ export interface CarPlayDriveSnapshot {
   }>;
 }
 
+/** Only aggregate values are safe to share with the voice scene. */
+export interface DriveVoiceStatus {
+  workspaceId: string;
+  running: number;
+  pending: number;
+  blocked: number;
+  desktop: number;
+  canSave: boolean;
+}
+
 export interface CarPlayNoteRequest {
+  voice?: { id: string; expiresAt: number };
   workspaceId?: string;
   repo?: string;
   body: string;

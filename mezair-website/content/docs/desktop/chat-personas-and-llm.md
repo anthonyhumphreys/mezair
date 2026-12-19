@@ -24,6 +24,8 @@ Chat sessions in a workspace draw on your repositories, work items and current b
 
 Grok Build, Devin and LLMGateway are set up under **Agent providers**; see [Chat, surfaces and agent runs](/docs/desktop/chat-canvas-and-agent-runs).
 
+If your team already runs an AG-UI endpoint, use [Chat → External agent](/docs/desktop/external-agents) to open a thread with that agent.
+
 Credentials saved through Mezair are encrypted by the main process. Claude Code authentication stays with the local CLI. The interface never sees raw API keys or Claude login material.
 
 ## Set up a provider
@@ -116,7 +118,7 @@ Switch persona mid-conversation when the job changes, say from building to revie
 
 ## What the model sees
 
-Mezair sends:
+For built-in workspace sessions, Mezair sends:
 
 - the active workspace and its repositories
 - indexed summaries of the relevant repository

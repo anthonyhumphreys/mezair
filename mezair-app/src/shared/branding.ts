@@ -29,7 +29,7 @@ const mezairBrand: Brand = {
   accentForeground: '#0b1020',
   accentGlow: 'rgba(253, 126, 20, 0.18)',
   accentGradientEnd: '#ffd43b',
-  appId: 'dev.anthonyhumphreys.mezair',
+  appId: 'dev.mezair.app.desktop',
   copyright: 'AnthonyHumphreys.dev',
   showBrandLogo: false,
   outroLabel: 'Mezair',

@@ -18,7 +18,10 @@ interface Discovery {
 
 const initial: Discovery = { signedIn: false, checking: false, hosts: [] };
 
-export function useAccountHosts(connected: boolean, refreshConnections: () => Promise<void>) {
+export function useAccountHosts(
+  connected: boolean,
+  refreshConnections: (signal: AbortSignal) => Promise<void>,
+) {
   const [state, setState] = useState(initial);
   const current = useRef<AbortController | null>(null);
   const reload = useRef(refreshConnections);
@@ -54,10 +57,10 @@ export function useAccountHosts(connected: boolean, refreshConnections: () => Pr
         const hosts = await dialAccountHosts(account, signal);
         if (signal.aborted) return;
         const ready = hosts.some((host) => host.outcome === 'ready');
-        if (ready) await reload.current();
+        if (ready) await reload.current(signal);
         if (signal.aborted) return;
         setState({ signedIn: true, checking: false, hosts });
-        if (!ready && remaining > 0 && hosts.some((host) => host.outcome === 'approval-required')) {
+        if (remaining > 0 && hosts.some((host) => host.outcome === 'approval-required')) {
           retry.current = setTimeout(() => {
             if (AppState.currentState === 'active' && !signal.aborted) void discover(remaining - 1);
           }, 10_000);

@@ -51,10 +51,15 @@ function update(work: (version: number) => Promise<void>) {
   return action;
 }
 
-export async function driveSetup(): Promise<Setup | null> {
+async function readStoredSetup(): Promise<Setup | null> {
   if (Platform.OS !== 'ios') return null;
   const value = await SecureStore.getItemAsync(key);
   return value ? (JSON.parse(value) as Setup) : null;
+}
+
+// Settings can render a new roster while its secure-store update is still queued.
+export function driveSetup() {
+  return updating.then(readStoredSetup);
 }
 
 async function clear() {
@@ -165,7 +170,7 @@ export async function checkDriveSelection(connection: CompanionConnection) {
 export function syncDriveWorkspaces(connection: CompanionConnection, workspaceIds: string[]) {
   if (!driveBridge) return Promise.resolve();
   const action = updating.then(async () => {
-    const setup = await driveSetup();
+    const setup = await readStoredSetup();
     if (!setup?.workspaceIds || !sameHost(setup.connection, connection)) return;
     const ids = [...new Set(workspaceIds)].sort();
     if (JSON.stringify(ids) === JSON.stringify(setup.workspaceIds)) return;

@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Linking, Switch, Text, TextInput, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useIsFocused } from 'expo-router';
 import { useCompanion } from '@/contexts/companion-context';
 import { disableDrive, driveBridge, driveSetup, enableDrive } from '@/lib/drive-mode-bridge';
 import {
@@ -25,9 +25,12 @@ export function DriveModeSetup() {
   const [trying, setTrying] = useState(false);
   const [message, setMessage] = useState('');
   const workspaces = overview?.workspaces ?? [];
+  const rosterKey = JSON.stringify(workspaces.map((w) => w.id).sort());
   const workspace = workspaces.find((w) => w.id === noteId);
   const available = !!workspaces.length && !usingCachedOverview && !error;
-  const refresh = useCallback(() => {
+  const focused = useIsFocused();
+  useEffect(() => {
+    if (!focused) return;
     let current = true;
     void driveSetup()
       .then((setup) => {
@@ -48,8 +51,7 @@ export function DriveModeSetup() {
       current = false;
       driveBridge?.stopSample();
     };
-  }, [connection]);
-  useFocusEffect(refresh);
+  }, [connection, focused, rosterKey]);
   const setup = async () => {
     setBusy(true);
     setMessage('');

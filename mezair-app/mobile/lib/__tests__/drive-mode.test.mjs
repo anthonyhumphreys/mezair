@@ -239,7 +239,13 @@ test('reports all workspaces once, independently of the optional notes destinati
   await tick();
   assert.equal(f.scope.calls.at(-1).params.workspaceId, 'studio');
   assert.equal(f.scope.replies.at(-1).value.saved, true);
-  await f.syncDriveWorkspaces(connection, ['home', 'other']);
+  const removing = f.syncDriveWorkspaces(connection, ['home', 'other']);
+  // A Settings read started in the same render must wait for the roster write.
+  const settings = await f.driveSetup();
+  await removing;
+  assert.equal(settings.notes, false);
+  assert.equal(settings.workspaceId, undefined);
+  await f.syncDriveWorkspaces(connection, ['home', 'studio']);
   assert.equal((await f.driveSetup()).notes, false);
   f.emit(write);
   await tick();

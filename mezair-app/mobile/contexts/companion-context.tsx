@@ -210,7 +210,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       try {
         const nextOverview = await fetchOverview(connection, workspaceId);
         if (requestId !== overviewRequestIdRef.current) return;
-        applyOverview(nextOverview);
         const ids = nextOverview.workspaces.map((workspace) => workspace.id).sort();
         const roster = JSON.stringify([connection.id, ids]);
         if (lastDriveRoster.current !== roster) {
@@ -219,6 +218,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
             if (lastDriveRoster.current === roster) lastDriveRoster.current = null;
           });
         }
+        applyOverview(nextOverview);
         void saveCachedOverview(connection.id, nextOverview);
       } catch (err) {
         if (requestId !== overviewRequestIdRef.current) return;
@@ -389,12 +389,15 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     [resetHostState],
   );
 
-  const refreshConnections = useCallback(async () => {
+  const refreshConnections = useCallback(async (signal?: AbortSignal) => {
     const state = await loadConnectionState();
+    if (signal?.aborted) return;
     const activeConnection =
       state.connections.find((candidate) => candidate.id === state.activeConnectionId) ?? null;
     const changed = activeConnection?.id !== connection?.id;
     if (changed) await disableDrive();
+    // Sign-out and newer discovery attempts cancel the old host list, even during Drive cleanup.
+    if (signal?.aborted) return;
     setConnections(state.connections);
     setConnection((current) =>
       current !== null &&

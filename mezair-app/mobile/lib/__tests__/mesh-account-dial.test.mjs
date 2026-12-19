@@ -91,6 +91,20 @@ test('WorkOS host becomes active on approval without a QR code or presence RPC',
   assert.equal(active.token, '');
 });
 
+test('approving a second Mac on retry preserves the active Mac', async () => {
+  const f = fixture([host, { ...host, enrollmentId: 'studio', machineId: 'studio' }]);
+  f.scope.connect = async (id) => {
+    if (id === 'studio') throw new f.MeshMachineRequestError('approval-required');
+    return { route: { url } };
+  };
+  assert.deepEqual((await f.discover()).map((item) => item.outcome), ['ready', 'approval-required']);
+  f.scope.connect = async () => ({ route: { url } });
+  assert.deepEqual((await f.discover()).map((item) => item.outcome), ['ready', 'ready']);
+  const state = await f.loadConnectionState();
+  assert.equal(state.activeConnectionId, 'acct:mac');
+  assert.equal(state.connections.length, 2);
+});
+
 test('a QR pairing and account host at the same address retain independent credentials and selection', async () => {
   const f = fixture();
   await f.discover();

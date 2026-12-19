@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveManifestChunk } from './bundle-manifest.mjs';
+import { resolveManifestChunk, workspaceEntries } from './bundle-manifest.mjs';
 
 test('manifest source resolution prefers an exact key', () => {
   const exact = { file: 'exact.js', name: 'ProfileCategory' };
@@ -41,4 +41,16 @@ test('manifest source resolution rejects missing and ambiguous fallbacks', () =>
       ),
     /Ambiguous manifest entry/,
   );
+});
+
+test('workspace journeys include the lazy shell and exclude unrelated onboarding steps', () => {
+  assert.deepEqual(workspaceEntries({ 'index.html': { file: 'index.js' } }), ['index.html']);
+  for (const key of ['WorkspaceRoutes.tsx', '_WorkspaceRoutes-abc.js']) {
+    const manifest = {
+      'index.html': { dynamicImports: ['welcome.tsx', key] },
+      'welcome.tsx': { name: 'Welcome' },
+      [key]: { name: 'WorkspaceRoutes' },
+    };
+    assert.deepEqual(workspaceEntries(manifest), ['index.html', key]);
+  }
 });

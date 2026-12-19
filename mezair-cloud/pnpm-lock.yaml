@@ -5,6 +5,8 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  semver@6: 6.3.2
+  semver@7: 7.8.6
   brace-expansion@5: 5.0.12
   esbuild: 0.28.1
   nanoid@3: 3.3.18
@@ -41,7 +43,7 @@ importers:
         version: 8.71.1(eslint@10.12.0)(typescript@5.9.3)
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@22.20.5)(vite@6.4.5(@types/node@22.20.5)(tsx@4.23.15))
+        version: 4.1.12(@types/node@22.20.5)(vite@6.4.6(@types/node@22.20.5)(tsx@4.23.15))
       wrangler:
         specifier: 4.147.0
         version: 4.147.0(@cloudflare/workers-types@5.20261016.1)(@types/node@22.20.5)
@@ -83,7 +85,7 @@ importers:
         version: link:../../packages/runtime
       "@vitejs/plugin-react":
         specifier: ^5.2.0
-        version: 5.2.0(vite@6.4.5(@types/node@22.20.5)(tsx@4.23.15))
+        version: 5.2.0(vite@6.4.6(@types/node@22.20.5)(tsx@4.23.15))
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -91,8 +93,8 @@ importers:
         specifier: ^18.3.1
         version: 18.3.1(react@18.3.1)
       vite:
-        specifier: ^6.4.5
-        version: 6.4.5(@types/node@22.20.5)(tsx@4.23.15)
+        specifier: ^6.4.6
+        version: 6.4.6(@types/node@22.20.5)(tsx@4.23.15)
     devDependencies:
       "@mezair/cloud-cli":
         specifier: workspace:*
@@ -186,8 +188,8 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
       vite:
-        specifier: ^6.4.5
-        version: 6.4.5(@types/node@22.20.5)(tsx@4.23.15)
+        specifier: ^6.4.6
+        version: 6.4.6(@types/node@22.20.5)(tsx@4.23.15)
 
   packages/cli:
     dependencies:
@@ -231,8 +233,8 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
       vite:
-        specifier: ^6.4.5
-        version: 6.4.5(@types/node@22.20.5)(tsx@4.23.15)
+        specifier: ^6.4.6
+        version: 6.4.6(@types/node@22.20.5)(tsx@4.23.15)
     devDependencies:
       "@mezair-cloud/auth":
         specifier: workspace:^
@@ -323,8 +325,8 @@ importers:
         specifier: workspace:*
         version: link:../runtime
       vite:
-        specifier: ^6.4.5
-        version: 6.4.5(@types/node@22.20.5)(tsx@4.23.15)
+        specifier: ^6.4.6
+        version: 6.4.6(@types/node@22.20.5)(tsx@4.23.15)
 
   packages/runtime:
     dependencies:
@@ -1709,6 +1711,9 @@ packages:
         integrity: sha512-i4YPS4B6ts7bjn7UwLnGjiZdprOvHvgGobFZsYK3GIY3E5hIqtj0rReU69BcTpGp+fvtraSNXeG1l+jtJvF55w==,
       }
     engines: { node: ">=18.0.0" }
+    deprecated: |-
+      Deprecated due to a bug in custom logger data redaction. Upgrade to the latest version. If you used a custom logger with this
+        version, review your logs and rotate any credentials or other secrets. See https://github.com/aws/aws-sdk-js-v3/issues/8393.
 
   "@smithy/credential-provider-imds@4.5.2":
     resolution:
@@ -2689,17 +2694,17 @@ packages:
         integrity: sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ==,
       }
 
-  semver@6.3.1:
+  semver@6.3.2:
     resolution:
       {
-        integrity: sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA==,
+        integrity: sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==,
       }
     hasBin: true
 
-  semver@7.8.5:
+  semver@7.8.6:
     resolution:
       {
-        integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==,
+        integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==,
       }
     engines: { node: ">=10" }
     hasBin: true
@@ -2871,10 +2876,10 @@ packages:
         integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==,
       }
 
-  vite@6.4.5:
+  vite@6.4.6:
     resolution:
       {
-        integrity: sha512-4enwjFfi4IwtEh0w+jPzpLVOFQiPHmmzPxcHXQOyEur47o6u0jE573DmGpjA+7irXoMLYRZD5ZaFUEneS3abPg==,
+        integrity: sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==,
       }
     engines: { node: ^18.0.0 || ^20.0.0 || >=22.0.0 }
     hasBin: true
@@ -3411,7 +3416,7 @@ snapshots:
       debug: 4.4.3
       gensync: 1.0.0-beta.2
       json5: 2.2.3
-      semver: 6.3.1
+      semver: 6.3.2
     transitivePeerDependencies:
       - supports-color
 
@@ -3429,7 +3434,7 @@ snapshots:
       "@babel/helper-validator-option": 7.29.7
       browserslist: 4.29.3
       lru-cache: 5.1.1
-      semver: 6.3.1
+      semver: 6.3.2
 
   "@babel/helper-globals@7.29.7": {}
 
@@ -4065,7 +4070,7 @@ snapshots:
       "@typescript-eslint/visitor-keys": 8.71.1
       debug: 4.4.3
       minimatch: 11.0.12
-      semver: 7.8.5
+      semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@5.9.3)
       typescript: 5.9.3
@@ -4088,7 +4093,7 @@ snapshots:
       "@typescript-eslint/types": 8.71.1
       eslint-visitor-keys: 5.0.1
 
-  "@vitejs/plugin-react@5.2.0(vite@6.4.5(@types/node@22.20.5)(tsx@4.23.15))":
+  "@vitejs/plugin-react@5.2.0(vite@6.4.6(@types/node@22.20.5)(tsx@4.23.15))":
     dependencies:
       "@babel/core": 7.29.7
       "@babel/plugin-transform-react-jsx-self": 7.29.7(@babel/core@7.29.7)
@@ -4096,7 +4101,7 @@ snapshots:
       "@rolldown/pluginutils": 1.0.0-rc.3
       "@types/babel__core": 7.20.5
       react-refresh: 0.18.0
-      vite: 6.4.5(@types/node@22.20.5)(tsx@4.23.15)
+      vite: 6.4.6(@types/node@22.20.5)(tsx@4.23.15)
     transitivePeerDependencies:
       - supports-color
 
@@ -4109,13 +4114,13 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.0
 
-  "@vitest/mocker@4.1.12(vite@6.4.5(@types/node@22.20.5)(tsx@4.23.15))":
+  "@vitest/mocker@4.1.12(vite@6.4.6(@types/node@22.20.5)(tsx@4.23.15))":
     dependencies:
       "@vitest/spy": 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 6.4.5(@types/node@22.20.5)(tsx@4.23.15)
+      vite: 6.4.6(@types/node@22.20.5)(tsx@4.23.15)
 
   "@vitest/pretty-format@4.1.12":
     dependencies:
@@ -4554,15 +4559,15 @@ snapshots:
     dependencies:
       loose-envify: 1.4.0
 
-  semver@6.3.1: {}
+  semver@6.3.2: {}
 
-  semver@7.8.5: {}
+  semver@7.8.6: {}
 
   sharp@0.35.5(@types/node@22.20.5):
     dependencies:
       "@img/colour": 1.1.0
       detect-libc: 2.1.2
-      semver: 7.8.5
+      semver: 7.8.6
     optionalDependencies:
       "@img/sharp-darwin-arm64": 0.35.5
       "@img/sharp-darwin-x64": 0.35.5
@@ -4665,7 +4670,7 @@ snapshots:
     dependencies:
       punycode: 2.3.1
 
-  vite@6.4.5(@types/node@22.20.5)(tsx@4.23.15):
+  vite@6.4.6(@types/node@22.20.5)(tsx@4.23.15):
     dependencies:
       esbuild: 0.28.1
       fdir: 6.5.0(picomatch@4.0.7)
@@ -4678,10 +4683,10 @@ snapshots:
       fsevents: 2.3.3
       tsx: 4.23.15
 
-  vitest@4.1.12(@types/node@22.20.5)(vite@6.4.5(@types/node@22.20.5)(tsx@4.23.15)):
+  vitest@4.1.12(@types/node@22.20.5)(vite@6.4.6(@types/node@22.20.5)(tsx@4.23.15)):
     dependencies:
       "@vitest/expect": 4.1.12
-      "@vitest/mocker": 4.1.12(vite@6.4.5(@types/node@22.20.5)(tsx@4.23.15))
+      "@vitest/mocker": 4.1.12(vite@6.4.6(@types/node@22.20.5)(tsx@4.23.15))
       "@vitest/pretty-format": 4.1.12
       "@vitest/runner": 4.1.12
       "@vitest/snapshot": 4.1.12
@@ -4698,7 +4703,7 @@ snapshots:
       tinyexec: 1.3.1
       tinyglobby: 0.2.17
       tinyrainbow: 3.2.0
-      vite: 6.4.5(@types/node@22.20.5)(tsx@4.23.15)
+      vite: 6.4.6(@types/node@22.20.5)(tsx@4.23.15)
       why-is-node-running: 2.3.0
     optionalDependencies:
       "@types/node": 22.20.5

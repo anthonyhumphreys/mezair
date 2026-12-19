@@ -45,6 +45,14 @@ describe('searchSettings (ST7)', () => {
     expect(results.some((r) => r.panel?.id === 'git' && r.category.id === 'delivery')).toBe(true);
   });
 
+  it('routes field labels and aliases to the owning panel', () => {
+    expect(searchSettings('ollama url')[0]).toMatchObject({
+      panel: { id: 'local-model' },
+      field: { key: 'ollamaEndpoint' },
+    });
+    expect(searchSettings('deployment name')[0]?.field?.key).toBe('foundryDeploymentName');
+  });
+
   it('matches keywords case-insensitively', () => {
     const results = searchSettings('OLLAMA');
     expect(results.some((r) => r.panel?.id === 'local-model')).toBe(true);

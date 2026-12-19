@@ -34,6 +34,11 @@ export default async function AccountOverviewPage() {
         </Link>
       </header>
 
+      {ctx.status === "backend-unconfigured" ? (
+        <BackendNotConfigured />
+      ) : (
+        <OverviewData identity={ctx.identity} />
+      )}
       <Card>
         <CardHeader>
           <CardTitle>Sign-in</CardTitle>
@@ -56,12 +61,6 @@ export default async function AccountOverviewPage() {
           </dl>
         </CardContent>
       </Card>
-
-      {ctx.status === "backend-unconfigured" ? (
-        <BackendNotConfigured />
-      ) : (
-        <OverviewData identity={ctx.identity} />
-      )}
     </div>
   );
 }
@@ -79,6 +78,13 @@ async function OverviewData({ identity }: { identity: HostedIdentity }) {
 
   return (
     <>
+      {devices.ok && (
+        <Button asChild className="w-fit">
+          {devices.data.devices.some((device) => !device.revoked)
+            ? <Link href="/account/workspace">Open workspace <ArrowRight aria-hidden="true" /></Link>
+            : <Link href="/account/devices">Connect your first machine <ArrowRight aria-hidden="true" /></Link>}
+        </Button>
+      )}
       <Card>
         <CardHeader>
           <div className="flex items-start justify-between gap-3">

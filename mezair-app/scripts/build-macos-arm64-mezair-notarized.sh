@@ -10,7 +10,11 @@ Build, sign, and notarize Mezair for macOS Apple Silicon.
 
 Usage:
   pnpm run dist:mac:arm64:mezair:notarized
+  pnpm run dist:mac:arm64:mezair:signed
   bash scripts/build-macos-arm64-mezair-notarized.sh
+
+--sign-only builds into dist/signed using the Mezair Ltd Developer ID Application
+identity in the local keychain. It skips notarization and never publishes.
 
 Required host tools:
   macOS on Apple Silicon, Xcode command line tools, notarytool, stapler.
@@ -126,6 +130,17 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   exit 0
 fi
 
+team_id="8JKS2SZ3MY"
+output_dir="dist"
+notarize=true
+if [[ "${1:-}" == "--sign-only" ]]; then
+  output_dir="dist/signed"
+  notarize=false
+  # Select only a local Developer ID identity, even on a multi-team build host.
+  unset CSC_LINK CSC_KEY_PASSWORD
+  export CSC_NAME="(${team_id})"
+fi
+
 [[ "$(uname -s)" == "Darwin" ]] || fail "macOS signing and notarization must run on macOS."
 if [[ "$(uname -m)" != "arm64" && "${ALLOW_NON_ARM64_HOST:-0}" != "1" ]]; then
   fail "This script targets Apple Silicon and expects an arm64 host. Set ALLOW_NON_ARM64_HOST=1 to override."
@@ -134,48 +149,43 @@ fi
 require_command node
 require_command pnpm
 require_command codesign
-require_command spctl
 require_command hdiutil
 require_command unzip
 require_command xcrun
-xcrun --find notarytool >/dev/null || fail "Xcode notarytool is not available. Install/select Xcode 13 or newer."
-xcrun --find stapler >/dev/null || fail "Xcode stapler is not available. Install/select Xcode command line tools."
-
-prepare_api_key_from_base64
-
-if env_present APPLE_API_KEY && [[ ! -f "${APPLE_API_KEY}" ]]; then
-  fail "APPLE_API_KEY must point to an existing .p8 file."
-fi
 
 if env_present CSC_LINK; then
   require_env_group "Developer ID certificate signing" CSC_LINK CSC_KEY_PASSWORD
-elif env_present CSC_NAME; then
-  require_command security
-  signing_identities="$(security find-identity -v -p codesigning 2>/dev/null)" || fail "Could not inspect code-signing identities in the keychain."
-  if ! grep -F "${CSC_NAME}" <<<"${signing_identities}" | grep -q 'Developer ID Application:'; then
-    fail "CSC_NAME does not identify a valid Developer ID Application certificate."
-  fi
-elif [[ "${ALLOW_SIGNING_AUTO_DISCOVERY:-0}" != "1" ]]; then
-  fail "Set CSC_LINK + CSC_KEY_PASSWORD, or CSC_NAME. Use ALLOW_SIGNING_AUTO_DISCOVERY=1 only when the intended Developer ID identity is already installed."
 else
+  if ! env_present CSC_NAME && [[ "${ALLOW_SIGNING_AUTO_DISCOVERY:-0}" != "1" ]]; then
+    fail "Set CSC_LINK + CSC_KEY_PASSWORD, CSC_NAME or ALLOW_SIGNING_AUTO_DISCOVERY=1."
+  fi
   require_command security
   signing_identities="$(security find-identity -v -p codesigning 2>/dev/null)" || fail "Could not inspect code-signing identities in the keychain."
-  if ! grep -q 'Developer ID Application:' <<<"${signing_identities}"; then
-    fail "No Developer ID Application certificate is installed for electron-builder to discover."
-  fi
+  # Pin the actual certificate hash so a partial name cannot select another team.
+  identity_hash="$(awk -v team="($team_id)" -v name="${CSC_NAME:-}" '
+    /"Developer ID Application: / && index($0, team) && index($0, name) { print $2; exit }
+  ' <<<"$signing_identities")"
+  [[ -n "$identity_hash" ]] || fail "No matching Developer ID Application certificate for Mezair Ltd ($team_id) in the keychain."
+  export CSC_NAME="$identity_hash"
 fi
 
 if [[ "${CSC_IDENTITY_AUTO_DISCOVERY:-}" == "false" ]]; then
-  fail "CSC_IDENTITY_AUTO_DISCOVERY=false disables the signing path needed for notarization. Unset it or set it to true."
+  fail "CSC_IDENTITY_AUTO_DISCOVERY=false disables signing. Unset it or set it to true."
 fi
 export CSC_IDENTITY_AUTO_DISCOVERY="${CSC_IDENTITY_AUTO_DISCOVERY:-true}"
 
-notary_method_count="$(count_completed_notary_methods)"
-if [[ "${notary_method_count}" -eq 0 ]]; then
-  fail "No notarization credentials were provided. Run with --help for the supported environment variables."
-fi
-if [[ "${notary_method_count}" -gt 1 ]]; then
-  fail "Multiple notarization credential strategies are configured. Use exactly one to avoid signing for one team and notarizing with another. Very on-brand, but no."
+if [[ "$notarize" == true ]]; then
+  require_command spctl
+  xcrun --find notarytool >/dev/null || fail "Xcode notarytool is not available. Install/select Xcode 13 or newer."
+  xcrun --find stapler >/dev/null || fail "Xcode stapler is not available. Install/select Xcode command line tools."
+  prepare_api_key_from_base64
+  if env_present APPLE_API_KEY && [[ ! -f "${APPLE_API_KEY}" ]]; then
+    fail "APPLE_API_KEY must point to an existing .p8 file."
+  fi
+  notary_method_count="$(count_completed_notary_methods)"
+  if [[ "${notary_method_count}" -ne 1 ]]; then
+    fail "Configure exactly one notarization credential strategy. Run with --help for details."
+  fi
 fi
 
 export MEZAIR_BUILD_BRAND="mezair"
@@ -186,36 +196,40 @@ if [[ ! -d node_modules && "${SKIP_PNPM_INSTALL:-0}" != "1" ]]; then
   pnpm install --frozen-lockfile
 fi
 
-info "building signed and notarized Mezair macOS arm64 artifacts"
+info "building signed Mezair macOS arm64 artifacts (notarize=$notarize)"
 node scripts/dist.mjs \
   --mac dmg zip \
   --arm64 \
   --publish never \
   --brand=mezair \
+  -c.directories.output="$output_dir" \
   -c.forceCodeSigning=true \
   -c.mac.forceCodeSigning=true \
   -c.mac.type=distribution \
-  -c.mac.notarize=true
+  -c.mac.notarize="$notarize"
 
-app_path="dist/mac-arm64/Mezair.app"
-[[ -d "${app_path}" ]] || fail "Expected notarized app was not found at ${app_path}."
+app_path="$output_dir/mac-arm64/Mezair.app"
+[[ -d "${app_path}" ]] || fail "Expected app was not found at ${app_path}."
 
 info "validating Developer ID signature"
 signature_info="$(codesign -dv --verbose=4 "${app_path}" 2>&1)" || fail "Could not inspect the app signature."
 if ! grep -q 'Authority=Developer ID Application:' <<<"${signature_info}"; then
   fail "The app is not signed with a Developer ID Application certificate."
 fi
+grep -Fxq "TeamIdentifier=$team_id" <<<"$signature_info" || fail "Unexpected Apple signing team."
+grep -Fxq 'Identifier=dev.mezair.app.desktop' <<<"$signature_info" || fail "Unexpected desktop bundle ID."
 codesign --verify --deep --strict --verbose=2 "${app_path}"
 
-info "validating Gatekeeper assessment"
-spctl --assess --type execute --verbose=2 "${app_path}"
-
-info "validating notarization ticket"
-xcrun stapler validate "${app_path}"
+if [[ "$notarize" == true ]]; then
+  info "validating Gatekeeper assessment"
+  spctl --assess --type execute --verbose=2 "${app_path}"
+  info "validating notarization ticket"
+  xcrun stapler validate "${app_path}"
+fi
 
 shopt -s nullglob
-dmg_artifacts=(dist/Mezair-[0-9]*-arm64.dmg)
-zip_artifacts=(dist/Mezair-[0-9]*-arm64-mac.zip)
+dmg_artifacts=("$output_dir"/Mezair-[0-9]*-arm64.dmg)
+zip_artifacts=("$output_dir"/Mezair-[0-9]*-arm64-mac.zip)
 [[ "${#dmg_artifacts[@]}" -eq 1 ]] || fail "Expected one versioned arm64 DMG, found ${#dmg_artifacts[@]}."
 [[ "${#zip_artifacts[@]}" -eq 1 ]] || fail "Expected one versioned arm64 ZIP, found ${#zip_artifacts[@]}."
 

@@ -145,7 +145,7 @@ export function ThreadPullRequests({
         title="Link this thread to a pull request"
       >
         <GitPullRequest size={13} />
-        <span>
+        <span className="sr-only @min-[40rem]/thread:not-sr-only">
           {loading
             ? 'PRs…'
             : loadError

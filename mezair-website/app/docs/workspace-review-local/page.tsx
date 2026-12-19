@@ -86,7 +86,10 @@ const fixtureWorkspace: WorkspaceViewModel = {
     {
       id: "fixture-approval-1",
       title: "Run the repository test suite",
-      detail: "Desktop requested approval to run pnpm test in web-app.",
+      detail: "Verify the changes before review.",
+      command: "pnpm test",
+      origin: "Local UI fixture · web-app · Browser workspace review",
+      risk: "low",
       scope: "web-app · submit-task",
       state: "pending",
     },

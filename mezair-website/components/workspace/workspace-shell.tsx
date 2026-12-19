@@ -3,7 +3,6 @@
 import {
   AlertCircle,
   ArrowUp,
-  Check,
   CheckCircle2,
   ChevronDown,
   Circle,
@@ -24,19 +23,20 @@ import {
   Send,
   Square,
   TerminalSquare,
-  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Children } from "react";
 import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { MezairMark } from "@/components/site/mezair-mark";
+import { ChatComposerDock } from "../../../mezair-app/src/renderer/components/chat/shared/ChatComposerDock";
+import { appendComposerPrefill } from "../../../mezair-app/src/renderer/components/chat/chat-composer-intent";
 import { ChatEmptyState } from "../../../mezair-app/src/renderer/components/chat/ChatEmptyState";
 import { WorkspaceStart } from "@/components/workspace/workspace-start";
 import { WorkspaceMessageContent } from "@/components/workspace/workspace-message-content";
 import { cn } from "@/lib/utils";
 import {
+  ChatRequestEvidence,
   ChatAssistantMessageBody,
   ChatAssistantMessageFrame,
   ChatAssistantMessageHeader,
@@ -229,7 +229,7 @@ export function WorkspaceShell({ model, actions = {}, onboarding, execution, tar
 
   const onComposerKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         void sendMessage();
       }
@@ -270,11 +270,11 @@ export function WorkspaceShell({ model, actions = {}, onboarding, execution, tar
   const title = activeRepository?.name ?? (connected ? "Workspace" : "Mezair");
 
   return (
-    <section aria-label="Mezair workspace" className={cn("workspace-shell mezair-chat-theme flex h-dvh min-h-[32rem] flex-col overflow-hidden bg-background", className)}>
+    <section aria-label="Mezair workspace" className={cn("workspace-shell mezair-chat-theme flex h-dvh min-h-0 flex-col overflow-hidden bg-background", className)}>
       <header className="flex min-h-14 items-center justify-between gap-3 border-b px-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-3">
           <Link href="/account/workspace" aria-label="Mezair workspace home" className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-md px-2 font-semibold tracking-[-0.02em] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <MezairMark className="h-6 w-9 text-foreground" />Mezair
+            <MezairMark className="h-6 w-9 text-foreground" /><span className="hidden sm:inline">Mezair</span>
           </Link>
           <span className="hidden h-6 w-px bg-border sm:block" aria-hidden="true" />
           <div className="hidden min-w-0 sm:block">
@@ -284,7 +284,7 @@ export function WorkspaceShell({ model, actions = {}, onboarding, execution, tar
             </p>
           </div>
         </div>
-        <div className="flex min-w-0 shrink-0 items-center gap-2">
+        <div className="flex min-w-0 shrink-0 items-center gap-1 sm:gap-2">
           {onboarding && onboarding.machines.length > 0 && connected ? (
             <span className="hidden max-w-52 items-center gap-1.5 truncate text-xs text-muted-foreground sm:flex">
               <Laptop className="size-3.5 shrink-0" aria-hidden="true" />{targetLabel ?? currentMachine?.displayName ?? model.connection.desktopName ?? "Connected machine"}
@@ -297,7 +297,7 @@ export function WorkspaceShell({ model, actions = {}, onboarding, execution, tar
           <Link href="/account/devices" aria-label="Manage paired machines" title="Manage paired machines" className="inline-flex size-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <Laptop className="size-4" aria-hidden="true" />
           </Link>
-          {headerSlot ? <div className="flex items-center gap-1">{Children.toArray(headerSlot)}</div> : null}
+          {headerSlot ? <div className="flex items-center gap-1">{headerSlot}</div> : null}
           {connected ? <button
             type="button"
             className="inline-flex min-h-10 items-center gap-1.5 rounded-md border px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
@@ -305,13 +305,14 @@ export function WorkspaceShell({ model, actions = {}, onboarding, execution, tar
             aria-controls="workspace-mobile-view-menu"
             onClick={() => setMobileMenuOpen((open) => !open)}
           >
-            {VIEW_LABELS[activeView]}
+            <span className="min-[400px]:hidden">Views</span>
+            <span className="hidden min-[400px]:inline">{VIEW_LABELS[activeView]}</span>
             <ChevronDown className="size-3.5" aria-hidden="true" />
           </button> : null}
         </div>
       </header>
 
-      <div className={cn("grid min-h-0 flex-1", activeView === "conversation" ? "lg:grid-cols-[15rem_minmax(0,1fr)]" : "lg:grid-cols-[13rem_minmax(0,1fr)_minmax(20rem,0.42fr)]")}>
+      <div className={cn("grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]", activeView === "conversation" ? "lg:grid-cols-[15rem_minmax(0,1fr)]" : "lg:grid-cols-[13rem_minmax(0,1fr)_minmax(20rem,0.42fr)]")}>
         <WorkspaceRail
           model={model}
           actions={actions}
@@ -322,7 +323,7 @@ export function WorkspaceShell({ model, actions = {}, onboarding, execution, tar
         />
 
         <section className="flex min-h-0 min-w-0 flex-col lg:border-l" aria-label="Workspace content">
-          {connected ? <div className="border-b lg:hidden">
+          {connected ? <div className={cn("border-b lg:hidden", !mobileMenuOpen && "workspace-mobile-projects")}>
             <WorkspaceMobileNav model={model} actions={actions} onSelectSession={onSelectSession} />
           </div> : null}
           {connected ? <div
@@ -594,6 +595,7 @@ function ConversationPanel({
   onShowApprovals: () => void;
 }) {
   const activeSession = model.sessions.find((session) => session.id === model.activeSessionId);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const lastTranscriptKey = useRef<string | undefined>(undefined);
@@ -624,7 +626,7 @@ function ConversationPanel({
   const pendingApproval = model.approvals.some((approval) => approval.state === "pending");
 
   return (
-    <div className="flex h-full min-h-[34rem] flex-col">
+    <div className="relative flex h-full min-h-0 flex-col">
       <div className="flex min-h-12 items-center justify-between gap-3 border-b px-4">
         <div className="min-w-0">
           <p className="max-h-10 overflow-hidden break-words text-sm font-medium leading-5">{activeSession?.title ?? "What should we work on?"}</p>
@@ -649,90 +651,102 @@ function ConversationPanel({
 
       <div
         ref={transcriptRef}
+        data-chat-scroll-container
+        aria-label="Chat transcript"
+        role="region"
+        tabIndex={0}
         onScroll={(event) => {
           const transcript = event.currentTarget;
           followOutput.current = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 96;
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+        className="min-h-0 flex-1 overflow-y-auto"
       >
-        {!ready && onboarding ? (
-          <WorkspaceStart {...onboarding} />
-        ) : !activeSession || model.messages.length === 0 ? (
-          <ChatEmptyState
-            personaId="coder"
-            hasRepos={model.repositories.length > 0}
-            hasGovernanceDocs={false}
-            isDbExpertPersona={false}
-            onSuggestionClick={setDraft}
-          />
-        ) : (
-          <ol className="mx-auto grid w-full max-w-[1040px] gap-5" aria-label="Conversation messages" aria-live="polite">
-            {model.messages.map((message) => (
-              <li key={message.id} className={cn(message.pending && "opacity-70")}>
-                {message.role !== "user" ? (
-                  <ChatMessageRow align="start">
-                    <ChatAssistantMessageFrame>
-                      <ChatAssistantMessageHeader>
-                        <span className="size-1.5 rounded-full bg-text-tertiary" aria-hidden="true" />
-                        <span>{message.role === "system" ? "Activity" : "Mezair"}</span>
-                        {message.createdAt ? <time dateTime={message.createdAt}>{formatTimestamp(message.createdAt)}</time> : null}
-                      </ChatAssistantMessageHeader>
-                      <ChatAssistantMessageBody>
-                        <WorkspaceMessageContent content={message.content} />
-                      </ChatAssistantMessageBody>
-                    </ChatAssistantMessageFrame>
-                  </ChatMessageRow>
-                ) : (
-                  <ChatMessageRow align="end">
-                    <ChatUserMessageFrame>
-                      <ChatUserMessageHeader>
-                        You
-                        {message.createdAt ? <time dateTime={message.createdAt}>{formatTimestamp(message.createdAt)}</time> : null}
-                      </ChatUserMessageHeader>
-                      <ChatUserMessageSurface>
-                        <p className="whitespace-pre-wrap break-words leading-relaxed [overflow-wrap:anywhere]">{message.content}</p>
-                      </ChatUserMessageSurface>
-                    </ChatUserMessageFrame>
-                  </ChatMessageRow>
-                )}
-              </li>
-            ))}
-          </ol>
-        )}
+        <div data-chat-transcript-content className="min-h-full px-4 pt-5 sm:px-6">
+          {!ready && onboarding ? (
+            <WorkspaceStart {...onboarding} />
+          ) : !activeSession || model.messages.length === 0 ? (
+            <ChatEmptyState
+              personaId="coder"
+              hasRepos={model.repositories.length > 0}
+              hasGovernanceDocs={false}
+              isDbExpertPersona={false}
+              onSuggestionClick={(prompt) => {
+                setDraft(appendComposerPrefill(draft, prompt));
+                editorRef.current?.focus();
+              }}
+            />
+          ) : (
+            <ol className="mx-auto grid w-full max-w-[1040px] gap-5" aria-label="Conversation messages" aria-live="polite">
+              {model.messages.map((message) => (
+                <li key={message.id} className={cn(message.pending && "opacity-70")}>
+                  {message.role !== "user" ? (
+                    <ChatMessageRow align="start">
+                      <ChatAssistantMessageFrame>
+                        <ChatAssistantMessageHeader>
+                          <span className="size-1.5 rounded-full bg-text-tertiary" aria-hidden="true" />
+                          <span>{message.role === "system" ? "Activity" : "Mezair"}</span>
+                          {message.createdAt ? <time dateTime={message.createdAt}>{formatTimestamp(message.createdAt)}</time> : null}
+                        </ChatAssistantMessageHeader>
+                        <ChatAssistantMessageBody>
+                          <WorkspaceMessageContent content={message.content} />
+                        </ChatAssistantMessageBody>
+                      </ChatAssistantMessageFrame>
+                    </ChatMessageRow>
+                  ) : (
+                    <ChatMessageRow align="end">
+                      <ChatUserMessageFrame>
+                        <ChatUserMessageHeader>
+                          You
+                          {message.createdAt ? <time dateTime={message.createdAt}>{formatTimestamp(message.createdAt)}</time> : null}
+                        </ChatUserMessageHeader>
+                        <ChatUserMessageSurface>
+                          <p className="whitespace-pre-wrap break-words leading-relaxed [overflow-wrap:anywhere]">{message.content}</p>
+                        </ChatUserMessageSurface>
+                      </ChatUserMessageFrame>
+                    </ChatMessageRow>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
       </div>
 
-      <ChatComposerFrame className="shrink-0">
-        <ChatComposerSurface hasContent={draft.trim().length > 0} disabled={!ready || !selectedTargetIsConnected}>
-          {ready && !selectedTargetIsConnected ? <p role="status" className="px-4 pt-2 text-xs text-text-tertiary">Connect to {onboarding?.machines.find((machine) => machine.enrollmentId === onboarding.selectedEnrollmentId)?.displayName ?? "the selected machine"} to continue.</p> : null}
-          {ready && execution && !execution.chatAvailable ? <p role="status" className="px-4 pt-2 text-xs text-text-tertiary">{execution.unavailableReason ?? "Chat is unavailable on this machine."}</p> : null}
-          <label htmlFor="workspace-message" className="sr-only">Message Mezair</label>
-          <ChatComposerEditor
-            id="workspace-message"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={onComposerKeyDown}
-            placeholder="Message Mezair"
-            disabled={!ready || !selectedTargetIsConnected}
-            rows={1}
-          />
-          <ChatComposerFooter>
-            <div className="min-w-0 flex-1">
-              {ready && (execution || onboarding) ? <ExecutionControlsBar controls={execution} onboarding={onboarding} targetLabel={targetLabel} /> : null}
-              <p className="px-1 pt-1 text-[0.6875rem] text-text-tertiary">Cmd/Ctrl + Enter to send.</p>
-            </div>
-            <button
-              type="button"
-              aria-label="Send message"
-              title="Send message (⌘ Enter)"
-              className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent text-bg-primary transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg-secondary disabled:pointer-events-none disabled:opacity-40"
-          disabled={!canSend || draft.trim().length === 0}
-              onClick={() => void onSend()}
-            >
-              <Send className="size-4" aria-hidden="true" />
-            </button>
-          </ChatComposerFooter>
-        </ChatComposerSurface>
-      </ChatComposerFrame>
+      <ChatComposerDock>
+        <ChatComposerFrame className="workspace-composer">
+          <ChatComposerSurface hasContent={draft.trim().length > 0} disabled={!ready || !selectedTargetIsConnected}>
+            {ready && !selectedTargetIsConnected ? <p role="status" className="px-4 pt-2 text-xs text-text-tertiary">Connect to {onboarding?.machines.find((machine) => machine.enrollmentId === onboarding.selectedEnrollmentId)?.displayName ?? "the selected machine"} to continue.</p> : null}
+            {ready && execution && !execution.chatAvailable ? <p role="status" className="px-4 pt-2 text-xs text-text-tertiary">{execution.unavailableReason ?? "Chat is unavailable on this machine."}</p> : null}
+            <label htmlFor="workspace-message" className="sr-only">Message Mezair</label>
+            <ChatComposerEditor
+              inputRef={editorRef}
+              id="workspace-message"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={onComposerKeyDown}
+              placeholder="Message Mezair"
+              disabled={!ready || !selectedTargetIsConnected}
+              rows={1}
+            />
+            <ChatComposerFooter className="items-end">
+              <div className="min-w-0 flex-1">
+                {ready && (execution || onboarding) ? <ExecutionControlsBar controls={execution} onboarding={onboarding} targetLabel={targetLabel} /> : null}
+                <p className="px-1 pt-1 text-[0.6875rem] text-text-tertiary">Cmd/Ctrl + Enter to send.</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Send message"
+                title="Send message (Cmd/Ctrl + Enter)"
+                className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-accent text-bg-primary transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg-secondary disabled:pointer-events-none disabled:opacity-40"
+            disabled={!canSend || draft.trim().length === 0}
+                onClick={() => void onSend()}
+              >
+                <Send className="size-4" aria-hidden="true" />
+              </button>
+            </ChatComposerFooter>
+          </ChatComposerSurface>
+        </ChatComposerFrame>
+      </ChatComposerDock>
     </div>
   );
 }
@@ -762,10 +776,10 @@ function ExecutionControlsBar({ controls, onboarding, targetLabel }: { controls?
   const targetNeedsConnect = Boolean(selectedMachineId && onboarding?.currentEnrollmentId !== selectedMachineId);
 
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+    <div className="workspace-execution mt-2 flex flex-wrap items-center gap-1.5">
       {onboarding && onboarding.machines.length > 0 ? (
         <label className="flex min-h-9 max-w-[18rem] flex-1 items-center gap-1.5 rounded-md border px-2 text-[0.6875rem] font-medium focus-within:ring-2 focus-within:ring-ring">
-          <span className="shrink-0 text-muted-foreground">Run on</span>
+          <span className="sr-only sm:not-sr-only sm:shrink-0 sm:text-muted-foreground">Run on</span>
           <select
             aria-label="Run on machine"
             value={onboarding.selectedEnrollmentId ?? ""}
@@ -784,38 +798,46 @@ function ExecutionControlsBar({ controls, onboarding, targetLabel }: { controls?
           <span className="truncate text-foreground">{targetLabel ?? "No machine selected"}</span>
         </label>
       )}
-      <label className="flex min-h-9 max-w-[14rem] flex-1 items-center gap-1 rounded-md border px-2 text-[0.6875rem] font-medium focus-within:ring-2 focus-within:ring-ring">
-        <span className="shrink-0 text-muted-foreground">Provider</span>
-        <select
-          aria-label="Model provider"
-          value={controls?.provider ?? ""}
-          onChange={(event) => controls?.onProviderChange?.(event.target.value as WorkspaceExecutionControls["providers"][number]["provider"])}
-          disabled={!controls?.chatAvailable || !controls.onProviderChange || usableProviders.length === 0 || controls.providerSwitchBlocked}
-          className="min-w-0 flex-1 bg-transparent text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {controls?.providers.map((item) => (
-            <option key={item.provider} value={item.provider} disabled={!item.enabled || !item.available}>
-              {PROVIDER_LABELS[item.provider]}{!item.enabled ? " · disabled in Desktop" : !item.available ? " · unavailable" : ""}
-            </option>
-          ))}
-          {!controls || controls.providers.length === 0 ? <option value="">Loading providers…</option> : null}
-        </select>
-      </label>
-      <label className="flex min-h-9 max-w-[14rem] flex-1 items-center gap-1 rounded-md border px-2 text-[0.6875rem] font-medium focus-within:ring-2 focus-within:ring-ring">
-        <span className="shrink-0 text-muted-foreground">Model</span>
-        <select
-          aria-label="Model"
-          value={modelValue}
-          onChange={(event) => controls?.onModelChange?.(event.target.value)}
-          disabled={!controls?.chatAvailable || !provider || !provider.available || provider.models.length === 0 || !controls.onModelChange}
-          className="min-w-0 flex-1 bg-transparent text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {provider?.models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          {!provider?.models.length ? <option value="">No models available</option> : null}
-        </select>
-      </label>
+      <details className="group relative order-last min-w-0 max-w-full">
+        <summary aria-label={`Provider and model: ${provider ? PROVIDER_LABELS[provider.provider] : "Provider"}, ${modelValue || "Model"}`} className="flex min-h-9 cursor-pointer list-none items-center gap-1 rounded-full px-2 text-xs hover:bg-muted">
+          <span className="truncate">{provider ? PROVIDER_LABELS[provider.provider] : "Provider"} · {provider?.models.find((item) => item.id === modelValue)?.label ?? "Model"}</span>
+          <ChevronDown className="size-3 shrink-0 group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="mt-1 grid gap-1">
+          <label className="flex min-h-9 w-full min-w-0 flex-1 items-center gap-1 rounded-md border px-2 text-[0.6875rem] font-medium focus-within:ring-2 focus-within:ring-ring">
+            <span className="shrink-0 text-muted-foreground">Provider</span>
+            <select
+              aria-label="Model provider"
+              value={controls?.provider ?? ""}
+              onChange={(event) => controls?.onProviderChange?.(event.target.value as WorkspaceExecutionControls["providers"][number]["provider"])}
+              disabled={!controls?.chatAvailable || !controls.onProviderChange || usableProviders.length === 0 || controls.providerSwitchBlocked}
+              className="min-w-0 flex-1 bg-transparent text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {controls?.providers.map((item) => (
+                <option key={item.provider} value={item.provider} disabled={!item.enabled || !item.available}>
+                  {PROVIDER_LABELS[item.provider]}{!item.enabled ? " · disabled in Desktop" : !item.available ? " · unavailable" : ""}
+                </option>
+              ))}
+              {!controls || controls.providers.length === 0 ? <option value="">Loading providers…</option> : null}
+            </select>
+          </label>
+          <label className="flex min-h-9 w-full min-w-0 flex-1 items-center gap-1 rounded-md border px-2 text-[0.6875rem] font-medium focus-within:ring-2 focus-within:ring-ring">
+            <span className="shrink-0 text-muted-foreground">Model</span>
+            <select
+              aria-label="Model"
+              value={modelValue}
+              onChange={(event) => controls?.onModelChange?.(event.target.value)}
+              disabled={!controls?.chatAvailable || !provider || !provider.available || provider.models.length === 0 || !controls.onModelChange}
+              className="min-w-0 flex-1 bg-transparent text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {provider?.models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+              {!provider?.models.length ? <option value="">No models available</option> : null}
+            </select>
+          </label>
+        </div>
+      </details>
       <label className="flex min-h-9 max-w-[13rem] flex-1 items-center gap-1 rounded-md border px-2 text-[0.6875rem] font-medium focus-within:ring-2 focus-within:ring-ring">
-        <span className="shrink-0 text-muted-foreground">Access</span>
+        <span className="sr-only sm:not-sr-only sm:shrink-0 sm:text-muted-foreground">Access</span>
         <select
           aria-label="Access mode"
           value={modeValue}
@@ -1008,7 +1030,7 @@ function TerminalPanel({ terminal, actions, ready }: { terminal?: WorkspaceViewM
     return <EmptyWorkspaceState icon={TerminalSquare} title="No terminal output" description="Desktop has not attached a terminal to this session." />;
   }
   return (
-    <div className="flex h-full min-h-[34rem] flex-col bg-[oklch(var(--artifact-bg))] text-[oklch(var(--artifact-text))]">
+    <div className="flex h-full min-h-0 flex-col bg-[oklch(var(--artifact-bg))] text-[oklch(var(--artifact-text))]">
       <div className="artifact-window-bar"><span className="dot dot--accent" /><span className="dot" /><span className="dot" /><span className="ml-2 font-mono text-[0.6875rem] text-[oklch(var(--artifact-dim))]">Desktop terminal</span></div>
       {terminal.detail ? <p className="border-b border-[oklch(var(--artifact-line))] px-4 py-2 font-mono text-[0.6875rem] text-[oklch(var(--artifact-dim))]">{terminal.detail}</p> : null}
       <pre className="terminal-body min-h-0 flex-1 overflow-auto p-4" aria-label="Terminal output">
@@ -1040,7 +1062,7 @@ function PreviewPanel({ preview, actions, ready }: { preview?: WorkspacePreview;
   const canStart = ready && actions.onStartPreview && (preview.state === "stopped" || preview.state === "unavailable" || preview.state === "error");
   const canRefresh = ready && actions.onRefreshPreview && preview.state === "ready";
   return (
-    <div className="flex h-full min-h-[34rem] flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-h-12 items-center justify-between gap-3 border-b px-4">
         <div>
           <h2 className="text-sm font-semibold">Preview</h2>
@@ -1099,9 +1121,46 @@ function RepositoryFacts({ repository }: { repository: WorkspaceViewModel["repos
 }
 
 function ApprovalList({ approvals, actions, ready, canApprove }: { approvals: WorkspaceApproval[]; actions: WorkspaceActions; ready: boolean; canApprove: boolean }) {
+  const [deciding, setDeciding] = useState<string>();
+  const [failure, setFailure] = useState<string>();
   const pending = approvals.filter((approval) => approval.state === "pending");
   if (pending.length === 0) return <p className="text-xs leading-5 text-muted-foreground">No pending approvals.</p>;
-  return <ul className="grid gap-3">{pending.map((approval) => <li key={approval.id} className="grid gap-2 border-t pt-2 first:border-t-0 first:pt-0"><p className="text-xs font-medium">{approval.title}</p><p className="text-[0.6875rem] leading-5 text-muted-foreground">{approval.detail}</p>{approval.scope ? <p className="font-mono text-[0.625rem] text-muted-foreground">scope: {approval.scope}</p> : null}<div className="flex gap-2"><button type="button" className="inline-flex min-h-8 items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50" disabled={!ready || !canApprove || !actions.onApproveAction} onClick={() => void actions.onApproveAction?.(approval.id)}><Check className="size-3.5" aria-hidden="true" />Approve</button><button type="button" className="inline-flex min-h-8 items-center gap-1 rounded-md border px-2.5 text-xs font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50" disabled={!ready || !canApprove || !actions.onRejectAction} onClick={() => void actions.onRejectAction?.(approval.id)}><X className="size-3.5" aria-hidden="true" />Reject</button></div></li>)}</ul>;
+
+  async function decide(id: string, action: WorkspaceActions["onApproveAction"]) {
+    if (!action || deciding) return;
+    setDeciding(id);
+    setFailure(undefined);
+    try {
+      await action(id);
+    } catch {
+      setFailure(id);
+    } finally {
+      setDeciding(undefined);
+    }
+  }
+
+  return (
+    <ul className="grid gap-3">
+      {pending.map((approval) => (
+        <li key={approval.id} className="grid min-w-0 gap-2 break-words border-t pt-3 text-xs first:border-t-0 first:pt-0 [overflow-wrap:anywhere]">
+          <p className="font-semibold">{approval.title}{approval.risk && ` · ${approval.risk} risk`}</p>
+          <p className="text-muted-foreground">{approval.origin}</p>
+          {approval.scope && <p>{approval.scope}</p>}
+          <ChatRequestEvidence action={approval.command} reason={approval.detail} />
+          {approval.reviewInDesktop && <p role="status">{approval.reviewInDesktop}</p>}
+          {failure === approval.id && <p role="alert">Couldn’t confirm the decision. Check Desktop before retrying.</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={!ready || !canApprove || !!deciding || !actions.onRejectAction}
+              onClick={() => void decide(approval.id, actions.onRejectAction)}>Reject</Button>
+            {!approval.reviewInDesktop && (
+              <Button size="sm" variant="outline" disabled={!ready || !canApprove || !!deciding || !actions.onApproveAction}
+                onClick={() => void decide(approval.id, actions.onApproveAction)}>Approve once</Button>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function EmptyWorkspaceState({ icon: Icon, title, description, actionLabel, actionDisabled, onAction }: { icon: typeof CircleDot; title: string; description: string; actionLabel?: string; actionDisabled?: boolean; onAction?: () => void | Promise<void> }) {

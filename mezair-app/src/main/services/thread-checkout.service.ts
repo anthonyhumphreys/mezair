@@ -2,6 +2,7 @@ import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { checkoutHead } from './git-head.js';
 import { simpleGit } from 'simple-git';
 import type {
   CheckoutOptions,
@@ -100,11 +101,19 @@ export function assertCheckoutSelectionIdle(threadId: string): void {
     throw new Error('Checkout setup is still running. Wait before starting this thread.');
 }
 
+// Shared by thread reads and writes. Build the session ID set once per list, even for
+// threads whose first send stopped before the provider assigned an ID.
+export const CHECKOUT_LOCKED_SQL = `CASE
+  WHEN EXISTS (SELECT 1 FROM chat_messages WHERE thread_id = t.id) THEN 1
+  ELSE t.id IN (SELECT thread_id FROM chat_sessions WHERE thread_id IS NOT NULL)
+END`;
+
 export function assertThreadCheckoutMutable(threadId: string): void {
   const db = getDb();
   if (
-    db.prepare(`SELECT 1 FROM chat_sessions WHERE thread_id = ? LIMIT 1`).get(threadId) ||
-    db.prepare(`SELECT 1 FROM chat_messages WHERE thread_id = ? LIMIT 1`).get(threadId)
+    db
+      .prepare(`SELECT 1 FROM chat_threads t WHERE t.id = ? AND (${CHECKOUT_LOCKED_SQL})`)
+      .get(threadId)
   ) {
     throw new Error(
       'This thread has already started. Start a new thread to choose another checkout.',
@@ -142,6 +151,8 @@ export async function selectThreadCheckout(input: ThreadCheckoutInput): Promise<
     let branch: string;
     let baseCommit: string;
     if (input.mode === 'worktree') {
+      if (!options.branches.length)
+        throw new Error('Make a first commit before creating an isolated worktree.');
       if (typeof input.branchName !== 'string' || !input.branchName.trim())
         throw new Error('Enter a new feature branch name.');
       if (typeof input.baseBranch !== 'string' || !options.branches.includes(input.baseBranch))
@@ -165,7 +176,7 @@ export async function selectThreadCheckout(input: ThreadCheckoutInput): Promise<
       if (!selected?.branch) throw new Error('Choose an existing checkout with a branch.');
       checkoutPath = selected.path;
       branch = selected.branch;
-      baseCommit = (await simpleGit(checkoutPath).revparse(['HEAD'])).trim();
+      baseCommit = (await checkoutHead(checkoutPath)) ?? '';
     }
     checkoutPath = fs.realpathSync(checkoutPath);
     const metadata = await getRepoMetadata(checkoutPath);
@@ -267,7 +278,7 @@ export async function validateThreadCheckouts(threadId: string, repoIds?: string
     if (!fs.existsSync(path.join(repo.path, '.git'))) continue;
     const git = simpleGit(repo.path);
     const branch = (await git.raw(['branch', '--show-current'])).trim();
-    const baseCommit = (await git.revparse(['HEAD'])).trim();
+    const baseCommit = (await checkoutHead(repo.path)) ?? '';
     db.prepare(
       `INSERT OR IGNORE INTO thread_checkouts (thread_id, repo_id, source_repo_id, path, branch, base_commit, owned)
       VALUES (?, ?, ?, ?, ?, ?, 0)`,
@@ -291,6 +302,14 @@ export async function validateThreadCheckouts(threadId: string, repoIds?: string
       );
     }
     const branch = (await simpleGit(checkout.path).raw(['branch', '--show-current'])).trim();
+    if (!checkout.owned && !checkout.baseCommit && branch === checkout.branch) {
+      const head = await checkoutHead(checkout.path);
+      if (head) {
+        db.prepare(
+          "UPDATE thread_checkouts SET base_commit = ? WHERE thread_id = ? AND repo_id = ? AND base_commit = ''",
+        ).run(head, threadId, checkout.repoId);
+      }
+    }
     if (branch === checkout.branch) continue;
     // Only a worktree Mezair created is pinned to its branch. A shared or user-chosen checkout is
     // the user's to switch, so record where it is now instead of refusing the thread.

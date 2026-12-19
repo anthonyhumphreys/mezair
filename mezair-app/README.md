@@ -103,6 +103,14 @@ Output lands in `dist/`. Targets by platform:
 - **Windows** — NSIS installer + portable `.exe`
 - **Linux** — `.AppImage` (portable), `.deb` (Debian/Ubuntu), and `.pacman` (Arch/Omarchy)
 
+For a local Apple Silicon distribution build, run `pnpm run dist:mac:arm64:mezair:signed`.
+It requires the Mezair Ltd Developer ID Application certificate and private key in
+the macOS keychain (team `8JKS2SZ3MY`). It verifies the signature on
+`dev.mezair.app.desktop` and writes the DMG and ZIP to `dist/signed/` without
+submitting them to Apple or publishing them. For public distribution, use
+`pnpm run dist:mac:arm64:mezair:notarized` with notarization credentials.
+Run `bash scripts/build-macos-arm64-mezair-notarized.sh --help` for configuration.
+
 Run the matching command on its target platform. Pushing an `app-v<version>` tag
 builds and publishes all three platforms to the same GitHub Release. Windows
 also uploads the installer, portable executable, update metadata, and SHA-256

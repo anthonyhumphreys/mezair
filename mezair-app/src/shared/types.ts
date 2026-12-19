@@ -1072,6 +1072,7 @@ export interface ThreadCheckout {
   sourceRepoId: string;
   path: string;
   branch: string;
+  /** Empty until a shared checkout has its first commit. */
   baseCommit: string;
   owned: boolean;
 }
@@ -1118,6 +1119,8 @@ export interface ChatThread {
   lastMessageAt?: string;
   preview?: string;
   messageCount: number;
+  /** Any persisted session or message locks normal checkout changes. */
+  checkoutLocked?: boolean;
   providerThreadId?: string;
   activePlan?: ChatPlanSnapshot;
   activeGoal?: ChatGoalSnapshot;
@@ -2937,6 +2940,8 @@ export interface AppSettings {
   // Work Item Provider
   workItemProvider: WorkItemProvider | 'none';
   workItemConnections: WorkItemConnection[];
+  /** The configured default before applying workspace preferences. */
+  defaultWorkItemConnectionId?: string;
   activeWorkItemConnectionId?: string;
 
   // ADO

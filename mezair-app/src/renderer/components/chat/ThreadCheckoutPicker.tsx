@@ -132,6 +132,11 @@ function CheckoutRow({
           Active threads: {current.activeThreads.map((thread) => thread.title).join(', ')}
         </p>
       )}
+      {options?.branches.length === 0 && (
+        <p className="text-xs text-text-secondary">
+          Use this checkout now. Make a first commit to create an isolated worktree.
+        </p>
+      )}
       {!disabled && options && (
         <>
           <label className="block text-xs text-text-secondary">
@@ -143,7 +148,9 @@ function CheckoutRow({
               onChange={(event) => setMode(event.target.value as 'existing' | 'worktree')}
             >
               <option value="existing">Use existing checkout</option>
-              <option value="worktree">Create isolated worktree</option>
+              <option value="worktree" disabled={!options.branches.length}>
+                Create isolated worktree
+              </option>
             </select>
           </label>
           {mode === 'existing' ? (

@@ -331,6 +331,8 @@ const api: MezairAPI = {
       ipcRenderer.invoke('chat:list-pull-request-threads', repoId, provider, pullRequestId),
     refreshPullRequestLink: (threadId, linkId) =>
       ipcRenderer.invoke('chat:refresh-pull-request-link', threadId, linkId),
+    attachFirstRepo: (threadId: string, workspaceId: string, repoId: string) =>
+      ipcRenderer.invoke('chat:attach-first-repo', threadId, workspaceId, repoId),
     checkoutOptions: (repoId: string) => ipcRenderer.invoke('chat:checkout-options', repoId),
     selectCheckout: (input: import('../shared/types.js').ThreadCheckoutInput) =>
       ipcRenderer.invoke('chat:select-checkout', input),

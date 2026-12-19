@@ -36,6 +36,7 @@ export interface SettingsPanelMeta {
   title: string;
   description?: string;
   keywords?: string[];
+  fields?: { key: keyof AppSettings; label: string; aliases?: string[] }[];
 }
 
 export interface SettingsCategoryMeta {
@@ -199,6 +200,15 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
       },
       {
         id: 'azure-worker',
+        fields: [
+          {
+            key: 'foundryEndpoint',
+            label: 'Resource URL',
+            aliases: ['Azure endpoint', 'Foundry URL'],
+          },
+          { key: 'foundryDeploymentName', label: 'Deployment name' },
+          { key: 'foundryApiKey', label: 'Azure API key' },
+        ],
         title: 'Azure worker connection',
         description: 'Azure credentials for cloud agents and the theme designer.',
         keywords: ['azure', 'foundry', 'endpoint', 'deployment', 'api key', 'worker'],
@@ -225,6 +235,12 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
       },
       {
         id: 'local-model',
+        fields: [
+          { key: 'ollamaEndpoint', label: 'Ollama endpoint', aliases: ['Ollama URL'] },
+          { key: 'ollamaModel', label: 'Ollama model' },
+          { key: 'lmStudioEndpoint', label: 'LM Studio endpoint', aliases: ['LM Studio URL'] },
+          { key: 'lmStudioModel', label: 'LM Studio model' },
+        ],
         title: 'Local model',
         description: 'Route simple prompts through a local model.',
         keywords: ['ollama', 'lm studio', 'apple intelligence', 'local'],

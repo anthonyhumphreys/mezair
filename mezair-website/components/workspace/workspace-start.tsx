@@ -82,7 +82,8 @@ export function WorkspaceStart({
         </div>
       ) : (
         <div className="grid justify-items-center gap-2 text-sm">
-          <p className="text-muted-foreground">No paired machines yet.</p>
+          <p className="text-muted-foreground">{discoveryDetail ? "Couldn’t load your machines" : "No paired machines yet."}</p>
+          {discoveryDetail && <Button type="button" variant="outline" onClick={() => window.location.reload()}>Retry discovery</Button>}
           {discoveryDetail ? <p role="status" className="flex items-start gap-2 text-xs leading-5 text-muted-foreground"><AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />{discoveryDetail}</p> : null}
           <Link href="/account/devices" className="min-h-10 content-center px-2 text-xs font-medium underline decoration-border underline-offset-4 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             Pair or manage a machine

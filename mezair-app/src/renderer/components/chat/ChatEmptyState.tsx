@@ -14,19 +14,19 @@ const PERSONA_SUGGESTIONS: Record<string, Suggestion[]> = {
   coder: [
     {
       label: 'Explain a file',
-      prompt: 'Can you explain how the authentication flow works in this codebase?',
+      prompt: 'Explain how this file works and where it is used: ',
     },
     {
       label: 'Refactor code',
-      prompt: 'Help me refactor the error handling in this module to be more consistent.',
+      prompt: 'Suggest a refactor that preserves behaviour for: ',
     },
     {
       label: 'Add a feature',
-      prompt: 'I need to add pagination to the user list component. What approach should I take?',
+      prompt: 'Help me plan and implement this feature: ',
     },
     {
       label: 'Fix a bug',
-      prompt: 'There is a race condition in the data fetching logic. Help me find and fix it.',
+      prompt: 'Help me reproduce and fix this bug: ',
     },
   ],
   architect: [

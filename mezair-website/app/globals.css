@@ -736,3 +736,30 @@
   color: oklch(var(--foreground));
   color-scheme: dark;
 }
+
+/* The conversation must retain scroll space when the keyboard or a short
+   landscape viewport leaves little vertical room. Projects stay in the menu. */
+.workspace-shell {
+  --chat-end-gap: 1.25rem;
+}
+
+.workspace-execution > label {
+  min-width: min(9rem, 100%);
+  max-width: 100%;
+}
+
+@media (max-height: 32rem) {
+  .workspace-mobile-projects {
+    display: none;
+  }
+
+  .workspace-composer .chat-composer-textarea {
+    min-height: 3rem !important;
+    max-height: 4rem !important;
+    padding-block: 0.5rem;
+  }
+
+  .workspace-composer .workspace-execution {
+    margin-top: 0;
+  }
+}

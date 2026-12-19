@@ -54,6 +54,7 @@ export function SettingsView({
     ).category;
     return categoryProp ?? fromLocation ?? 'profile';
   });
+  const pendingField = useRef<{ panel: string; key: string } | null>(null);
   const [pendingPanel, setPendingPanel] = useState<string | null>(
     () => parseSettingsLocation(location.pathname, location.search, location.hash).panel ?? null,
   );
@@ -158,7 +159,14 @@ export function SettingsView({
           details.open = true;
           details = details.parentElement?.closest('details') ?? null;
         }
-        element.scrollIntoView({ block: 'start' });
+        const target = pendingField.current;
+        pendingField.current = null;
+        const field =
+          target?.panel === pendingPanel
+            ? element.querySelector<HTMLElement>(`[data-setting="${target.key}"]`)
+            : null;
+        (field ?? element).scrollIntoView({ block: field ? 'center' : 'start' });
+        field?.focus({ preventScroll: true });
         setPendingPanel(null);
         return;
       }
@@ -393,11 +401,15 @@ export function SettingsView({
               ) : (
                 searchResults.map((result) => (
                   <button
-                    key={`${result.category.id}:${result.panel?.id ?? 'category'}`}
+                    key={`${result.category.id}:${result.panel?.id ?? 'category'}:${result.field?.key ?? ''}`}
                     type="button"
                     role="option"
                     aria-selected={false}
                     onClick={() => {
+                      pendingField.current =
+                        result.field && result.panel
+                          ? { panel: result.panel.id, key: result.field.key }
+                          : null;
                       selectCategory(result.category.id, result.panel?.id);
                       setSearchQuery('');
                     }}
@@ -405,7 +417,7 @@ export function SettingsView({
                   >
                     <span className="min-w-0">
                       <span className="block text-sm font-medium text-text-primary">
-                        {result.panel?.title ?? result.category.label}
+                        {result.field?.label ?? result.panel?.title ?? result.category.label}
                       </span>
                       {result.panel?.description && (
                         <span className="block truncate text-xs text-text-tertiary">

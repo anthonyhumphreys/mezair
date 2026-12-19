@@ -9,7 +9,7 @@ import { ProductDocsLanding } from "@/components/site/product-docs-landing";
 import { SiteFooter } from "@/components/site/footer";
 import { SiteHeader } from "@/components/site/header";
 import { getDoc, getDocs, toSearchItems } from "@/lib/docs";
-import { journeyById, productById, type ProductId } from "@/lib/docs-navigation";
+import { productById, type ProductId } from "@/lib/docs-navigation";
 import { pageMetadata } from "@/lib/metadata";
 import { docsSourceUrl } from "@/lib/site";
 
@@ -36,7 +36,6 @@ export default async function DocPage({ params }: { params: Promise<{ slug: stri
   if (!doc) notFound();
 
   const product = productById.get(doc.productId);
-  const journey = journeyById.get(doc.journey);
   const productDocs = docs.filter((entry) => entry.productId === doc.productId && entry.kind !== "product");
   const index = productDocs.findIndex((entry) => entry.slug === activeSlug);
   const previous = index > 0 ? productDocs[index - 1] : undefined;
@@ -79,7 +78,7 @@ export default async function DocPage({ params }: { params: Promise<{ slug: stri
             <ProductDocsLanding productId={productLandingId} docs={docs} />
           ) : (
             <article className="max-w-[47rem]">
-              <nav aria-label="Breadcrumb" className="mb-8 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              <nav aria-label="Breadcrumb" className="mb-8 hidden lg:flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                 <Link href="/docs" className="hover:text-foreground">Docs</Link>
                 <span aria-hidden="true">/</span>
                 {product ? (
@@ -88,7 +87,7 @@ export default async function DocPage({ params }: { params: Promise<{ slug: stri
                     <span aria-hidden="true">/</span>
                   </>
                 ) : null}
-                <span>{journey?.label}</span>
+                <span aria-current="page">{doc.navTitle}</span>
               </nav>
               <div className="doc-markdown" dangerouslySetInnerHTML={{ __html: doc.contentHtml }} />
               <p className="mt-14 text-sm">

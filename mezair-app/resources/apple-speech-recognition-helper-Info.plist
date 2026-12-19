@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>dev.anthonyhumphreys.mezair.speech-helper</string>
+  <string>dev.mezair.app.desktop.speech-helper</string>
   <key>CFBundleName</key>
   <string>Mezair Speech Recognition</string>
   <key>CFBundleDisplayName</key>

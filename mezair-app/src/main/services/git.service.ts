@@ -1,3 +1,4 @@
+import { checkoutHead } from './git-head.js';
 import { simpleGit, type SimpleGit } from 'simple-git';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -60,6 +61,18 @@ function gitClient(repoPath: string): SimpleGit {
   return simpleGit(repoPath);
 }
 
+async function readLog(repoPath: string, count: number, decorate = false) {
+  try {
+    return await gitClient(repoPath).log({
+      maxCount: count,
+      ...(decorate ? { '--decorate': null } : {}),
+    });
+  } catch (error) {
+    if ((await checkoutHead(repoPath)) === null) return null;
+    throw error;
+  }
+}
+
 export async function getRepoMetadata(
   repoPath: string,
 ): Promise<Omit<RepoInfo, 'status' | 'lastIndexed'>> {
@@ -68,13 +81,13 @@ export async function getRepoMetadata(
   const [remotes, branches, log] = await Promise.all([
     git.getRemotes(true),
     git.branch(),
-    git.log({ maxCount: 1 }),
+    readLog(repoPath, 1),
   ]);
 
   const remoteUrl = remotes.find((r) => r.name === 'origin')?.refs?.fetch;
-  const defaultBranch = branches.current;
+  const defaultBranch = branches.current || (await git.raw(['branch', '--show-current'])).trim();
   const branchCount = branches.all.length;
-  const lastCommit = log.latest;
+  const lastCommit = log?.latest;
 
   // Count tracked files
   const lsFiles = await git.raw(['ls-files']);
@@ -98,8 +111,8 @@ export async function getRecentCommits(
   repoPath: string,
   count = 10,
 ): Promise<{ hash: string; message: string; author: string; date: string }[]> {
-  const git = gitClient(repoPath);
-  const log = await git.log({ maxCount: count });
+  const log = await readLog(repoPath, count);
+  if (!log) return [];
   return log.all.map((c) => ({
     hash: c.hash.slice(0, 8),
     message: c.message,
@@ -129,8 +142,7 @@ export async function getDiffStatSinceDate(
 
 export async function getCurrentBranch(repoPath: string): Promise<string> {
   const git = gitClient(repoPath);
-  const branches = await git.branch();
-  return branches.current;
+  return (await git.raw(['branch', '--show-current'])).trim();
 }
 
 export async function branchExists(repoPath: string, branchName: string): Promise<boolean> {
@@ -400,8 +412,8 @@ export async function fetchRef(
 }
 
 export async function getLog(repoPath: string, count = 50): Promise<GitLogEntry[]> {
-  const git = gitClient(repoPath);
-  const log = await git.log({ maxCount: count, '--decorate': null });
+  const log = await readLog(repoPath, count, true);
+  if (!log) return [];
   return log.all.map((c) => ({
     hash: c.hash,
     shortHash: c.hash.slice(0, 7),

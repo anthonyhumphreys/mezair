@@ -64,7 +64,11 @@ vi.mock('../../core.js', () => ({
 }));
 
 vi.mock('../review/scope-diff.js', () => ({
-  getReviewRepo: () => ({ id: 'repo-1', name: 'app', path: '/Users/dev/code/app' }),
+  getReviewRepo: (id: string) => ({
+    id,
+    name: 'app',
+    path: id === 'repo-1' ? '/Users/dev/code/app' : '/other/app',
+  }),
   scopeToRequest: (scope: { type: string; repoId: string }) => ({
     type: scope.type,
     repoId: scope.repoId,
@@ -144,6 +148,29 @@ describe('review tool provider', () => {
     ).rejects.toMatchObject({
       code: 'forbidden',
     });
+  });
+
+  it.each([undefined, '', 'app', '/Users/dev/code/app'])(
+    'resolves %s to the only attached repo',
+    async (repoId) => {
+      const result = await call('review_context', { repoId, scope: 'working-tree' });
+      expect(result?.structuredContent).toMatchObject({ key: 'review:repo-1:working-tree' });
+    },
+  );
+
+  it('requires explicit scope for ambiguous aliases and never expands an empty grant', async () => {
+    const review = (repoIds: string[], repoId: string) =>
+      reviewToolProvider.call({ ...ctx, repoIds }, 'review_context', {
+        repoId,
+        scope: 'working-tree',
+      });
+    await expect(review([], 'app')).rejects.toThrow('No repository is attached');
+    await expect(review(['repo-1'], '/other/app')).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(review(['repo-1', 'repo-2'], '')).rejects.toThrow('repo-1, repo-2');
+    await expect(review(['repo-1', 'repo-2'], 'app')).rejects.toThrow('Ambiguous');
+    expect(state.loadCalls).toEqual([]);
+    await review(['repo-1', 'repo-2'], '/other/app');
+    expect(state.loadCalls).toEqual([expect.objectContaining({ repoId: 'repo-2' })]);
   });
 
   it('review_context returns scope, summary, rubric and a budgeted diff', async () => {

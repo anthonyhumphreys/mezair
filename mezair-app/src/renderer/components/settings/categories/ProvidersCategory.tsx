@@ -1155,11 +1155,9 @@ export function ProvidersCategory() {
           ]}
         />
         <p className="text-xs text-text-tertiary">
-          {(settings.chatBusyEnter ?? 'guide') === 'guide'
-            ? 'Enter sends guidance the agent picks up mid-run. ⌘/Ctrl+Enter queues it for after the turn instead.'
-            : (settings.chatBusyEnter ?? 'guide') === 'queue'
-              ? 'Enter queues the message for after the current turn. ⌘/Ctrl+Enter guides the running turn instead.'
-              : 'Enter adds a new line. ⌘/Ctrl+Enter sends with the mode selected on the send button.'}
+          {settings.chatBusyEnter === 'newline'
+            ? 'Enter adds a new line. ⌘/Ctrl+Enter sends with the mode selected on the send button.'
+            : 'This is the initial action. Enter follows the send button if you change it. ⌘/Ctrl+Enter switches between guiding and queuing for this message.'}
         </p>
       </SettingsPanel>
       <SettingsPanel

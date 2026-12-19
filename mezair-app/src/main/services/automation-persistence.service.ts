@@ -15,6 +15,7 @@ import type {
   WatchtowerState,
   WatchtowerTarget,
 } from '../../shared/types.js';
+import { assertWorkspaceRepositoryMembership } from './chat-session-scope.js';
 import { getDb } from '../db/database.js';
 import { deliveryNextAction } from '../../shared/delivery-triage.js';
 
@@ -268,6 +269,7 @@ export function createAutomationRecord(
   nextRunAt: string | null,
 ): AutomationDefinition {
   const db = getDb();
+  assertWorkspaceRepositoryMembership(workspaceId, input.repoIds);
   const id = randomUUID();
   const now = new Date().toISOString();
 
@@ -327,6 +329,9 @@ export function updateAutomationRecord(
   nextRunAt: string | null,
 ): AutomationDefinition | null {
   const db = getDb();
+  const current = getAutomation(automationId);
+  if (!current) return null;
+  assertWorkspaceRepositoryMembership(current.workspaceId, input.repoIds);
   db.prepare(
     `UPDATE automation_definitions
      SET

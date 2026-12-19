@@ -70,6 +70,7 @@ export function RemoteThreadTranscript({
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
+      data-chat-scroll-container
       role="region"
       aria-label="Chat transcript"
       tabIndex={0}
@@ -78,7 +79,10 @@ export function RemoteThreadTranscript({
         followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 100;
       }}
     >
-      <div className="mx-auto w-full max-w-[1040px] space-y-6 px-4 pb-8 pt-6 xl:px-6">
+      <div
+        data-chat-transcript-content
+        className="mx-auto w-full max-w-[1040px] space-y-6 px-4 pt-6 xl:px-6"
+      >
         {priorTurns.map((turn) => (
           <section key={`local:${turn.key}`} className="space-y-4" aria-label="Earlier chat turn">
             {turn.user && (

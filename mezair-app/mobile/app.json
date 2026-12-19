@@ -2,7 +2,7 @@
   "expo": {
     "name": "Mezair Companion",
     "slug": "mezair-companion",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "mezair-companion",
@@ -11,7 +11,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "dev.mezair.app.mobile.companion",
       "appleTeamId": "8JKS2SZ3MY",
-      "buildNumber": "5",
+      "buildNumber": "6",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Connect securely to your Mezair hosts on your local network.",
         "NSAppTransportSecurity": {
@@ -22,7 +22,7 @@
     },
     "android": {
       "package": "dev.mezair.app.mobile.companion",
-      "versionCode": 5,
+      "versionCode": 6,
       "adaptiveIcon": {
         "backgroundColor": "#f8f7f4",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

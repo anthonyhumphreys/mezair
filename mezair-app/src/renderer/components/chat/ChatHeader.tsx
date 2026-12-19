@@ -72,7 +72,7 @@ export function ChatHeader({
       : (activePanel ?? 'none');
 
   return (
-    <div className="relative z-40 flex min-h-14 items-center gap-2 border-b border-border/60 bg-bg-secondary px-3 py-2 lg:px-4">
+    <div className="@container/thread relative z-40 flex min-h-14 items-center gap-2 border-b border-border/60 bg-bg-secondary px-3 py-2 lg:px-4">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
@@ -175,7 +175,7 @@ export function ChatHeader({
                   value: 'activity',
                   label: (
                     <>
-                      <span className="hidden min-[900px]:inline">Activity</span>
+                      <span className="hidden @min-[66rem]/thread:inline">Activity</span>
                       {activityRunningCount > 0 && (
                         <span className="rounded-full bg-bg-primary px-1.5 py-0.5 text-eyebrow font-semibold text-text-primary">
                           {activityRunningCount}
@@ -192,7 +192,7 @@ export function ChatHeader({
                 },
                 {
                   value: 'review',
-                  label: <span className="hidden min-[900px]:inline">Review</span>,
+                  label: <span className="hidden @min-[66rem]/thread:inline">Review</span>,
                   icon: FileDiff,
                   title: 'Review changes: stage or discard each change',
                   disabled: !reviewAvailable,
@@ -200,7 +200,7 @@ export function ChatHeader({
                 },
                 {
                   value: 'preview',
-                  label: <span className="hidden min-[900px]:inline">Preview</span>,
+                  label: <span className="hidden @min-[66rem]/thread:inline">Preview</span>,
                   icon: Globe,
                   title: 'Preview panel',
                   disabled: !previewAvailable,

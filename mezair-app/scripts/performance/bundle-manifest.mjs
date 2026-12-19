@@ -15,3 +15,13 @@ export function resolveManifestChunk(manifest, sourcePath) {
   }
   throw new Error(`Missing manifest entry: ${sourcePath}`);
 }
+
+/** Older builds bundle the workspace in index.html. Count the deferred shell on every workspace visit. */
+export function workspaceEntries(manifest) {
+  const entries = ['index.html'];
+  for (const key of manifest['index.html'].dynamicImports ?? []) {
+    if (manifest[key]?.name === 'WorkspaceRoutes' || key === 'WorkspaceRoutes.tsx')
+      entries.push(key);
+  }
+  return entries;
+}

@@ -23,8 +23,14 @@ They are not a replacement for the desktop workspace. Full diffs, terminal work,
 | macOS menu bar | See pending approvals, focus Mezair, launch companion workflows, and stop active sessions. |
 | Home Screen widgets | Pin live workflow health, approval counts, running sessions, repo counts, and one-tap command launches. |
 | Apple Watch | Resolve small approval decisions, send quick replies, continue, stop, summarize, or interrupt. |
-| CarPlay | Shows the Mezair Drive queue and offers a small set of safe actions such as pausing work, continuing low-risk checks, preparing a handover, or capturing a note. |
+| CarPlay | In enabled iPhone builds, ask for workspace status and dictate a note with explicit confirmation. |
 | Siri | Captures a workspace note or invokes a supported short companion action through the mobile app. |
+
+## CarPlay pilot
+
+In a CarPlay-enabled build on iOS 26.4 or later, choose the host and workspace under **Settings → CarPlay Drive Mode** while parked. Allow the microphone and on-device English speech recognition. Enabling this feature permits use of your pairing or account session while the phone is locked after its first unlock. Anyone in the car can hear the answers.
+
+Select **Talk to Mezair** and ask “What needs my attention?” after the cue. If you enabled note capture, say “Take a note”, listen to the read-back and say “save it” or “cancel”. Anyone nearby could confirm a draft. “Stop” ends the conversation. Review approvals and interrupt work on your Mac.
 
 ## Pairing and hosts
 

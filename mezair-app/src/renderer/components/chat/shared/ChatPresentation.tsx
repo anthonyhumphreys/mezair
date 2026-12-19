@@ -15,7 +15,9 @@ export interface ChatComposerFrameProps {
 /** The shared width and padding around desktop and browser composers. */
 export function ChatComposerFrame({ children, frameRef, className = '' }: ChatComposerFrameProps) {
   return (
-    <div className={`bg-transparent px-3 pb-3 pt-2 xl:px-5 xl:pb-4 xl:pt-3 ${className}`}>
+    <div
+      className={`chat-composer-frame bg-transparent px-3 pb-3 pt-2 xl:px-5 xl:pb-4 xl:pt-3 ${className}`}
+    >
       <div ref={frameRef} className="mx-auto w-full max-w-[1040px]">
         {children}
       </div>
@@ -36,7 +38,7 @@ export interface ChatComposerSurfaceProps {
   className?: string;
 }
 
-/** The shared border, focus, and file-drop treatment around chat input. */
+/** AI Elements Prompt Input composition. Each client owns submission and access. */
 export function ChatComposerSurface({
   children,
   hasContent = false,
@@ -51,13 +53,15 @@ export function ChatComposerSurface({
 }: ChatComposerSurfaceProps) {
   return (
     <div
-      className={`relative rounded-[24px] border bg-bg-tertiary transition-[border-color,background-color] duration-200 focus-within:border-border ${
-        disabled ? 'opacity-60' : ''
+      role="group"
+      aria-label="Message composer"
+      className={`chat-composer-surface relative rounded-[24px] border ${
+        disabled ? 'is-disabled' : ''
       } ${
         draggingFiles
-          ? 'border-accent bg-accent/5'
+          ? 'is-dragging border-accent'
           : hasContent
-            ? 'border-border bg-bg-tertiary'
+            ? 'border-border'
             : 'border-border-subtle'
       } ${className}`}
       onDragEnter={onDragEnter}
@@ -245,7 +249,7 @@ export function ChatEmptyStateFrame({ className = '', ...props }: ChatEmptyState
 }
 
 export const CHAT_PROMPT_SUGGESTION_BUTTON_CLASS =
-  'rounded-lg px-3 py-2 text-sm font-medium text-text-secondary transition-colors duration-150 hover:bg-bg-tertiary hover:text-text-primary focus-visible:bg-bg-tertiary focus-visible:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60';
+  'rounded-full border border-border-subtle px-3 py-2 text-sm font-medium text-text-secondary transition-colors duration-150 hover:bg-bg-tertiary hover:text-text-primary focus-visible:bg-bg-tertiary focus-visible:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60';
 
 /** Desktop suggestion chip styling, with normal button props for injected actions. */
 export function ChatPromptSuggestionButton({
@@ -300,4 +304,35 @@ export function ChatThreadItemButton({
 export interface ChatPromptSuggestion {
   label: string;
   prompt: string;
+}
+
+/** The inspectable part of a Tool or Confirmation. Never collapse the command
+ * into its rationale. Providers retain ownership of the decision buttons. */
+export function ChatRequestEvidence({
+  action,
+  reason,
+  parameters,
+}: {
+  action?: string;
+  reason?: string;
+  parameters?: Record<string, unknown>;
+}) {
+  return (
+    <>
+      {action && (
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-bg-primary p-3 font-mono text-xs leading-5 text-text-secondary">
+          {action}
+        </pre>
+      )}
+      {parameters && (
+        <details className="mt-2 text-xs text-text-secondary">
+          <summary className="cursor-pointer">Full request parameters</summary>
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-bg-primary p-3">
+            {JSON.stringify(parameters, null, 2)}
+          </pre>
+        </details>
+      )}
+      {reason && <p className="mt-1 text-xs leading-5 text-text-secondary">{reason}</p>}
+    </>
+  );
 }

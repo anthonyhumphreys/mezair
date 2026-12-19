@@ -3,6 +3,9 @@ import type { CarPlayApprovalRequest } from '../../../shared/types.js';
 
 const mocks = vi.hoisted(() => ({
   dbRun: vi.fn(),
+  dbGet: vi.fn(),
+  sessions: vi.fn((): unknown[] => []),
+  approvals: vi.fn((): unknown[] => []),
   dbAll: vi.fn(() => []),
   resolveApproval: vi.fn(),
   interruptTurn: vi.fn(),
@@ -34,6 +37,7 @@ vi.mock('../../db/database.js', () => ({
   getDb: () => ({
     prepare: () => ({
       run: mocks.dbRun,
+      get: mocks.dbGet,
       all: mocks.dbAll,
     }),
   }),
@@ -62,8 +66,8 @@ vi.mock('../companion-events.service.js', () => ({
 vi.mock('../codex-session.service.js', () => ({
   getCodexSession: vi.fn(),
   interruptTurn: mocks.interruptTurn,
-  listActiveCodexSessions: vi.fn(() => []),
-  listPendingApprovalRequests: vi.fn(() => [pendingApproval]),
+  listActiveCodexSessions: mocks.sessions,
+  listPendingApprovalRequests: mocks.approvals,
   resolveApproval: mocks.resolveApproval,
   sendMessage: vi.fn(),
   startSession: vi.fn(),
@@ -80,6 +84,8 @@ vi.mock('../chat-persistence.service.js', () => ({
 
 import {
   approveCarPlayApproval,
+  getDriveVoiceStatus,
+  createMeshCarPlayNote,
   markCarPlayApprovalForLater,
 } from '../mobile-companion.service.js';
 import { createWorkspaceNote } from '../workspace-notes.service.js';
@@ -90,6 +96,51 @@ describe('mobile companion CarPlay actions', () => {
     mocks.dbAll.mockClear();
     mocks.resolveApproval.mockClear();
     mocks.interruptTurn.mockClear();
+  });
+
+  it('limits speech to counts for the pinned workspace and counts a blocked session once', () => {
+    mocks.sessions.mockReturnValue([
+      { id: 'session-1', workspaceId: 'ws-1', status: 'busy' },
+      { id: 'session-2', workspaceId: 'other', status: 'busy' },
+      { id: 'session-3', workspaceId: 'ws-1', status: 'busy' },
+    ]);
+    mocks.approvals.mockReturnValue([
+      pendingApproval,
+      pendingApproval,
+      { ...pendingApproval, requestKey: 'other', kind: 'file_change' },
+      { ...pendingApproval, sessionId: 'session-2' },
+    ]);
+    expect(getDriveVoiceStatus('ws-1', false)).toEqual({
+      workspaceId: 'ws-1',
+      running: 1,
+      blocked: 1,
+      pending: 2,
+      desktop: 1,
+      canSave: false,
+    });
+    expect(() => getDriveVoiceStatus('other', true)).toThrow();
+  });
+
+  it('rejects missing, expired and repurposed confirmations and persists a draft once', () => {
+    const id = '61737261-3df1-46b5-8317-9a013b4680bf';
+    const note = {
+      source: 'carplay' as const,
+      workspaceId: 'ws-1',
+      body: 'Check deploy',
+      voice: { id, expiresAt: Date.now() + 8000 },
+    };
+    expect(() => createMeshCarPlayNote({ ...note, workspaceId: undefined })).toThrow();
+    expect(() =>
+      createMeshCarPlayNote({ ...note, voice: { id, expiresAt: Date.now() - 1 } }),
+    ).toThrow();
+    expect(() =>
+      createMeshCarPlayNote({ ...note, voice: { ...note.voice, id: 'invalid' } }),
+    ).toThrow();
+    expect(createMeshCarPlayNote(note).id).toBe(id);
+    mocks.dbGet.mockReturnValue({ id, workspace_id: 'ws-1', source: 'carplay', body: note.body });
+    expect(createMeshCarPlayNote(note).id).toBe(id);
+    expect(() => createMeshCarPlayNote({ ...note, body: 'Different draft' })).toThrow();
+    expect(mocks.dbRun).toHaveBeenCalledTimes(1);
   });
 
   it('approves only after the CarPlay policy gate passes', () => {

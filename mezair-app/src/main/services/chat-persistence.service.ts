@@ -1,6 +1,9 @@
+import { assertWorkspaceRepositoryMembership } from './chat-session-scope.js';
+import { hasRemoteChatBinding } from './remote-chat-binding.js';
 import { acquireCheckpointLifecycle } from './chat-checkpoint-lifecycle.js';
 import { listThreadPullRequestLinks } from './thread-pull-request.service.js';
 import {
+  CHECKOUT_LOCKED_SQL,
   getThreadCheckouts,
   assertThreadCheckoutMutable,
   assertCheckoutSelectionIdle,
@@ -139,6 +142,7 @@ interface ChatThreadRow {
   last_message_at: string | null;
   preview: string | null;
   message_count: number;
+  checkout_locked: number;
   provider_thread_id: string | null;
   ag_ui_connection_id?: string | null;
   active_plan_json: string | null;
@@ -319,6 +323,7 @@ function mapThreadRow(row: ChatThreadRow): ChatThread {
     lastMessageAt: row.last_message_at ?? undefined,
     preview: row.preview?.trim() ? row.preview : undefined,
     messageCount: Number(row.message_count ?? 0),
+    checkoutLocked: row.checkout_locked === 1,
     providerThreadId: row.provider_thread_id ?? undefined,
     ...(row.ag_ui_connection_id ? { externalAgentConnectionId: row.ag_ui_connection_id } : {}),
     activePlan: parsePlanSnapshot(row.active_plan_json),
@@ -387,6 +392,7 @@ export function listChatThreads(workspaceId: string | null, personaId?: string):
            ORDER BY m2.timestamp DESC
            LIMIT 1
          ) AS preview,
+         ${CHECKOUT_LOCKED_SQL} AS checkout_locked,
          SUM(CASE WHEN m.role IN ('user', 'assistant') THEN 1 ELSE 0 END) AS message_count
        FROM chat_threads t
        LEFT JOIN chat_messages m ON m.thread_id = t.id
@@ -446,6 +452,7 @@ export function listWorkItemChatThreads(workspaceId: string | null): ChatThread[
            ORDER BY m2.timestamp DESC
            LIMIT 1
          ) AS preview,
+         ${CHECKOUT_LOCKED_SQL} AS checkout_locked,
          SUM(CASE WHEN m.role IN ('user', 'assistant') THEN 1 ELSE 0 END) AS message_count
        FROM chat_threads t
        LEFT JOIN chat_messages m ON m.thread_id = t.id
@@ -507,6 +514,7 @@ export function getChatThread(threadId: string): ChatThread | null {
            ORDER BY m2.timestamp DESC
            LIMIT 1
          ) AS preview,
+         ${CHECKOUT_LOCKED_SQL} AS checkout_locked,
          SUM(CASE WHEN m.role IN ('user', 'assistant') THEN 1 ELSE 0 END) AS message_count
        FROM chat_threads t
        LEFT JOIN chat_messages m ON m.thread_id = t.id
@@ -560,6 +568,7 @@ export function findWorkItemChatThread(
            ORDER BY m2.timestamp DESC
            LIMIT 1
          ) AS preview,
+         ${CHECKOUT_LOCKED_SQL} AS checkout_locked,
          SUM(CASE WHEN m.role IN ('user', 'assistant') THEN 1 ELSE 0 END) AS message_count
        FROM chat_threads t
        LEFT JOIN chat_messages m ON m.thread_id = t.id
@@ -671,6 +680,40 @@ export function ensureWorkItemChatThread(input: EnsureWorkItemThreadInput): Chat
     repoIds: input.repoIds,
     activeRepoId: input.activeRepoId,
   });
+}
+
+/** Explicit one-time attachment for local conversations started without a checkout. */
+export function attachFirstThreadRepo(
+  threadId: string,
+  workspaceId: string,
+  repoId: string,
+): ChatThread {
+  assertCheckoutSelectionIdle(threadId);
+  const release = acquireCheckpointLifecycle({ threadId });
+  try {
+    const db = getDb();
+    return db.transaction(() => {
+      assertWorkspaceRepositoryMembership(workspaceId, [repoId]);
+      if (hasRemoteChatBinding(workspaceId, threadId))
+        throw new Error('Remote conversations keep their original repositories.');
+      const result = db
+        .prepare(
+          `UPDATE chat_threads SET repo_ids_json = ?, active_repo_id = ?, updated_at = ?
+         WHERE id = ? AND workspace_id = ? AND purpose = 'normal'
+           AND ag_ui_connection_id IS NULL AND repo_ids_json = '[]' AND active_repo_id IS NULL
+           AND attention_state NOT IN ('working', 'approval', 'input')
+           AND NOT EXISTS (SELECT 1 FROM thread_checkouts WHERE thread_id = chat_threads.id)`,
+        )
+        .run(serialiseRepoIds([repoId]), repoId, new Date().toISOString(), threadId, workspaceId);
+      if (!result.changes)
+        throw new Error(
+          'Only an idle workspace thread without a repository can attach its first checkout.',
+        );
+      return getChatThread(threadId)!;
+    })();
+  } finally {
+    release();
+  }
 }
 
 export function updateChatThread(

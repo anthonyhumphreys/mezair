@@ -435,6 +435,9 @@ remain isolated from OS file/protocol association registration.
 Status: active
 Owner project: `mezair-app`
 
+Keep editor drafts and selections local to the active workspace. Check all
+repository IDs against the owning workspace when saving or updating an automation.
+
 Replace the blanket automation publication ban with an explicit saved
 `allowRemotePublishing` choice. Existing definitions default to disabled.
 Publication requires repository writes and command execution, remains under
@@ -702,6 +705,9 @@ repository and issue number; canonical service references reject bare numbers,
 mismatched sources and pull requests. Search accepts `42` or `#42` within the
 selected connection and resolves them to canonical references. Scope cached
 results to connection/source and credential identity.
+Keep the configured Work Items default separate from the active workspace’s
+connection. Selecting a workspace must preserve that default. Use it when
+creating or adopting a workspace without a selected connection.
 Explicit review/share publication revalidates its target, retains the existing
 pre-publication connection guard and does not retry ambiguous writes. This
 connector does not expand C8's factory intake or organisation source permissions.
@@ -725,6 +731,11 @@ clients exclude loopback. Read-only reachability probes carry no account bearer
 or admission ticket, use bounded concurrency/deadlines and reserve prompt fallback
 capacity. Authenticate one candidate per host at a time with fresh session keys;
 close late and abandoned results. No new transport protocol or subnet scanning.
+
+Drive Mode reuses the companion's authenticated transport. A workspace-pinned
+voice request must never downgrade from Mesh to direct HTTP. Cancel unsent
+turns before transmission and never replay an unacknowledged note. Only an
+explicit opt-in permits locked-phone access after the first device unlock.
 
 Desktop/daemon and native mobile own stable consumers across active, preparing
 and draining connections. Only hosts advertising `machine.stream-handoff/1` can
@@ -797,6 +808,12 @@ protocols, environment variables, paths, documentation and the shared horse-M
 artwork. The SVG in `branding/mezair-mark.svg` owns the mark geometry. Keep light
 and dark presentation, reduced motion and accessible live text intact.
 
+The desktop application identifier is `dev.mezair.app.desktop`. Mac release tags
+require team signing, Apple notarization and ticket verification before upload.
+The iPhone and Android identifiers are both `dev.mezair.app.mobile.companion`.
+Keep the CarPlay entitlement on the phone alone. Watch and widgets share the
+App Group and retain separate signing profiles.
+
 Public npm packages and private Registry workspace packages use the `@mezair`
 scope. Public install surfaces are `@mezair/cli`, `@mezair/cloud-cli` and
 `@mezair/registry-cli`; their binaries remain `mezair`, `mezair-cloud` and
@@ -861,6 +878,26 @@ Mezair-operated coding agents are a separate fixed monthly add-on, currently
 disabled, with their own recurring price and entitlement. The amount and included
 usage must be defined before enabling checkout or execution. This compute is not
 included in the hosted Sync subscription.
+
+Mezair Compliance uses the same admitted WorkOS identity and Stripe customer.
+A confirmed standalone Compliance subscription grants only Compliance. Paid
+personal Sync and funded Team seats include Compliance until paid expiry,
+independent of Sync renewal grace. Preview, checkout redirects and local project records grant no access.
+Every project credential is bound to one user and project, and rechecks hosted
+access and team membership. Keep the local Desktop generator independent.
+A previously authorised workspace remains readable and exportable for 30 days from
+paid expiry only for the same active account and, for shared work, a retained
+assigned seat. Failed renewals and unpaid replacement checkouts do not
+shorten this window. A revoked seat or closed team must lose access immediately.
+Keep personal checkout blocked after completion until the matching subscription
+is recorded, including when the Stripe events arrive out of order.
+Desktop credentials and external MCP tokens revoke independently. Limit
+agent access to explicitly linked repositories and require a user decision
+for each local agent submission. Upgrading a standalone personal plan to
+Sync uses the existing subscription in Stripe. Reset paid-through history
+on a product change. Only confirmed account deletion or team closure may
+trigger the website's workspace purge. Keep the billing and database
+configuration isolated between deployments.
 
 Owner modules: hosted admission/account/billing routes, website account and
 checkout surfaces, public signup copy and internal production deployment plan.
@@ -1221,6 +1258,17 @@ route unmounts and checks both normal and work-item destinations. Completed
 optional prefills cannot resurrect removed files or prevent sending. Temporary
 navigation invalidates earlier normal-thread creation requests.
 
+A shared checkout can be selected and used before its first commit. Keep its
+branch and path pinned with an empty base commit until a commit exists. An
+isolated worktree still requires a committed base. Indexing alone never grants
+a running session repository access. Allow explicit first attachment to an
+idle local workspace conversation with no previous checkout only after retiring
+its provider session. Check workspace membership and retain the thread history.
+Any stored session or message locks normal checkout selection, even when
+an interrupted first send left no visible messages or provider ID. Reopened
+threads in that state still offer explicit first attachment.
+Review context resolves names and paths only within the session's pinned IDs.
+
 The combined model/run-settings panel retains keyboard focus when a run starts
 and replaces model selection with locked-state settings. Opening it while busy
 focuses an editable setting; Escape closes it and returns focus to the trigger.
@@ -1377,3 +1425,23 @@ install. The test streams a local archive into a fresh cache and verifies both
 a successful install and rejection of a bad checksum. Also build the Electron
 native modules. Remove the patch when the installed rebuild tool supports
 tar 8 on the project's supported Node versions.
+
+### C21: Private hosted Mesh MCP job status pilot
+
+Owner project: `mezair-app/cloud/backend`
+
+The hosted-only connector is opt-in and bound to the configured HTTPS origin,
+one registered public OAuth client and an exact callback. An operator provisions
+a one-time setup credential for a grant assigned to an active account generation
+and one workspace. The connector exchanges S256-bound authorization codes for
+short-lived resource-specific tokens. Store credential hashes, check expiration,
+grant revocation and account lifecycle on every authenticated request, and keep
+connector credentials separate from WorkOS, device credentials and account keys.
+
+The Streamable HTTP endpoint offers only `job.list` and `job.get`. The worker
+forwards the verified grant's scope to the account coordinator, which filters
+on the stored workspace ID and returns job ID, stored state, update time and
+human-attention and expired-lease flags. Reads preserve job lifecycle and
+approvals. An expired lease leaves the last recorded state visible, including
+an outstanding cancellation. A job needs an explicit workspace ID to appear
+in the connector's view.

@@ -3,7 +3,7 @@ import path from "node:path";
 import { load as loadYaml } from "js-yaml";
 
 const root = path.join(process.cwd(), "content", "docs");
-const products = new Set(["Start here", "Mezair Desktop", "Mezair Sync & Mesh", "Mezair Cloud", "Mezair Registry", "Mezair Node Base", "Project"]);
+const products = new Set(["Start here", "Mezair Desktop", "Mezair Sync & Mesh", "Mezair Compliance", "Mezair Cloud", "Mezair Registry", "Mezair Node Base", "Project"]);
 const sections = new Set(["Start here", "Guides", "Concepts", "Reference", "Overview"]);
 const journeys = new Set(["learn", "build", "reference"]);
 const required = ["title", "navTitle", "description", "product", "section", "journey", "order"];

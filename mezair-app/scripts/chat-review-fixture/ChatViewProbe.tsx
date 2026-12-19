@@ -43,6 +43,7 @@ let forks = 0;
 let emptyFork = false;
 let checkpointMode = false;
 let remoteBinding = false;
+let firstCommitMade = false;
 let reconnected = false;
 const remotePrompt = 'Remote request\n' + 'Review this line.\n'.repeat(44);
 const remoteError = 'The worker could not use the selected credential.';
@@ -59,6 +60,10 @@ const api = (parts: string[] = []): unknown =>
     apply: () => {
       const method = parts.at(-1)!;
       if (method.startsWith('on')) return noop;
+      if (parts.join('.') === 'git.log')
+        return Promise.resolve(firstCommitMade ? [{ hash: 'abc' }] : []);
+      if (parts.join('.') === 'git.status')
+        return Promise.resolve({ files: [{ path: 'first.txt' }] });
       if (checkpointMode && parts.join('.') === 'chat.listCheckpoints')
         return Promise.resolve([
           { messageId: 'message', repoId: 'a', kind: 'turn', createdAt: 'now' },
@@ -156,7 +161,7 @@ Object.assign(window, {
             activeWorkspace: { id: 'ws', name: 'Synthetic workspace', repos: [repo] },
             workspaceAccessDefault: 'workspace-auto',
             setWorkspaceAccessDefault: noop,
-            featureAvailability: { chatEnabled: true },
+            featureAvailability: { chatEnabled: true, repoFeaturesEnabled: true },
             activeScaffoldSession: null,
           }
         : state,
@@ -165,6 +170,10 @@ Object.assign(window, {
 
 function Probe() {
   const [thread, setThread] = useState('source');
+  const [attached, setAttached] = useState(false);
+  const [recovered, setRecovered] = useState(false);
+  const needsRepo =
+    (thread === 'unattached' && !attached) || (thread === 'interrupted' && !recovered);
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [workItemMode, setWorkItemMode] = useState(false);
@@ -193,7 +202,10 @@ function Probe() {
     id,
     title: id,
     workspaceId: 'ws',
-    repoIds: ['a'],
+    repoIds:
+      (id === 'unattached' && !attached) || (id === 'interrupted' && !recovered) ? [] : ['a'],
+    checkoutLocked: id === 'interrupted',
+    messageCount: id === 'interrupted' ? 0 : 1,
     personaId: 'coder',
     ...(workItemMode
       ? { workItemId: 'w1', workItemProvider: 'github', workItemTitle: 'Synthetic work item' }
@@ -204,9 +216,13 @@ function Probe() {
   state = {
     personas: [persona],
     activePersona: persona,
-    entries: thread === 'other' ? [] : entries,
+    entries: thread === 'other' || thread === 'interrupted' ? [] : entries,
     repos: [repo],
-    activeRepos: [repo],
+    activeRepos: needsRepo ? [] : thread === 'unattached' ? [{ ...repo, branchCount: 0 }] : [repo],
+    attachFirstRepo: async (selected: typeof repo) =>
+      thread === 'interrupted'
+        ? setRecovered(selected.id === repo.id)
+        : setAttached(selected.id === repo.id),
     activeArtifacts: [],
     selectedGovernanceDocs: [],
     scaffoldModeActive: false,
@@ -264,15 +280,18 @@ function Probe() {
     reasoningLevel: reasoning,
     reasoningOptions: ['low', 'medium', 'high'],
     collaborationMode: 'default',
-    session: {
-      id: 'synthetic-session',
-      repoId: 'a',
-      appThreadId: thread,
-      personaId: 'coder',
-      provider: 'codex',
-      status: busy ? 'busy' : 'ready',
-      capabilities: { followUp: { queue: true, guide: true } },
-    },
+    session:
+      thread === 'interrupted'
+        ? null
+        : {
+            id: 'synthetic-session',
+            repoId: needsRepo ? undefined : 'a',
+            appThreadId: thread,
+            personaId: 'coder',
+            provider: 'codex',
+            status: busy ? 'busy' : 'ready',
+            capabilities: { followUp: { queue: true, guide: true } },
+          },
     busy,
     liveThreadStatuses: {},
     activePlan: null,
@@ -291,6 +310,10 @@ function Probe() {
     },
     selectThread: async (id: string) => setThread(id),
     send: async (text: string, attachments: unknown[]) => {
+      if (thread === 'interrupted') {
+        payload = { text, thread, recovered };
+        return true;
+      }
       payload = { text, attachments, thread };
       return new Promise<boolean>((_resolve, reject) => {
         rejectSend = reject;
@@ -361,6 +384,78 @@ Object.assign(window, {
       node.dispatchEvent(new Event('input', { bubbles: true }));
     };
     const turns = () => [...document.querySelectorAll('[data-chat-turn-key]')];
+    const openThread = state.selectThread as (id: string) => Promise<void>;
+    await openThread('interrupted');
+    await until(() => button('Attach Synthetic'));
+    button('Attach Synthetic').click();
+    await until(() => !button('Attach Synthetic'));
+    const recoveredComposer = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Chat message"]',
+    )!;
+    type(recoveredComposer, 'Resume after restart');
+    await frame();
+    recoveredComposer.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    await until(() => payload);
+    check(
+      (payload as { recovered: boolean }).recovered && state.activeThreadId === 'interrupted',
+      'Send in the reopened thread after attaching its first repository',
+    );
+    payload = undefined;
+    await openThread('unattached');
+    await until(() => button('Attach Synthetic'));
+    button('Attach Synthetic').click();
+    const commitLink = () => document.querySelector('a[href$="/git?repo=a&tab=changes"]');
+    await until(commitLink);
+    check(!button('Attach Synthetic') && state.activeThreadId === 'unattached', 'Attach in place');
+    check(document.body.textContent?.includes('Original request'), 'Retain the original request');
+    firstCommitMade = true;
+    window.dispatchEvent(new Event('focus'));
+    await until(() => !commitLink());
+    await openThread('source');
+    await until(() => state.activeThreadId === 'source');
+    // Keep the final turn real while simulating enough earlier history to scroll.
+    const viewport = document.querySelector<HTMLElement>('[data-chat-scroll-container]')!;
+    const content = viewport.querySelector<HTMLElement>('[data-chat-transcript-content]')!;
+    const spacer = document.createElement('div');
+    spacer.style.cssText = 'flex: none; height: 2000px';
+    content.prepend(spacer);
+    const dock = document.querySelector<HTMLElement>('.chat-composer-dock')!;
+    const draftBox = dock.querySelector('textarea')!;
+    const atEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1;
+    const clearsDock = () =>
+      turns().at(-1)!.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top;
+    viewport.scrollTop = viewport.scrollHeight;
+    await frame();
+    const collapsed = dock.offsetHeight;
+    check(
+      viewport.getBoundingClientRect().bottom >= dock.getBoundingClientRect().bottom - 1,
+      'The scroll viewport must extend under the whole composer',
+    );
+    check(clearsDock(), 'The last turn must clear the collapsed composer');
+    type(draftBox, 'Line of draft text\n'.repeat(9));
+    await until(() => dock.offsetHeight > collapsed);
+    await frame(); // ResizeObserver publishes the new inset before paint.
+    check(atEnd(), 'Growing the composer must keep the transcript pinned');
+    check(clearsDock(), 'Growing the composer at the end must keep the last turn in view');
+    viewport.scrollTop = 300;
+    const jump = () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="Jump to latest messages"]');
+    await until(jump);
+    check(
+      jump()!.getBoundingClientRect().bottom < dock.getBoundingClientRect().top,
+      'Jump to latest must stay above the composer',
+    );
+    type(draftBox, '');
+    await until(() => dock.offsetHeight === collapsed);
+    await frame();
+    check(viewport.scrollTop === 300, 'Shrinking the composer must preserve the reading position');
+    jump()!.click();
+    await until(atEnd);
+    check(clearsDock(), 'Jump to latest must reveal the entire final turn');
+    spacer.remove();
+    await frame();
     const advance = () => button('Advance queued follow-up').click();
     advance();
     await until(() => turns()[0]?.textContent?.includes('Queued review request'));

@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { resolveManifestChunk } from './bundle-manifest.mjs';
+import { resolveManifestChunk, workspaceEntries } from './bundle-manifest.mjs';
 
 const root = resolve(process.argv[2] ?? 'out/renderer');
 const manifest = JSON.parse(readFileSync(resolve(root, '.vite/manifest.json'), 'utf8'));
@@ -21,16 +21,17 @@ function closure(keys) {
     files: [...files].sort(),
   };
 }
+const workspace = workspaceEntries(manifest);
 const journeys = {
   initial: ['index.html'],
-  chat: ['index.html', 'components/chat/ChatView.tsx'],
+  chat: [...workspace, 'components/chat/ChatView.tsx'],
   settings: [
-    'index.html',
+    ...workspace,
     'components/settings/SettingsView.tsx',
     'components/settings/categories/ProfileCategory.tsx',
   ],
-  factories: ['index.html', 'components/factories/FactoriesView.tsx'],
-  dashboards: ['index.html', 'components/overview/OverviewView.tsx'],
+  factories: [...workspace, 'components/factories/FactoriesView.tsx'],
+  dashboards: [...workspace, 'components/overview/OverviewView.tsx'],
 };
 const result = {
   methodology:

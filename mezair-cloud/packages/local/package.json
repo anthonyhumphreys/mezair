@@ -13,6 +13,6 @@
   "dependencies": {
     "@mezair-cloud/auth": "workspace:^",
     "@mezair-cloud/runtime": "workspace:*",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   }
 }

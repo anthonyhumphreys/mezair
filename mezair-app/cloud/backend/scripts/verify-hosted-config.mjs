@@ -29,6 +29,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compliancePriceIssues } from './checkout-prices.mjs';
 
 const BACKEND_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const DEFAULT_CONFIG = join(BACKEND_DIR, 'wrangler.hosted.jsonc');
@@ -180,6 +181,7 @@ function validateHostedConfig(hosted, base, rawHostedText = '') {
         'production deployment — hosted account and device/fair-use restrictions must stay enabled',
     );
   }
+  issues.push(...compliancePriceIssues(vars));
   if (vars.HOSTED_CHECKOUT_ENABLED === 'true') {
     for (const key of ['STRIPE_PRICE_SYNC_MONTHLY', 'STRIPE_PRICE_SYNC_ANNUAL', 'STRIPE_PRICE_TEAM_MONTHLY', 'STRIPE_PRICE_TEAM_ANNUAL']) {
       if (typeof vars[key] !== 'string' || !/^price_[A-Za-z0-9_]+$/.test(vars[key]))

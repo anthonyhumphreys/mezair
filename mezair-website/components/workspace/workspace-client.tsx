@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { LockKeyhole } from "lucide-react";
+import { approvalIdFor, approvalView, parseApproval, type RawApproval } from "./approval";
+import { LockKeyhole, Unplug } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { WorkspaceRoute } from "@/components/workspace/workspace-route";
@@ -74,17 +75,6 @@ interface RawSession {
   provider?: WorkspaceProviderId;
   repoId?: string;
   startedAt?: string;
-}
-
-interface RawApproval {
-  sessionId: string;
-  requestKey: string;
-  requestId?: string | number;
-  kind?: string;
-  reason?: string;
-  command?: string;
-  repoName?: string;
-  policy?: string;
 }
 
 interface RawWorkflowRun {
@@ -218,22 +208,7 @@ function parseSession(value: unknown): RawSession | null {
   return { id, status, provider, repoId: stringValue(item?.repoId), startedAt: stringValue(item?.startedAt) };
 }
 
-function parseApproval(value: unknown): RawApproval | null {
-  const item = record(value);
-  const sessionId = stringValue(item?.sessionId);
-  const requestKey = stringValue(item?.requestKey);
-  if (!sessionId || !requestKey) return null;
-  return {
-    sessionId,
-    requestKey,
-    requestId: typeof item?.requestId === "string" || typeof item?.requestId === "number" ? item.requestId : undefined,
-    kind: stringValue(item?.kind),
-    reason: stringValue(item?.reason),
-    command: stringValue(item?.command),
-    repoName: stringValue(item?.repoName),
-    policy: stringValue(item?.policy),
-  };
-}
+
 
 function parseWorkflow(value: unknown): RawWorkflowRun | null {
   const item = record(value);
@@ -847,13 +822,16 @@ export function BrowserWorkspaceClient({
   }, [auth.scopes, ready, refresh, runCommand, selectedThreadId, sessions, workspaceId]);
 
   const decideApproval = useCallback(async (approvalId: string, decision: "accept" | "decline") => {
-    if (!workspaceId || !ready || !auth.scopes.includes("approve-action")) return;
-    const approval = approvals.find((item) => item.requestKey === approvalId);
-    if (!approval) return;
+    if (!workspaceId || !ready || !grantKey || grantKey !== loadedGrantKey || !auth.scopes.includes("approve-action")) return;
+    const generation = workspaceGeneration.current;
+    const approval = approvals.find((item) => approvalIdFor(item) === approvalId);
+    if (!approval || (decision === "accept" && approvalView(approval).reviewInDesktop)) return;
     await runCommand({ operation: "chat.approve", workspaceId, payload: commandPayload("chat.approve", { sessionId: approval.sessionId, requestKey: approval.requestKey, decision }) });
+    if (generation !== workspaceGeneration.current) return;
     const next = await runCommand<unknown[]>({ operation: "chat.approvals.list", workspaceId, payload: commandPayload("chat.approvals.list", {}) });
+    if (generation !== workspaceGeneration.current || !next) return;
     setApprovals(listValue(next).map(parseApproval).filter((value): value is RawApproval => value !== null));
-  }, [approvals, auth.scopes, ready, runCommand, workspaceId]);
+  }, [approvals, auth.scopes, grantKey, loadedGrantKey, ready, runCommand, workspaceId]);
 
   const runWorkflow = useCallback(async (runId: string) => {
     if (!workspaceId || !ready || !auth.scopes.includes("submit-task")) return;
@@ -1036,7 +1014,10 @@ export function BrowserWorkspaceClient({
     const currentThreads = dataIsCurrent ? threads : [];
     const repoModels: WorkspaceRepository[] = currentRepositories.map((repo) => ({ id: repo.id, name: repo.name, branch: repo.defaultBranch, dirty: repo.status === "dirty" || repo.status === "modified", authorized: auth.workspace?.repoIds.includes(repo.id) ?? false }));
     const threadModels: WorkspaceSession[] = currentThreads.filter((thread) => !selectedRepositoryId || thread.repoIds.length === 0 || thread.repoIds.includes(selectedRepositoryId)).map((thread) => ({ id: thread.id, repositoryId: thread.activeRepoId ?? selectedRepositoryId ?? "", title: thread.title, summary: thread.summary ?? thread.preview, updatedAt: thread.updatedAt, state: statusToSessionState(sessions[thread.id]?.status, thread.attentionState) }));
-    const approvalModels: WorkspaceApproval[] = (dataIsCurrent ? approvals : []).map((approval) => ({ id: approval.requestKey, title: approval.kind ?? "Desktop approval", detail: approval.reason ?? approval.command ?? "Desktop requested permission for this session.", scope: approval.policy ?? approval.repoName, state: "pending" }));
+    const approvalModels: WorkspaceApproval[] = (dataIsCurrent ? approvals : []).map((approval) => {
+      const thread = currentThreads.find((item) => sessions[item.id]?.id === approval.sessionId);
+      return approvalView(approval, thread?.title);
+    });
     const workflowModels: WorkspaceWorkflow[] = (dataIsCurrent ? workflows : []).map((run) => ({ id: run.id, name: run.templateName ?? run.templateId ?? "Workflow", state: workflowState(run.status), detail: run.error, updatedAt: run.updatedAt ?? run.createdAt }));
     const activeThreadId = threadModels.some((thread) => thread.id === selectedThreadId) ? selectedThreadId : undefined;
     const activeRepositoryId = repoModels.some((repo) => repo.id === selectedRepositoryId) ? selectedRepositoryId : undefined;
@@ -1178,8 +1159,14 @@ export function BrowserWorkspaceClient({
   }, [executionGrantKey, executionOptions, grantKey, pendingDelivery, ready, selectedModel, selectedPermissionMode, selectedProvider, selectedThreadId, sessions, switchingSession]);
 
   const headerControls = <>
-    <Button type="button" variant="ghost" size="sm" title="Lock this browser on this device" onClick={() => void lock()}><LockKeyhole aria-hidden="true" /><span className="hidden sm:inline">Lock browser</span></Button>
-    {auth.status === "ready" || auth.status === "pending" || auth.status === "ended" ? <Button type="button" variant="ghost" size="sm" onClick={() => void disconnect()}>Disconnect</Button> : null}
+    <Button type="button" variant="ghost" size="sm" className="max-sm:size-11 max-sm:p-0" title="Lock this browser on this device" onClick={() => void lock()}>
+      <LockKeyhole aria-hidden="true" /><span className="sr-only sm:not-sr-only">Lock browser</span>
+    </Button>
+    {auth.status === "ready" || auth.status === "pending" || auth.status === "ended" ? (
+      <Button type="button" variant="ghost" size="sm" className="max-sm:size-11 max-sm:p-0" title="Disconnect" onClick={() => void disconnect()}>
+        <Unplug aria-hidden="true" /><span className="sr-only sm:not-sr-only">Disconnect</span>
+      </Button>
+    ) : null}
   </>;
 
   return (

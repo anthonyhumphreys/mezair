@@ -257,6 +257,12 @@ export function LibraryView() {
         ) : (
           <div className="flex h-full min-h-0">
             <div className="min-w-0 flex-1 overflow-auto">
+              {filter === 'compliance' && workspaceId && (
+                <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3 text-sm text-text-secondary">
+                  <span>Manage hosted packs, audits and evidence in Compliance.</span>
+                  <Button variant="secondary" size="sm" onClick={() => navigate('/compliance')}>Open Compliance</Button>
+                </div>
+              )}
               {error && (
                 <InlineNotice tone="error" className="m-5">
                   {error}

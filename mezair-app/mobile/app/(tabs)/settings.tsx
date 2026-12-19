@@ -40,6 +40,7 @@ import {
   titleStyle,
 } from '@/components/companion-ui';
 import { useCompanion } from '@/contexts/companion-context';
+import { DriveModeSetup } from '@/components/drive-mode-setup';
 
 const subscribeMeshStatus = (listener: () => void) => mobileMeshSessions.onStatus(listener);
 
@@ -218,6 +219,47 @@ export default function SettingsScreen() {
     ]);
   };
 
+  const pairingPanel = (
+      <Panel>
+        <View style={panelHeaderStyle}>
+          <View style={iconBoxStyle}>
+            <MaterialIcons name="qr-code-scanner" size={18} color={companionColors.accentInk} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={titleStyle}>{connection ? 'Pair another Mac' : 'Pair by QR'}</Text>
+            <Text style={bodyStyle}>Desktop Settings, Mobile Companion, QR.</Text>
+          </View>
+        </View>
+        <TextInput
+          value={deviceName}
+          onChangeText={setDeviceName}
+          placeholder="Device name"
+          placeholderTextColor={companionColors.faint}
+          style={inputStyle}
+        />
+        <View style={pairingStepsStyle}>
+          <PairingStep index="1" label="Open Settings on the Mac" />
+          <PairingStep index="2" label="Show Mobile Companion QR" />
+          <PairingStep index="3" label="Scan it here" />
+        </View>
+        {scanning ? (
+          <View style={scannerFrameStyle}>
+            <CameraView
+              style={{ flex: 1 }}
+              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+              onBarcodeScanned={handleBarcode}
+            />
+          </View>
+        ) : (
+          <ActionButton
+            label={pairing ? 'Pairing…' : 'Scan QR Code'}
+            disabled={pairing}
+            onPress={startScan}
+          />
+        )}
+      </Panel>
+  );
+
   return (
     <ScrollView
       style={screenStyle}
@@ -237,6 +279,7 @@ export default function SettingsScreen() {
         }
       />
 
+      {!connection && pairingPanel}
       <SignalGrid>
         <SignalTile
           label="Host"
@@ -302,6 +345,8 @@ export default function SettingsScreen() {
           <EmptyState title="No host" body="Scan a pairing code or enter a token." />
         )}
       </Panel>
+
+      <DriveModeSetup />
 
       <Panel>
         <View style={panelHeaderStyle}>
@@ -429,44 +474,7 @@ export default function SettingsScreen() {
         ) : null}
       </Panel>
 
-      <Panel>
-        <View style={panelHeaderStyle}>
-          <View style={iconBoxStyle}>
-            <MaterialIcons name="qr-code-scanner" size={18} color={companionColors.accentInk} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={titleStyle}>{connection ? 'Pair another Mac' : 'Pair by QR'}</Text>
-            <Text style={bodyStyle}>Desktop Settings, Mobile Companion, QR.</Text>
-          </View>
-        </View>
-        <TextInput
-          value={deviceName}
-          onChangeText={setDeviceName}
-          placeholder="Device name"
-          placeholderTextColor={companionColors.faint}
-          style={inputStyle}
-        />
-        <View style={pairingStepsStyle}>
-          <PairingStep index="1" label="Open Settings on the Mac" />
-          <PairingStep index="2" label="Show Mobile Companion QR" />
-          <PairingStep index="3" label="Scan it here" />
-        </View>
-        {scanning ? (
-          <View style={scannerFrameStyle}>
-            <CameraView
-              style={{ flex: 1 }}
-              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-              onBarcodeScanned={handleBarcode}
-            />
-          </View>
-        ) : (
-          <ActionButton
-            label={pairing ? 'Pairing…' : 'Scan QR Code'}
-            disabled={pairing}
-            onPress={startScan}
-          />
-        )}
-      </Panel>
+      {connection && pairingPanel}
 
       <Panel>
         <View style={panelHeaderStyle}>

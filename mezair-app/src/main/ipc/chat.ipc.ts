@@ -118,6 +118,7 @@ import { detectCursorCli } from '../services/cursor-bridge.service.js';
 import { detectAgyCli } from '../services/agy-bridge.service.js';
 import { detectDevinCli } from '../services/devin-bridge.service.js';
 import {
+  attachFirstThreadRepo,
   createChatSession,
   deleteChatThread,
   ensureWorkItemChatThread,
@@ -440,6 +441,16 @@ export function registerChatHandlers(): void {
   );
   ipcMain.handle('chat:refresh-pull-request-link', (_event, threadId: string, linkId: string) =>
     refreshThreadPullRequest(threadId, linkId),
+  );
+  ipcMain.handle(
+    'chat:attach-first-repo',
+    (_event, threadId: string, workspaceId: string, repoId: string) => {
+      if (![threadId, workspaceId, repoId].every((id) => typeof id === 'string' && id.trim()))
+        throw new Error('Choose a workspace thread and repository.');
+      if (hasActiveThreadSession(threadId))
+        throw new Error('Wait for the current session to stop before attaching a repository.');
+      return attachFirstThreadRepo(threadId, workspaceId, repoId);
+    },
   );
   ipcMain.handle('chat:checkout-options', (_event, repoId: string) => listCheckoutOptions(repoId));
   ipcMain.handle(

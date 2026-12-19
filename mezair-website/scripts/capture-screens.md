@@ -41,7 +41,7 @@ The older `retry-workflow` captures are no longer used on the homepage. A manife
 
    ```bash
    xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
-   xcrun simctl launch booted dev.anthonyhumphreys.mezair.app.companion
+   xcrun simctl launch booted dev.mezair.app.mobile.companion
    ```
 
 4. Screenshot the Home tab and crop it above the floating tab bar:

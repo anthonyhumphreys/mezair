@@ -31,6 +31,7 @@ import {
 } from './dashboard-routes';
 import {
   handleHostedDataStatus,
+  handleComplianceRetention,
   handleHostedDeleteAccount,
   handleHostedDeviceRename,
   handleHostedDeviceRevoke,
@@ -270,6 +271,8 @@ export async function handleHostedRequest(request: Request, env: Env): Promise<R
           return await handleHostedDeviceRename(json, env, db);
         case '/internal/hosted/device-revoke':
           return await handleHostedDeviceRevoke(json, env, db);
+        case '/internal/hosted/compliance-retention':
+          return await handleComplianceRetention(json, db);
         case '/internal/hosted/data-status':
           return await handleHostedDataStatus(json, env, db);
         case '/internal/hosted/delete-account':

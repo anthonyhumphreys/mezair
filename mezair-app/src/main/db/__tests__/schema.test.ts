@@ -453,6 +453,8 @@ describe('fresh database schema', () => {
         'github_username',
         'telemetry_enabled',
         'usage_statistics_enabled',
+        'onboarding_step',
+        'show_all_tools',
         'llm_gateway_api_key',
         'llm_gateway_billing_mode',
       ]) {
@@ -578,7 +580,7 @@ describe('fresh database schema', () => {
         ).map((column) => column.name),
       );
 
-      expect(SCHEMA_VERSION).toBe(126);
+      expect(SCHEMA_VERSION).toBe(127);
       for (const column of [
         'local_llm_mode',
         'local_llm_provider',
@@ -589,6 +591,24 @@ describe('fresh database schema', () => {
       }
       expect(cloudColumns.has('endpoint')).toBe(true);
       expect(cloudColumns.has('token')).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('preserves the role and active workspace when adding local setup preferences', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec(`CREATE TABLE settings (id INTEGER PRIMARY KEY, user_role TEXT, active_workspace_id TEXT);
+        INSERT INTO settings VALUES (1, 'developer', 'existing');`);
+      applyMigration(db, MIGRATIONS[127]);
+      expect(db.prepare('SELECT * FROM settings').get()).toEqual({
+        id: 1,
+        user_role: 'developer',
+        active_workspace_id: 'existing',
+        onboarding_step: 'welcome',
+        show_all_tools: 0,
+      });
     } finally {
       db.close();
     }

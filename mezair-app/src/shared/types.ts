@@ -1072,6 +1072,7 @@ export interface ThreadCheckout {
   sourceRepoId: string;
   path: string;
   branch: string;
+  /** Empty until a shared checkout has its first commit. */
   baseCommit: string;
   owned: boolean;
 }
@@ -1118,6 +1119,8 @@ export interface ChatThread {
   lastMessageAt?: string;
   preview?: string;
   messageCount: number;
+  /** Any persisted session or message locks normal checkout changes. */
+  checkoutLocked?: boolean;
   providerThreadId?: string;
   activePlan?: ChatPlanSnapshot;
   activeGoal?: ChatGoalSnapshot;
@@ -1715,7 +1718,18 @@ export interface CarPlayDriveSnapshot {
   }>;
 }
 
+/** Only aggregate values are safe to share with the voice scene. */
+export interface DriveVoiceStatus {
+  workspaceId: string;
+  running: number;
+  pending: number;
+  blocked: number;
+  desktop: number;
+  canSave: boolean;
+}
+
 export interface CarPlayNoteRequest {
+  voice?: { id: string; expiresAt: number };
   workspaceId?: string;
   repo?: string;
   body: string;
@@ -2937,6 +2951,8 @@ export interface AppSettings {
   // Work Item Provider
   workItemProvider: WorkItemProvider | 'none';
   workItemConnections: WorkItemConnection[];
+  /** The configured default before applying workspace preferences. */
+  defaultWorkItemConnectionId?: string;
   activeWorkItemConnectionId?: string;
 
   // ADO
@@ -2987,12 +3003,7 @@ export interface AppSettings {
   userRole?: UserRole;
   /** ST8: keep every tool visible/openable regardless of the chosen role. */
   showAllTools?: boolean;
-  /**
-   * J9/3.3: first-run step persistence so a relaunch resumes where onboarding
-   * left off (`welcome` → `workspace` → `done`). The renderer persists this in
-   * localStorage today because `updateSettings` whitelists known columns —
-   * wire to a real column when the settings service grows a generic field.
-   */
+  /** Device-local progress so setup can resume before the first workspace exists. */
   onboardingStep?: 'welcome' | 'workspace' | 'done';
 }
 

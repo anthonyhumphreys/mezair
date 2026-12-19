@@ -270,12 +270,39 @@ export async function handleHostedDeleteAccount(
   if (account.lifecycle === 'deleted') {
     return rpcErrorResponse(undefined, 'forbidden', { reason: 'account-deleted' });
   }
-  if (account.sync_account_id === null) {
+  const includeCompliance = isRecord(body) && body['includeCompliance'] === true;
+  if (account.sync_account_id === null && !includeCompliance) {
     return rpcErrorResponse(undefined, 'not-found', { reason: 'unlinked' });
+  }
+  if (includeCompliance) {
+    // Once deleted, a personal customer can no longer open the billing portal.
+    const billable = await db
+      .prepare(
+        `SELECT 1 FROM stripe_subscriptions
+      WHERE billing_account_id=? AND organization_id IS NULL AND cancel_at_period_end=0
+        AND status NOT IN ('canceled','incomplete_expired') LIMIT 1`,
+      )
+      .bind(account.id)
+      .first();
+    if (billable)
+      return rpcErrorResponse(undefined, 'conflict', { reason: 'cancel-subscription-first' });
   }
   const organizationCleanup = await prepareHostedAccountDeletion(db, account.id, Date.now());
   if (!organizationCleanup) {
     return rpcErrorResponse(undefined, 'conflict', { reason: 'last-organization-owner' });
+  }
+  if (account.sync_account_id === null) {
+    // Do not delete an account that enrolled a Sync device concurrently.
+    const removed = await db
+      .prepare(
+        `UPDATE billing_accounts SET lifecycle='deleted',updated_at=?
+      WHERE id=? AND sync_account_id IS NULL AND lifecycle='active'`,
+      )
+      .bind(Date.now(), account.id)
+      .run();
+    if (removed.meta.changes !== 1) return rpcErrorResponse(undefined, 'conflict');
+    await audit(db, account.id, 'account.delete-requested', { syncAccountId: null });
+    return Response.json({ state: 'deleted' });
   }
   const response = await sessionStub(env).fetch(
     'https://internal.mezair/internal/delete-account-by-id',
@@ -309,4 +336,37 @@ export async function handleHostedDeleteAccount(
     await markBillingLifecycle(db, account.id, 'deleted');
   }
   return Response.json({ state: payload.state });
+}
+
+/** Signed website cron only. Missing accounts, billing expiry and transient
+ * failures must never be interpreted as instructions to purge customer data. */
+export async function handleComplianceRetention(body: unknown, db: D1Database): Promise<Response> {
+  if (
+    !isRecord(body) ||
+    !Array.isArray(body['keys']) ||
+    body['keys'].length > 80 ||
+    !body['keys'].every(
+      (key) => typeof key === 'string' && /^(personal|team):[a-zA-Z0-9_-]{1,255}$/.test(key),
+    )
+  )
+    return rpcErrorResponse(undefined, 'malformed-request');
+  const keys = body['keys'] as string[];
+  const purge: string[] = [];
+  for (const type of ['personal', 'team'] as const) {
+    const ids = keys
+      .filter((key) => key.startsWith(type + ':'))
+      .map((key) => key.slice(type.length + 1));
+    if (!ids.length) continue;
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = await db
+      .prepare(
+        type === 'personal'
+          ? `SELECT id FROM billing_accounts WHERE lifecycle IN ('deleting','deleted') AND id IN (${placeholders})`
+          : `SELECT id FROM hosted_organizations WHERE status='closed' AND id IN (${placeholders})`,
+      )
+      .bind(...ids)
+      .all<{ id: string }>();
+    for (const row of rows.results) purge.push(type + ':' + row.id);
+  }
+  return Response.json({ purge });
 }

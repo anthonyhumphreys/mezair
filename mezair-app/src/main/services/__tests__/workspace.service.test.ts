@@ -17,6 +17,7 @@ vi.mock('../../db/database.js', () => ({
 const settingsState = vi.hoisted(() => ({
   current: {
     workItemConnections: [] as Array<{ id: string; name: string; provider: 'linear' }>,
+    defaultWorkItemConnectionId: undefined as string | undefined,
     activeWorkItemConnectionId: undefined as string | undefined,
   },
 }));
@@ -50,6 +51,7 @@ beforeEach(() => {
   inMemoryDb.exec('UPDATE settings SET active_workspace_id = NULL WHERE id = 1');
   settingsState.current = {
     workItemConnections: [],
+    defaultWorkItemConnectionId: undefined,
     activeWorkItemConnectionId: undefined,
   };
 });
@@ -58,6 +60,7 @@ describe('workspace work item connections', () => {
   it('persists the selected connection during workspace creation', () => {
     settingsState.current = {
       workItemConnections: [{ id: 'client-linear', name: 'Client Linear', provider: 'linear' }],
+      defaultWorkItemConnectionId: 'client-linear',
       activeWorkItemConnectionId: 'client-linear',
     };
 
@@ -71,11 +74,19 @@ describe('workspace work item connections', () => {
     );
   });
 
-  it('adopts the active connection for an existing workspace without a binding', () => {
+  it('uses the configured default for new and legacy workspaces even when another is pinned', () => {
     settingsState.current = {
-      workItemConnections: [{ id: 'internal-linear', name: 'Internal', provider: 'linear' }],
-      activeWorkItemConnectionId: 'internal-linear',
+      workItemConnections: [
+        { id: 'internal-linear', name: 'Internal', provider: 'linear' },
+        { id: 'client-linear', name: 'Client', provider: 'linear' },
+      ],
+      defaultWorkItemConnectionId: 'internal-linear',
+      activeWorkItemConnectionId: 'client-linear',
     };
+    const created = createWorkspace({ name: 'New workspace' });
+    expect(getWorkspacePreferences(created.id)?.workitems.workItemConnectionId).toBe(
+      'internal-linear',
+    );
     seedWorkspace('legacy-workspace');
     inMemoryDb
       .prepare(

@@ -101,8 +101,9 @@ jobs:
           pnpm exec vite build --config scripts/chat-review.vite.config.ts
           node scripts/chat-review-checks.mjs
 
-      - name: Verify mobile Mesh connections
+      - name: Verify mobile signing configuration and Mesh connections
         run: |
+          node --test mobile/plugins/__tests__/carplay.test.mjs mobile/lib/__tests__/drive-mode.test.mjs
           pnpm --dir mobile test:mesh-session
           pnpm --dir mobile typecheck
           pnpm --dir mobile lint

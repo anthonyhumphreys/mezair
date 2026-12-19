@@ -7516,7 +7516,7 @@ async function createStarterDependencies(
     return {
       ...dependencies,
       "@vitejs/plugin-react": "^4.3.4",
-      vite: "^6.4.5",
+      vite: "^6.4.6",
       react: "^18.3.1",
       "react-dom": "^18.3.1",
     };

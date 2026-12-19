@@ -62,6 +62,16 @@ afterEach(() => {
 });
 
 describe('review scope diffs', () => {
+  it('reviews staged and untracked files before the first commit without changing the index', async () => {
+    git('update-ref', '-d', 'HEAD');
+    const before = git('status', '--porcelain');
+    const diff = await loadWorkingTreeDiff(db.repoPath);
+    expect(diff).toContain('diff --git a/a.ts b/a.ts');
+    expect(diff).toContain('+TWO');
+    expect(diff).toContain('diff --git a/new.ts b/new.ts');
+    expect(git('status', '--porcelain')).toBe(before);
+  });
+
   it('diffs the working tree including untracked files without touching the index', async () => {
     const diff = await loadWorkingTreeDiff(db.repoPath);
     expect(diff).toContain('diff --git a/a.ts b/a.ts');

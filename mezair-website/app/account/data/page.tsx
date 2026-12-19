@@ -75,8 +75,8 @@ async function DataSection({ identity }: { identity: HostedIdentity }) {
         <CardHeader>
           <CardTitle>Export</CardTitle>
           <CardDescription>
-            Export runs inside Mezair → Settings → Sync &amp; Mesh. The website shows account state;
-            the data itself stays on your machines and the backend you point them at.
+            Export encrypted Sync data inside Mezair → Settings → Sync &amp; Mesh. For hosted
+            Compliance data, open each project and export its current packs as PDFs before deletion.
           </CardDescription>
         </CardHeader>
       </Card>

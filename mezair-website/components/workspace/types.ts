@@ -99,6 +99,10 @@ export interface WorkspaceMessage {
 }
 
 export interface WorkspaceApproval {
+  origin?: string;
+  command?: string;
+  risk?: string;
+  reviewInDesktop?: string;
   id: string;
   title: string;
   detail: string;

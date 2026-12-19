@@ -670,13 +670,6 @@ html[data-theme='light'] {
   animation: glow-pulse 2s ease-in-out infinite;
 }
 
-/* Glass effect */
-.glass {
-  background: rgba(26, 27, 29, 0.7);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-
 /* Branch line connector */
 .branch-line {
   position: absolute;

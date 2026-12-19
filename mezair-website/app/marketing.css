@@ -416,7 +416,7 @@ html:has(.cine) {
 
 @media (min-width: 1280px) {
   .cine .plans {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
 
@@ -433,6 +433,8 @@ html:has(.cine) {
 }
 
 @media (min-width: 768px) and (max-width: 1279px) {
+  .cine .plan:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
   .cine .plan:nth-child(2) {
     border-top: 0;
   }
@@ -444,6 +446,7 @@ html:has(.cine) {
 
 @media (min-width: 1280px) {
   .cine .plan {
+    padding-inline: clamp(1rem, 1.5vw, 1.75rem);
     border-top: 0;
   }
 
@@ -1093,7 +1096,7 @@ html:has(.cine) {
   flex: 1;
   display: grid;
   align-content: start;
-  gap: 2.5rem 4rem;
+  gap: 1.75rem 4rem;
   padding-top: clamp(2.5rem, 1rem + 4vw, 4.5rem);
   padding-bottom: clamp(3rem, 2rem + 3vw, 5.5rem);
 }
@@ -1103,10 +1106,11 @@ html:has(.cine) {
   color: oklch(var(--muted-foreground));
 }
 
-/* The reel: provider names scroll through a four-line window that fades at both ends, so the list reads as endless. */
+/* Keep the provider reel secondary to the product and download. */
 .cine .home-cast .home-reel {
   /* A little headroom so the top line's caps aren't clipped by the window edge. */
-  height: calc(4 * 0.95em + 0.1em);
+  font-size: 0.62em;
+  height: 2.95em;
   padding-top: 0.1em;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24%, #000 62%, transparent 100%);
@@ -1200,7 +1204,7 @@ html:has(.cine) {
 /* The signature moment: the reel rolls and the claim lands. */
 @media (prefers-reduced-motion: no-preference) {
   .cine .home-reel-track {
-    animation: home-reel 21s linear infinite;
+    animation: home-reel 28s linear infinite;
   }
 
   .cine .home-reel:hover .home-reel-track {
@@ -1208,12 +1212,12 @@ html:has(.cine) {
   }
 
   .cine .home-cast .home-claim {
-    animation: home-claim 900ms var(--cine-ease) 1050ms backwards;
+    animation: home-claim 300ms var(--cine-ease) backwards;
   }
 
   /* Once the claim lands, the window settles into place. */
   .cine .home-hero-stage > .shot {
-    animation: home-rise 600ms cubic-bezier(0.16, 1, 0.3, 1) 1700ms backwards;
+    animation: home-rise 400ms cubic-bezier(0.16, 1, 0.3, 1) 150ms backwards;
   }
 }
 

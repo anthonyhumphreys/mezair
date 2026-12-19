@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -27,6 +27,7 @@ import type {
   CodexEvent,
   Persona,
   WorkflowTemplate,
+  WorkspaceWithRepos,
   WatchtowerEventType,
 } from '../../../shared/types';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
@@ -66,15 +67,15 @@ function emptyDraft(repoIds: string[]): AutomationDefinitionInput {
     name: '',
     personaId: 'coder',
     prompt: '',
-    repoIds,
+    repoIds: repoIds.slice(0, 1),
     triggerMode: 'schedule',
     watchEvent: 'workflow.completed',
     watchTarget: repoIds[0] ? { repoId: repoIds[0] } : undefined,
     scheduleCron: DEFAULT_CRON,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-    enabled: true,
-    allowRepoWrite: true,
-    allowCommandRun: true,
+    enabled: false,
+    allowRepoWrite: false,
+    allowCommandRun: false,
     allowRemotePublishing: false,
     loopConfig: DEFAULT_LOOP_CONFIG,
   };
@@ -157,11 +158,32 @@ function runTriggerLabel(trigger: AutomationRun['trigger']): string {
 }
 
 export function AutomationsView() {
+  const { activeWorkspace } = useWorkspace();
+  if (!activeWorkspace) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className="text-sm text-text-secondary">Select a workspace to manage automations.</p>
+      </div>
+    );
+  }
+
+  return <WorkspaceAutomations key={activeWorkspace.id} workspace={activeWorkspace} />;
+}
+
+function WorkspaceAutomations({ workspace }: { workspace: WorkspaceWithRepos }) {
+  const { id: workspaceId, repos } = workspace;
   const navigate = useNavigate();
   const [initialSearchParams, setSearchParams] = useSearchParams();
-  const { activeWorkspace } = useWorkspace();
-  const workspaceId = activeWorkspace?.id;
-  const repos = activeWorkspace?.repos ?? [];
+  // Remounting isolates state. Also retire outstanding requests that can change the URL.
+  const mounted = useRef(false);
+  const loadVersion = useRef(0);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      loadVersion.current++;
+    };
+  }, []);
 
   const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowTemplate[]>([]);
   useEffect(() => {
@@ -175,12 +197,15 @@ export function AutomationsView() {
   const [selectedAutomationId, setSelectedAutomationId] = useState<string | null>(() =>
     initialSearchParams.get('automation'),
   );
+  // Keep an explicit New draft separate from initial selection. Reloading the
+  // list must never replace an unsaved draft with the first saved automation.
+  const [newDraft, setNewDraft] = useState(false);
   const [draft, setDraft] = useState<AutomationDefinitionInput>(() => emptyDraft([]));
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [triageItems, setTriageItems] = useState<AutomationTriageItem[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(() =>
-    initialSearchParams.get('run'),
-  );
+  // A workspace switch retains the URL. Resolve a requested run only against this list.
+  const requestedRunId = useRef(initialSearchParams.get('run'));
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runEvents, setRunEvents] = useState<AutomationRunEvent[]>([]);
   const [runDetailTab, setRunDetailTab] = useState<AutomationRunDetailTab>('transcript');
   const [daemonStatus, setDaemonStatus] = useState<AutomationDaemonStatus | null>(null);
@@ -219,9 +244,11 @@ export function AutomationsView() {
 
       const nextRuns = await window.mezair.automations.listRuns(automationId);
       setRuns(nextRuns);
+      const preferred = selectedRunId ?? requestedRunId.current;
+      requestedRunId.current = null;
       const fallbackRunId =
-        selectedRunId && nextRuns.some((run) => run.id === selectedRunId)
-          ? selectedRunId
+        preferred && nextRuns.some((run) => run.id === preferred)
+          ? preferred
           : (nextRuns[0]?.id ?? null);
       setSelectedRunId(fallbackRunId);
     },
@@ -238,7 +265,7 @@ export function AutomationsView() {
   }, []);
 
   const loadData = useCallback(async () => {
-    if (!workspaceId) return;
+    const version = ++loadVersion.current;
     setLoading(true);
     setError(null);
     try {
@@ -249,11 +276,13 @@ export function AutomationsView() {
         window.mezair.automations.triage(workspaceId),
       ]);
 
+      if (version !== loadVersion.current) return;
       setAutomations(nextAutomations);
       setPersonas(nextPersonas);
       setDaemonStatus(nextDaemonStatus);
       setTriageItems(nextTriageItems);
 
+      if (newDraft && !selectedAutomationId) return;
       const nextSelectedAutomationId =
         selectedAutomationId &&
         nextAutomations.some((automation) => automation.id === selectedAutomationId)
@@ -272,11 +301,12 @@ export function AutomationsView() {
         await loadRuns(nextSelectedAutomationId);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load automations.');
+      if (version === loadVersion.current)
+        setError(err instanceof Error ? err.message : 'Failed to load automations.');
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
-  }, [workspaceId, selectedAutomationId, repos, loadRuns]);
+  }, [workspaceId, selectedAutomationId, newDraft, repos, loadRuns]);
 
   useEffect(() => {
     void loadData();
@@ -306,6 +336,7 @@ export function AutomationsView() {
   };
 
   const handleNewAutomation = () => {
+    setNewDraft(true);
     setSelectedAutomationId(null);
     setSelectedRunId(null);
     setRunEvents([]);
@@ -315,7 +346,7 @@ export function AutomationsView() {
   };
 
   const handleSave = async () => {
-    if (!workspaceId) return;
+    if (selectedAutomationId && !selectedAutomation) return;
     setSaving(true);
     setError(null);
     try {
@@ -323,8 +354,10 @@ export function AutomationsView() {
         await window.mezair.automations.update(selectedAutomationId, draft);
       } else {
         const created = await window.mezair.automations.create(workspaceId, draft);
+        if (!mounted.current) return;
         setSelectedAutomationId(created.id);
         setSearchParams({ automation: created.id }, { replace: true });
+        return; // The selection change reloads the newly saved record.
       }
       await loadData();
     } catch (err) {
@@ -340,8 +373,9 @@ export function AutomationsView() {
     setError(null);
     try {
       await window.mezair.automations.remove(selectedAutomationId);
+      if (!mounted.current) return;
+      setAutomations((items) => items.filter((item) => item.id !== selectedAutomationId));
       handleNewAutomation();
-      await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete automation.');
     } finally {
@@ -355,6 +389,7 @@ export function AutomationsView() {
     setError(null);
     try {
       const run = await window.mezair.automations.runNow(selectedAutomationId);
+      if (!mounted.current) return;
       setSelectedRunId(run.id);
       setSearchParams({ automation: selectedAutomationId, run: run.id }, { replace: true });
       await loadRuns(selectedAutomationId);
@@ -389,14 +424,6 @@ export function AutomationsView() {
       setSearchParams({ automation: selectedAutomationId, run: runId }, { replace: true });
     }
   };
-
-  if (!workspaceId) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-text-secondary">Select a workspace to manage automations.</p>
-      </div>
-    );
-  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1231,14 +1258,34 @@ export function AutomationsView() {
                 </p>
               </div>
 
+              <p className="break-words text-sm leading-6 text-text-secondary">
+                {draft.enabled ? 'Active on save' : 'Disabled'} ·{' '}
+                {(draft.triggerMode ?? 'schedule') === 'schedule'
+                  ? `${draft.scheduleCron} (${draft.timezone})`
+                  : draft.watchEvent}
+                <br />
+                {repos
+                  .filter((repo) => draft.repoIds.includes(repo.id))
+                  .map((repo) => repo.name)
+                  .join(', ') || 'Select a repository'}
+                {' · '}
+                {draft.allowRepoWrite ? 'Writes allowed' : 'No repo writes'}
+                {' · '}
+                {draft.allowCommandRun ? 'Commands allowed' : 'No commands'}
+                {draft.allowRemotePublishing && ' · Remote publishing allowed'}
+              </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={handleSave}
-                  disabled={saving || repos.length === 0}
+                  disabled={saving || repos.length === 0 || draft.repoIds.length === 0}
                   className="flex items-center gap-1 rounded-md bg-accent px-3 py-2 text-sm font-medium text-accent-foreground hover:bg-accent/90 disabled:opacity-60"
                 >
                   {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                  Save
+                  {draft.enabled && !selectedAutomation?.enabled
+                    ? 'Enable automation'
+                    : selectedAutomation
+                      ? 'Save changes'
+                      : 'Save draft'}
                 </button>
                 {selectedAutomation && (
                   <>
@@ -1713,14 +1760,19 @@ function TranscriptActivityMarker({
   timestamp: string;
   events: CodexEvent[];
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <div className="flex items-center gap-3 py-1 text-xs text-text-tertiary">
-      <div className="h-px flex-1 bg-border-subtle" />
-      <span className="rounded-full border border-border-subtle bg-bg-primary px-2 py-1">
+    <details
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="rounded-lg border border-border-subtle bg-bg-primary text-xs"
+    >
+      <summary className="cursor-pointer px-3 py-2 text-text-secondary">
         {summarizeAutomationActivity(events)} · {formatCompactTimestamp(timestamp)}
-      </span>
-      <div className="h-px flex-1 bg-border-subtle" />
-    </div>
+      </summary>
+      <div className="space-y-2 border-t border-border-subtle p-2">
+        {open && events.map((event, index) => <ChatEventRenderer key={index} event={event} />)}
+      </div>
+    </details>
   );
 }
 

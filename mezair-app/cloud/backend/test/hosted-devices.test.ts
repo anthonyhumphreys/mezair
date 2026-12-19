@@ -484,6 +484,19 @@ describe('hosted delete-account', () => {
       expect(errorOf(missing.body).code).toBe('not-found');
     }
 
+    const standalone = makeIdentity(`standalone-${crypto.randomUUID()}`);
+    const personal = await getOrCreateBillingAccount(hostedDb(), standalone);
+    const check = () =>
+      signedHostedPost('/internal/hosted/compliance-retention', {
+        keys: ['personal:' + personal.id, 'personal:unknown', 'team:unknown'],
+      });
+    expect((await check()).body).toMatchObject({ purge: [] });
+    const deleted = await signedHostedPost('/internal/hosted/delete-account', {
+      ...standalone,
+      includeCompliance: true,
+    });
+    expect(deleted.body).toMatchObject({ state: 'deleted' });
+    expect((await check()).body).toMatchObject({ purge: ['personal:' + personal.id] });
     const unlinked = makeIdentity(`unlinked-${crypto.randomUUID()}`);
     await getOrCreateBillingAccount(hostedDb(), unlinked);
     for (const path of [

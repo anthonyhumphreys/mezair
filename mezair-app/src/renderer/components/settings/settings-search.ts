@@ -11,6 +11,7 @@ export interface SettingsSearchResult {
   category: SettingsCategoryMeta;
   /** Undefined when the match is the category itself rather than a panel. */
   panel?: SettingsPanelMeta;
+  field?: NonNullable<SettingsPanelMeta['fields']>[number];
   /** Human-readable location, e.g. "Delivery integrations · Git provider". */
   breadcrumb: string;
   /** Searchable text that matched — used for result ranking/tests. */
@@ -33,6 +34,21 @@ export function searchSettings(query: string): SettingsSearchResult[] {
       (category.keywords ?? []).some((keyword) => matches(q, keyword));
 
     for (const panel of category.panels) {
+      const fields = panel.fields?.filter(
+        (field) => matches(q, field.label) || field.aliases?.some((alias) => matches(q, alias)),
+      );
+      if (fields?.length) {
+        for (const field of fields) {
+          results.push({
+            category,
+            panel,
+            field,
+            breadcrumb: `${category.label} · ${panel.title}`,
+            text: [field.label, ...(field.aliases ?? [])].join(' '),
+          });
+        }
+        continue;
+      }
       const panelHit =
         matches(q, panel.title) ||
         matches(q, panel.description) ||

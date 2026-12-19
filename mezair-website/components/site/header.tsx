@@ -89,7 +89,7 @@ export function SiteHeader({ active, showThemeToggle = true }: { active?: Active
             className="ml-1 inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-[color-mix(in_oklch,oklch(var(--primary))_88%,white)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           >
             <Download className="size-4" aria-hidden="true" />
-            Download
+            Mac · Apple silicon
           </Link>
         </div>
 
@@ -125,7 +125,7 @@ export function SiteHeader({ active, showThemeToggle = true }: { active?: Active
               className="mt-1 flex min-h-11 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm font-semibold text-primary-foreground"
             >
               <Download className="size-4" aria-hidden="true" />
-              Download for Mac
+              Download for Mac · Apple silicon
             </Link>
           </NavMenu>
         </div>

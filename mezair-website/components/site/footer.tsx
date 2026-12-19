@@ -11,7 +11,7 @@ const columns = [
   {
     title: "Get started",
     links: [
-      { label: "Download for Mac", href: latestDesktopDmgUrl },
+      { label: "Download for Mac · Apple silicon", href: latestDesktopDmgUrl },
       { label: "Windows and Linux", href: releasesUrl },
       { label: "Install guide", href: "/docs/desktop/installation" },
       { label: "Documentation", href: "/docs" },

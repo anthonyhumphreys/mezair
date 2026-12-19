@@ -105,9 +105,13 @@ const TOOLS: AgentToolDefinition[] = [
     requiresThread: false,
     inputSchema: {
       type: 'object',
-      required: ['repoId', 'scope'],
+      required: ['scope'],
       properties: {
-        repoId: { type: 'string' },
+        repoId: {
+          type: 'string',
+          description:
+            'Session repository ID, unique name or exact checkout path. Omit for a single attached repository.',
+        },
         scope: {
           type: 'string',
           enum: REVIEW_SCOPE_TYPES,
@@ -229,11 +233,46 @@ function reviewTitle(diff: LoadedReviewDiff): string {
   return `Review · ${scope.title ?? describeReviewScope(scope)}`;
 }
 
+function resolveReviewRepoId(ctx: AgentToolSessionContext, input: unknown): string {
+  if (!ctx.repoIds.length) {
+    throw new AgentToolError(
+      'No repository is attached to this session. Attach a workspace repository to the thread and retry in a new turn.',
+      'forbidden',
+    );
+  }
+  if (typeof input === 'string' && ctx.repoIds.includes(input))
+    return assertRepoInScope(ctx, input);
+  if (input === undefined || (typeof input === 'string' && !input.trim())) {
+    if (ctx.repoIds.length === 1) return assertRepoInScope(ctx, ctx.repoIds[0]);
+    throw new AgentToolError(
+      `Choose a repository ID: ${ctx.repoIds.join(', ')}.`,
+      'invalid-params',
+    );
+  }
+  if (typeof input === 'string') {
+    // Resolve aliases only inside the immutable session grant, never by looking up an arbitrary path.
+    const matches = ctx.repoIds
+      .map(getReviewRepo)
+      .filter((repo) => repo.name === input || repo.path === input);
+    if (matches.length > 1) {
+      throw new AgentToolError(
+        `Ambiguous repository. Choose a repository ID: ${matches.map((repo) => repo.id).join(', ')}.`,
+        'invalid-params',
+      );
+    }
+    if (matches.length === 1) return assertRepoInScope(ctx, matches[0].id);
+  }
+  throw new AgentToolError(
+    `Repository is outside this session’s workspace scope. Available IDs: ${ctx.repoIds.join(', ')}.`,
+    'forbidden',
+  );
+}
+
 async function handleContext(
   ctx: AgentToolSessionContext,
   args: Record<string, unknown>,
 ): Promise<AgentToolCallResult> {
-  const repoId = assertRepoInScope(ctx, args.repoId);
+  const repoId = resolveReviewRepoId(ctx, args.repoId);
   const request: ReviewScopeRequest = {
     type: parseScopeType(args.scope),
     repoId,

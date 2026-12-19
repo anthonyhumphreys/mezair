@@ -1,3 +1,4 @@
+import { checkoutHead } from './git-head.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
@@ -41,7 +42,16 @@ async function runGit(
  * List recent commits for a repo.
  */
 export async function listRecentCommits(repoPath: string, count = 30): Promise<GitCommitInfo[]> {
-  const output = await runGit(repoPath, ['log', '--format=%H|%h|%s|%an|%aI', '-n', String(count)]);
+  const head = await checkoutHead(repoPath);
+  if (!head) return [];
+  const output = await runGit(repoPath, [
+    'log',
+    '--format=%H|%h|%s|%an|%aI',
+    '-n',
+    String(count),
+    head,
+    '--',
+  ]);
   return output
     .trim()
     .split('\n')
@@ -64,7 +74,15 @@ export async function listBranches(repoPath: string): Promise<string[]> {
  * Get diff for latest commit.
  */
 export async function getLatestCommitDiff(repoPath: string): Promise<GitDiffFile[]> {
-  return getDiffBetween(repoPath, 'HEAD~1', 'HEAD');
+  const head = await checkoutHead(repoPath);
+  if (!head) return [];
+  // --root compares the first commit with the empty tree. Keep first-parent merge semantics.
+  const output = await runGit(
+    repoPath,
+    ['show', '--format=', '--root', '--first-parent', '--no-color', '--ext-diff', head, '--'],
+    { timeout: 30_000 },
+  );
+  return splitDiffByFile(output);
 }
 
 /**
@@ -161,7 +179,7 @@ async function getDiffBetween(
       maxBuffer: 10 * 1024 * 1024,
     });
   } catch {
-    // Fallback for cases where ... syntax doesn't work (e.g. HEAD~1 on first commit)
+    // Compare directly when the refs have no merge base.
     try {
       output = await runGit(repoPath, ['diff', fromRef, toRef], {
         timeout: 30_000,

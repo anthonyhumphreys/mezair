@@ -35,6 +35,13 @@ declare namespace Cloudflare {
      * expose no hosted routes at all.
      */
     HOSTED_DB?: D1Database;
+    /** Private hosted MCP pilot configuration. All four bindings are required. */
+    MEZAIR_MCP_OAUTH_ENABLED?: string;
+    /** Canonical HTTPS origin with no path, query, or fragment. */
+    MEZAIR_MCP_OAUTH_ORIGIN?: string;
+    MEZAIR_MCP_OAUTH_CLIENT_ID?: string;
+    /** Exact pre-registered HTTPS callback URI. */
+    MEZAIR_MCP_OAUTH_REDIRECT_URI?: string;
     /** JSON `{"keyId":"secret"}` map for /internal/hosted/* HMAC auth. */
     HOSTED_SERVICE_KEYS?: string;
     STRIPE_SECRET_KEY?: string;
@@ -44,6 +51,8 @@ declare namespace Cloudflare {
     STRIPE_API_BASE?: string;
     STRIPE_PRICE_SYNC_MONTHLY?: string;
     STRIPE_PRICE_SYNC_ANNUAL?: string;
+    STRIPE_PRICE_COMPLIANCE_MONTHLY?: string;
+    STRIPE_PRICE_COMPLIANCE_ANNUAL?: string;
     STRIPE_PRICE_TEAM_MONTHLY?: string;
     STRIPE_PRICE_TEAM_ANNUAL?: string;
     HOSTED_BILLING_ENVIRONMENT?: 'staging' | 'production';

@@ -12,12 +12,28 @@ vi.mock('../auth.service.js', () => ({
   readStoredSecret: () => ({ state: 'not-configured' }),
   encryptSecret: (value: string) => Buffer.from(value),
 }));
-import { getSettings, updateSettings } from '../settings.service';
+import { getSettings, resetOnboardingState, updateSettings } from '../settings.service';
 
 beforeEach(() => {
   db.exec('DELETE FROM settings; INSERT INTO settings (id) VALUES (1)');
 });
 afterAll(() => db.close());
+
+it('resumes onboarding without a workspace and resets the role and tool visibility together', () => {
+  expect(getSettings()).toMatchObject({ onboardingStep: 'welcome', showAllTools: false });
+  updateSettings({ userRole: 'developer', onboardingStep: 'workspace' });
+  updateSettings({ showAllTools: true });
+  expect(getSettings()).toMatchObject({
+    userRole: 'developer',
+    onboardingStep: 'workspace',
+    showAllTools: true,
+  });
+  updateSettings({ onboardingStep: 'done' });
+  expect(getSettings().onboardingStep).toBe('done');
+  resetOnboardingState();
+  expect(getSettings()).toMatchObject({ onboardingStep: 'welcome', showAllTools: false });
+  expect(getSettings().userRole).toBeUndefined();
+});
 
 describe('persisted Antigravity settings', () => {
   it('enables Antigravity without changing the configured primary provider or model', () => {

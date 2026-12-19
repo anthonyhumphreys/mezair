@@ -1,7 +1,7 @@
 ---
 title: Agent tools (Mezair MCP)
 navTitle: Agent tools
-description: The tools Mezair gives every agent session over a local MCP endpoint, how they are scoped, and what each group does.
+description: The tools Mezair gives supported local agent sessions over MCP, how they are scoped, and what each group does.
 product: Mezair Desktop
 section: Reference
 journey: reference
@@ -10,7 +10,9 @@ order: 225
 
 # Agent tools (Mezair MCP)
 
-Every saved local chat gets a set of Mezair tools over the [Model Context Protocol](https://modelcontextprotocol.io): ask you a structured question, publish a review into the thread, read a dependency audit, start a workflow, and more. The same tools work across providers, so a review published by Codex and one published by Devin look and behave the same.
+Supported local agent sessions get a set of Mezair tools over the [Model Context Protocol](https://modelcontextprotocol.io): ask you a structured question, publish a review into the thread, read a dependency audit, start a workflow, and more. The same tools work across providers, so a review published by Codex and one published by Devin look and behave the same.
+
+[External agent threads](/docs/desktop/external-agents) use AG-UI for the conversation. The external agent uses tools configured by its operator.
 
 ## How the endpoint works
 

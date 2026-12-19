@@ -332,6 +332,7 @@ function navigationIconForPath(path: string): React.ReactNode {
     '/db-insights': <Database size={16} />,
     [NOTES_PATH]: <NotebookPen size={16} />,
     [LIBRARY_PATH]: <Library size={16} />,
+    '/compliance': <Shield size={16} />,
     '/governance': <Landmark size={16} />,
     '/settings': <Settings size={16} />,
     '/diagnostics': <Activity size={16} />,
@@ -1062,7 +1063,7 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="relative w-full max-w-2xl overflow-hidden rounded-xl border border-border bg-bg-elevated shadow-2xl"
+        className="command-palette-surface relative w-full max-w-2xl overflow-hidden rounded-xl border border-border"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >

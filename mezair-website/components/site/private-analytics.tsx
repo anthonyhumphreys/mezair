@@ -79,13 +79,11 @@ export function PrivateAnalytics() {
   return (
     <section
       aria-label="Website analytics preferences"
-      className="fixed inset-x-4 bottom-4 z-50 mx-auto max-w-2xl rounded-xl border border-border bg-background p-5 text-foreground shadow-lg"
+      className={`inset-x-4 bottom-4 z-50 mx-auto max-w-2xl border border-border bg-background p-4 text-foreground sm:rounded-xl sm:p-5 sm:shadow-lg ${preferencesOpen ? "fixed max-h-[85dvh] overflow-auto rounded-xl" : "sm:fixed"}`}
     >
       <p className="text-sm font-semibold">Help improve the website</p>
       <p className="mt-2 text-sm leading-6 text-muted-foreground">
-        Allow anonymous page views and download click counts through PostHog in the EU? No session
-        recordings, account details, shared artifacts, or URL queries are collected. Your choice is
-        saved on this browser.
+        Allow anonymous page views and download click counts through PostHog in the EU?
       </p>
       <div className="mt-4 flex flex-wrap gap-3">
         <button
@@ -103,10 +101,12 @@ export function PrivateAnalytics() {
           Decline analytics
         </button>
       </div>
-      <p className="mt-3 text-xs text-muted-foreground">
-        Change this any time using Analytics preferences in the footer. Do Not Track and Global
-        Privacy Control are respected.
-      </p>
+      <details className="mt-3 text-xs leading-5 text-muted-foreground">
+        <summary className="cursor-pointer">What we collect and how to change your choice</summary>
+        We exclude session recordings, account details, shared artifacts and URL queries.
+        This browser remembers your choice. Use Analytics preferences in the footer to change it.
+        We respect Do Not Track and Global Privacy Control.
+      </details>
     </section>
   );
 }

@@ -36,7 +36,7 @@ describe('processing evidence and rendering', () => {
     expect(getProcessingState({ items, busy: true, outcome: 'interrupted' })).toBe('stopped');
     expect(getProcessingState({ items: [], busy: false, outcome: 'inProgress' })).toBe('ended');
   });
-  it('keeps failed operations in expanded successful history without presenting them as a failed turn', () => {
+  it('shows failed attempts alongside a successful outcome without presenting a failed turn', () => {
     const props = {
       state: 'completed' as const,
       detail: 'Completed pnpm test',
@@ -49,7 +49,7 @@ describe('processing evidence and rendering', () => {
       createElement(ProcessingCard, { ...props, expanded: false }),
     );
     expect(collapsed).toContain('Work completed');
-    expect(collapsed).not.toContain('1 failed');
+    expect(collapsed).toContain('1 failed attempt');
     const expanded = renderToStaticMarkup(
       createElement(ProcessingCard, { ...props, expanded: true }),
     );

@@ -9,6 +9,7 @@ import {
   Settings,
   GitFork,
   Landmark,
+  ShieldCheck,
   Globe,
   GitBranch,
   SquareTerminal,
@@ -85,6 +86,7 @@ const NAV_ICONS: Record<string, ReactNode> = {
   '/cloud': <Cloud size={18} />,
   [NOTES_PATH]: <NotebookPen size={18} />,
   [LIBRARY_PATH]: <Library size={18} />,
+  '/compliance': <ShieldCheck size={18} />,
   '/governance': <Landmark size={18} />,
   // Demoted tools (palette + pinnable).
   '/browser': <Globe size={18} />,
@@ -407,7 +409,12 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={() => {
-                        if (automateRoute) navigate(automateRoute);
+                        if (compact) {
+                          handleCollapseToggle();
+                          setAutomateOpen(true);
+                        } else if (automateRoute) {
+                          navigate(automateRoute);
+                        }
                       }}
                       className={`titlebar-no-drag relative flex min-w-0 flex-1 items-center rounded-lg border py-2 text-sm font-medium transition-colors ${
                         automateActive
@@ -415,7 +422,8 @@ export function Sidebar({
                           : 'border-transparent text-text-secondary hover:bg-bg-tertiary hover:text-text-primary'
                       } ${compact ? 'justify-center px-2.5' : 'gap-3 px-3'}`}
                       aria-label="Automate"
-                      title="Automate"
+                      aria-expanded={compact ? false : undefined}
+                      title={compact ? 'Show automation tools' : 'Automate'}
                     >
                       <RadioTower size={19} />
                       {!compact && <span className="truncate">Automate</span>}
@@ -485,7 +493,7 @@ export function Sidebar({
                         : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary'
                     } ${compact ? 'justify-center px-2.5' : 'gap-3 px-3'}`}
                     aria-label="Tools"
-                    aria-expanded={toolsOpen}
+                    aria-expanded={!compact && toolsOpen}
                     title="Tools"
                   >
                     <Wrench size={19} />

@@ -18,8 +18,15 @@ export function ExternalAgentLauncher({
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
-        <Plug size={14} /> Connect AG-UI agent
+      <Button
+        variant="secondary"
+        size="sm"
+        aria-label="Connect AG-UI agent"
+        title="Connect AG-UI agent"
+        onClick={() => setOpen(true)}
+      >
+        <Plug size={14} aria-hidden="true" />
+        <span className="hidden @min-[74rem]/thread:inline">Connect AG-UI agent</span>
       </Button>
       {open && <ConnectionForm onClose={() => setOpen(false)} onOpenThread={onOpenThread} />}
     </>

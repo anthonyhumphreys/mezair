@@ -1058,7 +1058,7 @@ function ChatInputImpl({
         isComposing: e.nativeEvent.isComposing,
         keyCode: e.nativeEvent.keyCode,
       },
-      busyEnterAction,
+      enterMode,
     );
     if (!enterAction) return;
     e.preventDefault();
@@ -1421,6 +1421,13 @@ function ChatInputImpl({
   const selectedSendOption =
     sendOptions.find((option) => option.id === (busy ? busySendChoice : idleSendChoice)) ??
     sendOptions[0];
+  // The preference chooses the initial action. An explicit change in this
+  // composer overrides it until the user switches back. Preserve newline mode.
+  const enterMode = composerEnterMode(busyEnterAction, selectedSendOption?.id);
+  const keyboardHint =
+    enterMode === 'side'
+      ? 'Enter to ask a side question'
+      : busyEnterHint(enterMode, canGuide, canQueue);
   const showQuickPrompts =
     !busy &&
     !disabled &&
@@ -1851,14 +1858,12 @@ function ChatInputImpl({
 
       {/* Enter-to-send is universal; only the busy meaning of Enter needs saying out loud. */}
       {busy && hasContent && selectedSendOption && (
-        <p className="mt-1.5 px-4 text-right text-xs text-text-tertiary">
-          {busyEnterHint(busyEnterAction, canGuide, canQueue)}
-        </p>
+        <p className="mt-1.5 px-4 text-right text-xs text-text-tertiary">{keyboardHint}</p>
       )}
 
       <p id="chat-composer-keyboard-hint" className="sr-only">
         {busy
-          ? `While the agent is working: ${busyEnterHint(busyEnterAction, canGuide, canQueue)}. Shift plus Enter adds a line. Escape stops the run.`
+          ? `While the agent is working: ${keyboardHint}. Shift plus Enter adds a line. Escape stops the run.`
           : 'Enter sends. Shift plus Enter adds a line.'}
         {mentionRepoIds.length > 0
           ? ' Type slash for commands, at for files, or dollar for skills.'
@@ -1914,7 +1919,7 @@ function ChatInputImpl({
                   </li>
                   <li>
                     <span className="font-mono text-text-primary">Enter</span>{' '}
-                    {busy ? `${busyEnterHint(busyEnterAction, canGuide, canQueue)};` : 'sends,'}{' '}
+                    {busy ? `${keyboardHint};` : 'sends,'}{' '}
                     <span className="font-mono text-text-primary">Shift+Enter</span> adds a line
                   </li>
                 </ul>
@@ -2504,19 +2509,27 @@ export function getSkillMentionResults(
 }
 
 /**
- * Which send option a key press triggers. Idle: Enter sends. Busy: plain Enter
- * follows the user's setting (guide or queue) and ⌘/Ctrl+Enter sends the other
- * one; with `newline`, plain Enter adds a line and ⌘/Ctrl+Enter sends the
- * selected option. Shift+Enter always adds a line.
+ * The visible send choice takes precedence over the initial busy preference.
+ * Newline mode is explicit and always requires a modifier to send.
  */
+export function composerEnterMode(
+  preference: ChatBusyEnterAction,
+  selected?: string,
+): ChatBusyEnterAction | 'side' {
+  if (preference === 'newline') return preference;
+  return selected === 'queue' || selected === 'guide' || selected === 'side'
+    ? selected
+    : preference;
+}
+
 export function resolveComposerEnter(
   event: ChatComposerKeyEvent,
-  busyEnterAction: ChatBusyEnterAction,
+  busyEnterAction: ChatBusyEnterAction | 'side',
 ): 'selected' | 'guide' | 'queue' | null {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229)
     return null;
   const modified = event.metaKey === true || event.ctrlKey === true;
-  if (!event.busy) return 'selected';
+  if (!event.busy || busyEnterAction === 'side') return 'selected';
   if (busyEnterAction === 'newline') return modified ? 'selected' : null;
   const primary = busyEnterAction;
   const secondary = primary === 'guide' ? 'queue' : 'guide';

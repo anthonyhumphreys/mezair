@@ -12,6 +12,7 @@ import {
   getRunSettingsDetail,
   getRunSettingsLabel,
   shouldSendChatMessageFromKey,
+  composerEnterMode,
   resolveComposerEnter,
   busyEnterHint,
   type ChatSlashCommand,
@@ -287,6 +288,13 @@ describe('resolveComposerEnter', () => {
   it('guides on Enter and queues on the modifier by default', () => {
     expect(resolveComposerEnter(enter(true), 'guide')).toBe('guide');
     expect(resolveComposerEnter(enter(true, { metaKey: true }), 'guide')).toBe('queue');
+  });
+
+  it('follows the visible busy action and preserves explicit newline mode', () => {
+    expect(resolveComposerEnter(enter(true), composerEnterMode('guide', 'queue'))).toBe('queue');
+    expect(resolveComposerEnter(enter(true), composerEnterMode('queue', 'guide'))).toBe('guide');
+    expect(resolveComposerEnter(enter(true), composerEnterMode('guide', 'side'))).toBe('selected');
+    expect(resolveComposerEnter(enter(true), composerEnterMode('newline', 'side'))).toBeNull();
   });
 
   it('honours the queue preference', () => {

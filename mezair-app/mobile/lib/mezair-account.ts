@@ -28,6 +28,8 @@ import {
 
 const SESSION_KEY = 'mezair.account.session.v1';
 const BACKEND_KEY = 'mezair.account.backend.v1';
+const DRIVE_SESSION_KEY = 'mezair.account.drive.v1';
+const driveOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 const INSTALLATION_KEY = 'mezair.account.installation.v1';
 const ACCOUNT_REQUEST_TIMEOUT_MS = 12_000;
 const MAX_AUTH_RESPONSE_BYTES = 64 * 1024;
@@ -193,8 +195,13 @@ async function storeConnection(
     ) {
       invalidateMobileMeshAccount();
     }
-    await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(connection.session));
-    await SecureStore.setItemAsync(BACKEND_KEY, connection.apiUrl);
+    const driving =
+      previous &&
+      mobileMeshAccountScope(previous) === mobileMeshAccountScope(connection) &&
+      (await SecureStore.getItemAsync(DRIVE_SESSION_KEY));
+    if (driving)
+      await SecureStore.setItemAsync(DRIVE_SESSION_KEY, JSON.stringify(connection), driveOptions);
+    else await storeUnlockedConnection(connection);
   });
   assertAccountGeneration(generation);
 }
@@ -208,7 +215,33 @@ export async function getAccountConnection(): Promise<AccountConnection | null> 
   return generation === accountGeneration && !accountUnavailable ? connection : null;
 }
 
+async function storeUnlockedConnection(connection: AccountConnection) {
+  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(connection.session));
+  await SecureStore.setItemAsync(BACKEND_KEY, connection.apiUrl);
+  await SecureStore.deleteItemAsync(DRIVE_SESSION_KEY);
+}
+
+// Serialize migration with refresh and sign-out. Only the opted-in device
+// session may be read after first unlock. Never expose the whole host roster.
+export function setDriveAccountAccess(scope: string | null): Promise<void> {
+  return serializeAccountWrite(async () => {
+    if (scope === null && !(await SecureStore.getItemAsync(DRIVE_SESSION_KEY))) return;
+    const account = await readStoredConnection();
+    if (scope === null) {
+      if (account) await storeUnlockedConnection(account);
+      return;
+    }
+    if (accountUnavailable || !account || mobileMeshAccountScope(account) !== scope)
+      throw new Error('The signed-in account changed.');
+    await SecureStore.setItemAsync(DRIVE_SESSION_KEY, JSON.stringify(account), driveOptions);
+    await SecureStore.deleteItemAsync(SESSION_KEY);
+    await SecureStore.deleteItemAsync(BACKEND_KEY);
+  });
+}
+
 async function readStoredConnection(): Promise<AccountConnection | null> {
+  const drive = await SecureStore.getItemAsync(DRIVE_SESSION_KEY);
+  if (drive) return JSON.parse(drive) as AccountConnection;
   const [apiUrl, raw] = await Promise.all([
     SecureStore.getItemAsync(BACKEND_KEY),
     SecureStore.getItemAsync(SESSION_KEY),
@@ -497,6 +530,7 @@ export async function signOutAccount(): Promise<void> {
     const previous = await readStoredConnection();
     await SecureStore.deleteItemAsync(SESSION_KEY);
     await SecureStore.deleteItemAsync(BACKEND_KEY);
+    await SecureStore.deleteItemAsync(DRIVE_SESSION_KEY);
     return previous;
   });
   if (generation === accountGeneration) accountUnavailable = false;

@@ -1,5 +1,6 @@
 "use server";
 
+import { complianceDatabaseUrl } from "@/compliance/lib/config";
 import { workosConfigured } from "@/lib/workos-env";
 import { revalidatePath } from "next/cache";
 import { signOut } from "@/lib/workos-sdk";
@@ -40,6 +41,7 @@ function fail(error: unknown): ActionResult<never> {
       error.details && typeof error.details["reason"] === "string"
         ? (error.details["reason"] as string)
         : null;
+    if (reason === "cancel-subscription-first") return {ok:false,message:"Cancel personal subscriptions in Billing before deleting hosted data."};
     if (reason === "waitlist-approval-required") {
       return {
         ok: false,
@@ -82,17 +84,21 @@ const DISPLAY_NAME_MAX = 80;
 export async function createCheckoutAction(
   interval: HostedBillingInterval,
   organizationId?: string,
-  seats?: number
+  seats?: number,
+  product: "sync" | "compliance" = "sync"
 ): Promise<ActionResult<HostedCheckoutResult>> {
   const identity = await requireIdentity();
   if (!identity) return NOT_CONFIGURED;
+  if (product === "compliance" && (!complianceDatabaseUrl() || organizationId !== undefined)) {
+    return { ok: false, message: "Standalone Compliance is unavailable." };
+  }
   if ((interval !== "month" && interval !== "year") ||
     (organizationId !== undefined && (!/^[A-Za-z0-9_-]{1,255}$/.test(organizationId) ||
       !Number.isSafeInteger(seats) || seats! < 5 || seats! > 50))) {
     return { ok: false, message: "Choose a billing interval and 5 to 50 team seats." };
   }
   try {
-    return { ok: true, data: await createCheckout(identity, interval, organizationId, seats) };
+    return { ok: true, data: await createCheckout(identity, interval, organizationId, seats, product) };
   } catch (error) { return fail(error); }
 }
 
@@ -174,7 +180,7 @@ export async function deleteAccountAction(): Promise<ActionResult<HostedDeleteAc
   const identity = await requireIdentity();
   if (!identity) return NOT_CONFIGURED;
   try {
-    const data = await deleteAccount(identity);
+    const data = await deleteAccount(identity, Boolean(complianceDatabaseUrl()));
     revalidateAccount();
     return { ok: true, data };
   } catch (error) {

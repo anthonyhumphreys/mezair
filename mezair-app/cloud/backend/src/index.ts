@@ -16,6 +16,9 @@ import { OPERATIONS, type OperationName } from '../../contract/operations';
 import type { ErrorCode } from '../../contract/envelope';
 import { validateSessionAttestParams } from '../../contract/companion';
 import { selfHostAccountPage } from './account-page';
+import { readBoundedBody } from './request-body';
+import { handleMeshMcp } from './mcp/transport';
+import { handleMcpOAuth, MCP_RESOURCE_PATH } from './mcp/oauth';
 
 export { AccountCoordinator, SessionCoordinator, MachineEndpointCoordinator };
 
@@ -50,40 +53,6 @@ function machineUsageOperation(request: Request): UsageOperation | null {
 
 function sessionStub(env: Env): DurableObjectStub {
   return env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));
-}
-
-/**
- * Bounded request-body read: rejects on a declared content-length over the
- * cap, and aborts the stream if the actual bytes exceed it. Returns null on
- * overflow so callers can answer 413 without buffering the body.
- */
-async function readBoundedBody(request: Request, maxBytes: number): Promise<string | null> {
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    return null;
-  }
-  const body = request.body;
-  if (body === null) {
-    return '';
-  }
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  const chunks: string[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    chunks.push(decoder.decode(value, { stream: true }));
-  }
-  chunks.push(decoder.decode());
-  return chunks.join('');
 }
 
 /**
@@ -204,6 +173,10 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   if (path.startsWith('/v1/hosted/') || path.startsWith('/internal/hosted/')) {
     return handleHostedRequest(request, env);
   }
+
+  if (path === MCP_RESOURCE_PATH) return handleMeshMcp(request, env);
+  const oauth = await handleMcpOAuth(request, env);
+  if (oauth !== null) return oauth;
 
   if (path.startsWith('/v1/mesh/')) {
     const startedAt = Date.now();

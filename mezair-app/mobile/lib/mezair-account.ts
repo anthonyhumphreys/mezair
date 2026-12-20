@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { fetch as expoFetch } from 'expo/fetch';
+import { AppState } from 'react-native';
 import { PROTOCOL } from '../../cloud/contract/version';
 import type { DeviceListResult, DeviceSession, EnrollResult } from '../../cloud/contract/auth';
 import type { DevicePresenceResult } from '../../cloud/contract/companion';
@@ -7,6 +8,7 @@ import { resolveBackendPaths, validateDescriptor } from '../../cloud/contract/di
 import {
   WORKOS_AUTHKIT_ISSUER,
   runWorkOSDeviceFlow,
+  WorkOSDeviceAuthError,
   type WorkOSDeviceChallenge,
 } from '../../src/shared/workos-device-auth';
 import { readBoundedResponseText } from './bounded-response';
@@ -69,7 +71,13 @@ export class AccountRpcError extends Error {
   readonly retryable: boolean;
   readonly details?: Record<string, unknown>;
 
-  constructor(code: string, retryable: boolean, message: string, details?: Record<string, unknown>) {
+  constructor(
+    code: string,
+    retryable: boolean,
+    message: string,
+    details?: Record<string, unknown>,
+    readonly status?: number,
+  ) {
     super(message);
     this.name = 'AccountRpcError';
     this.code = code;
@@ -143,6 +151,7 @@ async function fetchJson(
         errorBody['retryable'] === true,
         `backend request rejected: ${typeof errorBody['code'] === 'string' ? errorBody['code'] : response.status}`,
         isRecord(errorBody['details']) ? errorBody['details'] : undefined,
+        response.status,
       );
     }
     if (!response.ok) {
@@ -150,6 +159,8 @@ async function fetchJson(
         'unavailable',
         true,
         `backend request failed: HTTP ${response.status}`,
+        undefined,
+        response.status,
       );
     }
     return payload;
@@ -275,6 +286,29 @@ async function enrollAccount(
   }
 }
 
+// The browser takes the app into the background. Avoid exchanging a one-use
+// proof while the OS can suspend the request. The shared flow rechecks its
+// deadline and cancellation after each wait, including a long browser visit.
+function waitForEnrollmentPoll(milliseconds: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    let subscription: ReturnType<typeof AppState.addEventListener> | undefined;
+    const finish = () => {
+      clearTimeout(timer);
+      subscription?.remove();
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      if (AppState.currentState === 'active') return finish();
+      subscription = AppState.addEventListener('change', (state) => {
+        if (state === 'active') finish();
+      });
+    }, milliseconds);
+    if (signal.aborted) finish();
+    else signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
 /** Uses the hosted broker selected at build time to enroll this device through WorkOS. */
 export async function signInWithWorkOS(options: {
   displayName: string;
@@ -309,14 +343,35 @@ export async function signInWithWorkOS(options: {
       installationId: await installationId(),
       signal,
       onChallenge: options.onChallenge,
+      sleep: waitForEnrollmentPoll,
       fetchFn: (url, init) => expoFetch(url, { ...init, credentials: 'omit' }),
       enrollFn: async (params, pollSignal) => {
         assertAccountGeneration(generation);
-        return (await fetchJson(routeUrl(apiUrl, 'enroll'), {
-          body: { ...params, displayName: options.displayName.trim() || 'Mezair Mobile' },
-          signal: pollSignal,
-          maxResponseBytes: MAX_AUTH_RESPONSE_BYTES,
-        })) as EnrollResult;
+        try {
+          return (await fetchJson(routeUrl(apiUrl, 'enroll'), {
+            body: { ...params, displayName: options.displayName.trim() || 'Mezair Mobile' },
+            signal: pollSignal,
+            maxResponseBytes: MAX_AUTH_RESPONSE_BYTES,
+          })) as EnrollResult;
+        } catch (error) {
+          if (pollSignal.aborted) throw error;
+          // Retain the broker's explicit pending, approval, device-limit and
+          // proof errors. Never include raw network errors or device codes.
+          if (error instanceof AccountRpcError) {
+            if (error.code === 'throttled' || (error.code === 'unavailable' && error.status === 429))
+              throw new WorkOSDeviceAuthError({ code: 'slow_down' });
+            if (error.code !== 'unavailable') throw error;
+            throw new WorkOSDeviceAuthError({
+              code: 'http-error',
+              status: error.status,
+              message: `Mezair couldn’t finish sign-in (HTTP ${error.status}). Try again in a moment.`,
+            });
+          }
+          throw new WorkOSDeviceAuthError({
+            code: 'http-error',
+            message: 'The connection was interrupted during sign-in. Check your network, sign in again and return to Mezair after approval.',
+          });
+        }
       },
     });
     return { apiUrl, session };

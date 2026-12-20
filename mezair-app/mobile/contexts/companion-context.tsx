@@ -146,7 +146,9 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [live, setLive] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const error = overviewError ?? actionError;
   const [pendingThreadId, setPendingThreadId] = useState<string | null>(null);
   const overviewRef = useRef<MobileOverview | null>(null);
   const focusedThread = useRef<string | null>(null);
@@ -187,7 +189,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     setThreads(nextOverview.threads);
     setLastUpdatedAt(nextOverview.generatedAt);
     setUsingCachedOverview(cached);
-    if (!cached) setHostStatus('connected');
+    if (!cached) {
+      setHostStatus('connected');
+      setOverviewError(null);
+    }
     void publishWidgetSnapshot(nextOverview);
     void publishLiveActivitySnapshot(nextOverview);
   }, []);
@@ -220,13 +225,12 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
             if (lastDriveRoster.current === roster) lastDriveRoster.current = null;
           });
         }
-        setError(null);
         applyOverview(nextOverview);
         void saveCachedOverview(connection.id, nextOverview);
       } catch (err) {
         if (requestId !== overviewRequestIdRef.current) return;
         setHostStatus('unreachable');
-        setError(err instanceof Error ? err.message : 'Unable to reach Mezair on your Mac.');
+        setOverviewError(err instanceof Error ? err.message : 'Unable to reach Mezair on your Mac.');
         if (!overviewRef.current) {
           const cached = await loadCachedOverview(connection.id);
           if (requestId !== overviewRequestIdRef.current) return;
@@ -268,6 +272,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     async (workspaceId: string) => {
       if (!connection) return;
       setLoading(true);
+      setError(null);
       selectedWorkspaceIdRef.current = workspaceId;
       setSelectedWorkspaceId(workspaceId);
       await Promise.all([
@@ -283,6 +288,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const followDesktopWorkspace = useCallback(async () => {
     if (!connection) return;
     setLoading(true);
+    setError(null);
     selectedWorkspaceIdRef.current = null;
     setSelectedWorkspaceId(null);
     await Promise.all([
@@ -335,6 +341,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       overviewRef.current = null;
       lastDriveRoster.current = null;
       setError(null);
+      setOverviewError(null);
       setHostStatus('connecting');
       setUsingCachedOverview(false);
       setOverview(null);
@@ -565,7 +572,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
           void history.refresh();
         }
       },
-      () => setLive(false),
+      () => {
+        setLive(false);
+        // QR hosts still poll over REST when their optional event stream closes.
+        if (connection.authMode === 'account') setHostStatus('unreachable');
+      },
     );
     return () => {
       queues.current = null;

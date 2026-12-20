@@ -454,6 +454,10 @@ Object.assign(window, {
       document.querySelector<HTMLButtonElement>('[aria-label="Jump to latest messages"]');
     await until(jump);
     check(
+      Number(getComputedStyle(jump()!).zIndex) > Number(getComputedStyle(dock).zIndex),
+      'Jump to latest must paint above the transcript fade',
+    );
+    check(
       jump()!.getBoundingClientRect().bottom < dock.getBoundingClientRect().top,
       'Jump to latest must stay above the composer',
     );

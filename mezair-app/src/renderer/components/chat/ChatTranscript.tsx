@@ -297,7 +297,7 @@ function TranscriptContent({
             type="button"
             aria-label="Jump to latest messages"
             onClick={onJumpToLatest}
-            className="chat-jump-latest absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary shadow-lg transition-colors hover:border-accent/40 hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+            className="chat-jump-latest absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-xs font-medium text-text-secondary shadow-lg transition-colors hover:border-accent/40 hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
           >
             <ArrowDown size={13} />
             {busy ? 'Jump to the running turn' : 'Jump to latest'}

@@ -390,6 +390,7 @@ let server: Server | null = null;
 let serverRunning = false;
 let serverError: string | null = null;
 let meshHostEndpointGeneration: string | null = null;
+let advertisedMeshGeneration: string | null = null;
 let meshHostIdentityKey: string | null = null;
 let meshHostIdentity: {
   hostEnrollmentId: string;
@@ -590,7 +591,13 @@ async function reconcileMeshHostEndpointRuntime(): Promise<void> {
   // The broker needs the private host advertisement before it can allocate ingress.
   if (identityChanged) void advertiseCompanionPresence();
   const previousManagedOrigin = meshManagedOrigin;
-  if (meshManagedIngressServer === null) await startManagedMeshIngress();
+  if (
+    meshManagedIngressServer === null &&
+    meshHostEndpointGeneration !== null &&
+    advertisedMeshGeneration === meshHostEndpointGeneration
+  ) {
+    await startManagedMeshIngress();
+  }
   refreshMeshHostStatus();
   if (previousManagedOrigin !== meshManagedOrigin) void advertiseCompanionPresence();
 }
@@ -674,6 +681,7 @@ async function stopMeshHostEndpointRuntime(): Promise<void> {
   meshHostIdentity = null;
   meshHostIdentityKey = null;
   meshHostEndpointGeneration = null;
+  advertisedMeshGeneration = null;
 }
 
 async function listenLoopback(listener: Server): Promise<number> {
@@ -883,28 +891,35 @@ const companionAdvertisementPublisher = new LatestMeshAdvertisementPublisher({
     });
   },
   publish: async (payload, scope) => {
+    const machine = payload.machine;
+    const currentOwner = () => {
+      if (
+        !machine ||
+        !serverRunning ||
+        meshHostLifecycleTimer === null ||
+        machine.endpointGeneration !== meshHostEndpointGeneration ||
+        scope !== companionAdvertisementScopeKey()
+      )
+        return null;
+      const owner = currentMeshHostOwner();
+      return owner?.identityKey === meshHostIdentityKey &&
+        owner.hostEnrollmentId === machine.hostEnrollmentId &&
+        owner.machineId === machine.machineId
+        ? owner
+        : null;
+    };
     try {
       await publishCompanionAdvertisement(payload, scope);
     } catch (error) {
-      const machine = payload.machine;
       if (
+        machine &&
         error instanceof BackendRpcError &&
         error.code === 'conflict' &&
-        error.details?.reason === 'machine-id-already-advertised' &&
-        machine !== undefined
+        error.details?.reason === 'machine-id-already-advertised'
       ) {
         await meshHostLifecyclePromise;
-        const owner = currentMeshHostOwner();
-        if (
-          serverRunning &&
-          meshHostLifecycleTimer !== null &&
-          machine.endpointGeneration === meshHostEndpointGeneration &&
-          scope === companionAdvertisementScopeKey() &&
-          owner &&
-          owner.identityKey === meshHostIdentityKey &&
-          owner.hostEnrollmentId === machine.hostEnrollmentId &&
-          machine.machineId === ensureMobileCompanionSettings().instance_id
-        ) {
+        const owner = currentOwner();
+        if (owner && machine.machineId === ensureMobileCompanionSettings().instance_id) {
           conflictedOwner = meshOwnerKey(owner.scope, owner.hostEnrollmentId, machine.machineId);
           // Reconcile the listener and generation together before publishing again.
           await syncMeshHostEndpointRuntime();
@@ -912,6 +927,13 @@ const companionAdvertisementPublisher = new LatestMeshAdvertisementPublisher({
       }
       throw error;
     }
+    // request() can join an older in-flight publication. Only an acknowledgement
+    // for this exact generation makes it eligible for managed allocation.
+    if (!machine || advertisedMeshGeneration === machine.endpointGeneration) return;
+    await meshHostLifecyclePromise;
+    if (!currentOwner()) return;
+    advertisedMeshGeneration = machine.endpointGeneration;
+    await syncMeshHostEndpointRuntime();
   },
 });
 

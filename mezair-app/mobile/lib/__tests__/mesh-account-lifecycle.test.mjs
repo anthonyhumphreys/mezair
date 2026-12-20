@@ -155,7 +155,9 @@ for (const action of ['return', 'cancel', 'expire']) {
       const signIn = account.signInWithWorkOS({
         displayName: 'iPhone',
         signal: controller.signal,
-        onChallenge: () => { globalThis.__mobileState = 'background'; },
+        onChallenge: () => {
+          globalThis.__mobileState = 'background';
+        },
       });
       await Promise.race([waiting.promise, signIn]);
       assert.equal(requests, 0);
@@ -185,7 +187,12 @@ for (const action of ['return', 'cancel', 'expire']) {
 }
 
 for (const [failure, expected] of [
-  [() => { throw new TypeError('private-workos-device-code'); }, /connection was interrupted/],
+  [
+    () => {
+      throw new TypeError('private-workos-device-code');
+    },
+    /connection was interrupted/,
+  ],
   [() => new Response('private-workos-device-code', { status: 503 }), /HTTP 503/],
   [() => new Response('{"error":{"code":"device-limit"}}', { status: 403 }), /device limit/],
 ]) {
@@ -198,15 +205,18 @@ for (const [failure, expected] of [
       return failure();
     };
     try {
-      await assert.rejects(account.signInWithWorkOS({
-        displayName: 'iPhone',
-        signal: new AbortController().signal,
-        onChallenge() {},
-      }), (error) => {
-        assert.match(error.message, expected);
-        assert.doesNotMatch(error.message, /private-workos-device-code/);
-        return true;
-      });
+      await assert.rejects(
+        account.signInWithWorkOS({
+          displayName: 'iPhone',
+          signal: new AbortController().signal,
+          onChallenge() {},
+        }),
+        (error) => {
+          assert.match(error.message, expected);
+          assert.doesNotMatch(error.message, /private-workos-device-code/);
+          return true;
+        },
+      );
       assert.equal((await account.getAccountConnection()).session.accountId, 'old');
     } finally {
       globalThis.fetch = originalFetch;

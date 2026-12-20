@@ -22,7 +22,16 @@ const mocks = vi.hoisted(() => ({
   scope: null as { backendId: string; accountId: string; datasetEpoch: string } | null,
   attestDeviceAccessToken: vi.fn(),
   publishCompanionAdvertisement: vi.fn(async () => ({})),
+  startIngress: vi.fn(async (_identity: { machineId: string; endpointGeneration: string }) => ({
+    status: { state: 'unsupported' },
+    managedOrigin: null,
+  })),
   listDevices: vi.fn(async () => ({ devices: [] })),
+}));
+
+vi.mock('../mesh-managed-connector.service.js', () => ({
+  startManagedEndpointForHost: mocks.startIngress,
+  stopManagedEndpointForHost: async () => ({}),
 }));
 
 vi.mock('electron', () => ({
@@ -105,6 +114,9 @@ import {
   stopMobileCompanionServer,
 } from '../mobile-companion.service.js';
 import { MESH_MACHINE_ENDPOINT_FLAG } from '../mesh-machine-endpoint.service.js';
+import { BackendRpcError } from '../sync-backend-client.service.js';
+import { getMeshMachineHostStatus } from '../mesh-host-status.service.js';
+import type { DeviceAdvertiseParams } from '../../../../cloud/contract/companion.js';
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -164,6 +176,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  mocks.startIngress.mockClear();
   mocks.scope = null;
   setCompanionDefaultPolicyTier(null);
   inMemoryDb.exec('DELETE FROM companion_enrollment_policies');
@@ -175,6 +188,87 @@ beforeEach(() => {
   mocks.attestDeviceAccessToken.mockImplementation(async (token: string) =>
     token === ENROLLMENT_TOKEN ? { accountId: 'acct-1', enrollmentId: 'enr-phone' } : null,
   );
+});
+
+describe('Mesh host re-enrollment', () => {
+  it('does not change machine identity for unrelated broker failures', async () => {
+    mocks.scope = { backendId: 'test', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
+    mocks.publishCompanionAdvertisement.mockRejectedValueOnce(
+      new BackendRpcError({ code: 'conflict', retryable: true, details: { reason: 'busy' } }),
+    );
+    try {
+      await startMobileCompanionServer();
+      await vi.waitFor(() => {
+        expect(getMeshMachineHostStatus()).toMatchObject({
+          running: true,
+          machineId: 'test-instance',
+        });
+      });
+    } finally {
+      mocks.scope = null;
+      await startMobileCompanionServer();
+    }
+  });
+
+  it('only replaces a conflicting Mesh ID and keeps the QR identity and grants intact', async () => {
+    const advertisements: DeviceAdvertiseParams[] = [];
+    let acknowledge!: () => void;
+    const acknowledged = new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    });
+    mocks.scope = { backendId: 'test', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
+    mocks.publishCompanionAdvertisement.mockImplementation(async (...args: unknown[]) => {
+      const payload = args[0] as DeviceAdvertiseParams;
+      advertisements.push(payload);
+      if (payload.machine?.machineId === 'test-instance') {
+        throw new BackendRpcError({
+          code: 'conflict',
+          retryable: false,
+          details: { reason: 'machine-id-already-advertised' },
+        });
+      }
+      if (payload.machine) await acknowledged;
+      return {};
+    });
+    try {
+      await startMobileCompanionServer();
+      await vi.waitFor(
+        () => {
+          expect(
+            advertisements.some(({ machine }) => machine && machine.machineId !== 'test-instance'),
+          ).toBe(true);
+        },
+        { timeout: 4000 },
+      );
+      const next = advertisements.at(-1)?.machine;
+      expect(mocks.startIngress).not.toHaveBeenCalled();
+      acknowledge();
+      await vi.waitFor(() => expect(mocks.startIngress).toHaveBeenCalledTimes(1));
+      expect(mocks.startIngress).toHaveBeenCalledWith(
+        expect.objectContaining({
+          machineId: next?.machineId,
+          endpointGeneration: next?.endpointGeneration,
+        }),
+      );
+      expect(next?.hostEnrollmentId).toBe('enr-host');
+      expect(next?.endpointGeneration).not.toBe(advertisements[0]?.machine?.endpointGeneration);
+      expect(getMeshMachineHostStatus()).toMatchObject({
+        running: true,
+        machineId: next?.machineId,
+        endpointGeneration: next?.endpointGeneration,
+      });
+      expect(inMemoryDb.prepare('SELECT instance_id FROM mobile_companion_settings').get()).toEqual(
+        { instance_id: 'test-instance' },
+      );
+      expect((await api('/api/chat/threads', { token: PAIRED_TOKEN })).status).toBe(200);
+      expect(listCompanionEnrollmentPolicies()).toHaveLength(0);
+    } finally {
+      acknowledge();
+      mocks.publishCompanionAdvertisement.mockImplementation(async () => ({}));
+      mocks.scope = null;
+      await startMobileCompanionServer();
+    }
+  });
 });
 
 describe('account enrollment authentication', () => {

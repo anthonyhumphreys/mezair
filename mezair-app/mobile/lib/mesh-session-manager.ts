@@ -352,7 +352,7 @@ export class MobileMeshSessionManager {
       for (const entry of this.entries.values()) {
         if (entry.handlers.size === 0) continue;
         const host = hosts.find((candidate) => candidate.enrollmentId === entry.id);
-        if (host === undefined || !host.online || host.routes.length === 0) {
+        if (host === undefined || host.routes.length === 0) {
           this.invalidateHost(entry);
           continue;
         }
@@ -453,7 +453,7 @@ export class MobileMeshSessionManager {
     this.notify();
     const work = (async () => {
       const host = (await this.roster()).find((candidate) => candidate.enrollmentId === entry.id);
-      if (host === undefined || !host.online) throw failure();
+      if (host === undefined || host.routes.length === 0) throw failure();
       if (entry.host !== null && !sameHost(entry.host, host)) entry.cursor = null;
       entry.host = host;
       let opened: MobileMeshConnection | null = null;

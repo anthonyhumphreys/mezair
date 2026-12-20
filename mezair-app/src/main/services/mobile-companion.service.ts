@@ -117,6 +117,7 @@ import {
   verifyDashboardMachineBootstrapProof,
 } from './dashboard-grant.service.js';
 import { isMeshMachineEndpointEnabled } from './mesh-machine-endpoint.service.js';
+import { BackendRpcError } from './sync-backend-client.service.js';
 import {
   startManagedEndpointForHost,
   stopManagedEndpointForHost,
@@ -389,6 +390,7 @@ let server: Server | null = null;
 let serverRunning = false;
 let serverError: string | null = null;
 let meshHostEndpointGeneration: string | null = null;
+let advertisedMeshGeneration: string | null = null;
 let meshHostIdentityKey: string | null = null;
 let meshHostIdentity: {
   hostEnrollmentId: string;
@@ -417,6 +419,15 @@ interface MeshHostOwner {
   identityKey: string;
 }
 
+// A prior enrollment can still own the installation ID after signing in again.
+// Leave its record and the QR identity alone. Reuse the same alternate ID on
+// each confirmed conflict, without rotating identities on transient errors.
+let conflictedOwner: string | null = null;
+
+function meshOwnerKey(scope: SyncScope, enrollmentId: string, instanceId: string): string {
+  return JSON.stringify([scope.backendId, scope.accountId, enrollmentId, instanceId]);
+}
+
 function currentMeshHostOwner(): MeshHostOwner | null {
   const scope = activeSyncScope();
   const { auth, sessionExpired } = getRuntimeStatus();
@@ -429,7 +440,10 @@ function currentMeshHostOwner(): MeshHostOwner | null {
     auth.accountId !== scope.accountId
   )
     return null;
-  const machineId = ensureMobileCompanionSettings().instance_id;
+  const instanceId = ensureMobileCompanionSettings().instance_id;
+  const ownerKey = meshOwnerKey(scope, auth.enrollmentId, instanceId);
+  const machineId =
+    conflictedOwner === ownerKey ? createHash('sha256').update(ownerKey).digest('hex') : instanceId;
   return {
     scope,
     hostEnrollmentId: auth.enrollmentId,
@@ -574,11 +588,18 @@ async function reconcileMeshHostEndpointRuntime(): Promise<void> {
     meshHostPrivateServer = makeMeshHostSessionServer(meshHostSessionService, { kind: 'private' });
   }
 
+  // The broker needs the private host advertisement before it can allocate ingress.
+  if (identityChanged) void advertiseCompanionPresence();
   const previousManagedOrigin = meshManagedOrigin;
-  if (meshManagedIngressServer === null) await startManagedMeshIngress();
+  if (
+    meshManagedIngressServer === null &&
+    meshHostEndpointGeneration !== null &&
+    advertisedMeshGeneration === meshHostEndpointGeneration
+  ) {
+    await startManagedMeshIngress();
+  }
   refreshMeshHostStatus();
-  if (identityChanged || previousManagedOrigin !== meshManagedOrigin)
-    void advertiseCompanionPresence();
+  if (previousManagedOrigin !== meshManagedOrigin) void advertiseCompanionPresence();
 }
 
 async function startManagedMeshIngress(): Promise<void> {
@@ -660,6 +681,7 @@ async function stopMeshHostEndpointRuntime(): Promise<void> {
   meshHostIdentity = null;
   meshHostIdentityKey = null;
   meshHostEndpointGeneration = null;
+  advertisedMeshGeneration = null;
 }
 
 async function listenLoopback(listener: Server): Promise<number> {
@@ -868,7 +890,51 @@ const companionAdvertisementPublisher = new LatestMeshAdvertisementPublisher({
       endpoints: currentCompanionEndpoints(),
     });
   },
-  publish: (payload, scope) => publishCompanionAdvertisement(payload, scope),
+  publish: async (payload, scope) => {
+    const machine = payload.machine;
+    const currentOwner = () => {
+      if (
+        !machine ||
+        !serverRunning ||
+        meshHostLifecycleTimer === null ||
+        machine.endpointGeneration !== meshHostEndpointGeneration ||
+        scope !== companionAdvertisementScopeKey()
+      )
+        return null;
+      const owner = currentMeshHostOwner();
+      return owner?.identityKey === meshHostIdentityKey &&
+        owner.hostEnrollmentId === machine.hostEnrollmentId &&
+        owner.machineId === machine.machineId
+        ? owner
+        : null;
+    };
+    try {
+      await publishCompanionAdvertisement(payload, scope);
+    } catch (error) {
+      if (
+        machine &&
+        error instanceof BackendRpcError &&
+        error.code === 'conflict' &&
+        error.details?.reason === 'machine-id-already-advertised'
+      ) {
+        await meshHostLifecyclePromise;
+        const owner = currentOwner();
+        if (owner && machine.machineId === ensureMobileCompanionSettings().instance_id) {
+          conflictedOwner = meshOwnerKey(owner.scope, owner.hostEnrollmentId, machine.machineId);
+          // Reconcile the listener and generation together before publishing again.
+          await syncMeshHostEndpointRuntime();
+        }
+      }
+      throw error;
+    }
+    // request() can join an older in-flight publication. Only an acknowledgement
+    // for this exact generation makes it eligible for managed allocation.
+    if (!machine || advertisedMeshGeneration === machine.endpointGeneration) return;
+    await meshHostLifecyclePromise;
+    if (!currentOwner()) return;
+    advertisedMeshGeneration = machine.endpointGeneration;
+    await syncMeshHostEndpointRuntime();
+  },
 });
 
 async function advertiseCompanionPresence(): Promise<void> {
@@ -1013,8 +1079,7 @@ function getPairedDeviceCount(): number {
 function selectPairingBaseUrl(settings: MobileCompanionSettingsRow): string {
   const addresses = getAdvertisedAddresses(settings.port);
   return (
-    addresses.find((address) => address.kind === 'lan')?.url ??
-    addresses.find((address) => address.kind === 'tailscale')?.url ??
+    addresses.find((address) => address.kind !== 'loopback')?.url ??
     `http://127.0.0.1:${settings.port}`
   );
 }

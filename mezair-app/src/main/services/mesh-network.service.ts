@@ -4,6 +4,7 @@ import {
   type CompanionEndpoint,
 } from '../../../cloud/contract/companion.js';
 import {
+  isLinkLocalIPv4,
   isMeshSharedAddress,
   meshMachinePrivateRoutes,
 } from '../../../cloud/contract/machine-route-policy.js';
@@ -34,6 +35,7 @@ function classifyInterface(
   name: string,
   address: string,
 ): NonNullable<CompanionEndpoint['meshNetworkKind']> {
+  if (isLinkLocalIPv4(address)) return 'unknown';
   if (
     isMeshSharedAddress(address) ||
     /^(?:utun|tun|tap|wg|tailscale|vpn|zt|ipsec|ppp)/i.test(name)
@@ -78,12 +80,11 @@ export function meshAdvertisedInterfaces(
       }
     }
   }
-  const rank = (value: MeshAdvertisedInterface): number =>
-    value.endpoint.meshNetworkKind === 'lan'
-      ? 0
-      : value.endpoint.meshNetworkKind === 'private-network'
-        ? 1
-        : 2;
+  const rank = ({ endpoint }: MeshAdvertisedInterface): number => {
+    if (isLinkLocalIPv4(endpoint.host)) return 3;
+    if (endpoint.meshNetworkKind === 'lan') return 0;
+    return endpoint.meshNetworkKind === 'private-network' ? 1 : 2;
+  };
   const selected = [...addresses.values()]
     .sort(
       (a, b) =>

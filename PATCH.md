@@ -732,6 +732,15 @@ or admission ticket, use bounded concurrency/deadlines and reserve prompt fallba
 capacity. Authenticate one candidate per host at a time with fresh session keys;
 close late and abandoned results. No new transport protocol or subnet scanning.
 
+Prefer Wi-Fi and other routable private addresses over temporary IPv4 link-local
+addresses when generating pairing codes. Never redirect a saved pairing token.
+Mobile reports a connection only after a live overview. It retries empty Mesh
+discovery in the foreground and can use fresh, authenticated routes during Sync
+socket gaps. The account device roster is informational only. If a previous
+enrollment still owns the installation's machine ID, a confirmed broker conflict
+allows the current enrollment to advertise a distinct ID with a new endpoint
+generation, preserving the QR identity, existing trust checks and access policy.
+
 Drive Mode reuses the companion's authenticated transport. New opt-ins aggregate
 counts across the active host's workspaces, using the last live roster and
 validating each scoped response. Withhold incomplete totals. Older single-workspace
@@ -956,7 +965,9 @@ Desktop uses device authorization when the reviewed backend advertises it for
 the WorkOS AuthKit issuer. Keep the complete browser verification URL in main,
 bind enrollment to the reviewed backend, and preserve opt-in for Sync and Mesh.
 The mobile companion shares that flow and checks the issuer and public client
-against its build-selected hosted backend before opening WorkOS. Account proof
+against its build-selected hosted backend before opening WorkOS. While the
+browser is in front, defer enrollment polls until the companion is active again.
+Preserve the provider interval, original deadline and cancellation. Account proof
 goes only to that HTTPS broker. Preserve its API prefix when resolving Mesh
 admission routes with or without a trailing slash. Discover hosts independently
 of device labels, surface the Mac's approval requirement and keep direct pairings

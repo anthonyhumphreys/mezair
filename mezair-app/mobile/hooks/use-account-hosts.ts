@@ -3,19 +3,28 @@ import { AppState } from 'react-native';
 import {
   dialAccountHosts,
   hostGuidance,
+  needsDiscoveryRetry,
   noHostsMessage,
+  otherAccountDevices,
   type DialedHost,
 } from '@/lib/account-dial';
-import { AccountRpcError, getAccountConnection, listAccountDevices } from '@/lib/mezair-account';
+import {
+  AccountRpcError,
+  getAccountConnection,
+  getAccountPresence,
+  listAccountDevices,
+} from '@/lib/mezair-account';
 import { onMobileMeshAccountInvalidated } from '@/lib/mesh-account-lifecycle';
 
 interface Discovery {
   signedIn: boolean;
   checking: boolean;
   hosts: DialedHost[];
+  devices?: ReturnType<typeof otherAccountDevices>;
   error?: string;
 }
 
+const discoveryRetries = 6;
 const initial: Discovery = { signedIn: false, checking: false, hosts: [] };
 
 export function useAccountHosts(
@@ -37,7 +46,7 @@ export function useAccountHosts(
   }, []);
 
   const discover = useCallback(
-    async function discover(remaining = 6) {
+    async function discover(remaining = discoveryRetries) {
       cancel();
       const controller = new AbortController();
       current.current = controller;
@@ -53,36 +62,33 @@ export function useAccountHosts(
           signedIn: true,
           checking: true,
           hosts: previous.hosts,
+          devices: previous.devices,
         }));
         const hosts = await dialAccountHosts(account, signal);
         if (signal.aborted) return;
         const ready = hosts.some((host) => host.outcome === 'ready');
         if (ready) await reload.current(signal);
         if (signal.aborted) return;
-        setState({ signedIn: true, checking: false, hosts });
-        if (remaining > 0 && hosts.some((host) => host.outcome === 'approval-required')) {
+        setState((previous) => ({ ...previous, signedIn: true, checking: false, hosts }));
+        if (remaining > 0 && needsDiscoveryRetry(hosts)) {
           retry.current = setTimeout(() => {
             if (AppState.currentState === 'active' && !signal.aborted) void discover(remaining - 1);
           }, 10_000);
         }
-        // Names are optional. A failed device roster must never hide a working host.
-        if (hosts.length) {
-          void listAccountDevices()
-            .then(({ devices }) => {
+        // Keep roster lookup off the connection path and out of timed retries.
+        if (remaining === discoveryRetries) {
+          void Promise.all([
+            listAccountDevices(),
+            hosts.length ? undefined : getAccountPresence().catch(() => undefined),
+          ])
+            .then(([roster, presence]) => {
               if (signal.aborted) return;
-              const names = new Map(
-                devices
-                  .filter((d) => !d.revoked && typeof d.displayName === 'string')
-                  .map((d) => [d.enrollmentId, d.displayName]),
+              const devices = otherAccountDevices(
+                account.session.enrollmentId,
+                roster.devices,
+                presence?.devices,
               );
-              setState({
-                signedIn: true,
-                checking: false,
-                hosts: hosts.map((host) => ({
-                  ...host,
-                  displayName: names.get(host.enrollmentId) || host.displayName,
-                })),
-              });
+              setState((previous) => ({ ...previous, devices }));
             })
             .catch(() => undefined);
         }
@@ -119,10 +125,15 @@ export function useAccountHosts(
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
-      if (next === 'active' && (!connected || !state.signedIn) && !state.checking) void discover();
+      if (
+        next === 'active' &&
+        (!connected || !state.signedIn || needsDiscoveryRetry(state.hosts)) &&
+        !state.checking
+      )
+        void discover();
     });
     return () => subscription.remove();
-  }, [connected, discover, state.checking, state.signedIn]);
+  }, [connected, discover, state.checking, state.hosts, state.signedIn]);
 
   const pending = state.hosts.find((host) => host.outcome === 'approval-required');
   const first = pending ?? state.hosts.find((host) => host.outcome !== 'offline') ?? state.hosts[0];
@@ -132,6 +143,17 @@ export function useAccountHosts(
       ? hostGuidance(first.outcome)
       : state.checking
         ? 'Looking for Macs on your account…'
-        : noHostsMessage);
-  return useMemo(() => ({ ...state, message, refresh: discover }), [state, message, discover]);
+        : state.devices?.length === 0
+          ? 'Only this phone is registered. On your Mac, sign in to Sync & Mesh with this same account.'
+          : noHostsMessage);
+  return useMemo(() => {
+    const names = new Map(
+      state.devices?.map((device) => [device.enrollmentId, device.displayName]),
+    );
+    const hosts = state.hosts.map((host) => ({
+      ...host,
+      displayName: names.get(host.enrollmentId) || host.displayName,
+    }));
+    return { ...state, hosts, message, refresh: discover };
+  }, [state, message, discover]);
 }

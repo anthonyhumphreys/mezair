@@ -18,6 +18,18 @@ const result = await build({
           namespace: 'test',
         }));
         api.onResolve({ filter: /^expo\/fetch$/ }, () => ({ path: 'fetch', namespace: 'test' }));
+        api.onResolve({ filter: /^react-native$/ }, () => ({ path: 'native', namespace: 'test' }));
+        api.onLoad({ filter: /^native$/, namespace: 'test' }, () => ({
+          contents: `
+            export const AppState = {
+              get currentState() { return globalThis.__mobileState ?? 'active'; },
+              addEventListener(_, handler) {
+                globalThis.__mobileListener = handler;
+                globalThis.__subscribed?.();
+                return { remove() { delete globalThis.__mobileListener; } };
+              },
+            };`,
+        }));
         api.onLoad({ filter: /.*/, namespace: 'test' }, ({ path }) => ({
           contents: path === 'fetch' ? 'export const fetch = (...args) => globalThis.fetch(...args);' : `
           export const getItemAsync = async (key) => globalThis.__meshAccountStore.get(key) ?? null;
@@ -122,6 +134,95 @@ test('hosted WorkOS sign-in opens the prefilled browser link and enrolls at the 
     delete globalThis.__meshAccountStore;
   }
 });
+
+for (const action of ['return', 'cancel', 'expire']) {
+  test(`WorkOS waits for the browser to close and handles ${action} without a background exchange`, async (t) => {
+    seed();
+    const originalFetch = globalThis.fetch;
+    const waiting = deferred();
+    const controller = new AbortController();
+    let clock = Date.now();
+    t.mock.method(Date, 'now', () => clock);
+    let requests = 0;
+    globalThis.__subscribed = waiting.resolve;
+    globalThis.fetch = async (url) => {
+      if (url.endsWith('/.well-known/mezair-backend')) return response(hostedDescriptor);
+      if (url.endsWith('/authorize/device')) return response(challenge);
+      requests++;
+      return response(session('new'));
+    };
+    try {
+      const signIn = account.signInWithWorkOS({
+        displayName: 'iPhone',
+        signal: controller.signal,
+        onChallenge: () => {
+          globalThis.__mobileState = 'background';
+        },
+      });
+      await Promise.race([waiting.promise, signIn]);
+      assert.equal(requests, 0);
+      globalThis.__mobileListener('inactive');
+      if (action === 'cancel') controller.abort();
+      else {
+        if (action === 'expire') clock += 360_000;
+        globalThis.__mobileState = 'active';
+        globalThis.__mobileListener('active');
+      }
+      if (action === 'return') {
+        assert.equal((await signIn).session.accountId, 'new');
+        assert.equal(requests, 1);
+      } else {
+        await assert.rejects(signIn, { code: action === 'cancel' ? 'cancelled' : 'timeout' });
+        assert.equal(requests, 0);
+        assert.equal((await account.getAccountConnection()).session.accountId, 'old');
+      }
+      assert.equal(globalThis.__mobileListener, undefined);
+    } finally {
+      controller.abort();
+      delete globalThis.__subscribed;
+      delete globalThis.__mobileState;
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+for (const [failure, expected] of [
+  [
+    () => {
+      throw new TypeError('private-workos-device-code');
+    },
+    /connection was interrupted/,
+  ],
+  [() => new Response('private-workos-device-code', { status: 503 }), /HTTP 503/],
+  [() => new Response('{"error":{"code":"device-limit"}}', { status: 403 }), /device limit/],
+]) {
+  test(`failed enrollment gives safe guidance for ${expected}`, async () => {
+    seed();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (url.endsWith('/.well-known/mezair-backend')) return response(hostedDescriptor);
+      if (url.endsWith('/authorize/device')) return response(challenge);
+      return failure();
+    };
+    try {
+      await assert.rejects(
+        account.signInWithWorkOS({
+          displayName: 'iPhone',
+          signal: new AbortController().signal,
+          onChallenge() {},
+        }),
+        (error) => {
+          assert.match(error.message, expected);
+          assert.doesNotMatch(error.message, /private-workos-device-code/);
+          return true;
+        },
+      );
+      assert.equal((await account.getAccountConnection()).session.accountId, 'old');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
 
 test('hosted sign-in rejects a mismatched WorkOS client before opening the browser', async () => {
   globalThis.__meshAccountStore = new Map();

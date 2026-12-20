@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { Alert, Linking, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { enrollWithCode, signInWithWorkOS, signOutAccount } from '@/lib/mezair-account';
-import { hostGuidance } from '@/lib/account-dial';
+import { hostGuidance, isTemporaryPairing } from '@/lib/account-dial';
 import { removeAccountConnections } from '@/lib/mezair-api';
 import { mobileMeshSessions } from '@/lib/mesh-session';
 import { meshPathLabel } from '@/lib/mesh-connection-status';
@@ -28,6 +28,7 @@ const subscribeMeshStatus = (listener: () => void) => mobileMeshSessions.onStatu
 export default function SettingsScreen() {
   const {
     accountHosts,
+    hostStatus,
     connection,
     connections,
     error,
@@ -178,6 +179,15 @@ export default function SettingsScreen() {
     ]);
   };
 
+  const statusLabel = {
+    connecting: 'Connecting…',
+    connected: 'Connected',
+    unreachable: 'Mac unavailable',
+  }[hostStatus];
+  const connected = hostStatus === 'connected';
+  const unavailable = hostStatus === 'unreachable';
+  const temporary =
+    connection && connection.authMode !== 'account' && isTemporaryPairing(connection.baseUrl);
   const pairingPanel = (
     <Panel>
       <View style={panelHeaderStyle}>
@@ -185,7 +195,9 @@ export default function SettingsScreen() {
           <MaterialIcons name="qr-code-scanner" size={18} color={companionColors.accentInk} />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={titleStyle}>{connection ? 'Pair another Mac' : 'Pair by QR'}</Text>
+          <Text style={titleStyle}>
+            {unavailable ? 'Pair by QR again' : connection ? 'Pair another Mac' : 'Pair by QR'}
+          </Text>
           <Text style={bodyStyle}>Desktop Settings, Mobile Companion, QR.</Text>
         </View>
       </View>
@@ -226,7 +238,7 @@ export default function SettingsScreen() {
       contentContainerStyle={scrollContentStyle}
     >
       <ScreenHeader
-        eyebrow={connection ? 'Connected' : account ? 'Signed in' : 'Get started'}
+        eyebrow={connection ? statusLabel : account ? 'Signed in' : 'Get started'}
         title="Connection"
         right={
           connection || account ? (
@@ -248,10 +260,14 @@ export default function SettingsScreen() {
         <Panel>
           <View style={panelHeaderStyle}>
             <View style={iconBoxStyle}>
-              <MaterialIcons name="link" size={18} color={companionColors.green} />
+              <MaterialIcons
+                name={unavailable ? 'link-off' : 'link'}
+                size={18}
+                color={connected ? companionColors.green : companionColors.subtle}
+              />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={titleStyle}>Active host</Text>
+              <Text style={titleStyle}>{connected ? 'Active host' : 'Saved host'}</Text>
               <Text selectable style={bodyStyle}>
                 {connection?.authMode === 'account'
                   ? `${hostName(connection)} · ${meshStatus ? meshPathLabel(meshStatus) : 'Connecting'}`
@@ -259,15 +275,22 @@ export default function SettingsScreen() {
               </Text>
             </View>
           </View>
-          <ActionButton
-            label="View activity"
-            variant="secondary"
-            onPress={() => router.navigate('/(tabs)')}
-          />
+          {unavailable && (
+            <Text accessibilityLiveRegion="polite" style={bodyStyle}>
+              {temporary
+                ? 'This pairing uses a temporary network address. Connect through your account below or scan a new QR code on the same Wi-Fi as your Mac.'
+                : error || 'Check the connection to your Mac and try again.'}
+            </Text>
+          )}
+          {connected && (
+            <ActionButton
+              label="View activity"
+              variant="secondary"
+              onPress={() => router.navigate('/(tabs)')}
+            />
+          )}
         </Panel>
       )}
-
-      <DriveModeSetup />
 
       <Panel>
         <View style={panelHeaderStyle}>
@@ -297,21 +320,36 @@ export default function SettingsScreen() {
                   <View style={{ flex: 1, gap: 4 }}>
                     <Text style={titleStyle}>{host.displayName}</Text>
                     <Text style={bodyStyle}>
-                      {active && host.outcome === 'ready'
+                      {active && connected && host.outcome === 'ready'
                         ? 'Active Mac'
                         : hostGuidance(host.outcome)}
                     </Text>
                   </View>
-                  {!active && host.outcome === 'ready' && (
+                  {(!active || unavailable) && host.outcome === 'ready' && (
                     <ActionButton
-                      label="Connect"
+                      label={active ? 'Retry' : 'Connect'}
                       variant="secondary"
-                      onPress={() => void selectHost(`acct:${host.enrollmentId}`)}
+                      onPress={() =>
+                        active ? void refresh() : void selectHost(`acct:${host.enrollmentId}`)
+                      }
                     />
                   )}
                 </View>
               );
             })}
+            {!accountHosts.hosts.length &&
+              !accountHosts.error &&
+              !!accountHosts.devices?.length && (
+                <View style={{ gap: 8 }}>
+                  <Text style={titleStyle}>Other devices on this account</Text>
+                  {accountHosts.devices.map((device) => (
+                    <View key={device.enrollmentId}>
+                      <Text style={bodyStyle}>{device.displayName || 'Unnamed device'}</Text>
+                      <Text style={subtleStyle}>{device.detail}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
             {!accountHosts.hosts.length && !accountHosts.error && (
               <Text accessibilityLiveRegion="polite" style={bodyStyle}>
                 {accountHosts.message}
@@ -404,6 +442,9 @@ export default function SettingsScreen() {
         ) : null}
       </Panel>
 
+      {unavailable && pairingPanel}
+      <DriveModeSetup />
+
       {connections.length > 0 && (
         <Panel>
           <View style={panelHeaderStyle}>
@@ -463,7 +504,7 @@ export default function SettingsScreen() {
           })}
         </Panel>
       )}
-      {pairingPanel}
+      {!unavailable && pairingPanel}
 
       <Panel>
         <Text style={titleStyle}>Manual connection</Text>
@@ -493,7 +534,7 @@ export default function SettingsScreen() {
         />
       </Panel>
 
-      {error && (
+      {error && (!unavailable || temporary) && (
         <Panel tone="danger">
           <Text selectable style={{ color: companionColors.red, fontWeight: '800' }}>
             {error}

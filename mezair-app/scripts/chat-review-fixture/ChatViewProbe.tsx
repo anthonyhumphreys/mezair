@@ -430,8 +430,8 @@ Object.assign(window, {
       'Focus should light the composer edge without a second outline',
     );
     check(
-      getComputedStyle(dock, '::before').pointerEvents === 'none',
-      'The transcript fade must pass input through to the conversation',
+      getComputedStyle(dock).pointerEvents === 'none',
+      'Open dock margins must pass input through to the conversation',
     );
     const atEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1;
     const clearsDock = () =>
@@ -455,7 +455,7 @@ Object.assign(window, {
     await until(jump);
     check(
       Number(getComputedStyle(jump()!).zIndex) > Number(getComputedStyle(dock).zIndex),
-      'Jump to latest must paint above the transcript fade',
+      'Jump to latest must paint above the composer dock',
     );
     check(
       jump()!.getBoundingClientRect().bottom < dock.getBoundingClientRect().top,

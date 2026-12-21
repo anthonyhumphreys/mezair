@@ -12,6 +12,7 @@ import {
 } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
+import { onCompanionEvent } from '../companion-events.service';
 import type { SyncScope } from '../../../shared/sync-mesh';
 import {
   HYBRID_DEVICE_PUBLIC_KEY_BYTES,
@@ -484,6 +485,23 @@ describe('device identity + key wrap', () => {
     expect(payload.v).toBe(2);
     expect(payload.enrollmentId).toBe(ENROLLMENT);
     expect(Buffer.from(payload.pub, 'base64')).toHaveLength(HYBRID_DEVICE_PUBLIC_KEY_BYTES);
+  });
+
+  it('refreshes the device roster only on first observation of a peer identity', () => {
+    activateEnrollment();
+    const peer = 'enr-new-peer';
+    const payload = { v: 2, enrollmentId: peer, pub: ensureDeviceIdentity(SCOPE, 'peer-key').pub };
+    const listener = vi.fn();
+    const unsubscribe = onCompanionEvent(listener);
+    try {
+      handleCryptoBoundaryEntity(SCOPE, ENROLLMENT, CRYPTO_ENTITY_DEVICE_IDENTITY, peer, payload);
+      handleCryptoBoundaryEntity(SCOPE, ENROLLMENT, CRYPTO_ENTITY_DEVICE_IDENTITY, peer, payload);
+      expect(listener).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: 'settings' }),
+      );
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('pins an enrollment identity and rejects a changed key before wrapping', () => {

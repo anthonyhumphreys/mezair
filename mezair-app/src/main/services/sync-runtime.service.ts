@@ -3647,15 +3647,17 @@ export async function resetEncryptedSyncAccount(
 
 /** All device enrollments on the account, including revoked rows and self. */
 export async function listDevices(): Promise<{ devices: (DeviceSummary & SyncDevice)[] }> {
+  const fence = securityScope();
   const result = await accountRpc<DeviceListResult>('device.list', {});
+  assertSecurityScope(fence);
   const scope = currentScope();
   const security = scope === null ? null : await accountRpc<SecurityView>('security.get', {});
+  assertSecurityScope(fence);
+  // Key verification can precede Sync activation. Only an active host reports access.
   const local = new Map(
-    (scope ? listDeviceTrust(scope) : []).map((entry) => [entry.enrollmentId, entry.state]),
+    listDeviceTrust(fence.scope).map((entry) => [entry.enrollmentId, entry.state]),
   );
-  const identities = new Set(
-    (scope ? listDeviceIdentities(scope) : []).map((entry) => entry.enrollmentId),
-  );
+  const identities = new Set(listDeviceIdentities(fence.scope).map((entry) => entry.enrollmentId));
   // Read only existing requests. Listing an enrollment must never request or grant access.
   const policies = scope
     ? (getDb()

@@ -1855,6 +1855,15 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       const recipientScope: SyncScope = { ...sourceScope };
       expect(getRuntimeStatus().syncEnabled).toBe(false);
       expect(hasAccountKey(recipientScope)).toBe(false);
+      const sourceDevice = (await listDevices()).devices.find(
+        (device) => device.enrollmentId === sourceEnrollmentId,
+      );
+      expect(sourceDevice).toMatchObject({
+        hasSyncIdentity: true,
+        trustState: 'trusted',
+        hostAccess: undefined,
+      });
+      expect(activeSyncScope()).toBeNull();
 
       const recipientSession = backend.sessions.get(recipientEnrollmentId)!;
       const recipientPushes = backend.calls.filter(

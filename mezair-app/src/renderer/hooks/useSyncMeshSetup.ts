@@ -108,6 +108,7 @@ export function useSyncMeshSetup({
   const [error, setError] = useState<string | null>(null);
   const runtimeRefreshSequence = useRef(0);
   const fullRefreshSequence = useRef(0);
+  const deviceRefreshSequence = useRef(0);
   const securityReady = useRef(false);
   const lastSecurityRefresh = useRef(0);
   const signInSequence = useRef(0);
@@ -141,13 +142,14 @@ export function useSyncMeshSetup({
       setAdoptionPreview(previewNext ?? []);
       setAdoptionPreviewAvailable(previewNext !== null);
       setConflicts(conflictsNext);
+      const deviceRequest = ++deviceRefreshSequence.current;
       if (runtimeNext.auth.state === 'signed-in' && !runtimeNext.sessionExpired) {
         const [devicesNext, securityNext] = await Promise.all([
           window.mezair.syncRuntime.listDevices().catch(() => []),
           window.mezair.syncRuntime.getDeviceSecurityStatus().catch(() => null),
         ]);
         if (sequence !== fullRefreshSequence.current) return;
-        setDevices(devicesNext);
+        if (deviceRequest === deviceRefreshSequence.current) setDevices(devicesNext);
         setSecurity(securityNext);
         securityReady.current = securityNext?.hasAccountKey === true;
         lastSecurityRefresh.current = Date.now();
@@ -191,18 +193,17 @@ export function useSyncMeshSetup({
     return window.mezair.syncRuntime.onSessionExpiryChanged(() => void refresh());
   }, [busy, preview, refresh]);
 
-  // A verified first contact creates a host request while the roster may already be open.
+  // A peer identity or host request can arrive while the roster is already open.
   useEffect(() => {
     if (preview || runtime?.auth.state !== 'signed-in' || runtime.sessionExpired) return;
     let current = true;
-    let sequence = 0;
     const unsubscribe = window.mezair.mobileCompanion.onEvent((event) => {
       if (event.type !== 'settings') return;
-      const request = ++sequence;
+      const request = ++deviceRefreshSequence.current;
       void window.mezair.syncRuntime
         .listDevices()
         .then((next) => {
-          if (current && request === sequence) setDevices(next);
+          if (current && request === deviceRefreshSequence.current) setDevices(next);
         })
         .catch(() => undefined);
     });

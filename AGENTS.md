@@ -19,4 +19,6 @@ Four independent project workspaces: `mezair-app/`, `mezair-cloud/`, `mezair-reg
 
 ## CI
 
-Workflows in `.github/workflows/` are path-filtered per project. Tag schemes: `app-v*` (desktop macOS release), `cloud-cli-v*`, `registry-cli-v*`, `cli-v*` (thin npm wrapper), `registry-v*`, and `node-base-v*` (GHCR images).
+Workflows in `.github/workflows/` are path-filtered per project. Tag schemes include `app-v*` (desktop macOS, Windows and Linux), `cloud-cli-v*`, `registry-cli-v*`, `cli-v*` (thin npm wrapper), `registry-v*`, and `node-base-v*` (GHCR images).
+
+Desktop changes that affect users must target an unreleased version before merge. Follow [Desktop versioning and releases](mezair-app/AGENTS.md#desktop-versioning-and-releases), including for shared UI and bundled CLI changes. Report separately what merged, what was published and what was installed.

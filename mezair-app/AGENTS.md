@@ -50,6 +50,13 @@ From the monorepo root, run `node .github/scripts/prepare-desktop-clis.mjs` befo
 - Prefer small, single-purpose changes. Run the narrowest useful checks first, then broaden to `pnpm test`, `pnpm lint`, or `pnpm build` when the blast radius justifies it.
 - Do not rewrite or delete existing schema migrations; add a new target-version migration in `MIGRATIONS`.
 
+## Desktop versioning and releases
+
+- Before merging a change that affects the packaged desktop app, compare `mezair-app/package.json` with the latest remote `app-v*` tags and GitHub Releases. If the current version has shipped or its tag is taken, bump the version in the same PR. Use the next patch for fixes and UI refinements unless another version was requested.
+- Bump once per release. Reuse an existing higher, untagged version for changes in the same release. Recheck after syncing with `main` so concurrent PRs cannot reuse a published version. Skip the desktop bump for changes confined to docs, tests, CI or separately released products.
+- Include the target version in the PR. A merge alone leaves the published installers unchanged. When a desktop release is requested, verify the tested `main` commit contains the intended changes, read its package version and push a matching annotated `app-v<version>` tag at that exact commit. Never move a published tag.
+- Follow all three [platform workflows](README.md#building-for-distribution) through publication. Verify the versioned assets and checksums, including macOS signing and notarization. Report the release link, version and any missing platforms. Only claim installation after checking the installed version on the target device.
+
 ## Architecture Notes
 
 - App startup begins in `src/main/index.ts`, which parses the brand, initializes SQLite, registers IPC modules, starts background integrations, and creates the BrowserWindow.

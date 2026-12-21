@@ -15,6 +15,7 @@ import { assertSecretStorageReady, isSecretStorageAvailable } from './auth.servi
 import { resolveBackendPaths } from '../../../cloud/contract/discovery.js';
 import type {
   DeviceListResult,
+  DeviceSummary,
   DeviceRenameResult,
   DeviceRevokeResult,
   DeviceSession,
@@ -113,6 +114,7 @@ import {
   type SessionMeshState,
   type SyncDashboardRequest,
   type SyncDiagnostics,
+  type SyncDevice,
   type MeshWorkerStatus,
   type SyncHostedStatus,
   type SyncFairUseStatus,
@@ -141,11 +143,7 @@ import {
   type OpenExternalFn,
   type SyncAuthService,
 } from './sync-auth.service.js';
-import {
-  WORKOS_AUTHKIT_ISSUER,
-  type WorkOSDeviceChallenge,
-  type WorkOSDeviceEnrollParams,
-} from './workos-device-auth.service.js';
+import { WORKOS_AUTHKIT_ISSUER, type WorkOSDeviceChallenge } from './workos-device-auth.service.js';
 import {
   activateBackend,
   disconnectBackend,
@@ -2518,12 +2516,13 @@ function apiUrlFor(backend: SyncBackendRecord): string {
 /** Real enroll RPC against the pinned backend's contract auth route. */
 function enrollAgainst(
   backend: SyncBackendRecord,
+  displayName?: string,
 ): (params: EnrollParams, signal?: AbortSignal) => Promise<EnrollResult> {
   return (params, signal) =>
     postAuthRoute<EnrollResult>(
       { apiUrl: apiUrlFor(backend) },
       'enroll',
-      params as unknown as Record<string, unknown>,
+      displayName ? { ...params, displayName } : params,
       { fetchFn: fetchOverride, signal },
     );
 }
@@ -2558,7 +2557,7 @@ function revokeAgainst(
  * needs no loopback redirect. Other OIDC providers use authorization code + PKCE.
  * Secrets stay in the main process; only the public snapshot returns.
  */
-export async function signInWithBrowser(): Promise<SyncAuthPublicSnapshot> {
+export async function signInWithBrowser(displayName?: string): Promise<SyncAuthPublicSnapshot> {
   assertSecretStorageReady();
   if (activeBrowserSignInAttempt !== null) {
     throw new Error('A sign-in attempt is already in progress.');
@@ -2590,6 +2589,7 @@ export async function signInWithBrowser(): Promise<SyncAuthPublicSnapshot> {
         backend,
         { signal: attempt.controller.signal, launchBrowser: true },
         canCommit,
+        displayName,
       );
       if (!canCommit()) throw new Error('Sign-in cancelled.');
     } else {
@@ -2603,7 +2603,11 @@ export async function signInWithBrowser(): Promise<SyncAuthPublicSnapshot> {
       assertAttemptActive();
       const callback = await service.waitForPkceCallback();
       assertAttemptActive();
-      snapshot = await service.completePkceLogin(callback, enrollAgainst(backend), backend.id);
+      snapshot = await service.completePkceLogin(
+        callback,
+        enrollAgainst(backend, displayName),
+        backend.id,
+      );
     }
     assertAttemptActive();
     if (snapshot.state !== 'signed-in') throw new Error('Sign-in cancelled.');
@@ -2673,14 +2677,11 @@ function enrollWithWorkOSDeviceAgainst(
   backend: SyncBackendRecord,
   options: Omit<SignInWithWorkOSDeviceOptions, 'startRuntime'> & { launchBrowser?: boolean },
   canCommit: () => boolean,
+  displayName?: string,
 ): Promise<SyncAuthPublicSnapshot> {
   return requireAuth().enrollWithWorkOSDevice(
     { ...options, clientId: backend.descriptor.auth.publicClientId, fetchFn: fetchOverride },
-    (params: WorkOSDeviceEnrollParams, signal: AbortSignal) =>
-      postAuthRoute<EnrollResult>({ apiUrl: apiUrlFor(backend) }, 'enroll', params, {
-        fetchFn: fetchOverride,
-        signal,
-      }),
+    enrollAgainst(backend, displayName),
     backend.id,
     canCommit,
   );
@@ -2883,7 +2884,10 @@ function initializeSyncCrypto(pairing?: { pairingNonce: string; pairingSecret: s
 }
 
 /** Redeems a short-lived single-use enrollment code at the pinned backend. */
-export async function enrollWithEnrollmentCode(code: string): Promise<SyncAuthPublicSnapshot> {
+export async function enrollWithEnrollmentCode(
+  code: string,
+  displayName?: string,
+): Promise<SyncAuthPublicSnapshot> {
   assertSecretStorageReady();
   const backend = requireReviewedBackend();
   if (requiresDeviceProviderSignIn({ ...getBackendStatus(), ...backend })) {
@@ -2894,7 +2898,7 @@ export async function enrollWithEnrollmentCode(code: string): Promise<SyncAuthPu
   if (!backend.descriptor.authModes.includes('enrollment-code')) {
     throw new Error('This backend does not advertise enrollment-code sign-in.');
   }
-  return redeemEnrollmentCode(backend, code, false);
+  return redeemEnrollmentCode(backend, code, false, displayName);
 }
 
 /** Internal worker bootstrap; never exposed through the desktop IPC bridge. */
@@ -2910,6 +2914,7 @@ async function redeemEnrollmentCode(
   backend: SyncBackendRecord,
   code: string,
   ephemeral: boolean,
+  displayName?: string,
 ): Promise<SyncAuthPublicSnapshot> {
   // A pairing payload carries the enrollment code plus the out-of-band
   // keyring secret; the server only ever sees the code portion.
@@ -2921,7 +2926,7 @@ async function redeemEnrollmentCode(
   const snapshot = await requireAuth().enrollWithCode(
     redeemCode,
     async (params) => {
-      const result = await enrollAgainst(backend)(params);
+      const result = await enrollAgainst(backend, displayName)(params);
       const expectedClass = ephemeral ? 'ephemeral' : 'device';
       if ((result.enrollmentClass ?? 'device') !== expectedClass) {
         throw new Error(
@@ -3641,31 +3646,27 @@ export async function resetEncryptedSyncAccount(
 }
 
 /** All device enrollments on the account, including revoked rows and self. */
-export async function listDevices(): Promise<DeviceListResult> {
+export async function listDevices(): Promise<{ devices: (DeviceSummary & SyncDevice)[] }> {
+  const fence = securityScope();
   const result = await accountRpc<DeviceListResult>('device.list', {});
+  assertSecurityScope(fence);
   const scope = currentScope();
-  if (scope === null) return result;
-
-  // `device.list` is an enrollment roster, while `security.get` carries the
-  // server's audit metadata. Join that metadata with the local keyring trust
-  // state before exposing it to the renderer. A server-side trusted row alone
-  // never grants local E2EE access: a device remains pending here until its
-  // local identity has been verified and the keyring has accepted a wrap.
-  const security = await accountRpc<SecurityView>('security.get', {});
-  const remote = new Map<string, SecurityEnrollmentView>();
-  if (Array.isArray(security.enrollments)) {
-    for (const entry of security.enrollments) {
-      if (
-        typeof entry === 'object' &&
-        entry !== null &&
-        typeof (entry as SecurityEnrollmentView).enrollmentId === 'string'
-      ) {
-        const enrollment = entry as SecurityEnrollmentView;
-        remote.set(enrollment.enrollmentId as string, enrollment);
-      }
-    }
-  }
-  const local = new Map(listDeviceTrust(scope).map((entry) => [entry.enrollmentId, entry]));
+  const security = scope === null ? null : await accountRpc<SecurityView>('security.get', {});
+  assertSecurityScope(fence);
+  // Key verification can precede Sync activation. Only an active host reports access.
+  const local = new Map(
+    listDeviceTrust(fence.scope).map((entry) => [entry.enrollmentId, entry.state]),
+  );
+  const identities = new Set(listDeviceIdentities(fence.scope).map((entry) => entry.enrollmentId));
+  // Read only existing requests. Listing an enrollment must never request or grant access.
+  const policies = scope
+    ? (getDb()
+        .prepare(
+          'SELECT enrollment_id, tier FROM companion_enrollment_policies WHERE account_id = ?',
+        )
+        .all(scope.accountId) as { enrollment_id: string; tier: SyncDevice['hostAccess'] }[])
+    : [];
+  const access = new Map(policies.map((row) => [row.enrollment_id, row.tier]));
   const trustSources = new Set<SyncDeviceTrustSource>([
     'first-device',
     'manual-approval',
@@ -3682,25 +3683,30 @@ export async function listDevices(): Promise<DeviceListResult> {
   return {
     ...result,
     devices: result.devices.map((device) => {
-      const localTrust = local.get(device.enrollmentId);
-      const remoteTrust = remote.get(device.enrollmentId);
-      // Remote revocation is authoritative for the display, even before the
-      // next sync reconciliation writes the sticky local state.
-      const trustState = device.revoked ? ('revoked' as const) : localTrust?.state;
-      if (trustState === undefined) return device;
-      const source =
-        trustState === 'pending'
-          ? undefined
-          : (asSource(remoteTrust?.trustSource) ??
-            (device.self ? ('local-device' as const) : ('manual-approval' as const)));
+      const remote = security && securityEnrollment(security, device.enrollmentId);
+      const revoked =
+        device.revoked || remote?.trustState === 'revoked' || device.trustState === 'revoked';
+      const accountTrustState = revoked
+        ? 'revoked'
+        : remote?.trustState === 'trusted' || remote?.trustState === 'pending'
+          ? remote.trustState
+          : device.trustState;
       return {
         ...device,
-        trustState,
-        ...(source === undefined ? {} : { trustSource: source }),
-        trustedAt:
-          (typeof remoteTrust?.trustedAt === 'string' ? remoteTrust.trustedAt : null) ??
-          localTrust?.decidedAt ??
-          null,
+        revoked,
+        // The daemon and target pickers read trustState as local keyring trust.
+        // Do not copy the account's approval source onto an unverified identity.
+        trustState: revoked ? 'revoked' : local.get(device.enrollmentId),
+        trustSource: undefined,
+        trustedAt: undefined,
+        hasSyncIdentity: identities.has(device.enrollmentId),
+        accountTrustState,
+        accountTrustSource:
+          accountTrustState === 'trusted'
+            ? asSource(remote?.trustSource ?? device.trustSource)
+            : undefined,
+        hostAccess:
+          device.self || revoked || !scope ? undefined : (access.get(device.enrollmentId) ?? null),
       };
     }),
   };

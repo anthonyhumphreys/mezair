@@ -51,7 +51,8 @@ const devices: SyncDevice[] = [
     self: true,
     enrollmentClass: 'device',
     trustState: 'trusted',
-    trustSource: 'first-device',
+    accountTrustState: 'trusted',
+    accountTrustSource: 'first-device',
   },
   {
     enrollmentId: STUDIO,
@@ -62,7 +63,8 @@ const devices: SyncDevice[] = [
     self: false,
     enrollmentClass: 'device',
     trustState: 'trusted',
-    trustSource: 'pairing',
+    accountTrustState: 'trusted',
+    accountTrustSource: 'pairing',
   },
   {
     enrollmentId: BUILD,
@@ -73,7 +75,8 @@ const devices: SyncDevice[] = [
     self: false,
     enrollmentClass: 'device',
     trustState: 'trusted',
-    trustSource: 'manual-approval',
+    accountTrustState: 'trusted',
+    accountTrustSource: 'manual-approval',
   },
   {
     enrollmentId: RETIRED,
@@ -84,7 +87,8 @@ const devices: SyncDevice[] = [
     self: false,
     enrollmentClass: 'device',
     trustState: 'revoked',
-    trustSource: 'pairing',
+    accountTrustState: 'revoked',
+    accountTrustSource: 'pairing',
   },
 ];
 

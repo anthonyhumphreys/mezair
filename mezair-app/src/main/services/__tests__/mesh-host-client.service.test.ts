@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   connectMeshMachineHost,
   createMeshMachineMac,
+  fetchMeshMachineBrokerJson,
+  fetchMeshMachineHosts,
   meshMachineRouteCandidates,
   meshMachineRouteUrl,
   newMeshMachineEphemeralIdentity,
@@ -71,6 +73,50 @@ function host(at = now): MeshMachineHost {
     ],
   };
 }
+
+describe('Mesh broker URLs', () => {
+  it.each(['/v1', '/v1/', '/custom/v1', '/custom/v1/'])(
+    'keeps discovery and ticket consumption beneath %s',
+    async (path) => {
+      const origin = 'https://account.example.test';
+      const prefix = origin + path.replace(/\/$/, '');
+      const fetchFn = vi.fn(async () => Response.json({ v: 2, hosts: [host()] }));
+      const context = { apiUrl: origin + path, accessToken: 'test-token', fetchFn };
+      await expect(fetchMeshMachineHosts(context)).resolves.toHaveLength(1);
+      await fetchMeshMachineBrokerJson({
+        ...context,
+        path: 'mesh/admission-tickets/consume',
+        method: 'POST',
+        body: { ticket: 'test-ticket' },
+      });
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(fetchFn).toHaveBeenCalledWith(
+        prefix + '/mesh/hosts',
+        expect.objectContaining({ method: 'GET' }),
+      );
+      expect(fetchFn).toHaveBeenCalledWith(
+        prefix + '/mesh/admission-tickets/consume',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({ authorization: 'Bearer test-token' }),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    'http://account.example.test/v1',
+    'https://user:password@account.example.test/v1/',
+    'https://account.example.test/v1?other',
+    'https://account.example.test/v1/#other',
+  ])('rejects an unsafe API base before sending credentials (%s)', async (apiUrl) => {
+    const fetchFn = vi.fn();
+    await expect(fetchMeshMachineHosts({ apiUrl, accessToken: 'test', fetchFn })).rejects.toThrow(
+      'authorization-unavailable',
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
 
 describe('mesh host route and frame helpers', () => {
   it('orders fresh, generation-matched private routes before managed routes', () => {
@@ -162,7 +208,7 @@ describe('mesh host route and frame helpers', () => {
     const setup = makeAdmissionHandshake();
     const onEvent = vi.fn();
     const connection = await connectMeshMachineHost(host(Date.now()), {
-      apiUrl: 'https://account.example.test/v1/',
+      apiUrl: 'https://account.example.test/v1',
       accessToken: 'source-device-secret',
       accountId: 'account-1',
       enrollmentId: 'source-device',

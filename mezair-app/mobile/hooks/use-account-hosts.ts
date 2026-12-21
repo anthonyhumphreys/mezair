@@ -150,10 +150,14 @@ export function useAccountHosts(
     const names = new Map(
       state.devices?.map((device) => [device.enrollmentId, device.displayName]),
     );
-    const hosts = state.hosts.map((host) => ({
-      ...host,
-      displayName: names.get(host.enrollmentId) || host.displayName,
-    }));
+    const hosts = state.hosts.map((host) => {
+      const name = names.get(host.enrollmentId);
+      return {
+        ...host,
+        displayName: name || host.displayName,
+        unnamed: names.has(host.enrollmentId) && !name,
+      };
+    });
     return { ...state, hosts, message, refresh: discover };
   }, [state, message, discover]);
 }

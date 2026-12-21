@@ -68,6 +68,12 @@ function render(hostStatus, hosts, devices) {
   return renderToStaticMarkup(createElement(module.exports.default));
 }
 
+test('only unnamed Macs show instructions for naming the existing enrollment', () => {
+  const host = { enrollmentId: 'mac', displayName: 'Mezair host 12345678', outcome: 'ready' };
+  assert.match(render('unreachable', [{ ...host, unnamed: true }]), /Choose Rename next to This device/);
+  assert.doesNotMatch(render('unreachable', [{ ...host, displayName: 'Studio' }]), /Choose Rename/);
+});
+
 test('a stale QR selection never hides the approved Mac’s Connect button', () => {
   const html = render('unreachable', [
     { enrollmentId: 'mac', displayName: 'Studio', outcome: 'ready' },

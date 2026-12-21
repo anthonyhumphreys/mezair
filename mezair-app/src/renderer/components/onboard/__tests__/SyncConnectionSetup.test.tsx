@@ -9,6 +9,7 @@ describe('Sync session recovery', () => {
     const setup = {
       mode: 'local',
       signedIn: false,
+      deviceName: 'Studio Mac',
       credentialStorage: {
         isReady: true,
         loading: false,
@@ -22,6 +23,8 @@ describe('Sync session recovery', () => {
     } as unknown as SyncMeshSetupController;
     const markup = renderToStaticMarkup(<SyncConnectionSetup setup={setup} />);
     expect(markup).toMatch(/aria-current="step"[^>]*>1 Sign in/);
+    expect(markup).toContain('Device name on your account (optional)');
+    expect(markup).toContain('value="Studio Mac"');
     expect(markup).toContain('end-to-end encryption');
     expect(markup).toContain('Mesh jobs need separate permission');
     expect(markup).not.toContain('type="checkbox" checked');

@@ -1,11 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import {
+  deviceAccessLabels,
   deviceTrustSourceLabel,
   deviceTrustStateLabel,
   securityEventLabel,
 } from '../device-security-labels';
 
 describe('device security labels', () => {
+  it('identifies which permission is pending for a signed-in phone', () => {
+    const device = {
+      enrollmentId: 'phone',
+      installationId: 'installation',
+      createdAt: '2026-12-20',
+      revoked: false,
+      self: false,
+      accountTrustState: 'trusted',
+      accountTrustSource: 'automatic-auth',
+      trustState: 'pending',
+      hasSyncIdentity: false,
+      hostAccess: null,
+    } as const;
+    expect(deviceAccessLabels(device)).toEqual({
+      account: 'Trusted automatically',
+      sync: 'No Sync identity yet',
+      access: 'No request yet',
+    });
+    expect(
+      deviceAccessLabels({ ...device, hasSyncIdentity: true, hostAccess: 'observe' }),
+    ).toMatchObject({ sync: 'Waiting for approval', access: 'View' });
+    expect(deviceAccessLabels({ ...device, hostAccess: 'pending' }).access).toBe(
+      'Approval requested',
+    );
+  });
+
   it('keeps automatic trust explicit in the device roster', () => {
     expect(deviceTrustSourceLabel('automatic-auth')).toBe('Trusted automatically');
     expect(deviceTrustSourceLabel('manual-approval')).toBe('Approved by another trusted device');

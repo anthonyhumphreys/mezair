@@ -161,7 +161,7 @@ function dialFailure(code: string): DialOutcome {
 export function hostGuidance(outcome: DialOutcome): string {
   switch (outcome) {
     case 'approval-required':
-      return 'On your Mac, open Settings → Devices → Account device access and choose View, Approve or Control for this phone. Then refresh devices here.';
+      return 'On your Mac, open Settings → Devices & local setup → Account device access and choose View, Approve or Control for this phone. Then refresh devices here.';
     case 'offline':
       return 'Open Mezair on this Mac, then refresh devices.';
     case 'denied':
@@ -171,7 +171,7 @@ export function hostGuidance(outcome: DialOutcome): string {
     case 'route-unavailable':
       return 'Mac unreachable. Check your network and allow local network access for Mezair.';
     case 'authorization-unavailable':
-      return 'Check device access and Sync & Mesh on this Mac, then refresh devices.';
+      return 'This Mac was found, but the connection could not be verified. Update Mezair on the Mac, then refresh devices.';
     case 'ready':
       return 'Encrypted Mesh connection ready';
   }

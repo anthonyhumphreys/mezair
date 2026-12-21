@@ -1068,12 +1068,12 @@ export interface MezairAPI {
     reapCloudEnvironment: (environmentId: string) => Promise<CloudEnvironmentRecord>;
     preview: () => Promise<SyncAdoptionPreviewItem[]>;
     /** Production sign-in: system-browser OIDC + PKCE at the pinned backend. */
-    signIn: () => Promise<SyncAuthPublicSnapshot>;
+    signIn: (displayName?: string) => Promise<SyncAuthPublicSnapshot>;
     /** Discover the configured Mezair service and sign in; uploading stays off. */
-    connectHosted: () => Promise<SyncAuthPublicSnapshot>;
+    connectHosted: (displayName?: string) => Promise<SyncAuthPublicSnapshot>;
     /** Cancel hosted discovery or OIDC sign-in without signing out a saved session. */
     cancelSignIn: () => Promise<void>;
-    enrollWithCode: (code: string) => Promise<SyncAuthPublicSnapshot>;
+    enrollWithCode: (code: string, displayName?: string) => Promise<SyncAuthPublicSnapshot>;
     issueEnrollmentCode: () => Promise<SyncIssuedEnrollmentCode>;
     spikeEnroll: (input: SyncSpikeEnrollInput) => Promise<SyncAuthPublicSnapshot>;
     enable: () => Promise<SyncRuntimeStatus>;

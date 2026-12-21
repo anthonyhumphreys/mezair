@@ -80,6 +80,7 @@ import {
   type SyncScope,
 } from '../../shared/sync-mesh.js';
 import { getDb } from '../db/database.js';
+import { emitCompanionEvent } from './companion-events.service.js';
 import {
   acknowledgeBindingLocalEdits,
   canonicalJson,
@@ -2161,6 +2162,9 @@ export function handleCryptoBoundaryEntity(
            (backend_id, account_id, enrollment_id, state)
          VALUES (?, ?, ?, 'pending')`,
       ).run(scope.backendId, scope.accountId, record.enrollmentId);
+      if (existing === undefined && record.enrollmentId !== ownEnrollmentId) {
+        emitCompanionEvent('settings');
+      }
       // Deliver only to trusted devices that have not received the
       // current bundle yet.
       if (record.enrollmentId !== ownEnrollmentId && isKeyDeliverable(scope, record.enrollmentId)) {

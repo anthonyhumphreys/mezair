@@ -1061,10 +1061,12 @@ const api: MezairAPI = {
         .invoke('sync-runtime:cloud-environment-reap', environmentId)
         .then((result: { environment: CloudEnvironmentRecord }) => result.environment),
     preview: () => ipcRenderer.invoke('sync-runtime:preview'),
-    signIn: () => ipcRenderer.invoke('sync-runtime:sign-in'),
-    connectHosted: () => ipcRenderer.invoke('sync-runtime:connect-hosted'),
+    signIn: (displayName?: string) => ipcRenderer.invoke('sync-runtime:sign-in', displayName),
+    connectHosted: (displayName?: string) =>
+      ipcRenderer.invoke('sync-runtime:connect-hosted', displayName),
     cancelSignIn: () => ipcRenderer.invoke('sync-runtime:cancel-sign-in'),
-    enrollWithCode: (code: string) => ipcRenderer.invoke('sync-runtime:enroll-with-code', { code }),
+    enrollWithCode: (code: string, displayName?: string) =>
+      ipcRenderer.invoke('sync-runtime:enroll-with-code', { code, displayName }),
     issueEnrollmentCode: (): Promise<SyncIssuedEnrollmentCode> =>
       ipcRenderer.invoke('sync-runtime:issue-enrollment-code'),
     spikeEnroll: (input: SyncSpikeEnrollInput) =>

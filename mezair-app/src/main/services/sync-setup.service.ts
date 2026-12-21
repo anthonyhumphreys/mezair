@@ -1,8 +1,27 @@
+import { execFile } from 'node:child_process';
+import { hostname } from 'node:os';
+import { promisify } from 'node:util';
 import { discover, normalizeBaseUrl } from './sync-backend-client.service.js';
 import { getBackendStatus, pinBackend } from './sync-backend.service.js';
 import { getRuntimeStatus, signInWithBrowser } from './sync-runtime.service.js';
 import { assertSecretStorageReady } from './auth.service.js';
 import type { SyncAuthPublicSnapshot } from '../../shared/sync-runtime.js';
+
+let computerName: Promise<string> | undefined;
+
+export function suggestedDeviceName(): Promise<string> {
+  computerName ??= readComputerName().then((name) => name.replace(/[\r\n]/g, ' ').slice(0, 128));
+  return computerName;
+}
+
+async function readComputerName(): Promise<string> {
+  const fallback = hostname().replace(/\.local$/i, '');
+  if (process.platform !== 'darwin') return fallback;
+  const result = await promisify(execFile)('/usr/sbin/scutil', ['--get', 'ComputerName'], {
+    timeout: 1000,
+  }).catch(() => null);
+  return result?.stdout.trim() || fallback;
+}
 
 interface HostedConnectionAttempt {
   controller: AbortController;
@@ -15,7 +34,7 @@ function assertAttemptActive(signal: AbortSignal): void {
   if (signal.aborted) throw new Error('Sign-in cancelled.');
 }
 
-async function connect(signal: AbortSignal): Promise<SyncAuthPublicSnapshot> {
+async function connect(signal: AbortSignal, displayName?: string): Promise<SyncAuthPublicSnapshot> {
   const before = getBackendStatus();
   if (!before.hostedBackendUrl) {
     throw new Error(
@@ -80,15 +99,15 @@ async function connect(signal: AbortSignal): Promise<SyncAuthPublicSnapshot> {
   }
   assertAttemptActive(signal);
   // Pinning remains paused. Upload and worker permission need separate consent.
-  return signInWithBrowser();
+  return signInWithBrowser(displayName);
 }
 
 /** Discover the build's hosted service and sign in with one user action. */
-export function connectHostedSync(): Promise<SyncAuthPublicSnapshot> {
+export function connectHostedSync(displayName?: string): Promise<SyncAuthPublicSnapshot> {
   if (hostedConnection !== null) return hostedConnection.promise;
   const controller = new AbortController();
   let attempt: HostedConnectionAttempt;
-  const promise = connect(controller.signal)
+  const promise = connect(controller.signal, displayName)
     .catch((error: unknown) => {
       if (controller.signal.aborted) throw new Error('Sign-in cancelled.');
       throw error;

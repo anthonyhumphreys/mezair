@@ -968,10 +968,13 @@ The mobile companion shares that flow and checks the issuer and public client
 against its build-selected hosted backend before opening WorkOS. While the
 browser is in front, defer enrollment polls until the companion is active again.
 Preserve the provider interval, original deadline and cancellation. Account proof
-goes only to that HTTPS broker. Preserve its API prefix when resolving Mesh
-admission routes with or without a trailing slash. Discover hosts independently
-of device labels, surface the Mac's approval requirement and keep direct pairings
-separate. Codes remain available for self-hosted setup.
+goes only to that HTTPS broker. Desktop and mobile preserve its API prefix for
+Mesh discovery and ticket operations with or without a trailing slash. Desktop
+offers an editable computer name at enrollment. Existing names change only by
+explicit rename. Discover hosts independently of device labels. Show account
+trust, local encrypted Sync identity approval and this computer's access policy
+separately. Listing a device must never request or grant access. Keep direct
+pairings separate. Codes remain available for self-hosted setup.
 Custom OIDC browser sign-in retains the loopback PKCE contract. Older Desktop
 builds need the loopback port wildcard on their matching WorkOS application.
 Use one shared backend compatibility identifier in the discovery descriptor and

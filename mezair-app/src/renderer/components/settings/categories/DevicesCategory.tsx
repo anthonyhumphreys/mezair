@@ -338,7 +338,8 @@ export function DevicesCategory() {
           </p>
           {enrollmentPolicies.length === 0 ? (
             <p className="text-sm text-text-tertiary">
-              Access requests appear here when another signed-in device connects.
+              On your phone, tap Refresh devices in Mezair settings. A request appears here after
+              this computer verifies the connection ticket.
             </p>
           ) : (
             <div className="space-y-2">

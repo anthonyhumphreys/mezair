@@ -51,7 +51,8 @@ beforeEach(() => {
 
 describe('one-action hosted sign-in', () => {
   it('uses the configured service and pins it before browser sign-in', async () => {
-    expect(await connectHostedSync()).toEqual(signedIn);
+    expect(await connectHostedSync('Studio Mac')).toEqual(signedIn);
+    expect(mocks.signIn).toHaveBeenCalledWith('Studio Mac');
     expect(mocks.discover).toHaveBeenCalledWith(
       'https://sync.example.com/',
       expect.objectContaining({ signal: expect.any(Object) }),

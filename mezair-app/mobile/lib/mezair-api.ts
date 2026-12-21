@@ -784,7 +784,7 @@ async function requestAccountMachine(
     }
     if (error instanceof Error && error.message === 'machine-approval-required') {
       throw new Error(
-        'Waiting for host approval. On that host, open Settings → Devices → Account device access, approve this device, then tap Refresh devices.',
+        'Waiting for host approval. On that host, open Settings → Devices & local setup → Account device access, approve this device, then tap Refresh devices.',
       );
     }
     if (error instanceof Error && error.message === 'machine-device-denied') {

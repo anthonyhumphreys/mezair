@@ -604,6 +604,24 @@ export function SyncConnectionSetup({
           <>
             <IdentityReview setup={setup} />
 
+            {(!setup.signedIn || runtime?.sessionExpired) && (
+              <label className="block space-y-1 text-sm text-text-secondary">
+                <span>Device name on your account (optional)</span>
+                <input
+                  value={setup.deviceName}
+                  onChange={(event) => setup.setDeviceName(event.target.value)}
+                  disabled={setup.isBusy}
+                  maxLength={128}
+                  spellCheck={false}
+                  placeholder="Leave blank to use a device ID"
+                  className="block w-full max-w-sm rounded-md border border-border bg-bg-primary px-3 py-1.5 text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                />
+                <span className="block text-xs text-text-tertiary">
+                  Your other devices will see this name in Mezair.
+                </span>
+              </label>
+            )}
+
             <CredentialStorageSetup
               storage={setup.credentialStorage}
               forSync

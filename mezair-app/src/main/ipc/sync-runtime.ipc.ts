@@ -13,7 +13,11 @@ import { isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { isReasoningEffort } from '../../shared/codex-models.js';
 import { setMeshMaximumPermissionMode } from '../services/mesh-worker.service.js';
 import { BrowserWindow, ipcMain } from 'electron';
-import { cancelHostedSyncSignIn, connectHostedSync } from '../services/sync-setup.service.js';
+import {
+  cancelHostedSyncSignIn,
+  connectHostedSync,
+  suggestedDeviceName,
+} from '../services/sync-setup.service.js';
 import {
   approveDashboardGrant,
   addCloudProviderConnection,
@@ -93,6 +97,19 @@ function requiredText(payload: Record<string, unknown>, field: string, maxLength
     throw new Error(`Invalid ${field}`);
   }
   return value;
+}
+
+function enrollmentName(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    value.length > 128 ||
+    /[\r\n]/.test(value) ||
+    value.includes('\0')
+  ) {
+    throw new Error('Invalid device name');
+  }
+  return value.trim() || undefined;
 }
 
 function expectedChatScope(payload: Record<string, unknown>) {
@@ -219,7 +236,11 @@ export function registerSyncRuntimeHandlers(): void {
       }
     }
   });
-  ipcMain.handle('sync-runtime:status', () => getRuntimeStatus());
+  ipcMain.handle('sync-runtime:status', async () => {
+    const status = getRuntimeStatus();
+    if (status.auth.state === 'signed-in' && !status.sessionExpired) return status;
+    return { ...status, suggestedDeviceName: await suggestedDeviceName() };
+  });
 
   ipcMain.handle('sync-runtime:cloud-provider-connections-list', () =>
     listCloudProviderConnections(),
@@ -346,8 +367,12 @@ export function registerSyncRuntimeHandlers(): void {
 
   ipcMain.handle('sync-runtime:preview', () => previewAdoption());
 
-  ipcMain.handle('sync-runtime:sign-in', () => signInWithBrowser());
-  ipcMain.handle('sync-runtime:connect-hosted', () => connectHostedSync());
+  ipcMain.handle('sync-runtime:sign-in', (_event, name: unknown) =>
+    signInWithBrowser(enrollmentName(name)),
+  );
+  ipcMain.handle('sync-runtime:connect-hosted', (_event, name: unknown) =>
+    connectHostedSync(enrollmentName(name)),
+  );
   ipcMain.handle('sync-runtime:cancel-sign-in', () => {
     cancelHostedSyncSignIn();
     cancelSyncSignIn();
@@ -357,7 +382,7 @@ export function registerSyncRuntimeHandlers(): void {
     if (!isRecord(payload) || typeof payload['code'] !== 'string') {
       throw new Error('enroll-with-code requires a code string');
     }
-    return enrollWithEnrollmentCode(payload['code']);
+    return enrollWithEnrollmentCode(payload['code'], enrollmentName(payload['displayName']));
   });
 
   ipcMain.handle('sync-runtime:issue-enrollment-code', () => issueEnrollmentCode());

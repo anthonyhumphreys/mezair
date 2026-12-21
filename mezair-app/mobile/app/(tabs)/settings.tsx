@@ -319,6 +319,12 @@ export default function SettingsScreen() {
                 <View key={host.enrollmentId} style={accountDeviceRowStyle}>
                   <View style={{ flex: 1, gap: 4 }}>
                     <Text style={titleStyle}>{host.displayName}</Text>
+                    {host.unnamed && (
+                      <Text style={subtleStyle}>
+                        To name this Mac, open Settings → Sync &amp; Mesh → Account, devices, and
+                        browser access on the Mac. Choose Rename next to This device.
+                      </Text>
+                    )}
                     <Text style={bodyStyle}>
                       {active && connected && host.outcome === 'ready'
                         ? 'Active Mac'

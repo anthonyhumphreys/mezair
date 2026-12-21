@@ -2,6 +2,7 @@
  * Renderer-safe Sync runtime contracts. Tokens never appear here.
  */
 
+import type { CompanionPolicyState } from './types.js';
 import type { HandoffRecord } from '../../cloud/contract/handoff.js';
 import type { MeshMachineHostStatus } from '../../cloud/contract/machine.js';
 import type { CloudEnvironment, EnvironmentProviderId } from '../../cloud/contract/environment.js';
@@ -102,11 +103,14 @@ export interface SyncDevice {
   self: boolean;
   /** Ephemeral cloud environments do not consume a person-device slot. */
   enrollmentClass?: 'device' | 'ephemeral';
-  /** Audit metadata only; trust state never grants decryption access in the renderer. */
+  /** Local keyring trust used by existing target pickers. Never infer this from account trust. */
   trustState?: SyncDeviceTrustState;
-  /** Audit metadata only; the keyring remains the authority for encryption access. */
-  trustSource?: SyncDeviceTrustSource;
-  trustedAt?: string | null;
+  hasSyncIdentity?: boolean;
+  /** Server audit metadata, independent of local key approval and host permissions. */
+  accountTrustState?: SyncDeviceTrustState;
+  accountTrustSource?: SyncDeviceTrustSource;
+  /** No row until the first verified request to this host. */
+  hostAccess?: CompanionPolicyState | null;
 }
 
 export interface SyncDeviceRenameResult {
@@ -355,6 +359,8 @@ export interface MeshHostConnectionStatus {
 }
 
 export interface SyncRuntimeStatus {
+  /** Desktop sign-in suggestion only. An empty input keeps the enrollment unnamed. */
+  suggestedDeviceName?: string;
   auth: SyncAuthPublicSnapshot;
   /** Active account dataset epoch; null when this device has no signed-in scope. */
   datasetEpoch: string | null;

@@ -39,6 +39,8 @@ export interface SyncMeshSetupController {
   setMode: (mode: SyncSetupMode) => void;
   endpoint: string;
   setEndpoint: (endpoint: string) => void;
+  deviceName: string;
+  setDeviceName: (name: string) => void;
   enrollmentCode: string;
   setEnrollmentCode: (code: string) => void;
   status: SyncBackendStatus | null;
@@ -93,6 +95,8 @@ export function useSyncMeshSetup({
   const [status, setStatus] = useState<SyncBackendStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(!preview);
   const [runtime, setRuntime] = useState<SyncRuntimeStatus | null>(null);
+  const [nameDraft, setDeviceName] = useState<string>();
+  const deviceName = nameDraft ?? runtime?.suggestedDeviceName ?? '';
   const [security, setSecurity] = useState<SyncDeviceSecurityStatus | null>(null);
   const [recoveryCodePending, setRecoveryCodePending] = useState(false);
   const [adoptionPreview, setAdoptionPreview] = useState<SyncAdoptionPreviewItem[]>([]);
@@ -186,6 +190,27 @@ export function useSyncMeshSetup({
     if (preview || busy !== null) return;
     return window.mezair.syncRuntime.onSessionExpiryChanged(() => void refresh());
   }, [busy, preview, refresh]);
+
+  // A verified first contact creates a host request while the roster may already be open.
+  useEffect(() => {
+    if (preview || runtime?.auth.state !== 'signed-in' || runtime.sessionExpired) return;
+    let current = true;
+    let sequence = 0;
+    const unsubscribe = window.mezair.mobileCompanion.onEvent((event) => {
+      if (event.type !== 'settings') return;
+      const request = ++sequence;
+      void window.mezair.syncRuntime
+        .listDevices()
+        .then((next) => {
+          if (current && request === sequence) setDevices(next);
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      current = false;
+      unsubscribe();
+    };
+  }, [preview, runtime?.auth.state, runtime?.auth.enrollmentId, runtime?.sessionExpired]);
 
   // Keep connection and worker badges current without re-running the heavier
   // status/preview/entitlement/device load. This is deliberately visibility-
@@ -289,7 +314,7 @@ export function useSyncMeshSetup({
     setBusy('signing-in');
     setError(null);
     try {
-      await window.mezair.syncRuntime.signIn();
+      await window.mezair.syncRuntime.signIn(deviceName);
       if (attempt !== signInSequence.current) return;
       await refresh();
     } catch (err) {
@@ -299,7 +324,7 @@ export function useSyncMeshSetup({
     } finally {
       if (attempt === signInSequence.current) setBusy(null);
     }
-  }, [refresh, refreshCredentialStorage]);
+  }, [deviceName, refresh, refreshCredentialStorage]);
 
   const handleConnectHosted = useCallback(async (): Promise<void> => {
     if (preview) return;
@@ -307,7 +332,7 @@ export function useSyncMeshSetup({
     setBusy('signing-in');
     setError(null);
     try {
-      await window.mezair.syncRuntime.connectHosted();
+      await window.mezair.syncRuntime.connectHosted(deviceName);
       if (attempt !== signInSequence.current) return;
       await refresh();
     } catch (err) {
@@ -320,7 +345,7 @@ export function useSyncMeshSetup({
     } finally {
       if (attempt === signInSequence.current) setBusy(null);
     }
-  }, [preview, refresh]);
+  }, [deviceName, preview, refresh]);
 
   const handleCancelSignIn = useCallback(async (): Promise<void> => {
     signInSequence.current += 1;
@@ -341,7 +366,7 @@ export function useSyncMeshSetup({
     setBusy('enrolling');
     setError(null);
     try {
-      await window.mezair.syncRuntime.enrollWithCode(enrollmentCode.trim());
+      await window.mezair.syncRuntime.enrollWithCode(enrollmentCode.trim(), deviceName);
       setEnrollmentCode('');
       await refresh();
     } catch (err) {
@@ -349,7 +374,7 @@ export function useSyncMeshSetup({
     } finally {
       setBusy(null);
     }
-  }, [enrollmentCode, refresh]);
+  }, [deviceName, enrollmentCode, refresh]);
 
   const handleEnableSync = useCallback(async (): Promise<void> => {
     setBusy('enabling');
@@ -407,6 +432,8 @@ export function useSyncMeshSetup({
     setMode,
     endpoint,
     setEndpoint,
+    deviceName,
+    setDeviceName,
     enrollmentCode,
     setEnrollmentCode,
     status,

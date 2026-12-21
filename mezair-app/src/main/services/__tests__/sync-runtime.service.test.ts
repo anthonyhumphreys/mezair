@@ -357,9 +357,12 @@ describe('deviceVerificationCode', () => {
 
 describe('device security runtime integration', () => {
   async function enrollEstablishedDevice(
-    options: { createSocket?: ReturnType<typeof fakeSocketFactory>['createSocket'] } = {},
+    options: {
+      createSocket?: ReturnType<typeof fakeSocketFactory>['createSocket'];
+      autoTrustPolicy?: 'auto-trust-authenticated' | 'require-approval';
+    } = {},
   ) {
-    const backend = fakeBackend();
+    const backend = fakeBackend({ autoTrustPolicy: options.autoTrustPolicy });
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     initSyncRuntime(dir, { fetchFn: backend.fetchFn, createSocket: options.createSocket });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
@@ -389,6 +392,44 @@ describe('device security runtime integration', () => {
     expect(deviceTrustStateForTest(enrollmentId)).toBe('trusted');
     const devices = await listDevices();
     expect(devices.devices.find((device) => device.self)?.trustState).toBe('trusted');
+  });
+
+  it('keeps automatic account trust separate from local Sync keys and host requests', async () => {
+    const { backend } = await enrollEstablishedDevice({
+      autoTrustPolicy: 'auto-trust-authenticated',
+    });
+    const enrollmentId = 'enr-phone';
+    backend.sessions.set(enrollmentId, {
+      accountId: SCOPE.accountId,
+      enrollmentId,
+      refreshToken: 'phone-refresh',
+      accessToken: 'phone-access',
+      generation: 1,
+      accessExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      proofMethod: 'workos-device',
+    });
+    const phone = async () =>
+      (await listDevices()).devices.find((d) => d.enrollmentId === enrollmentId);
+    expect((await phone())?.trustState).not.toBe('trusted');
+    setDeviceTrust(SCOPE, enrollmentId, 'pending');
+    expect(await phone()).toMatchObject({
+      accountTrustState: 'trusted',
+      accountTrustSource: 'automatic-auth',
+      trustState: 'pending',
+      hasSyncIdentity: false,
+      hostAccess: null,
+    });
+    expect(await phone()).not.toHaveProperty('trustSource', 'automatic-auth');
+    db.prepare(
+      `INSERT INTO companion_enrollment_policies
+      (enrollment_id, account_id, tier, first_seen_at, updated_at)
+      VALUES (?, ?, 'pending', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+    ).run(enrollmentId, SCOPE.accountId);
+    expect(await phone()).toMatchObject({ hostAccess: 'pending', trustState: 'pending' });
+    db.prepare(
+      'UPDATE companion_enrollment_policies SET account_id = ? WHERE enrollment_id = ?',
+    ).run(OTHER_SCOPE.accountId, enrollmentId);
+    expect((await phone())?.hostAccess).toBeNull();
   });
 
   it('rejects manual approval for a mismatched SAS and for a revoked identity', async () => {
@@ -642,7 +683,7 @@ function fakeBackend(
       path,
       operation: (body['operation'] as string) ?? null,
       authorization,
-      params: body['params'],
+      params: path === '/v1/enroll' ? { displayName: body['displayName'] } : body['params'],
     });
     const err = (code: string, status = 401) =>
       Response.json({ error: { code, retryable: false } }, { status });
@@ -2150,9 +2191,12 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       descriptor: { ...workosDescriptorFixture(), authModes: ['oidc-pkce', 'workos-device'] },
     });
 
-    await expect(signInWithBrowser()).resolves.toMatchObject({
+    await expect(signInWithBrowser('Studio Mac')).resolves.toMatchObject({
       state: 'signed-in',
       accountId: 'workos-account-1',
+    });
+    expect(backend.calls.find((call) => call.path === '/v1/enroll')?.params).toEqual({
+      displayName: 'Studio Mac',
     });
     expect(openExternal).toHaveBeenCalledExactlyOnceWith(WORKOS_BROWSER_SIGN_IN_URL);
     expect(listenLoopback).not.toHaveBeenCalled();

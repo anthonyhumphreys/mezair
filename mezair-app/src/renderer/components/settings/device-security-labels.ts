@@ -1,3 +1,5 @@
+import type { SyncDevice } from '../../../shared/sync-runtime';
+import type { CompanionPolicyState } from '../../../shared/types';
 import type {
   SyncDeviceSecurityStatus,
   SyncDeviceTrustSource,
@@ -35,6 +37,33 @@ export function deviceTrustStateLabel(state: SyncDeviceTrustState): string {
     default:
       return 'Unknown';
   }
+}
+
+const hostAccessLabels: Record<CompanionPolicyState, string> = {
+  pending: 'Approval requested',
+  denied: 'Denied',
+  observe: 'View',
+  approve: 'Approve',
+  steer: 'Control',
+};
+
+export function deviceAccessLabels(device: SyncDevice) {
+  const { accountTrustState, accountTrustSource, hostAccess } = device;
+  const account =
+    accountTrustState === 'trusted' && accountTrustSource && accountTrustSource !== 'unknown'
+      ? deviceTrustSourceLabel(accountTrustSource)
+      : deviceTrustStateLabel(accountTrustState ?? 'unknown');
+  const sync =
+    device.trustState === 'revoked'
+      ? 'Revoked'
+      : device.hasSyncIdentity === false
+        ? 'No Sync identity yet'
+        : deviceTrustStateLabel(device.trustState ?? 'unknown');
+  return {
+    account,
+    sync,
+    access: hostAccess === null ? 'No request yet' : hostAccess && hostAccessLabels[hostAccess],
+  };
 }
 
 export function securityEventLabel(

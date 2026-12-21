@@ -5,6 +5,7 @@ import { AlertTriangle, Check, Copy, Laptop, Loader2, Pencil } from 'lucide-reac
 import type {
   SyncConflictResolutionChoice,
   SyncDataImportFilePreview,
+  SyncDevice,
 } from '../../../shared/sync-runtime';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { useSyncMeshSetup } from '../../hooks/useSyncMeshSetup';
@@ -13,7 +14,18 @@ import { DashboardAccessPanel } from './DashboardAccessPanel';
 import { CloudEnvironmentsPanel } from './CloudEnvironmentsPanel';
 import { CloudAgentSettingsPanel } from './CloudAgentSettingsPanel';
 import { MeshExecutionsPanel } from './MeshExecutionsPanel';
-import { deviceTrustSourceLabel, deviceTrustStateLabel } from './device-security-labels';
+import { deviceAccessLabels } from './device-security-labels';
+
+function DeviceAccessSummary({ device }: { device: SyncDevice }) {
+  const { account, sync, access } = deviceAccessLabels(device);
+  return (
+    <div className="mt-1 space-y-0.5 text-xs text-text-secondary">
+      <p>Account · {account}</p>
+      <p>Encrypted Sync · {sync}</p>
+      {access && <p>Access to this computer · {access}</p>}
+    </div>
+  );
+}
 
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -401,8 +413,12 @@ export function SyncMeshSettingsPanel(): ReactNode {
             {runtime?.auth.state === 'signed-in' && (
               <Panel
                 title="Enrolled devices"
-                description="Review every device on this account. Revoke lost or retired hardware to end its session immediately."
+                description="Use Rename to choose the name shown on your other devices. Revoke lost or retired devices to end their sessions."
               >
+                <p className="mb-3 text-xs text-text-secondary">
+                  Manage connection requests under Devices &amp; local setup → Account device
+                  access. Comparing codes verifies encrypted Sync keys separately.
+                </p>
                 {hosted !== null && (
                   <div className="mb-3 rounded-md border border-border bg-bg-primary p-2">
                     <p className="text-xs text-text-secondary">
@@ -425,7 +441,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
                   <ul className="space-y-2">
                     {devices.map((device) => (
                       <li key={device.enrollmentId} className="rounded-md border border-border p-3">
-                        <div className="flex items-start justify-between gap-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="flex min-w-0 items-start gap-2">
                             <Laptop size={15} className="mt-0.5 shrink-0 text-text-tertiary" />
                             <div className="min-w-0">
@@ -446,14 +462,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
                                 {device.enrollmentId.slice(0, 12)}… · added{' '}
                                 {new Date(device.createdAt).toLocaleDateString()}
                               </p>
-                              {device.trustState !== undefined && (
-                                <p className="mt-1 text-xs text-text-tertiary">
-                                  {deviceTrustStateLabel(device.trustState)}
-                                  {device.trustSource === undefined
-                                    ? ''
-                                    : ` · ${deviceTrustSourceLabel(device.trustSource)}`}
-                                </p>
-                              )}
+                              {!device.revoked && <DeviceAccessSummary device={device} />}
                             </div>
                           </div>
                           {!device.revoked && (
@@ -478,21 +487,23 @@ export function SyncMeshSettingsPanel(): ReactNode {
                               </button>
                               {!device.self && (
                                 <>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handlePrepareDeviceApproval(device.enrollmentId)
-                                    }
-                                    aria-expanded={
-                                      verification?.enrollmentId === device.enrollmentId
-                                    }
-                                    disabled={deviceBusy === device.enrollmentId}
-                                    className="rounded-md border border-border px-2.5 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
-                                  >
-                                    {deviceBusy === device.enrollmentId
-                                      ? 'Preparing…'
-                                      : 'Compare & verify'}
-                                  </button>
+                                  {device.hasSyncIdentity !== false && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handlePrepareDeviceApproval(device.enrollmentId)
+                                      }
+                                      aria-expanded={
+                                        verification?.enrollmentId === device.enrollmentId
+                                      }
+                                      disabled={deviceBusy === device.enrollmentId}
+                                      className="rounded-md border border-border px-2.5 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
+                                    >
+                                      {deviceBusy === device.enrollmentId
+                                        ? 'Preparing…'
+                                        : 'Verify Sync keys'}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -517,6 +528,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
                           <div className="mt-2 flex flex-col gap-2 sm:flex-row">
                             <input
                               value={renameDraft}
+                              maxLength={128}
                               onChange={(event) => setRenameDraft(event.target.value)}
                               placeholder="Device name (empty clears it)"
                               aria-label="Device name"

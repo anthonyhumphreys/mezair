@@ -1327,11 +1327,12 @@ function safeAdmissionApiUrl(value: string): URL {
     url.username !== '' ||
     url.password !== '' ||
     url.search !== '' ||
-    url.hash !== '' ||
-    !url.pathname.endsWith('/')
+    url.hash !== ''
   ) {
     throw new Error('authorization-unavailable');
   }
+  // Discovery returns e.g. /v1. Resolve relative routes inside that API prefix.
+  if (!url.pathname.endsWith('/')) url.pathname += '/';
   return url;
 }
 

@@ -7,7 +7,53 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
+import sharp from 'sharp';
 import { connectCdp } from './performance/cdp.mjs';
+
+// Sample two periods of a striped transcript just above the rim and behind
+// the empty editor, clear of the placeholder, buttons and rounded corners.
+async function checkComposerGlass(cdp, sessionId) {
+  const evaluate = (expression) => cdp.evaluate(sessionId, expression);
+  const { glass, x, y } = await evaluate(`(async () => {
+    const glass = matchMedia('(prefers-reduced-transparency: no-preference) and (forced-colors: none)').matches;
+    const viewport = document.querySelector('[data-chat-scroll-container]');
+    const surface = document.querySelector('.chat-composer-surface');
+    viewport.style.backgroundImage = 'repeating-linear-gradient(90deg, black 0 14px, white 14px 28px)';
+    await new Promise(requestAnimationFrame);
+    const rect = surface.getBoundingClientRect();
+    return { glass, x: Math.floor(rect.left + rect.width * 0.7), y: Math.floor(rect.top) - 2 };
+  })()`);
+  const clip = { x, y, width: 56, height: 40, scale: 1 };
+  const { data } = await cdp.command('Page.captureScreenshot', { clip }, sessionId);
+  await evaluate(
+    `document.querySelector('[data-chat-scroll-container]').style.removeProperty('background-image')`,
+  );
+  const pixels = await sharp(Buffer.from(data, 'base64'))
+    .removeAlpha()
+    .greyscale()
+    .raw()
+    .toBuffer();
+  const line = (row) => pixels.subarray(row * clip.width, (row + 1) * clip.width);
+  const contrast = (samples) => Math.max(...samples) - Math.min(...samples);
+  const above = contrast(line(0));
+  const inside = line(34);
+  const throughGlass = contrast(inside);
+  if (!glass) {
+    assert.ok(throughGlass < 5, 'The accessibility fallback must be opaque');
+    return;
+  }
+  // Tint alone dims the stripes but leaves abrupt steps between adjacent pixels.
+  const steepest = inside.reduce(
+    (max, value, i) => (i ? Math.max(max, Math.abs(value - inside[i - 1])) : max),
+    0,
+  );
+  console.log(
+    `Transcript contrast above ${above}, inside ${throughGlass}, steepest step ${steepest}`,
+  );
+  assert.ok(above > 220, 'The transcript must stay clear up to the composer rim');
+  assert.ok(throughGlass > 30, 'The transcript must remain visible through the glass');
+  assert.ok(steepest < throughGlass / 3, 'The glass must blur sharp transcript edges');
+}
 
 async function checkMessageActions(cdp, sessionId) {
   const evaluate = (expression) => cdp.evaluate(sessionId, expression);
@@ -164,6 +210,7 @@ try {
       );
       const messageActions =
         page === 'chat-view.html' ? await checkMessageActions(cdp, sessionId) : {};
+      if (page === 'chat-view.html') await checkComposerGlass(cdp, sessionId);
       results.push({
         width,
         page,

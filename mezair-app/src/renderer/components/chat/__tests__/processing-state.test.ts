@@ -18,6 +18,13 @@ describe('processing evidence and rendering', () => {
     ['gh pr checks 13 --watch=false', false],
     ["/bin/zsh -lc 'gh pr checks 13 --watch'", true],
     ['bash -c "gh pr checks 13 --watch=false"', false],
+    ['cd app && GH_PAGER= gh pr checks 13 --watch 2>&1 | tail -5', true],
+    ['timeout 600 gh pr checks 13 \\\n  --watch', true],
+    ['if gh pr checks 13 --watch; then echo ok; fi', true],
+    ['gh pr checks 13 # --watch\nsleep 60', false],
+    ['echo gh pr checks 13 --watch; sleep 60', false],
+    ['echo "done; gh pr checks 13 --watch"', false],
+    ['gh pr checks 13; pnpm test --watch', false],
   ])('shows the correct PR check state after progress for %s', (command, watching) => {
     const items: ChatTurnWorkItem[] = [
       {

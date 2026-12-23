@@ -23,3 +23,34 @@ export function displayCommand(command: string): string {
   if (!match) return command;
   return unquoteShellArgument(match[1]) ?? command;
 }
+
+/** Splits a script into simple commands, dropping comments and keeping quoted text in one word. */
+function shellCommands(script: string): string[][] {
+  const commands: string[][] = [[]];
+  // Line continuations, comments, separators, then words made of quoted and bare parts.
+  const tokens =
+    /\\\r?\n|(?<=^|[\s;&|()])#[^\n]*|[\n;&|()]|(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[^\n]|[^\s;&|()'"\\])+/g;
+  for (const [token] of script.matchAll(tokens)) {
+    if (/^(?:\\\r?\n|#)/.test(token)) continue;
+    if (/^[\n;&|()]$/.test(token)) commands.push([]);
+    else commands[commands.length - 1].push(token.replace(/^(['"])([\s\S]*)\1$/, '$2'));
+  }
+  return commands;
+}
+
+const COMMAND_PREFIX =
+  /^(?:\w+=.*|if|while|until|then|else|do|!|\{|time|env|exec|command|nohup|timeout|\d+[smhd]?)$/s;
+
+/** Whether a command actually runs `gh pr checks --watch`, rather than mentioning it. */
+export function watchesPullRequestChecks(command: string): boolean {
+  return shellCommands(displayCommand(command)).some((words) => {
+    const start = words.findIndex((word) => !COMMAND_PREFIX.test(word));
+    const [program, group, action, ...args] = start < 0 ? [] : words.slice(start);
+    return (
+      /(?:^|\/)gh$/.test(program ?? '') &&
+      group === 'pr' &&
+      action === 'checks' &&
+      args.some((arg) => arg === '--watch' || arg === '--watch=true')
+    );
+  });
+}

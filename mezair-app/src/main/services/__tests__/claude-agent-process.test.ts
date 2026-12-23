@@ -585,6 +585,46 @@ describe('Claude Code provider', () => {
     );
   });
 
+  it.each(['separate', 'folded'])(
+    'attributes an interrupted follow-up result correctly when the next prompt is %s',
+    async (delivery) => {
+      const id = await watchChecks();
+      messages.push(resultWithUsage(10));
+      messages.push(checksFinished);
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('checks finished'));
+      send('session/cancel');
+      await vi.waitFor(() =>
+        expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
+      );
+
+      const prompts = (mocks.query.mock.calls[0][0].prompt as AsyncIterable<{ uuid?: string }>)[
+        Symbol.asyncIterator
+      ]();
+      await prompts.next();
+      const next = send('session/prompt', { prompt: [{ type: 'text', text: 'next' }] });
+      const { uuid } = (await prompts.next()).value as { uuid?: string };
+      expect(uuid).toBeTypeOf('string');
+      const followUp = { ...resultWithUsage(12), origin: { kind: 'task-notification' } };
+      if (delivery === 'folded') messages.push({ ...followUp, user_message_uuids: [uuid] });
+      else {
+        messages.push(followUp);
+        // Observed after the stale result, so its handling has finished.
+        messages.push({
+          type: 'assistant',
+          message: { content: [{ type: 'text', text: 'Next answer' }] },
+        });
+        await vi.waitFor(() => expect(JSON.stringify(output)).toContain('Next answer'));
+        expect(output.some((line) => line.id === next)).toBe(false);
+        messages.push({ ...resultWithUsage(15), user_message_uuids: [uuid] });
+      }
+      await vi.waitFor(() =>
+        expect(output.filter((line) => line.id === next)).toEqual([
+          { jsonrpc: '2.0', id: next, result: { stopReason: 'end_turn' } },
+        ]),
+      );
+    },
+  );
+
   it('reports provider errors and interruption as distinct terminal outcomes', async () => {
     await start();
     const id = send('session/prompt', { prompt: [{ type: 'text', text: 'hello' }] });

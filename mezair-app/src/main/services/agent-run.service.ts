@@ -44,59 +44,42 @@ interface CodeReviewRunRow {
 
 export function listAgentRuns(workspaceId: string, limit = 60): AgentRunSummary[] {
   const db = getDb();
+  // Limit indexed message keys before reading content or parsing evidence. SQLite
+  // can otherwise evaluate the correlated counts for discarded sorting candidates.
   const chatRuns = db
     .prepare(
-      `SELECT
-         m.id,
-         m.thread_id,
-         m.session_id,
-         t.workspace_id,
-         t.title,
-         t.repo_ids_json,
-         m.content,
-         m.timestamp,
-         (
-           SELECT MIN(a.timestamp)
-           FROM chat_messages a
-           WHERE a.thread_id = m.thread_id
-             AND a.role = 'assistant'
-             AND a.timestamp > m.timestamp
-         ) AS completed_at,
-         (
-           SELECT COUNT(*)
-           FROM chat_messages e
-           WHERE e.thread_id = m.thread_id
-             AND e.kind = 'event'
-             AND e.timestamp >= m.timestamp
-             AND e.timestamp <= COALESCE((
-               SELECT MIN(a2.timestamp)
-               FROM chat_messages a2
-               WHERE a2.thread_id = m.thread_id
-                 AND a2.role = 'assistant'
-                 AND a2.timestamp > m.timestamp
-             ), datetime('now'))
-         ) AS evidence_count,
-         (
-           SELECT COUNT(DISTINCT json_extract(e.event_json, '$.filePath'))
-           FROM chat_messages e
-           WHERE e.thread_id = m.thread_id
-             AND e.kind = 'event'
-             AND json_extract(e.event_json, '$.type') = 'file_edit'
-             AND e.timestamp >= m.timestamp
-             AND e.timestamp <= COALESCE((
-               SELECT MIN(a3.timestamp)
-               FROM chat_messages a3
-               WHERE a3.thread_id = m.thread_id
-                 AND a3.role = 'assistant'
-                 AND a3.timestamp > m.timestamp
-             ), datetime('now'))
-         ) AS changed_file_count
-       FROM chat_messages m
-       JOIN chat_threads t ON t.id = m.thread_id
-       WHERE m.role = 'user'
-         AND t.workspace_id = ?
-       ORDER BY m.timestamp DESC
-       LIMIT ?`,
+      `WITH recent AS MATERIALIZED (
+         SELECT m.rowid AS message_row, m.thread_id, m.timestamp
+         FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
+         WHERE t.workspace_id = ? AND m.role = 'user'
+         ORDER BY m.timestamp DESC
+         LIMIT ?
+       ), runs AS MATERIALIZED (
+         SELECT r.*, (
+           SELECT MIN(a.timestamp) FROM chat_messages a
+           WHERE a.thread_id = r.thread_id AND a.role = 'assistant'
+             AND a.timestamp > r.timestamp
+         ) AS completed_at
+         FROM recent r
+       )
+       SELECT m.id, m.thread_id, m.session_id, t.workspace_id, t.title, t.repo_ids_json,
+              m.content, m.timestamp, r.completed_at,
+              (
+                SELECT COUNT(*) FROM chat_messages e
+                WHERE e.thread_id = r.thread_id AND e.kind = 'event'
+                  AND e.timestamp BETWEEN r.timestamp AND COALESCE(r.completed_at, datetime('now'))
+              ) AS evidence_count,
+              (
+                SELECT COUNT(DISTINCT json_extract(e.event_json, '$.filePath'))
+                FROM chat_messages e
+                WHERE e.thread_id = r.thread_id AND e.kind = 'event'
+                  AND e.timestamp BETWEEN r.timestamp AND COALESCE(r.completed_at, datetime('now'))
+                  AND json_extract(e.event_json, '$.type') = 'file_edit'
+              ) AS changed_file_count
+       FROM runs r
+       JOIN chat_messages m ON m.rowid = r.message_row
+       JOIN chat_threads t ON t.id = r.thread_id
+       ORDER BY r.timestamp DESC`,
     )
     .all(workspaceId, limit) as ChatRunRow[];
 

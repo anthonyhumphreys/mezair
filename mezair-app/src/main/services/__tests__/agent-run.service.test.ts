@@ -31,6 +31,34 @@ beforeEach(() => {
 });
 
 describe('listAgentRuns chat run evidence', () => {
+  it('only reads event details for the requested recent runs', () => {
+    const addThread = inMemoryDb.prepare(
+      "INSERT INTO chat_threads (id, workspace_id, persona_id, title) VALUES (?, 'ws-1', 'coder', 'Runs')",
+    );
+    const insert = inMemoryDb.prepare(
+      'INSERT INTO chat_messages (id, thread_id, kind, role, content, timestamp, event_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    for (const day of ['01', '02']) {
+      addThread.run(day);
+      const at = (second: number) => `2026-09-${day}T10:00:0${second}.000Z`;
+      insert.run(`user-${day}`, day, 'user', 'user', 'Prompt', at(0), null);
+      // An unreadable old event must not break a poll for the newer run.
+      insert.run(
+        `event-${day}`,
+        day,
+        'event',
+        'system',
+        '',
+        at(1),
+        day === '01' ? '{' : JSON.stringify({ type: 'file_edit', filePath: 'new.ts' }),
+      );
+      insert.run(`answer-${day}`, day, 'assistant', 'assistant', 'Done', at(2), null);
+    }
+    expect(listAgentRuns('ws-1', 1)).toMatchObject([
+      { id: 'chat:user-02', status: 'completed', changedFileCount: 1, evidenceCount: 1 },
+    ]);
+  });
+
   it('counts ACP-style file_edit events toward changedFileCount', () => {
     const thread = createChatThread({
       workspaceId: 'ws-1',

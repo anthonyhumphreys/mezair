@@ -4,20 +4,9 @@
  * step rolls into place, and the edge cools from heat to neutral when the
  * turn settles. Replayed history renders still.
  *
- * While work runs the edge holds heat like worked metal: two hot spots wander
- * the top and bottom seams at unrelated rates, and every new action flares
- * the whole rim once before it cools back.
+ * Keep the masked gradients static. Moving their stops forces style and
+ * paint work every frame. The glyph and one-shot flare signal activity.
  */
-@property --heat-top {
-  syntax: '<percentage>';
-  inherits: false;
-  initial-value: 18%;
-}
-@property --heat-bottom {
-  syntax: '<percentage>';
-  inherits: false;
-  initial-value: 78%;
-}
 
 .processing-card {
   position: relative;
@@ -60,13 +49,13 @@
 .processing-card::before {
   background:
     radial-gradient(
-      32% 150% at var(--heat-top) 0%,
+      32% 150% at 18% 0%,
       color-mix(in srgb, var(--color-accent) 92%, var(--color-text-primary)),
       color-mix(in srgb, var(--color-accent) 50%, transparent) 50%,
       transparent 76%
     ),
     radial-gradient(
-      24% 150% at var(--heat-bottom) 100%,
+      24% 150% at 78% 100%,
       color-mix(in srgb, var(--color-accent) 75%, transparent),
       transparent 70%
     );
@@ -77,12 +66,6 @@
 .processing-card[data-processing-state='working']::before {
   opacity: 1;
   transition-duration: 420ms;
-  animation:
-    processing-heat-top 6.4s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate,
-    processing-heat-bottom 9.2s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
-}
-.processing-card[data-processing-motion='paused']::before {
-  animation-play-state: paused;
 }
 .processing-card-flare {
   background: color-mix(in srgb, var(--color-accent) 85%, var(--color-text-primary));
@@ -280,10 +263,6 @@
   border-color: var(--color-accent);
   background: var(--color-accent);
 }
-.processing-card[data-processing-motion='running']
-  .processing-item[data-step-status='running']::after {
-  animation: processing-step-live 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
 /* Steps rise in when revealed or when they arrive during a live turn. */
 .processing-card[data-processing-expanded] .processing-item:not([hidden]),
 .processing-card[data-processing-state='working'] .processing-item:not([hidden]) {
@@ -311,22 +290,6 @@
   animation: spin 1.4s linear infinite;
 }
 
-@keyframes processing-heat-top {
-  from {
-    --heat-top: 6%;
-  }
-  to {
-    --heat-top: 70%;
-  }
-}
-@keyframes processing-heat-bottom {
-  from {
-    --heat-bottom: 94%;
-  }
-  to {
-    --heat-bottom: 34%;
-  }
-}
 @keyframes processing-flare {
   from {
     opacity: 0.95;
@@ -406,26 +369,12 @@
     transform: translateY(0);
   }
 }
-@keyframes processing-step-live {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 45%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-accent) 0%, transparent);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .processing-card,
   .processing-card::before,
   .processing-card-header,
   .processing-chevron {
     transition: none;
-  }
-  /* The rim holds still heat; the flare stays because it is opacity only. */
-  .processing-card[data-processing-state='working']::before {
-    animation: none;
   }
   .live-glyph-ring,
   .live-glyph-strike,

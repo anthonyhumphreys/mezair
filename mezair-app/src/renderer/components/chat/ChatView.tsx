@@ -347,7 +347,7 @@ export function ChatView({ userRole }: ChatViewProps) {
   const panels = useChatPanels();
 
   const { recentRuns, activeSessions, executionSessionStates, setExecutionSessionStates } =
-    useChatViewData(activeWorkspace?.id);
+    useChatViewData(panels.activityOpen ? activeWorkspace?.id : undefined);
 
   const {
     pendingWorkflowAction,

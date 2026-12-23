@@ -1,4 +1,11 @@
-export const SCHEMA_VERSION = 128;
+export const SCHEMA_VERSION = 129;
+
+const CHAT_RUN_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_chat_user_messages
+  ON chat_messages(thread_id, timestamp) WHERE role = 'user';
+CREATE INDEX IF NOT EXISTS idx_chat_assistant_messages
+  ON chat_messages(thread_id, timestamp) WHERE role = 'assistant';
+`;
 
 export const CHECKPOINT_CLEANUP_TRIGGER_SQL = `
 DROP TRIGGER IF EXISTS queue_chat_checkpoint_cleanup;
@@ -307,6 +314,7 @@ ${CHECKPOINT_CLEANUP_TRIGGER_SQL}
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_thread_timestamp
   ON chat_messages(thread_id, timestamp ASC);
+${CHAT_RUN_INDEXES_SQL}
 
 CREATE TABLE IF NOT EXISTS agent_ui_intents (
   id TEXT PRIMARY KEY,
@@ -4324,6 +4332,7 @@ ALTER TABLE settings ADD COLUMN show_all_tools INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE chat_threads ADD COLUMN access_mode TEXT;
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_thread ON chat_sessions(thread_id, started_at);
 `,
+  129: CHAT_RUN_INDEXES_SQL,
 };
 
 // Development builds could stamp v68 or v69 without the sync table migration.

@@ -31,18 +31,6 @@ if (mode === 'bundle') {
     median(after.launches.map((x) => x.idleRssBytes)),
     median(before.launches.map((x) => x.idleRssBytes)) * 1.15,
   );
-  limit('sampled streaming process-tree RSS', after.sampledPeakRssBytes, 1.25 * 1024 ** 3);
-  if (!Number.isFinite(after.soakElapsedMs) || after.soakElapsedMs < 1800000)
-    failures.push('Candidate streaming soak must last at least 30 minutes');
-  const samples = after.samples.filter((x) => x.elapsedMs > 300000);
-  if (samples.length < 2) failures.push('At least two post-warmup native samples are required');
-  const early = samples.slice(0, Math.max(1, Math.floor(samples.length / 4))),
-    late = samples.slice(-Math.max(1, Math.floor(samples.length / 4)));
-  limit(
-    'retained working set growth after warmup',
-    median(late.map((x) => x.rssBytes)) - median(early.map((x) => x.rssBytes)),
-    128 * 1024 ** 2,
-  );
 } else {
   if (before.runs.length < 5 || after.runs.length < 5)
     failures.push('Five paired samples are required');

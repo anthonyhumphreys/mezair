@@ -12,6 +12,30 @@ import {
 } from '../processing-state';
 
 describe('processing evidence and rendering', () => {
+  it.each([
+    ['gh pr checks 13 --watch --interval 15', true],
+    ['gh pr checks 13 --watch=true;', true],
+    ['gh pr checks 13 --watch=false', false],
+    ["/bin/zsh -lc 'gh pr checks 13 --watch'", true],
+    ['bash -c "gh pr checks 13 --watch=false"', false],
+  ])('shows the correct PR check state after progress for %s', (command, watching) => {
+    const items: ChatTurnWorkItem[] = [
+      {
+        kind: 'event',
+        sourceIndex: 0,
+        event: {
+          type: 'command_exec',
+          command,
+          toolStatus: 'running',
+        },
+      },
+      { kind: 'progress', sourceIndex: 1, content: 'I will merge when they pass.' },
+    ];
+    const html = renderToStaticMarkup(createElement(TurnWorkMessage, { items, active: true }));
+    expect(html.includes('Waiting for checks')).toBe(watching);
+    expect(html).not.toContain('Work completed');
+  });
+
   it('counts operations and failures without counting reasoning and status rows as actions', () => {
     const items: ChatTurnWorkItem[] = [
       { kind: 'thinking', content: 'Inspecting', sourceIndex: 0 },

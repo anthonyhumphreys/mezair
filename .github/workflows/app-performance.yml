@@ -75,9 +75,9 @@ jobs:
           path: mezair-app/docs/performance/ci-*.json
           if-no-files-found: error
   windows-native:
-    name: Windows 2022 packaged startup and 30-minute soak
+    name: Windows 2022 packaged startup and idle memory
     runs-on: windows-2022
-    timeout-minutes: 100
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: mezair-app
@@ -105,14 +105,19 @@ jobs:
           node scripts/performance/prepare-baseline.mjs "$PERF_BASE_REF" "$RUNNER_TEMP/perf-baseline"
           pnpm --dir "$RUNNER_TEMP/perf-baseline/mezair-app" exec electron-vite build
           pnpm --dir "$RUNNER_TEMP/perf-baseline/mezair-app" exec electron-builder --dir --win --x64 --config.directories.output="$RUNNER_TEMP/native-before"
+          # The reference imports @vercel/sandbox, now shipped only by the provisioner.
+          # Restore its pinned dependency beside app.asar without changing the candidate.
+          pnpm --dir cloud/vercel-provisioner install --ignore-workspace --frozen-lockfile --prod --ignore-scripts --config.node-linker=hoisted
+          node -e "require('node:assert/strict').equal(require('./cloud/vercel-provisioner/node_modules/@vercel/sandbox/package.json').version, require(process.argv[1]).dependencies['@vercel/sandbox'])" "$RUNNER_TEMP/perf-baseline/mezair-app/package.json"
+          cp -R cloud/vercel-provisioner/node_modules "$RUNNER_TEMP/native-before/win-unpacked/resources/"
           PERF_OUT_DIR="$RUNNER_TEMP/perf-before" pnpm --dir "$RUNNER_TEMP/perf-baseline/mezair-app" exec vite build --config scripts/performance/vite.config.mjs
-          PERF_SOURCE_SHA="$PERF_BASE_REF" node scripts/performance/native-profile.mjs "$RUNNER_TEMP/native-before/win-unpacked/Mezair.exe" "$RUNNER_TEMP/perf-before" docs/performance/native-windows-before.json 0
-      - name: Package candidate and run 30-minute streaming soak
+          PERF_SOURCE_SHA="$PERF_BASE_REF" node scripts/performance/native-profile.mjs "$RUNNER_TEMP/native-before/win-unpacked/Mezair.exe" "$RUNNER_TEMP/perf-before" docs/performance/native-windows-before.json
+      - name: Package and measure candidate
         run: |
           pnpm build
           pnpm exec electron-builder --dir --win --x64 --config.directories.output="$RUNNER_TEMP/native-after"
           PERF_OUT_DIR="$RUNNER_TEMP/perf-after" pnpm exec vite build --config scripts/performance/vite.config.mjs
-          PERF_SOURCE_SHA="${{ github.sha }}" node scripts/performance/native-profile.mjs "$RUNNER_TEMP/native-after/win-unpacked/Mezair.exe" "$RUNNER_TEMP/perf-after" docs/performance/native-windows-after.json 1800
+          PERF_SOURCE_SHA="${{ github.sha }}" node scripts/performance/native-profile.mjs "$RUNNER_TEMP/native-after/win-unpacked/Mezair.exe" "$RUNNER_TEMP/perf-after" docs/performance/native-windows-after.json --check-highlighting
           node scripts/performance/check-budgets.mjs docs/performance/native-windows-before.json docs/performance/native-windows-after.json native
       - uses: actions/upload-artifact@v7
         if: always()

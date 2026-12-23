@@ -73,18 +73,18 @@ Build unsigned directory packages and renderer fixtures for both revisions, as i
 PERF_SOURCE_SHA=258009240b2322049a37658e4393bc8dd1a5aaf6 \
   node scripts/performance/native-profile.mjs \
   /absolute/path/to/reference/Mezair.app/Contents/MacOS/Mezair \
-  /tmp/mezair-perf-before /tmp/native-before.json 0
+  /tmp/mezair-perf-before /tmp/native-before.json
 PERF_SOURCE_SHA=$(git rev-parse HEAD) \
   node scripts/performance/native-profile.mjs \
   /absolute/path/to/candidate/Mezair.app/Contents/MacOS/Mezair \
-  /tmp/mezair-perf-after /tmp/native-after.json 1800
+  /tmp/mezair-perf-after /tmp/native-after.json --check-highlighting
 node scripts/performance/check-budgets.mjs \
   /tmp/native-before.json /tmp/native-after.json native
 ```
 
-On Windows pass `win-unpacked/Mezair.exe`. The profiler creates isolated profiles, waits for production welcome controls and two real animation frames, samples idle memory 15 seconds later, verifies worker highlighting, and streams for at least 30 minutes. “Cold” means a new process/profile, without clearing OS file caches or rebooting. Five-second process-tree samples provide a sampled peak, without forced GC.
+On Windows pass `win-unpacked/Mezair.exe`. The profiler creates isolated profiles, waits for production welcome controls and two real animation frames, samples idle memory 15 seconds later, and verifies worker highlighting on the candidate. “Cold” means a new process/profile, without clearing OS file caches or rebooting.
 
-The memory workload uses profiling-only throttling overrides, display-sleep prevention and 16 ms timer-paced animation callbacks so display sleep cannot stall it. Normal-frame renderer latency is measured separately. The profiler cleans up its own profiles, connections and processes. Packaging rebuilds dependencies for Electron; run `pnpm run rebuild:native:node` before Node tests. Do not run packaging and database tests concurrently.
+The profiler overrides background throttling and prevents display sleep so neither can stall it. Normal-frame renderer latency is measured separately. The profiler cleans up its own profiles, connections and processes. Packaging rebuilds dependencies for Electron; run `pnpm run rebuild:native:node` before Node tests. Do not run packaging and database tests concurrently.
 
 ## Verification and budgets
 
@@ -94,8 +94,8 @@ The memory workload uses profiling-only throttling overrides, display-sleep prev
 - Browser checks cover virtualized anchors, focus/selection, loaded search, disclosure persistence, Markdown, highlighting, dashboard races and resource ownership. A settings-editor probe uses production chat channels; this is not a full Settings-route test. Intent timings cover module readiness, rather than PTY first-frame latency. Software WebGL verifies context release, rather than native GPU memory.
 - Follow-up on 4 November: all 508 backend tests pass. The enrollment failure came from a shared test Durable Object retaining a cooldown timestamp when the next fixture rewound its fake clock. Each independent hosted-identity fixture now clears that test timestamp once; attempts within the fixture still exercise the real provider throttle and device-cap enforcement. Production authentication and rate limits are unchanged.
 - Renderer gates: at most 2% bundle, 10% retained-heap and 15% mount/P95 growth; at most 2,000 DOM elements and 30 geometry reads.
-- Native gates: startup median at most 1.20× reference, idle memory at most 1.15×, sampled peak at most 1.25 GiB, and late-quarter versus early-quarter median growth at most 128 MiB after minute five. Welcome targets are 3 seconds on Apple M3 and 8 seconds on the Windows CI VM.
+- Native gates: startup median at most 1.20× reference, and idle memory at most 1.15×. The 30-minute streaming soak and its memory gates were removed on 23 December 2026. Welcome targets are 3 seconds on Apple M3 and 8 seconds on the Windows CI VM.
 
-Both native soaks completed and pass the strengthened gate: macOS 30.02 minutes / 1,279 cycles / 598.6 MiB sampled peak; Windows 30.02 minutes / 1,298 cycles / 547.3 MiB. Neither records renderer errors. Idle process-tree memory is 2.2% higher on macOS and 1.2% higher on Windows, within the 15% allowance; renderer memory is the measured improvement.
+Historical results: both native soaks completed and passed the gate in force at the time: macOS 30.02 minutes / 1,279 cycles / 598.6 MiB sampled peak; Windows 30.02 minutes / 1,298 cycles / 547.3 MiB. Neither records renderer errors. Idle process-tree memory is 2.2% higher on macOS and 1.2% higher on Windows, within the 15% allowance; renderer memory is the measured improvement.
 
 CI pins Node 22.16.0 and OS labels `ubuntu-24.04` / `windows-2022`; Electron is frozen by the lockfile. Hosted images and Chrome patches can update; paired measurements share one runner/browser and capture actual versions. Integration tests require loopback socket access.

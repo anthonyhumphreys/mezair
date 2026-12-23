@@ -2445,23 +2445,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         renderedSession?.appThreadId === thread.id || renderedSessionThreadId === thread.id;
       const liveOrRenderedSessionForThread =
         threadLiveSession ?? (renderedSessionBelongsToThread ? renderedSession : null);
-      const sessionRepoIds =
-        liveOrRenderedSessionForThread?.repoIds ??
-        (liveOrRenderedSessionForThread?.repoId ? [liveOrRenderedSessionForThread.repoId] : []);
-      const sessionScopeMatches = sameIdList(sessionRepoIds, selectedRepoIds);
-      if (liveOrRenderedSessionForThread && !sessionScopeMatches) {
-        if (liveOrRenderedSessionForThread.status === 'busy')
-          throw new Error('Wait for the current turn before changing repositories.');
-        await window.mezair.chat.stopSession(liveOrRenderedSessionForThread.id);
-        forgetLiveSession(liveOrRenderedSessionForThread.id);
+      // Reopening another thread can restore a session from the previous provider.
+      const currentSessionForThread = reusableChatSession(
+        liveOrRenderedSessionForThread,
+        selectedRepoIds,
+        activePersona.id,
+        modelProvider,
+      );
+      if (liveOrRenderedSessionForThread && !currentSessionForThread) {
+        if (['busy', 'starting'].includes(liveOrRenderedSessionForThread.status)) {
+          setError('Wait for the current turn before changing chat sessions.');
+          return false;
+        }
+        await stopThreadLiveSession(thread.id);
         if (activeThreadRef.current?.id !== thread.id) return false;
       }
-      const currentSessionForThread =
-        sessionScopeMatches &&
-        liveOrRenderedSessionForThread?.personaId === activePersona.id &&
-        liveOrRenderedSessionForThread.provider === modelProvider
-          ? liveOrRenderedSessionForThread
-          : null;
       if (currentSessionForThread) {
         await livePersistQueueBySessionIdRef.current[currentSessionForThread.id];
         if (activeThreadRef.current?.id !== thread.id) return false;
@@ -2664,7 +2662,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [
       runExternalAgent,
       session,
-      forgetLiveSession,
+      stopThreadLiveSession,
       activePersona,
       activeRepoState,
       activeReposState,
@@ -5135,6 +5133,21 @@ function getThreadAttentionUpdate(
     }
   }
   return null;
+}
+
+export function reusableChatSession(
+  session: CodexSession | null,
+  repoIds: string[],
+  personaId: string,
+  provider: AgentProvider,
+): CodexSession | null {
+  if (!session || session.status === 'error') return null;
+  const sessionRepoIds = session.repoIds ?? (session.repoId ? [session.repoId] : []);
+  return session.provider === provider &&
+    session.personaId === personaId &&
+    sameIdList(sessionRepoIds, repoIds)
+    ? session
+    : null;
 }
 
 function sameIdList(left: string[], right: string[]): boolean {

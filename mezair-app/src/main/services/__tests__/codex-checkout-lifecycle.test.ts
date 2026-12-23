@@ -6,7 +6,11 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/mezair' },
   BrowserWindow: { getAllWindows: () => [] },
 }));
-import { hasActiveThreadSession, startSession } from '../codex-session.service.js';
+import {
+  hasActiveThreadSession,
+  invalidateThreadAccess,
+  startSession,
+} from '../codex-session.service.js';
 
 describe('thread session startup', () => {
   it('rejects a second start while checkout validation is pending, and releases the guard on failure', async () => {
@@ -27,6 +31,18 @@ describe('thread session startup', () => {
     await failure;
     expect(hasActiveThreadSession('thread')).toBe(false);
     expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('waits for a fenced startup to release the thread before completing handoff', async () => {
+    const checkout = Promise.withResolvers<void>();
+    mocks.validate.mockReturnValueOnce(checkout.promise);
+    const starting = startSession(['/checkout'], ['repo'], 'coder', { threadId: 'switch' });
+    const failed = expect(starting).rejects.toThrow('Checkout cancelled');
+    const handoff = invalidateThreadAccess('switch').then(() => hasActiveThreadSession('switch'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    checkout.reject(new Error('Checkout cancelled'));
+    await failed;
+    expect(await handoff).toBe(false);
   });
 
   it('does not look up checkouts for a temporary chat, which has no stored thread', async () => {

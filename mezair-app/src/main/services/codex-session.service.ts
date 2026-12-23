@@ -424,7 +424,7 @@ function acpProcessLabel(provider: ManagedSession['provider']): string {
  * Start a new Codex app-server session for a repo + persona combo.
  * Protocol: initialize → thread/start → turn/start for each message.
  */
-const startingThreads = new Set<string>();
+const startingThreads = new Map<string, Promise<void>>();
 
 export function hasActiveThreadSession(threadId: string): boolean {
   return (
@@ -454,7 +454,8 @@ export async function startSession(
   if (threadId && hasActiveThreadSession(threadId)) {
     throw new Error('This thread already has an active session. Reopen it to continue.');
   }
-  if (threadId) startingThreads.add(threadId);
+  const startup = threadId ? Promise.withResolvers<void>() : null;
+  if (threadId && startup) startingThreads.set(threadId, startup.promise);
   try {
     // Temporary chats have no stored thread or repositories, so there is no checkout to check.
     if (threadId && !options?.temporaryChat) await validateThreadCheckouts(threadId, repoIds);
@@ -468,6 +469,7 @@ export async function startSession(
     );
   } finally {
     if (threadId) startingThreads.delete(threadId);
+    startup?.resolve();
   }
 }
 
@@ -799,6 +801,8 @@ async function startManagedSession(
       status: 'error',
       errorMessage: `${acpProcessLabel(provider)} exited (code=${code}, signal=${signal}).`,
     });
+    // The renderer drops failed sessions on reopen. A dead provider must not own the thread.
+    sessions.delete(id);
   });
 
   proc.on('error', (err) => {
@@ -1911,7 +1915,8 @@ export async function invalidateThreadAccess(threadId: string): Promise<string[]
   const ids = [...sessions.values()]
     .filter((session) => session.appThreadId === threadId)
     .map((session) => session.id);
-  await Promise.all(ids.map((id) => stopSessionAndWait(id)));
+  // A fenced start can still hold the single-session guard before it has a process ID.
+  await Promise.all([startingThreads.get(threadId), ...ids.map((id) => stopSessionAndWait(id))]);
   return ids;
 }
 

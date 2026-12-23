@@ -145,6 +145,7 @@ import {
   followUpTurn,
   steerTurn,
   emitLocalAssistantTurn,
+  hasActiveThreadSession,
   invalidateThreadAccess,
   captureThreadAccessFence,
   sendMessage,
@@ -478,11 +479,14 @@ describe('codex-session agent MCP wiring', () => {
     });
     expect(getAgentToolSessionContext(session.id)?.mode).toBe('read-only');
   });
-  it('revokes the token when the provider process exits', async () => {
-    const { proc, session } = await startCodex();
+  it('revokes the token and releases the thread when the provider process exits', async () => {
+    const { proc, session } = await startCodex({ threadId: 'thread-1' }, ['r1']);
     expect(getAgentMcpTokenForSession(session.id)).toBeDefined();
     proc.emit('exit', 1, null);
     expect(getAgentMcpTokenForSession(session.id)).toBeUndefined();
+    expect(hasActiveThreadSession('thread-1')).toBe(false);
+    vi.mocked(spawn).mockClear();
+    expect((await startAcp('cursor')).session.provider).toBe('cursor');
   });
 
   it.each(['read-only', 'workspace-auto', 'full-access'] as const)(

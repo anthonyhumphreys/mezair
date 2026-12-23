@@ -10,6 +10,7 @@ import type {
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { useSyncMeshSetup } from '../../hooks/useSyncMeshSetup';
 import { SyncConnectionSetup } from '../onboard/SyncConnectionSetup';
+import { SettingsLink } from '../shared/SettingsLink';
 import { DashboardAccessPanel } from './DashboardAccessPanel';
 import { CloudEnvironmentsPanel } from './CloudEnvironmentsPanel';
 import { CloudAgentSettingsPanel } from './CloudAgentSettingsPanel';
@@ -296,10 +297,38 @@ export function SyncMeshSettingsPanel(): ReactNode {
   const activeDeviceCount = devices.filter(
     (device) => !device.revoked && device.enrollmentClass !== 'ephemeral',
   ).length;
+  const accessRequests = devices.filter(
+    (device) => !device.self && !device.revoked && device.hostAccess === 'pending',
+  );
   const displayError = error;
 
   return (
     <div className="space-y-3">
+      {runtime?.auth.state === 'signed-in' &&
+        !runtime.sessionExpired &&
+        accessRequests.length > 0 && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg-secondary p-3 text-sm text-text-primary"
+          >
+            <span className="min-w-0 break-words">
+              {accessRequests.length === 1
+                ? `${accessRequests[0].displayName?.trim() || 'A device'} requested access to this computer.`
+                : `${accessRequests.length} devices requested access to this computer.`}
+              {accessRequests.length === 1 && (
+                <span className="block text-xs text-text-secondary">
+                  Device ID{' '}
+                  <span className="select-text font-mono">
+                    {accessRequests[0].enrollmentId.slice(0, 12)}
+                  </span>
+                </span>
+              )}
+            </span>
+            <SettingsLink to="devices#account-device-access">
+              {accessRequests.length === 1 ? 'Review request' : 'Review requests'}
+            </SettingsLink>
+          </div>
+        )}
       <SyncConnectionSetup
         setup={setup}
         securityCompact={false}
@@ -416,8 +445,11 @@ export function SyncMeshSettingsPanel(): ReactNode {
                 description="Use Rename to choose the name shown on your other devices. Revoke lost or retired devices to end their sessions."
               >
                 <p className="mb-3 text-xs text-text-secondary">
-                  Manage connection requests under Devices &amp; local setup → Account device
-                  access. Comparing codes verifies encrypted Sync keys separately.
+                  Manage connection requests in{' '}
+                  <SettingsLink to="devices#account-device-access">
+                    Account device access
+                  </SettingsLink>
+                  . Comparing codes verifies encrypted Sync keys separately.
                 </p>
                 {hosted !== null && (
                   <div className="mb-3 rounded-md border border-border bg-bg-primary p-2">
@@ -458,15 +490,18 @@ export function SyncMeshSettingsPanel(): ReactNode {
                                   </span>
                                 )}
                               </p>
-                              <p className="mt-0.5 font-mono text-xs text-text-tertiary">
-                                {device.enrollmentId.slice(0, 12)}… · added{' '}
-                                {new Date(device.createdAt).toLocaleDateString()}
+                              <p className="mt-0.5 text-xs text-text-tertiary">
+                                Device ID{' '}
+                                <span className="select-text font-mono" title={device.enrollmentId}>
+                                  {device.enrollmentId.slice(0, 12)}
+                                </span>{' '}
+                                · added {new Date(device.createdAt).toLocaleDateString()}
                               </p>
                               {!device.revoked && <DeviceAccessSummary device={device} />}
                             </div>
                           </div>
                           {!device.revoked && (
-                            <div className="flex shrink-0 items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => {

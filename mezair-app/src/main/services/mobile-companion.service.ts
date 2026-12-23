@@ -1719,11 +1719,13 @@ async function enrichPendingPolicyName(enrollmentId: string): Promise<void> {
     const { devices } = await listDevices();
     const match = devices.find((d) => d.enrollmentId === enrollmentId);
     if (match?.displayName !== undefined && match.displayName !== null) {
-      getDb()
+      const updated = getDb()
         .prepare(
           'UPDATE companion_enrollment_policies SET display_name = ? WHERE enrollment_id = ?',
         )
         .run(match.displayName, enrollmentId);
+      // The initial request is visible before the roster returns. Refresh its name in place.
+      if (updated.changes > 0) emitCompanionEvent('settings');
     }
   } catch {
     // Name enrichment is cosmetic; a null displayName falls back to the id.

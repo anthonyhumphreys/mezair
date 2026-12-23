@@ -39,7 +39,7 @@ export function deviceTrustStateLabel(state: SyncDeviceTrustState): string {
   }
 }
 
-const hostAccessLabels: Record<CompanionPolicyState, string> = {
+export const hostAccessLabels: Record<CompanionPolicyState, string> = {
   pending: 'Approval requested',
   denied: 'Denied',
   observe: 'View',

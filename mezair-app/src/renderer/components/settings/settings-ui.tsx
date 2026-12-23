@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import type { ReactNode } from 'react';
-import { CheckCircle, Loader2, XCircle } from 'lucide-react';
+import { CheckCircle, ChevronDown, Loader2, XCircle } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { AppSettings } from '../../../shared/types';
 import { cx, Button } from '../ui';
@@ -112,7 +112,7 @@ export function SettingsPanel({
     <Container
       id={panelId ? settingsPanelDomId(panelId) : undefined}
       className={cx(
-        'group border-b py-5',
+        'group/panel border-b py-5',
         tone === 'danger' ? 'border-error/30 bg-error/5' : 'border-border-subtle',
       )}
     >
@@ -123,13 +123,21 @@ export function SettingsPanel({
             'cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
         )}
       >
-        <div className="min-w-0">
-          <h3 className="text-base font-semibold text-text-primary">{title}</h3>
-          {description && <p className="mt-1 text-sm text-text-secondary">{description}</p>}
+        <div className="min-w-0 flex-1 basis-52">
+          <h3 className="flex items-center gap-2 text-base font-semibold text-text-primary">
+            {title}
+            {expandable && (
+              <ChevronDown
+                aria-hidden="true"
+                size={16}
+                className="shrink-0 text-text-secondary transition-transform group-open/panel:rotate-180 motion-reduce:transition-none"
+              />
+            )}
+          </h3>
+          {description && (
+            <p className="mt-1 max-w-prose text-sm text-text-secondary">{description}</p>
+          )}
         </div>
-        {expandable && (
-          <span className="text-xs text-text-tertiary group-open:hidden">Show options</span>
-        )}
         {saveKeys && (
           <div className="shrink-0 pt-0.5">
             <PanelSaveStatus keys={saveKeys} autosave={autosave} />

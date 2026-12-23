@@ -981,8 +981,12 @@ Mesh discovery and ticket operations with or without a trailing slash. Desktop
 offers an editable computer name at enrollment. Existing names change only by
 explicit rename. Discover hosts independently of device labels. Show account
 trust, local encrypted Sync identity approval and this computer's access policy
-separately. Listing a device must never request or grant access. Keep direct
-pairings separate. Codes remain available for self-hosted setup.
+separately. Link pending requests from Sync & Mesh to the searchable Account
+device access panel above direct pairings. Show the same short enrollment ID
+in both devices' Settings. Decisions apply only to that enrollment, even when
+a later sign-in uses the same display name. Listing a device must never request
+or grant access. Keep direct pairings separate. Codes remain available for
+self-hosted setup.
 Custom OIDC browser sign-in retains the loopback PKCE contract. Older Desktop
 builds need the loopback port wildcard on their matching WorkOS application.
 Use one shared backend compatibility identifier in the discovery descriptor and

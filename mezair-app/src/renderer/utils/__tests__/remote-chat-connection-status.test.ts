@@ -50,7 +50,7 @@ describe('remote chat connection notice', () => {
     'gives host access guidance for %s instead of calling the machine offline',
     (hostError) => {
       const notice = remoteChatConnectionNotice({ ...base, hostState: 'offline', hostError });
-      expect(notice.detail).toContain('Settings → Devices → Account device access');
+      expect(notice.detail).toContain('Settings → Devices & local setup → Account device access');
       expect(notice.label).not.toContain('offline');
       expect(notice.tone).toBe('warning');
     },

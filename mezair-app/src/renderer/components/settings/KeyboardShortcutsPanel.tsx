@@ -28,8 +28,9 @@ export function KeyboardShortcutsPanel() {
   return (
     <SettingsPanel
       panelId="keyboard-shortcuts"
+      expandable
       title="Keyboard shortcuts"
-      description="Customise app shortcuts on this device. Changes save immediately. Mod uses Command on macOS and Ctrl on Windows or Linux."
+      description="Change shortcut keys for this device."
     >
       <div className="divide-y divide-border-subtle">
         {SHORTCUTS.map((shortcut) => (
@@ -100,8 +101,8 @@ export function KeyboardShortcutsPanel() {
         Restore default shortcuts
       </Button>
       <p className="text-xs text-text-secondary">
-        Ctrl+1 through Ctrl+9 switches workspaces. In Chat, / focuses the composer. In Settings,{' '}
-        {mac ? '⌘F' : 'Ctrl+F'} searches settings.
+        Changes save immediately. Ctrl+1 through Ctrl+9 switches workspaces. In Chat, / focuses the
+        composer. In Settings, {mac ? '⌘F' : 'Ctrl+F'} searches settings.
       </p>
       {notice && (
         <p role="status" aria-live="polite" className="text-sm text-text-secondary">

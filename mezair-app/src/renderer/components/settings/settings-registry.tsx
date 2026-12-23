@@ -118,7 +118,7 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
       {
         id: 'keyboard-shortcuts',
         title: 'Keyboard shortcuts',
-        description: 'Customise app hotkeys on this device.',
+        description: 'Change shortcut keys for this device.',
         keywords: ['hotkeys', 'keyboard', 'shortcuts', 'keys'],
       },
       {
@@ -380,20 +380,57 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
   {
     id: 'devices',
     label: 'Devices & local setup',
-    description: 'Repo defaults and mobile companion access.',
+    description:
+      'Manage access to this computer, direct pairings and the default repository folder.',
     icon: MonitorSmartphone,
     panels: [
       {
-        id: 'general',
-        title: 'General',
-        description: 'Defaults used when the app needs a local repository location.',
-        keywords: ['repo path', 'default'],
+        id: 'account-device-access',
+        title: 'Account device access',
+        description:
+          'Review requests from signed-in devices and choose what each can do on this computer.',
+        keywords: [
+          'device',
+          'devices',
+          'access request',
+          'iPhone',
+          'Mezair Mobile',
+          'phone access',
+          'phone approval',
+          'connect phone',
+          'approve device',
+          'approval requested',
+          'pending',
+          'control',
+        ],
       },
       {
         id: 'mobile',
-        title: 'Mobile companion',
-        description: 'Pair phones, widgets, Raycast, watch, and the menu bar.',
-        keywords: ['mobile', 'raycast', 'watch', 'widget', 'pairing', 'qr'],
+        title: 'Mobile Companion',
+        description: 'Pair directly by QR code or manage local connections and Raycast access.',
+        keywords: [
+          'mobile',
+          'raycast',
+          'watch',
+          'widget',
+          'pairing',
+          'qr',
+          'tailscale',
+          'direct pairings',
+        ],
+      },
+      {
+        id: 'general',
+        title: 'Local repositories',
+        description: 'Set the default folder for repositories on this computer.',
+        keywords: ['general'],
+        fields: [
+          {
+            key: 'defaultRepoPath',
+            label: 'Default repository folder',
+            aliases: ['repo path', 'default repo path', 'repository location'],
+          },
+        ],
       },
     ],
     component: DevicesCategory,

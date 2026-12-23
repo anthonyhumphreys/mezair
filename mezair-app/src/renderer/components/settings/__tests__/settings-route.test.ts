@@ -45,12 +45,43 @@ describe('searchSettings (ST7)', () => {
     expect(results.some((r) => r.panel?.id === 'git' && r.category.id === 'delivery')).toBe(true);
   });
 
+  it.each([
+    'Account device access',
+    'iPhone',
+    'Mezair Mobile',
+    'access request',
+    'phone',
+    'device',
+    'devices',
+    'approve iPhone',
+    'phone  pending',
+    'access device',
+  ])('routes %s to the host approval panel', (query) => {
+    expect(searchSettings(query)[0]).toMatchObject({
+      category: { id: 'devices' },
+      panel: { id: 'account-device-access' },
+    });
+  });
+
+  it('distinguishes pairing, the signed-in request and Sync', () => {
+    expect(searchSettings('QR code')[0]?.panel?.id).toBe('mobile');
+    expect(searchSettings('Sync & Mesh')[0]?.panel?.id).toBe('sync-mesh');
+    expect(searchSettings('device')[0]?.panel?.id).not.toBe('keyboard-shortcuts');
+    expect(searchSettings('provider git')[0]?.panel?.id).toBe('git');
+    expect(searchSettings('phone nobody')).toEqual([]);
+  });
+
   it('routes field labels and aliases to the owning panel', () => {
     expect(searchSettings('ollama url')[0]).toMatchObject({
       panel: { id: 'local-model' },
       field: { key: 'ollamaEndpoint' },
     });
     expect(searchSettings('deployment name')[0]?.field?.key).toBe('foundryDeploymentName');
+    expect(searchSettings('repo path')[0]).toMatchObject({
+      category: { id: 'devices' },
+      panel: { id: 'general' },
+      field: { key: 'defaultRepoPath' },
+    });
   });
 
   it('matches keywords case-insensitively', () => {

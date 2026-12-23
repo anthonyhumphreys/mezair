@@ -26,7 +26,11 @@ const mocks = vi.hoisted(() => ({
     status: { state: 'unsupported' },
     managedOrigin: null,
   })),
-  listDevices: vi.fn(async () => ({ devices: [] })),
+  listDevices: vi.fn(
+    async (): Promise<{ devices: { enrollmentId: string; displayName: string }[] }> => ({
+      devices: [],
+    }),
+  ),
 }));
 
 vi.mock('../mesh-managed-connector.service.js', () => ({
@@ -97,7 +101,7 @@ vi.mock('../sync-runtime.service.js', () => ({
   getRuntimeStatus: () => ({ auth: mocks.auth }),
   activeSyncScope: vi.fn(() => mocks.scope),
   attestDeviceAccessToken: mocks.attestDeviceAccessToken,
-  companionAdvertisementScopeKey: () => mocks.auth.state === 'signed-in' ? 'test-scope' : null,
+  companionAdvertisementScopeKey: () => (mocks.auth.state === 'signed-in' ? 'test-scope' : null),
   publishCompanionAdvertisement: mocks.publishCompanionAdvertisement,
   getDevicePresence: vi.fn(async () => ({ devices: [] })),
   listDevices: mocks.listDevices,
@@ -116,6 +120,7 @@ import {
 import { MESH_MACHINE_ENDPOINT_FLAG } from '../mesh-machine-endpoint.service.js';
 import { BackendRpcError } from '../sync-backend-client.service.js';
 import { getMeshMachineHostStatus } from '../mesh-host-status.service.js';
+import { emitCompanionEvent } from '../companion-events.service.js';
 import type { DeviceAdvertiseParams } from '../../../../cloud/contract/companion.js';
 
 function hashToken(token: string): string {
@@ -413,6 +418,35 @@ describe('mobile companion network exposure', () => {
 });
 
 describe('per-enrollment host policy', () => {
+  it('refreshes the open request when the name arrives without carrying over an earlier grant', async () => {
+    mocks.scope = { backendId: 'backend-1', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
+    const devices = ['enr-previous', 'enr-new'].map((enrollmentId) => ({
+      enrollmentId,
+      displayName: 'Mezair Mobile',
+    }));
+    mocks.listDevices.mockResolvedValueOnce({ devices });
+    ensureMeshCompanionEnrollmentPolicy('enr-previous', 'acct-1');
+    await vi.waitFor(() =>
+      expect(listCompanionEnrollmentPolicies()[0]?.displayName).toBe('Mezair Mobile'),
+    );
+    setCompanionEnrollmentPolicy('enr-previous', 'steer');
+
+    vi.mocked(emitCompanionEvent).mockClear();
+    mocks.listDevices.mockResolvedValueOnce({ devices });
+    expect(ensureMeshCompanionEnrollmentPolicy('enr-new', 'acct-1')).toEqual({
+      state: 'approval-required',
+    });
+    expect(emitCompanionEvent).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(emitCompanionEvent).toHaveBeenCalledTimes(2));
+    expect(emitCompanionEvent).toHaveBeenLastCalledWith('settings');
+    expect(listCompanionEnrollmentPolicies()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ...devices[0], tier: 'steer' }),
+        expect.objectContaining({ ...devices[1], tier: 'pending' }),
+      ]),
+    );
+  });
+
   it('creates a pending first-contact policy for a Mesh ticket without granting access', () => {
     mocks.scope = { backendId: 'backend-1', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
 

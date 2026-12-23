@@ -1,6 +1,6 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker, useLocation, useNavigate } from 'react-router-dom';
-import { CheckCircle, Loader2, Save, Search, Settings, X } from 'lucide-react';
+import { CheckCircle, Loader2, Save, Settings } from 'lucide-react';
 import type { AppSettings, AppTheme, UserRole } from '../../../shared/types';
 import { ROLE_FEATURES } from '../../../shared/types';
 import { InlineNotice } from '../layout/ViewScaffold';
@@ -10,16 +10,16 @@ import { SettingsContextProvider, type PendingSettingsEdit } from './SettingsCon
 import { useSettingsDraft } from './useSettingsDraft';
 import { SETTINGS_CATEGORIES, getSettingsCategory } from './settings-registry';
 import { CODEX_SELECTION_CHANGED_EVENT } from '../../utils/codex-selection';
-import { parseSettingsLocation, settingsPanelDomId } from './settings-route';
-import { searchSettings } from './settings-search';
+import { buildSettingsPath, parseSettingsLocation, settingsPanelDomId } from './settings-route';
+import { SettingsSearch } from './SettingsSearch';
+import { DeviceRequestShortcut } from './DeviceRequestShortcut';
 
 /**
  * Settings shell (ST3/ST4/ST6/ST7).
  *
  * - One lazily-mounted component per category from `settings-registry`; hidden
  *   categories no longer mount at all.
- * - Deep-linkable: `/settings/:category#panel` (route param lands via the
- *   integration pass; `?category=` works today) — see `settings-route.ts`.
+ * - Deep links and search results use the same `/settings/:category#panel` route.
  * - Save state derives from the draft's per-field `dirtyKeys`; the badge can
  *   never claim "Saved" while unrelated edits are pending (ST1/ST3).
  * - Switching away from a category with unsaved credential edits asks first
@@ -46,18 +46,13 @@ export function SettingsView({
 }: SettingsViewProps) {
   const navigate = useNavigate();
   const location = useLocation();
-  const [activeCategory, setActiveCategory] = useState<string>(() => {
-    const fromLocation = parseSettingsLocation(
-      location.pathname,
-      location.search,
-      location.hash,
-    ).category;
-    return categoryProp ?? fromLocation ?? 'profile';
-  });
-  const pendingField = useRef<{ panel: string; key: string } | null>(null);
-  const [pendingPanel, setPendingPanel] = useState<string | null>(
-    () => parseSettingsLocation(location.pathname, location.search, location.hash).panel ?? null,
-  );
+  const route = parseSettingsLocation(location.pathname, location.search, location.hash);
+  const activeCategory = categoryProp ?? route.category ?? 'profile';
+  const activeMeta = getSettingsCategory(activeCategory) ?? SETTINGS_CATEGORIES[0];
+  const fieldKey = (location.state as { settingsField?: string } | null)?.settingsField;
+  const targetField = activeMeta.panels
+    .find((panel) => panel.id === route.panel)
+    ?.fields?.find((field) => field.key === fieldKey);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [previewPending, setPreviewPending] = useState(false);
   const [pendingEdits, setPendingEdits] = useState<Record<string, PendingSettingsEdit>>({});
@@ -71,8 +66,6 @@ export function SettingsView({
       return next;
     });
   }, []);
-  const [searchQuery, setSearchQuery] = useState('');
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
 
@@ -81,7 +74,7 @@ export function SettingsView({
     const header = headerRef.current;
     if (!container || !header) return;
     const measure = () => {
-      container.style.scrollPaddingTop = `${header.offsetHeight + 12}px`;
+      container.style.setProperty('--settings-header', `${header.offsetHeight}px`);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -90,7 +83,7 @@ export function SettingsView({
   }, []);
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [activeCategory, searchQuery]);
+  }, [activeCategory]);
 
   const draft = useSettingsDraft({
     onSaved: (keys) => {
@@ -136,58 +129,34 @@ export function SettingsView({
     return () => window.removeEventListener('mezair:themes-changed', handleThemeChange);
   }, [draft.applyPersisted]);
 
-  // React to deep links: `/settings/:category#panel` (or `?category=` until
-  // the param route lands in App.tsx).
+  // Focus once per completed navigation, even for a repeat search on the same panel.
+  // A blocked navigation must never move focus or leave a field for the next search.
   useEffect(() => {
-    const parsed = parseSettingsLocation(location.pathname, location.search, location.hash);
-    const target = categoryProp ?? parsed.category;
-    if (target && target !== activeCategory) setActiveCategory(target);
-    if (parsed.panel) setPendingPanel(parsed.panel);
-  }, [location.pathname, location.search, location.hash, categoryProp, activeCategory]);
-
-  // Scroll to a deep-linked panel once its (lazy) category has mounted —
-  // retry on frames for a short window since Suspense resolves async.
-  useEffect(() => {
-    if (!pendingPanel) return;
+    const panel = route.panel;
+    if (!panel) return;
     let frame = 0;
     const deadline = Date.now() + 2000;
     const tryScroll = () => {
-      const element = document.getElementById(settingsPanelDomId(pendingPanel));
+      const element = document.getElementById(settingsPanelDomId(panel));
       if (element) {
         let details = element.closest('details');
         while (details) {
           details.open = true;
           details = details.parentElement?.closest('details') ?? null;
         }
-        const target = pendingField.current;
-        pendingField.current = null;
-        const field =
-          target?.panel === pendingPanel
-            ? element.querySelector<HTMLElement>(`[data-setting="${target.key}"]`)
-            : null;
+        const field = targetField
+          ? element.querySelector<HTMLElement>(`[data-setting="${targetField.key}"]`)
+          : null;
         (field ?? element).scrollIntoView({ block: field ? 'center' : 'start' });
-        field?.focus({ preventScroll: true });
-        setPendingPanel(null);
+        if (!field && !element.hasAttribute('tabindex')) element.tabIndex = -1;
+        (field ?? element).focus({ preventScroll: true });
         return;
       }
       if (Date.now() < deadline) frame = requestAnimationFrame(tryScroll);
     };
     frame = requestAnimationFrame(tryScroll);
     return () => cancelAnimationFrame(frame);
-  }, [pendingPanel, activeCategory]);
-
-  // ⌘F / Ctrl+F focuses the settings search (ST7).
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-        event.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, []);
+  }, [route.panel, targetField, activeCategory, location.key]);
 
   const settingsSaving = draft.saving || Object.values(pendingEdits).some((edit) => edit.saving);
   const saveChanges = async () => {
@@ -218,22 +187,15 @@ export function SettingsView({
     setStatusError(null);
   };
 
-  const selectCategory = useCallback(
-    (id: string, panel?: string) => {
-      navigate(`/settings/${id}${panel ? `#${panel}` : ''}`);
-      if (panel && id === activeCategory) setPendingPanel(panel);
-    },
-    [navigate, activeCategory],
-  );
+  const selectCategory = (id: string, panel?: string, settingsField?: keyof AppSettings) => {
+    navigate(buildSettingsPath(id, panel), { state: settingsField ? { settingsField } : null });
+  };
 
   const previewOnboarding = () => {
     if (hasPendingChanges) setPreviewPending(true);
     else onPreviewOnboarding?.();
   };
 
-  const searchResults = useMemo(() => searchSettings(searchQuery), [searchQuery]);
-
-  const activeMeta = getSettingsCategory(activeCategory) ?? SETTINGS_CATEGORIES[0];
   const ActiveComponent = activeMeta.component;
   // ST8: a category wholly backed by a role-gated feature shows an explanatory
   // notice instead of its panels — "Show anyway" enables the Show all tools
@@ -284,25 +246,26 @@ export function SettingsView({
     >
       <div
         ref={scrollRef}
-        className="@container h-full overflow-auto px-4 [scrollbar-gutter:stable] md:px-6"
+        className="@container h-full overflow-auto scroll-pt-[calc(var(--settings-header)+0.75rem)] px-4 [scrollbar-gutter:stable] md:px-6"
       >
         <div className="mx-auto max-w-7xl space-y-5 pb-6">
           <header
             ref={headerRef}
             className="sticky top-0 z-20 border-b border-border bg-bg-primary py-3"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <Settings size={17} className="shrink-0 text-accent" aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 @min-[54rem]:gap-x-6">
+              <div className="flex min-w-0 grow basis-64 items-center gap-2 @min-[54rem]:w-56 @min-[54rem]:flex-none">
+                <Settings
+                  size={17}
+                  className="hidden shrink-0 text-text-secondary @min-[24rem]:block"
+                  aria-hidden="true"
+                />
                 <h1 className="text-base font-semibold text-text-primary">Settings</h1>
                 <select
                   aria-label="Settings section"
                   value={activeMeta.id}
-                  onChange={(event) => {
-                    selectCategory(event.target.value);
-                    setSearchQuery('');
-                  }}
-                  className="ml-1 min-w-0 max-w-56 rounded-md border border-border bg-bg-secondary px-2 py-1.5 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @min-[64rem]:hidden"
+                  onChange={(event) => selectCategory(event.target.value)}
+                  className="min-w-0 grow max-w-56 rounded-lg border border-border bg-bg-secondary px-2 py-1.5 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @min-[54rem]:hidden"
                 >
                   {SETTINGS_CATEGORIES.map((category) => (
                     <option key={category.id} value={category.id}>
@@ -311,38 +274,15 @@ export function SettingsView({
                   ))}
                 </select>
               </div>
-
-              <div className="flex min-w-0 flex-wrap items-center gap-3">
-                <div className="relative">
-                  <Search
-                    size={13}
-                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-tertiary"
-                  />
-                  <input
-                    ref={searchInputRef}
-                    type="search"
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape') setSearchQuery('');
-                    }}
-                    placeholder="Search settings"
-                    title={`Search settings (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}F)`}
-                    aria-keyshortcuts="Meta+f Control+f"
-                    aria-label="Search settings"
-                    className="w-44 @min-[64rem]:w-56 rounded-md border border-border bg-bg-secondary py-1.5 pl-8 pr-7 text-sm text-text-primary placeholder:text-text-tertiary focus:border-accent focus:outline-none"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      aria-label="Clear settings search"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-text-tertiary hover:text-text-primary"
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
+              <SettingsSearch
+                onSelect={({ category, panel, field }) =>
+                  selectCategory(category.id, panel?.id, field?.key)
+                }
+              />
+              <div className="ml-auto flex min-w-0 flex-wrap items-center gap-3">
+                {activeMeta.id !== 'devices' && activeMeta.id !== 'sync' && (
+                  <DeviceRequestShortcut />
+                )}
                 <span
                   role="status"
                   className="inline-flex items-center gap-1.5 text-xs text-text-secondary"
@@ -354,7 +294,12 @@ export function SettingsView({
                   ) : (
                     <Save size={12} />
                   )}
-                  <span className={allSaved ? 'sr-only @min-[42rem]:not-sr-only' : undefined}>
+                  <span
+                    className={cx(
+                      allSaved && 'sr-only @min-[42rem]:not-sr-only',
+                      dirtyCount > 0 && '@min-[54rem]:@max-[64rem]:sr-only',
+                    )}
+                  >
                     {saveStateLabel}
                   </span>
                 </span>
@@ -388,75 +333,35 @@ export function SettingsView({
             )}
           </header>
 
-          {searchQuery.trim() !== '' && (
-            <div
-              className="rounded-lg border border-border bg-bg-secondary p-2"
-              role="listbox"
-              aria-label="Settings search results"
-            >
-              {searchResults.length === 0 ? (
-                <p className="px-3 py-2 text-sm text-text-tertiary">
-                  No settings match &ldquo;{searchQuery.trim()}&rdquo;.
-                </p>
-              ) : (
-                searchResults.map((result) => (
-                  <button
-                    key={`${result.category.id}:${result.panel?.id ?? 'category'}:${result.field?.key ?? ''}`}
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    onClick={() => {
-                      pendingField.current =
-                        result.field && result.panel
-                          ? { panel: result.panel.id, key: result.field.key }
-                          : null;
-                      selectCategory(result.category.id, result.panel?.id);
-                      setSearchQuery('');
-                    }}
-                    className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-bg-tertiary"
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium text-text-primary">
-                        {result.field?.label ?? result.panel?.title ?? result.category.label}
-                      </span>
-                      {result.panel?.description && (
-                        <span className="block truncate text-xs text-text-tertiary">
-                          {result.panel.description}
-                        </span>
-                      )}
-                    </span>
-                    <span className="shrink-0 text-xs text-text-tertiary">{result.breadcrumb}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          )}
-
-          <div className="grid gap-6 @min-[64rem]:grid-cols-[16rem_minmax(0,1fr)]">
-            <aside className="hidden @min-[64rem]:block">
+          <div className="grid gap-6 @min-[54rem]:grid-cols-[14rem_minmax(0,1fr)]">
+            <aside className="hidden @min-[54rem]:block">
               <nav
-                className="sticky top-20 max-h-[calc(100vh-9rem)] space-y-1 overflow-y-auto"
+                className="sticky top-[calc(var(--settings-header)+1.25rem)] max-h-[calc(100vh-var(--settings-header)-6rem)] space-y-1 overflow-y-auto pr-1"
                 aria-label="Settings sections"
               >
                 {SETTINGS_CATEGORIES.map((category) => {
                   const Icon = category.icon;
+                  const selected = activeMeta.id === category.id;
                   return (
                     <button
                       key={category.id}
+                      type="button"
                       title={category.description}
                       onClick={() => selectCategory(category.id)}
-                      aria-current={activeCategory === category.id ? 'page' : undefined}
+                      aria-current={selected ? 'page' : undefined}
                       className={cx(
-                        'flex w-full items-start gap-3 rounded-md px-3 py-2 text-left transition-colors',
-                        activeCategory === category.id ? 'bg-accent/10' : 'hover:bg-bg-tertiary',
+                        'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors focus-visible:outline-offset-[-2px]',
+                        selected
+                          ? 'bg-accent/10 font-semibold text-text-primary'
+                          : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
                       )}
                     >
-                      <Icon size={16} className="mt-0.5 shrink-0 text-accent" />
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium text-text-primary">
-                          {category.label}
-                        </span>
-                      </span>
+                      <Icon
+                        size={16}
+                        aria-hidden="true"
+                        className={cx('shrink-0', selected && 'text-accent')}
+                      />
+                      {category.label}
                     </button>
                   );
                 })}
@@ -502,18 +407,11 @@ export function SettingsView({
                   className="space-y-3"
                   aria-label={activeMeta.label}
                 >
-                  <div className="hidden items-start gap-3 @min-[64rem]:flex">
-                    <div className="pt-1 text-accent">
-                      <activeMeta.icon size={18} />
-                    </div>
-                    <div className="min-w-0">
-                      <h2 className="text-lg font-semibold text-text-primary">
-                        {activeMeta.label}
-                      </h2>
-                      <p className="text-sm text-text-secondary">
-                        {categoryDescription(activeMeta.id)}
-                      </p>
-                    </div>
+                  <div className="hidden @min-[54rem]:block">
+                    <h2 className="text-lg font-semibold text-text-primary">{activeMeta.label}</h2>
+                    <p className="mt-0.5 text-sm text-text-secondary">
+                      {categoryDescription(activeMeta.id)}
+                    </p>
                   </div>
                   <div className="space-y-3">
                     {categoryHiddenByRole && activeMeta.feature ? (

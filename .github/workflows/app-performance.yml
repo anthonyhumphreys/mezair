@@ -105,6 +105,11 @@ jobs:
           node scripts/performance/prepare-baseline.mjs "$PERF_BASE_REF" "$RUNNER_TEMP/perf-baseline"
           pnpm --dir "$RUNNER_TEMP/perf-baseline/mezair-app" exec electron-vite build
           pnpm --dir "$RUNNER_TEMP/perf-baseline/mezair-app" exec electron-builder --dir --win --x64 --config.directories.output="$RUNNER_TEMP/native-before"
+          # The reference imports @vercel/sandbox, now shipped only by the provisioner.
+          # Restore its pinned dependency beside app.asar without changing the candidate.
+          pnpm --dir cloud/vercel-provisioner install --ignore-workspace --frozen-lockfile --prod --ignore-scripts --config.node-linker=hoisted
+          node -e "require('node:assert/strict').equal(require('./cloud/vercel-provisioner/node_modules/@vercel/sandbox/package.json').version, require(process.argv[1]).dependencies['@vercel/sandbox'])" "$RUNNER_TEMP/perf-baseline/mezair-app/package.json"
+          cp -R cloud/vercel-provisioner/node_modules "$RUNNER_TEMP/native-before/win-unpacked/resources/"
           PERF_OUT_DIR="$RUNNER_TEMP/perf-before" pnpm --dir "$RUNNER_TEMP/perf-baseline/mezair-app" exec vite build --config scripts/performance/vite.config.mjs
           PERF_SOURCE_SHA="$PERF_BASE_REF" node scripts/performance/native-profile.mjs "$RUNNER_TEMP/native-before/win-unpacked/Mezair.exe" "$RUNNER_TEMP/perf-before" docs/performance/native-windows-before.json 0
       - name: Package candidate and run 30-minute streaming soak

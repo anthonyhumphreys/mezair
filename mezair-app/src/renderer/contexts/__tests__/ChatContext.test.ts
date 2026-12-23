@@ -5,6 +5,7 @@ import {
   chatMessagesToEntries,
   mergeLiveAssistantSegments,
   resolveCompletedAssistantEntries,
+  reusableChatSession,
   findPersonaForThread,
   planIntentToSnapshot,
   threadHasStarted,
@@ -938,4 +939,22 @@ describe('queued turn timing', () => {
     ]);
     expect(entries.find((entry) => entry.kind === 'user')?.timestamp).toBe('2026-11-07T10:02:00Z');
   });
+});
+
+it('retires a restored session when the selected provider changes on another thread', () => {
+  const session = {
+    id: 'old',
+    repoId: 'repo',
+    personaId: 'coder',
+    provider: 'codex',
+    status: 'ready',
+    startedAt: '1',
+  } as const;
+  expect(reusableChatSession(session, ['repo'], 'coder', 'codex')).toBe(session);
+  expect(reusableChatSession(session, ['repo'], 'coder', 'claude')).toBeNull();
+  expect(reusableChatSession(session, ['other'], 'coder', 'codex')).toBeNull();
+  expect(reusableChatSession(session, ['repo'], 'reader', 'codex')).toBeNull();
+  expect(
+    reusableChatSession({ ...session, status: 'error' }, ['repo'], 'coder', 'codex'),
+  ).toBeNull();
 });

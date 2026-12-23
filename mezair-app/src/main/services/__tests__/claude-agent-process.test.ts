@@ -617,6 +617,15 @@ describe('Claude Code provider', () => {
         expect(output.some((line) => line.id === next)).toBe(false);
         messages.push({ ...resultWithUsage(15), user_message_uuids: [uuid] });
       }
+      const inputTokens = delivery === 'folded' ? [10, 2] : [10, 2, 3];
+      await vi.waitFor(() =>
+        expect(
+          output
+            .map((line) => (line.params as { update?: Record<string, unknown> })?.update)
+            .filter((update) => update?.sessionUpdate === 'usage_update')
+            .map((update) => (update?.tokens as { inputTokens: number }).inputTokens),
+        ).toEqual(inputTokens),
+      );
       await vi.waitFor(() =>
         expect(output.filter((line) => line.id === next)).toEqual([
           { jsonrpc: '2.0', id: next, result: { stopReason: 'end_turn' } },

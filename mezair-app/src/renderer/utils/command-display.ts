@@ -39,17 +39,25 @@ function shellCommands(script: string): string[][] {
 }
 
 const COMMAND_PREFIX =
-  /^(?:\w+=.*|if|while|until|then|else|do|!|\{|time|env|exec|command|nohup|timeout|\d+[smhd]?)$/s;
+  /^(?:\w+=.*|if|while|until|then|else|do|!|\{|time|env|exec|command|nohup|timeout|\d+[smhd]?|-.*)$/s;
+/** `env` and `timeout` options whose value is the next word. */
+const PREFIX_OPTION_WITH_VALUE = /^(?:-[uCks]|--(?:unset|chdir|kill-after|signal))$/;
 
 /** Whether a command actually runs `gh pr checks --watch`, rather than mentioning it. */
 export function watchesPullRequestChecks(command: string): boolean {
   return shellCommands(displayCommand(command)).some((words) => {
-    const start = words.findIndex((word) => !COMMAND_PREFIX.test(word));
-    const [program, group, action, ...args] = start < 0 ? [] : words.slice(start);
+    let start = 0;
+    while (start < words.length && COMMAND_PREFIX.test(words[start]))
+      start += PREFIX_OPTION_WITH_VALUE.test(words[start]) ? 2 : 1;
+    const [program = '', ...args] = words.slice(start);
+    if (/(?:^|\/)(?:ba|z|da)?sh$/.test(program)) {
+      const flag = args.findIndex((arg) => /^-\w*c$/.test(arg));
+      return flag >= 0 && watchesPullRequestChecks(args[flag + 1] ?? '');
+    }
     return (
-      /(?:^|\/)gh$/.test(program ?? '') &&
-      group === 'pr' &&
-      action === 'checks' &&
+      /(?:^|\/)gh$/.test(program) &&
+      args[0] === 'pr' &&
+      args[1] === 'checks' &&
       args.some((arg) => arg === '--watch' || arg === '--watch=true')
     );
   });

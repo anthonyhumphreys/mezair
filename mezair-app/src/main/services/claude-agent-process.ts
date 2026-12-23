@@ -559,14 +559,11 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       if (this.promptId === undefined) return;
       // An interrupt can leave a background follow-up queued. Its late result must not
       // settle this prompt, unless Claude folded this prompt into that same turn.
-      if (
+      const stale =
         this.abandonedFollowUp &&
         message.origin?.kind === 'task-notification' &&
         message.user_message_uuid !== this.promptUuid &&
-        !message.user_message_uuids?.includes(this.promptUuid ?? '')
-      )
-        return;
-      this.abandonedFollowUp = false;
+        !message.user_message_uuids?.includes(this.promptUuid ?? '');
       const id = this.promptId;
       const sequence = this.resultSequence++;
       // Failed startup/limit results may omit accounting; keep the last baseline.
@@ -599,6 +596,9 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
         this.usage = totals;
         this.cost = message.total_cost_usd ?? 0;
       }
+      // Its tokens were still spent, so only the turn outcome is ignored.
+      if (stale) return;
+      this.abandonedFollowUp = false;
       if (this.cancellation) {
         // An interrupt result can arrive before the SDK confirms the task stops.
         await this.cancellation;

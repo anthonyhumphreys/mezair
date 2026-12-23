@@ -22,7 +22,11 @@ import type {
 } from '../../shared/types';
 import { useOptionalRepoIndex } from './RepoIndexContext';
 import { pollWhileVisible } from '../utils/visible-polling';
-import { applyWorkspaceAccessDefault } from '../components/chat/thread-access';
+import {
+  applyWorkspaceAccessDefault,
+  reportStoredAccess,
+  workspaceAccessDefaultKey,
+} from '../components/chat/thread-access';
 
 interface WorkspaceContextValue {
   workspaces: WorkspaceSummary[];
@@ -396,9 +400,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // panel (later wave) reads/writes through this context pair so only the
   // storage adapter changes.
   const accessWorkspaceId = activeWorkspace?.id;
-  const accessDefaultKey = accessWorkspaceId
-    ? `mezair:workspace-access-default:${accessWorkspaceId}`
-    : null;
+  const accessDefaultKey = accessWorkspaceId ? workspaceAccessDefaultKey(accessWorkspaceId) : null;
   const currentAccessDefaultKey = useRef(accessDefaultKey);
   currentAccessDefaultKey.current = accessDefaultKey;
   useEffect(() => {
@@ -426,6 +428,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       } catch {
         /* localStorage unavailable — keep the in-memory value */
       }
+      reportStoredAccess();
     },
     [accessDefaultKey, accessWorkspaceId],
   );

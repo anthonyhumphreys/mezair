@@ -170,15 +170,36 @@ describe('chat thread persistence', () => {
     expect(getChatThreadAccessCeiling(unset)).toBe('read-only');
 
     reportDesktopThreadAccess({
-      [recorded]: 'read-only',
-      [restricted]: 'read-only',
-      gone: 'read-only',
+      threads: { [recorded]: 'read-only', [restricted]: 'read-only', gone: 'read-only' },
+      workspaces: {},
     });
 
     // An older stored copy never replaces what was applied since.
     expect(getChatThreadAccessCeiling(recorded)).toBe('full-access');
     expect(getChatThreadAccessCeiling(restricted)).toBe('read-only');
     expect(getChatThreadAccessCeiling(unset)).toBe('on-request');
+  });
+
+  it('applies a workspace default to its threads that have no choice of their own', () => {
+    const create = () =>
+      createChatThread({ workspaceId: 'ws-1', personaId: 'coder', repoIds: ['repo-1'] }).id;
+    const [chosen, inherited, unset] = [create(), create(), create()];
+    setChatThreadAccessMode(chosen, 'full-access');
+    setChatThreadAccessMode(inherited, 'full-access');
+    const report = (level: 'read-only' | 'full-access') =>
+      reportDesktopThreadAccess({
+        threads: { [chosen]: 'full-access' },
+        workspaces: { 'ws-1': level },
+      });
+
+    report('read-only');
+    expect(getChatThreadAccessCeiling(chosen)).toBe('full-access');
+    expect(getChatThreadAccessCeiling(inherited)).toBe('read-only');
+    expect(getChatThreadAccessCeiling(unset)).toBe('read-only');
+
+    // Raising the default never widens a thread until Desktop runs it.
+    report('full-access');
+    expect(getChatThreadAccessCeiling(inherited)).toBe('read-only');
   });
 
   it('creates, lists, and updates chat threads for a persona within a workspace', () => {

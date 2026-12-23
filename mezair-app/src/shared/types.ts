@@ -1546,6 +1546,12 @@ export interface ChatSteerResult {
 
 export type CodexMode = import('../../cloud/contract/permissions.js').PermissionMode;
 
+/** Access chosen in the desktop window: per thread, and each workspace's own default. */
+export interface DesktopAccessChoices {
+  threads: Record<string, CodexMode>;
+  workspaces: Record<string, CodexMode>;
+}
+
 // ---------------------------------------------------------------------------
 // Mobile Companion
 // ---------------------------------------------------------------------------

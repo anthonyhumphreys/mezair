@@ -1,4 +1,4 @@
-import { storedThreadAccessLevels } from './components/chat/thread-access';
+import { reportStoredAccess } from './components/chat/thread-access';
 import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import { AppRouter } from './components/layout/AppRouter';
 import { ErrorBoundary } from './components/layout/ErrorBoundary';
@@ -103,9 +103,9 @@ function AppContent() {
     };
   }, [connectorsConfigured]);
 
-  // Other surfaces may resume threads, and only this window knows older access choices.
+  // Other surfaces may resume threads, and only this window knows the access chosen for them.
   useEffect(() => {
-    void window.mezair.chat.reportThreadAccess(storedThreadAccessLevels()).catch(console.error);
+    reportStoredAccess();
   }, []);
 
   // Check on mount

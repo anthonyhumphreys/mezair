@@ -11,6 +11,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import type {
   CodexMode,
+  DesktopAccessChoices,
   AgentProvider,
   ChatAttachment,
   ChatGoalSnapshot,
@@ -23,7 +24,7 @@ import type {
 } from '../../shared/types.js';
 import { getDb } from '../db/database.js';
 import { isAgentProvider } from '../../shared/agent-providers.js';
-import { isPermissionMode } from '../../../cloud/contract/permissions.js';
+import { constrainPermissionMode, isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { revokeThreadSharesInBackground } from './share-deletion-hooks.js';
 
 interface TemporaryChatRecord {
@@ -1043,16 +1044,27 @@ export function getChatThreadAccessMode(threadId: string): CodexMode | null {
 let desktopAccessReported = false;
 
 /**
- * Import the choices the desktop window keeps for threads that predate the column.
- * Until it reports, a thread with no recorded access may be one the user restricted.
+ * Import the choices the desktop window keeps. Until it reports, a thread with no recorded
+ * access may be one the user restricted. A workspace default only ever lowers its threads
+ * here: Desktop records any increase when it next runs the thread.
  */
-export function reportDesktopThreadAccess(levels: Record<string, CodexMode>): void {
+export function reportDesktopThreadAccess({ threads, workspaces }: DesktopAccessChoices): void {
   const db = getDb();
-  const update = db.prepare(
+  const importLevel = db.prepare(
     'UPDATE chat_threads SET access_mode = ? WHERE id = ? AND access_mode IS NULL',
   );
+  const list = db.prepare('SELECT id, access_mode FROM chat_threads WHERE workspace_id = ?');
+  const setLevel = db.prepare('UPDATE chat_threads SET access_mode = ? WHERE id = ?');
   db.transaction(() => {
-    for (const [threadId, mode] of Object.entries(levels)) update.run(mode, threadId);
+    for (const [threadId, mode] of Object.entries(threads)) importLevel.run(mode, threadId);
+    for (const [workspaceId, limit] of Object.entries(workspaces)) {
+      const rows = list.all(workspaceId) as { id: string; access_mode: string | null }[];
+      for (const { id, access_mode: recorded } of rows) {
+        if (Object.hasOwn(threads, id)) continue;
+        const mode = isPermissionMode(recorded) ? constrainPermissionMode(recorded, limit) : limit;
+        if (mode !== recorded) setLevel.run(mode, id);
+      }
+    }
   })();
   desktopAccessReported = true;
 }

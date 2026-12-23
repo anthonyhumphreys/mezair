@@ -485,6 +485,21 @@ function storage(): Storage | null {
   }
 }
 
+/** Every explicit per-thread level this window has stored, across workspaces. */
+export function storedThreadAccessLevels(): Record<string, CodexMode> {
+  const local = storage();
+  const levels: Record<string, CodexMode> = {};
+  if (!local) return levels;
+  for (let index = 0; index < local.length; index += 1) {
+    const key = local.key(index);
+    if (!key?.startsWith(THREAD_ACCESS_STORAGE_PREFIX)) continue;
+    const store = readThreadAccessStore(key.slice(THREAD_ACCESS_STORAGE_PREFIX.length));
+    for (const [threadId, level] of Object.entries(store.threads))
+      if (isChatAccessLevel(level)) levels[threadId] = level;
+  }
+  return levels;
+}
+
 const accessStores = new Map<string, ThreadAccessStore>();
 const accessListeners = new Map<string, Set<() => void>>();
 const accessChanges = new Map<string, Promise<void>>();

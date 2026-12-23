@@ -11,8 +11,7 @@ import {
   listPullRequestThreads,
   refreshThreadPullRequest,
 } from '../services/thread-pull-request.service.js';
-import type {
-  CodexMode, ChatThreadPullRequestInput } from '../../shared/types.js';
+import type { CodexMode, ChatThreadPullRequestInput } from '../../shared/types.js';
 import {
   assertReviewRepairForkAllowed,
   resolveReviewRepairPaths,
@@ -125,6 +124,7 @@ import {
   deleteChatThread,
   ensureWorkItemChatThread,
   getChatThreadProviderBinding,
+  reportDesktopThreadAccess,
   getChatThread,
   isTemporaryChatThread,
   listChatThreads,
@@ -733,6 +733,11 @@ export function registerChatHandlers(): void {
       return invalidateThreadAccess(threadId, nextMode);
     },
   );
+  ipcMain.handle('chat:report-thread-access', (_event, levels: Record<string, CodexMode>) => {
+    if (!levels || typeof levels !== 'object' || !Object.values(levels).every(isPermissionMode))
+      throw new Error('Stored thread access is invalid.');
+    reportDesktopThreadAccess(levels);
+  });
   ipcMain.handle('chat:stop-session', (_event, sessionId: string) => stopSessionAndWait(sessionId));
 
   ipcMain.handle('chat:interrupt', (_event, sessionId: string): void => {

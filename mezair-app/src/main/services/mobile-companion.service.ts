@@ -101,7 +101,7 @@ import {
   findChatAttachment,
   findChatAttachmentThreadIds,
   getChatThread,
-  getChatThreadAccessMode,
+  getChatThreadAccessCeiling,
   getChatThreadProviderBinding,
   loadChatHistory,
   saveChatEntry,
@@ -3300,13 +3300,13 @@ async function continueMobileThread(
     throw new Error('A repository in this thread is unavailable. Reconnect it on your computer.');
   const attachments = prepareChatAttachments(input.attachments ?? []);
   const model = companionModel(provider, input.model);
-  // The desktop window owns per-thread access, so never exceed what it last chose.
+  if (live) await stopSessionAndWait(live.id);
+  // The desktop window owns per-thread access, so never exceed what it last chose. Read it
+  // here: startSession fences later changes, and nothing may be awaited in between.
   const codexMode = constrainPermissionMode(
     getSettings().codexMode ?? 'on-request',
-    getChatThreadAccessMode(threadId) ?? 'on-request',
+    getChatThreadAccessCeiling(threadId),
   );
-
-  if (live) await stopSessionAndWait(live.id);
   const session = await startSession(repoPaths, thread.repoIds, thread.personaId, {
     threadId,
     provider,

@@ -30,14 +30,17 @@ import {
   findChatAttachment,
   findChatAttachmentThreadIds,
   getChatThread,
+  getChatThreadAccessCeiling,
   getChatThreadProviderBinding,
   listChatThreads,
   listWorkItemChatThreads,
   loadChatHistory,
+  reportDesktopThreadAccess,
   saveChatEntry,
   saveChatThreadGoal,
   saveChatThreadPlan,
   setChatSessionProviderTurnId,
+  setChatThreadAccessMode,
   updateChatThread,
   updateChatThreadAttention,
 } from '../chat-persistence.service.js';
@@ -156,6 +159,26 @@ describe('chat thread persistence', () => {
     expect(
       inMemoryDb.prepare('SELECT provider FROM chat_sessions WHERE id = ?').get('session-1'),
     ).toEqual({ provider });
+  });
+
+  it('limits other surfaces to read-only until Desktop reports older access choices', () => {
+    const create = () =>
+      createChatThread({ workspaceId: 'ws-1', personaId: 'coder', repoIds: ['repo-1'] }).id;
+    const [recorded, restricted, unset] = [create(), create(), create()];
+    setChatThreadAccessMode(recorded, 'full-access');
+    expect(getChatThreadAccessCeiling(recorded)).toBe('full-access');
+    expect(getChatThreadAccessCeiling(unset)).toBe('read-only');
+
+    reportDesktopThreadAccess({
+      [recorded]: 'read-only',
+      [restricted]: 'read-only',
+      gone: 'read-only',
+    });
+
+    // An older stored copy never replaces what was applied since.
+    expect(getChatThreadAccessCeiling(recorded)).toBe('full-access');
+    expect(getChatThreadAccessCeiling(restricted)).toBe('read-only');
+    expect(getChatThreadAccessCeiling(unset)).toBe('on-request');
   });
 
   it('creates, lists, and updates chat threads for a persona within a workspace', () => {

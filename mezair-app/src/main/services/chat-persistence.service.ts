@@ -1040,6 +1040,28 @@ export function getChatThreadAccessMode(threadId: string): CodexMode | null {
   return isPermissionMode(row?.access_mode) ? row.access_mode : null;
 }
 
+let desktopAccessReported = false;
+
+/**
+ * Import the choices the desktop window keeps for threads that predate the column.
+ * Until it reports, a thread with no recorded access may be one the user restricted.
+ */
+export function reportDesktopThreadAccess(levels: Record<string, CodexMode>): void {
+  const db = getDb();
+  const update = db.prepare(
+    'UPDATE chat_threads SET access_mode = ? WHERE id = ? AND access_mode IS NULL',
+  );
+  db.transaction(() => {
+    for (const [threadId, mode] of Object.entries(levels)) update.run(mode, threadId);
+  })();
+  desktopAccessReported = true;
+}
+
+/** The most access another surface may resume this thread with. */
+export function getChatThreadAccessCeiling(threadId: string): CodexMode {
+  return getChatThreadAccessMode(threadId) ?? (desktopAccessReported ? 'on-request' : 'read-only');
+}
+
 export function setChatThreadAccessMode(threadId: string, mode: CodexMode): void {
   if (isTemporaryChatThread(threadId)) return;
   getDb()

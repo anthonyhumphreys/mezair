@@ -22,7 +22,7 @@ import {
   createChatThread,
   deleteChatThread,
   getChatThread,
-  getChatThreadAccessMode,
+  getChatThreadAccessCeiling,
   getChatThreadProviderBinding,
   loadChatHistory,
 } from '../chat-persistence.service.js';
@@ -91,7 +91,7 @@ vi.mock('../chat-persistence.service.js', () => ({
   createChatThread: vi.fn(),
   deleteChatThread: vi.fn(),
   getChatThread: vi.fn(),
-  getChatThreadAccessMode: vi.fn(() => null),
+  getChatThreadAccessCeiling: vi.fn(() => 'on-request'),
   getChatThreadProviderBinding: vi.fn(() => null),
   loadChatHistory: vi.fn(() => []),
   saveChatEntry: vi.fn(),
@@ -495,7 +495,7 @@ describe('companion task start and continuation', () => {
     vi.mocked(getWorkspace).mockReturnValue(workspace);
     vi.mocked(createChatThread).mockReturnValue(thread);
     vi.mocked(getChatThread).mockReturnValue(thread);
-    vi.mocked(getChatThreadAccessMode).mockReturnValue(null);
+    vi.mocked(getChatThreadAccessCeiling).mockReturnValue('on-request');
     vi.mocked(getChatThreadProviderBinding).mockReturnValue(null);
     vi.mocked(listActiveCodexSessions).mockImplementation(() => sessions);
     vi.mocked(getCodexSession).mockImplementation(
@@ -592,14 +592,24 @@ describe('companion task start and continuation', () => {
     expect(stopSessionAndWait).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['read-only', 'read-only'],
-    ['workspace-auto', 'workspace-auto'],
-    [null, 'on-request'],
-  ] as const)('never exceeds the desktop access choice (%s)', async (chosen, applied) => {
-    vi.mocked(getChatThreadAccessMode).mockReturnValue(chosen);
-    await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
-    expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe(applied);
+  it.each([['read-only'], ['workspace-auto']] as const)(
+    'never exceeds the desktop access choice (%s)',
+    async (ceiling) => {
+      vi.mocked(getChatThreadAccessCeiling).mockReturnValue(ceiling);
+      await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+      expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe(ceiling);
+    },
+  );
+
+  it('applies access that Desktop tightens while the old agent is stopping', async () => {
+    sessions = [live()];
+    vi.mocked(getChatThreadAccessCeiling).mockReturnValue('full-access');
+    vi.mocked(stopSessionAndWait).mockImplementationOnce(async () => {
+      sessions = [];
+      vi.mocked(getChatThreadAccessCeiling).mockReturnValue('read-only');
+    });
+    await startMobileWorkflow({ threadId: 'thread-1', provider: 'claude', message: 'Take over' });
+    expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe('read-only');
   });
 
   it('keeps the thread when continuing it fails', async () => {

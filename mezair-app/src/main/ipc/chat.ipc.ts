@@ -1,3 +1,4 @@
+import { isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { randomUUID } from 'node:crypto';
 import { assertNoManagedWorkerWrites } from '../services/managed-worker-paths.js';
 import { guardLocalChatStream } from '../services/local-chat-stream.js';
@@ -10,7 +11,8 @@ import {
   listPullRequestThreads,
   refreshThreadPullRequest,
 } from '../services/thread-pull-request.service.js';
-import type { ChatThreadPullRequestInput } from '../../shared/types.js';
+import type {
+  CodexMode, ChatThreadPullRequestInput } from '../../shared/types.js';
 import {
   assertReviewRepairForkAllowed,
   resolveReviewRepairPaths,
@@ -722,10 +724,15 @@ export function registerChatHandlers(): void {
     },
   );
 
-  ipcMain.handle('chat:invalidate-thread-access', (_event, threadId: string) => {
-    if (typeof threadId !== 'string' || !threadId) throw new Error('A thread is required.');
-    return invalidateThreadAccess(threadId);
-  });
+  ipcMain.handle(
+    'chat:invalidate-thread-access',
+    (_event, threadId: string, nextMode?: CodexMode) => {
+      if (typeof threadId !== 'string' || !threadId) throw new Error('A thread is required.');
+      if (nextMode !== undefined && !isPermissionMode(nextMode))
+        throw new Error('Choose a supported access level.');
+      return invalidateThreadAccess(threadId, nextMode);
+    },
+  );
   ipcMain.handle('chat:stop-session', (_event, sessionId: string) => stopSessionAndWait(sessionId));
 
   ipcMain.handle('chat:interrupt', (_event, sessionId: string): void => {

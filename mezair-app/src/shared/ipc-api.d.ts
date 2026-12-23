@@ -475,7 +475,7 @@ export interface MezairAPI {
       pullRequestId: string,
     ): Promise<ChatThreadPullRequestLink[]>;
     refreshPullRequestLink(threadId: string, linkId: string): Promise<ChatThreadPullRequestLink>;
-    invalidateThreadAccess(threadId: string): Promise<string[]>;
+    invalidateThreadAccess(threadId: string, nextMode?: CodexMode): Promise<string[]>;
     attachFirstRepo: (threadId: string, workspaceId: string, repoId: string) => Promise<ChatThread>;
     checkoutOptions: (repoId: string) => Promise<CheckoutOptions>;
     selectCheckout: (input: ThreadCheckoutInput) => Promise<{ repo: RepoInfo; thread: ChatThread }>;

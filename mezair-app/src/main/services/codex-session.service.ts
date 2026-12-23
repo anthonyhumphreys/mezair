@@ -88,6 +88,7 @@ import { resolveCodexRuntime } from './codex-runtime.service.js';
 import { saveChatEvent } from './chat-evidence.service.js';
 import {
   getChatThread,
+  setChatThreadAccessMode,
   setChatThreadProviderThreadId,
   isTemporaryChatThread,
   updateChatThreadAttention,
@@ -1055,6 +1056,8 @@ export async function sendMessage(
       session.permissionProfile = profile;
       session.effectivePermissionProfile = effectiveProfile;
       session.appliedMode = appliedMode;
+      if (session.appThreadId && !session.temporaryChat && !isSideQuestion)
+        recordThreadAccess(session.appThreadId, mode);
       session.collaborationMode = options?.collaborationMode ?? 'default';
       broadcastEvent(session.id, {
         type: 'access_update',
@@ -1912,7 +1915,11 @@ export function captureThreadAccessFence(threadId?: string): () => void {
   };
 }
 
-export async function invalidateThreadAccess(threadId: string): Promise<string[]> {
+export async function invalidateThreadAccess(
+  threadId: string,
+  nextMode?: CodexMode,
+): Promise<string[]> {
+  if (nextMode) setChatThreadAccessMode(threadId, nextMode);
   threadAccessRevisions.set(threadId, (threadAccessRevisions.get(threadId) ?? 0) + 1);
   const ids = [...sessions.values()]
     .filter((session) => session.appThreadId === threadId)
@@ -3030,6 +3037,15 @@ async function flushPendingPlanFeedback(session: ManagedSession): Promise<void> 
       `[Codex:${session.id.slice(0, 8)}] Failed to deliver queued plan feedback:`,
       error,
     );
+  }
+}
+
+/** Best effort: a failed write leaves the earlier limit in place and must not fail the turn. */
+function recordThreadAccess(threadId: string, mode: CodexMode): void {
+  try {
+    setChatThreadAccessMode(threadId, mode);
+  } catch (error) {
+    console.warn('[Codex] Could not record thread access:', error);
   }
 }
 

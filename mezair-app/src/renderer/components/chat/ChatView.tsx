@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { AgentUIPlanIntent, AgentUIQuestionIntent } from '../../../shared/agent-ui-intents';
 import type {
+  CodexMode,
   AgentProvider,
   ChatAttachment,
   ChatBusyEnterAction,
@@ -363,9 +364,12 @@ export function ChatView({ userRole }: ChatViewProps) {
     startNewSession,
   });
 
-  const retireThreadAccess = useCallback(async () => {
-    if (activeThreadId) await invalidateThreadAccess(activeThreadId);
-  }, [activeThreadId, invalidateThreadAccess]);
+  const retireThreadAccess = useCallback(
+    async (nextMode?: CodexMode) => {
+      if (activeThreadId) await invalidateThreadAccess(activeThreadId, nextMode);
+    },
+    [activeThreadId, invalidateThreadAccess],
+  );
   // CH1 — per-thread access level, persisted per workspace. ST9: the
   // Settings → Workspace default applies to threads without an override.
   const threadAccess = useThreadAccess(activeWorkspace?.id, activeThreadId, {

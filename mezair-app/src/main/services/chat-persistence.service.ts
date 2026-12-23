@@ -10,6 +10,7 @@ import {
 } from './thread-checkout.service.js';
 import { randomUUID } from 'node:crypto';
 import type {
+  CodexMode,
   AgentProvider,
   ChatAttachment,
   ChatGoalSnapshot,
@@ -22,6 +23,7 @@ import type {
 } from '../../shared/types.js';
 import { getDb } from '../db/database.js';
 import { isAgentProvider } from '../../shared/agent-providers.js';
+import { isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { revokeThreadSharesInBackground } from './share-deletion-hooks.js';
 
 interface TemporaryChatRecord {
@@ -1026,6 +1028,23 @@ export function setChatThreadProviderThreadId(
        WHERE id = ?`,
     )
     .run(providerThreadId, provider, new Date().toISOString(), threadId);
+}
+
+/**
+ * Access last applied to or chosen for a thread. Desktop owns the choice in its window;
+ * this copy lets other surfaces resume a thread without exceeding it.
+ */
+export function getChatThreadAccessMode(threadId: string): CodexMode | null {
+  const row = getDb().prepare('SELECT access_mode FROM chat_threads WHERE id = ?').get(threadId) as
+    { access_mode: string | null } | undefined;
+  return isPermissionMode(row?.access_mode) ? row.access_mode : null;
+}
+
+export function setChatThreadAccessMode(threadId: string, mode: CodexMode): void {
+  if (isTemporaryChatThread(threadId)) return;
+  getDb()
+    .prepare('UPDATE chat_threads SET access_mode = ? WHERE id = ? AND access_mode IS NOT ?')
+    .run(mode, threadId, mode);
 }
 
 export function setChatSessionProviderTurnId(

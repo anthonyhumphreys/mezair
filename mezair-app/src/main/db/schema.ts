@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 127;
+export const SCHEMA_VERSION = 128;
 
 export const CHECKPOINT_CLEANUP_TRIGGER_SQL = `
 DROP TRIGGER IF EXISTS queue_chat_checkpoint_cleanup;
@@ -215,7 +215,8 @@ CREATE TABLE IF NOT EXISTS chat_threads (
   summary TEXT,
   title_locked INTEGER NOT NULL DEFAULT 0,
   ag_ui_connection_id TEXT,
-  ag_ui_state_json TEXT
+  ag_ui_state_json TEXT,
+  access_mode TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ag_ui_connections (
@@ -247,6 +248,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   started_at TEXT DEFAULT (datetime('now')),
   ended_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_thread ON chat_sessions(thread_id, started_at);
 
 CREATE TABLE IF NOT EXISTS chat_messages (
   id TEXT PRIMARY KEY,
@@ -4317,6 +4319,10 @@ ALTER TABLE chat_threads ADD COLUMN ag_ui_state_json TEXT;
   127: `
 ALTER TABLE settings ADD COLUMN onboarding_step TEXT NOT NULL DEFAULT 'welcome';
 ALTER TABLE settings ADD COLUMN show_all_tools INTEGER NOT NULL DEFAULT 0;
+`,
+  128: `
+ALTER TABLE chat_threads ADD COLUMN access_mode TEXT;
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_thread ON chat_sessions(thread_id, started_at);
 `,
 };
 

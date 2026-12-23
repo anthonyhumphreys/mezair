@@ -22,6 +22,7 @@ import path from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import QRCode from 'qrcode';
 import type {
+  AgentProvider,
   CarPlayApprovalRequest,
   CarPlayDriveSnapshot,
   DriveVoiceStatus,
@@ -32,7 +33,9 @@ import type {
   Citation,
   ChatFileMentionSearchResult,
   ChatMessage,
+  ChatThread,
   CodexRegisteredSkill,
+  CodexSession,
   CompanionEnrollmentPolicy,
   CompanionPolicyState,
   CompanionPolicyTier,
@@ -71,14 +74,24 @@ import { getSettings } from './settings.service.js';
 import { getWorkspace, listWorkspaces } from './workspace.service.js';
 import { emitCompanionEvent, onCompanionEvent } from './companion-events.service.js';
 import {
+  followUpTurn,
   getCodexSession,
+  getCodexSessionModel,
   interruptTurn,
   listActiveCodexSessions,
   listPendingApprovalRequests,
   resolveApproval,
   sendMessage,
   startSession,
+  stopSessionAndWait,
 } from './codex-session.service.js';
+import {
+  listCompanionProviders,
+  resolveCompanionProvider,
+} from './local-agent-providers.service.js';
+import { resolveReviewRepairPaths } from './change-review.service.js';
+import { constrainPermissionMode } from '../../../cloud/contract/permissions.js';
+import { isAcpAgentProvider, isAgentProvider } from '../../shared/agent-providers.js';
 import { prepareChatAttachments } from './chat-attachment.service.js';
 import { searchChatFileMentions } from './chat-file-mention.service.js';
 import {
@@ -88,6 +101,8 @@ import {
   findChatAttachment,
   findChatAttachmentThreadIds,
   getChatThread,
+  getChatThreadAccessMode,
+  getChatThreadProviderBinding,
   loadChatHistory,
   saveChatEntry,
 } from './chat-persistence.service.js';
@@ -244,6 +259,8 @@ interface ChatThreadRow {
   last_message_at: string | null;
   preview: string | null;
   message_count: number;
+  provider: string | null;
+  external: number;
 }
 
 interface CompanionReviewItemRow {
@@ -1889,7 +1906,17 @@ export function getMobileOverview(requestedWorkspaceId?: string): MobileOverview
     quickActions: listMobileQuickActions(),
     companion: buildStatus(ensureMobileCompanionSettings()),
     notifications: listRecentCompanionNotifications(),
+    providers: listCompanionProviders(),
+    defaultProvider: defaultCompanionProvider(),
   };
+}
+
+function defaultCompanionProvider(): AgentProvider | undefined {
+  try {
+    return resolveCompanionProvider();
+  } catch {
+    return undefined;
+  }
 }
 
 /** Mesh's encrypted snapshot omits this host's filesystem paths. */
@@ -2327,6 +2354,14 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
         t.repo_ids_json,
         t.updated_at,
         t.last_message_at,
+        COALESCE(t.provider_thread_provider, (
+          SELECT s.provider
+          FROM chat_sessions s
+          WHERE s.thread_id = t.id
+          ORDER BY s.started_at DESC, s.rowid DESC
+          LIMIT 1
+        )) AS provider,
+        t.ag_ui_connection_id IS NOT NULL AS external,
         (
           SELECT m.content
           FROM chat_messages m
@@ -2361,6 +2396,9 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
       pendingApprovalCount: activeSession
         ? approvals.filter((approval) => approval.sessionId === activeSession.id).length
         : 0,
+      provider:
+        activeSession?.provider ?? (isAgentProvider(row.provider) ? row.provider : undefined),
+      ...(row.external ? { external: true } : {}),
     };
   });
   const representedSessionIds = new Set(
@@ -3077,6 +3115,7 @@ function mobileThreadSummaryFromSession(
     activeSessionId: session.id,
     activeSessionStatus: session.status,
     pendingApprovalCount,
+    provider: session.provider,
   };
 }
 
@@ -3103,7 +3142,7 @@ async function sendMobileMessage(
     listMobileChatThreads().find((thread) => thread.id === threadId)?.activeSessionId;
   const session = targetSessionId ? getCodexSession(targetSessionId) : null;
   if (!targetSessionId || !session) {
-    throw new Error('This thread does not have an active desktop Codex session.');
+    throw new Error('This thread has no running agent. Send again to continue it.');
   }
   if (session.provider === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
   const thread = getChatThread(threadId);
@@ -3121,11 +3160,24 @@ async function sendMobileMessage(
       threadId,
     });
   }
-  await sendMessage(targetSessionId, message.trim(), attachments, {
-    collaborationMode: input.collaborationMode,
-    reasoningEffort: input.reasoningEffort,
-    model: input.model,
-  });
+  // A second prompt must not compete with the running turn: guide Codex, queue the others.
+  if (session.status === 'busy') {
+    const result = await followUpTurn({
+      sessionId: targetSessionId,
+      requestId: randomUUID(),
+      intent: !isAcpAgentProvider(session.provider) && session.currentTurnId ? 'guide' : 'queue',
+      message: message.trim(),
+      attachments,
+    });
+    if (result.status === 'failed')
+      throw new Error(result.error ?? 'The running agent could not accept this message.');
+  } else {
+    await sendMessage(targetSessionId, message.trim(), attachments, {
+      collaborationMode: input.collaborationMode,
+      reasoningEffort: input.reasoningEffort,
+      model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
+    });
+  }
   pushCompanionNotification(
     'sessions',
     'Session updated',
@@ -3148,9 +3200,11 @@ export async function startMobileWorkflow(
   const message = input.message?.trim() || action?.prompt;
   if (!message) throw new Error('Message is required.');
 
+  if (input.threadId !== undefined) return continueMobileThread(input.threadId, input, message);
+
   const settings = getSettings();
-  if (settings.llmProvider === 'agy')
-    throw new Error('Antigravity supports local Desktop chat only.');
+  const provider = resolveCompanionProvider(input.provider);
+  const model = companionModel(provider, input.model);
   const activeWorkspaceId = settings.activeWorkspaceId;
   const targetWorkspaceId = input.workspaceId ?? activeWorkspaceId;
   const workspace = targetWorkspaceId ? safeGetWorkspace(targetWorkspaceId) : undefined;
@@ -3165,9 +3219,11 @@ export async function startMobileWorkflow(
     .map((repoId) => workspace?.repos.find((repo) => repo.id === repoId)?.path)
     .filter((repoPath): repoPath is string => Boolean(repoPath));
 
+  if (repoIds.length > 0 && repoPaths.length > 0 && repoPaths.length !== repoIds.length)
+    throw new Error('A selected repository is not in this workspace. Refresh and choose again.');
   if (repoIds.length === 0 || repoPaths.length === 0) {
     throw new Error(
-      'Add at least one repo to the active workspace before launching Codex remotely.',
+      'Add at least one repository to this workspace on your computer before starting a task.',
     );
   }
 
@@ -3185,7 +3241,8 @@ export async function startMobileWorkflow(
   try {
     session = await startSession(repoPaths, repoIds, personaId, {
       threadId: thread.id,
-      provider: settings.llmProvider,
+      provider,
+      model,
       workspace: workspace ? { workspaceId: workspace.id } : undefined,
     });
   } catch (err) {
@@ -3193,41 +3250,144 @@ export async function startMobileWorkflow(
     throw err;
   }
 
-  createChatSession(thread.id, repoIds[0] ?? null, personaId, session.id);
-  const timestamp = new Date().toISOString();
-  saveChatEntry(thread.id, repoIds[0] ?? null, session.id, {
+  return runMobileTurn({ thread, session, title, message, attachments, model, input });
+}
+
+/** ACP agents must not inherit the Codex model from Settings. */
+function companionModel(
+  provider: AgentProvider | undefined,
+  requested: string | undefined,
+  current?: string | null,
+): string | undefined {
+  return requested?.trim() || (isAcpAgentProvider(provider) ? current || 'auto' : undefined);
+}
+
+/**
+ * Continue an existing thread. The same provider resumes its own session when it can;
+ * a different provider starts on the same thread with the transcript.
+ */
+async function continueMobileThread(
+  threadId: string,
+  input: MobileStartChatInput,
+  message: string,
+): Promise<MobileStartChatResult> {
+  const thread = typeof threadId === 'string' ? getChatThread(threadId) : null;
+  if (!thread || thread.temporary)
+    throw new Error('This thread is no longer available. Refresh and try again.');
+  if (thread.externalAgentConnectionId)
+    throw new Error('This conversation runs through an external agent. Continue it on Desktop.');
+  if (input.workspaceId !== undefined && input.workspaceId !== thread.workspaceId)
+    throw new Error('This thread belongs to a different workspace. Refresh and try again.');
+
+  const live = listCompanionSessions().find((session) => session.appThreadId === threadId);
+  const binding = getChatThreadProviderBinding(threadId);
+  const summaryProvider = listMobileChatThreads().find((item) => item.id === threadId)?.provider;
+  const previous = live?.provider ?? binding?.provider ?? summaryProvider;
+  const provider = resolveCompanionProvider(
+    input.provider ?? (previous === 'agy' ? undefined : previous),
+  );
+
+  if (live && live.provider === provider && live.status !== 'error') {
+    await sendMobileMessage(threadId, { ...input, message, sessionId: live.id });
+    return mobileStartResult(threadId, getCodexSession(live.id) ?? live, message);
+  }
+  if (live && live.status !== 'ready' && live.status !== 'error')
+    throw new Error('Stop the running agent before handing this thread to another provider.');
+
+  const repoPaths =
+    resolveReviewRepairPaths(threadId, thread.repoIds) ?? threadRepoPaths(thread.repoIds);
+  if (repoPaths.length !== thread.repoIds.length)
+    throw new Error('A repository in this thread is unavailable. Reconnect it on your computer.');
+  const attachments = prepareChatAttachments(input.attachments ?? []);
+  const model = companionModel(provider, input.model);
+  // The desktop window owns per-thread access, so never exceed what it last chose.
+  const codexMode = constrainPermissionMode(
+    getSettings().codexMode ?? 'on-request',
+    getChatThreadAccessMode(threadId) ?? 'on-request',
+  );
+
+  if (live) await stopSessionAndWait(live.id);
+  const session = await startSession(repoPaths, thread.repoIds, thread.personaId, {
+    threadId,
+    provider,
+    model,
+    codexMode,
+    providerThreadId: binding?.provider === provider ? binding.providerThreadId : undefined,
+    workspace: thread.workspaceId ? { workspaceId: thread.workspaceId } : undefined,
+  });
+  return runMobileTurn({
+    thread,
+    session,
+    title: thread.title,
+    message,
+    attachments,
+    model,
+    input,
+  });
+}
+
+function threadRepoPaths(repoIds: string[]): string[] {
+  const find = getDb().prepare('SELECT path FROM repos WHERE id = ?');
+  return repoIds.flatMap((repoId) => {
+    const row = find.get(repoId) as { path: string } | undefined;
+    return row ? [row.path] : [];
+  });
+}
+
+async function runMobileTurn(turn: {
+  thread: Pick<ChatThread, 'id' | 'personaId' | 'repoIds'>;
+  session: CodexSession;
+  title: string;
+  message: string;
+  attachments: ChatAttachment[];
+  model: string | undefined;
+  input: MobileStartChatInput;
+}): Promise<MobileStartChatResult> {
+  const { thread, session, message, attachments, input } = turn;
+  const repoId = thread.repoIds[0] ?? null;
+  createChatSession(
+    thread.id,
+    repoId,
+    thread.personaId,
+    session.id,
+    session.providerThreadId ?? null,
+    session.provider,
+  );
+  saveChatEntry(thread.id, repoId, session.id, {
     id: randomUUID(),
     role: 'user',
     content: message,
     attachments,
-    timestamp,
-    personaId,
+    timestamp: new Date().toISOString(),
+    personaId: thread.personaId,
     sessionId: session.id,
     threadId: thread.id,
   });
   await sendMessage(session.id, message, attachments, {
     collaborationMode: input.collaborationMode,
     reasoningEffort: input.reasoningEffort,
-    model: input.model,
+    model: turn.model,
   });
   pushCompanionNotification(
     'sessions',
     'Workflow started',
-    `${title} is running on the desktop host.`,
+    `${turn.title} is running on the desktop host.`,
     'mobile',
   );
   emitCompanionEvent('sessions');
+  return mobileStartResult(thread.id, session, message);
+}
 
-  const threadSummary = listMobileChatThreads().find((candidate) => candidate.id === thread.id);
-  if (!threadSummary) {
-    throw new Error('Started workflow, but failed to load the new companion thread summary.');
+function mobileStartResult(
+  threadId: string,
+  session: CodexSession,
+  queuedMessage: string,
+): MobileStartChatResult {
+  const thread = listMobileChatThreads().find((candidate) => candidate.id === threadId);
+  if (!thread) {
+    throw new Error('Started workflow, but failed to load the companion thread summary.');
   }
-
-  return {
-    thread: threadSummary,
-    session,
-    queuedMessage: message,
-  };
+  return { thread, session, queuedMessage };
 }
 
 async function listMobileChatSkills(query: string) {

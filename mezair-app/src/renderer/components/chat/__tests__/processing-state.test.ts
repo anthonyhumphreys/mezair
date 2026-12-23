@@ -13,17 +13,19 @@ import {
 
 describe('processing evidence and rendering', () => {
   it.each([
-    ['--watch --interval 15', true],
-    ['--watch=true;', true],
-    ['--watch=false', false],
-  ])('shows the correct PR check state after progress for %s', (flags, watching) => {
+    ['gh pr checks 13 --watch --interval 15', true],
+    ['gh pr checks 13 --watch=true;', true],
+    ['gh pr checks 13 --watch=false', false],
+    ["/bin/zsh -lc 'gh pr checks 13 --watch'", true],
+    ['bash -c "gh pr checks 13 --watch=false"', false],
+  ])('shows the correct PR check state after progress for %s', (command, watching) => {
     const items: ChatTurnWorkItem[] = [
       {
         kind: 'event',
         sourceIndex: 0,
         event: {
           type: 'command_exec',
-          command: `gh pr checks 13 ${flags}`,
+          command,
           toolStatus: 'running',
         },
       },

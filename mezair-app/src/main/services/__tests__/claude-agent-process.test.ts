@@ -378,6 +378,11 @@ describe('Claude Code provider', () => {
   async function watchChecks() {
     await start();
     const id = send('session/prompt');
+    backgroundCommand('watch', 'bg');
+    return id;
+  }
+
+  function backgroundCommand(toolId: string, taskId: string) {
     messages.push({
       type: 'assistant',
       message: {
@@ -385,7 +390,7 @@ describe('Claude Code provider', () => {
           {
             type: 'tool_use',
             name: 'Bash',
-            id: 'watch',
+            id: toolId,
             input: { command: 'gh pr checks 13 --watch' },
           },
         ],
@@ -393,12 +398,11 @@ describe('Claude Code provider', () => {
     });
     messages.push({
       type: 'user',
-      tool_use_result: { backgroundTaskId: 'bg' },
+      tool_use_result: { backgroundTaskId: taskId },
       message: {
-        content: [{ type: 'tool_result', tool_use_id: 'watch', content: 'Running in background' }],
+        content: [{ type: 'tool_result', tool_use_id: toolId, content: 'Running in background' }],
       },
     });
-    return id;
   }
 
   function resultWithUsage(inputTokens: number) {
@@ -494,20 +498,78 @@ describe('Claude Code provider', () => {
     );
   });
 
+  it('keeps a queued follow-up when the last remaining command stops', async () => {
+    const id = await watchChecks();
+    backgroundCommand('other', 'bg2');
+    messages.push(resultWithUsage(10));
+    messages.push(checksFinished);
+    messages.push({
+      ...checksFinished,
+      task_id: 'bg2',
+      status: 'stopped',
+      summary: 'other stopped',
+    });
+    await vi.waitFor(() => expect(JSON.stringify(output)).toContain('other stopped'));
+    expect(output.some((line) => line.id === id)).toBe(false);
+    messages.push({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done' }] } });
+    messages.push(resultWithUsage(15));
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } }),
+    );
+  });
+
+  it.each(['confirmed', 'rejected'])(
+    'keeps ownership of an interrupted turn until the task stop is %s',
+    async (outcome) => {
+      const id = await watchChecks();
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('gh pr checks'));
+      const stop = Promise.withResolvers<void>();
+      stopTask.mockReturnValueOnce(stop.promise);
+      send('session/cancel');
+      await vi.waitFor(() => expect(stopTask).toHaveBeenCalledWith('bg'));
+      messages.push(resultWithUsage(10));
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
+      expect(output.some((line) => line.id === id)).toBe(false);
+      if (outcome === 'rejected') {
+        stop.reject(new Error('Cannot stop task'));
+        await vi.waitFor(() => expect(proc.signalCode).toBe('SIGTERM'));
+        expect(output.some((line) => line.id === id)).toBe(false);
+      } else {
+        stop.resolve();
+        await vi.waitFor(() =>
+          expect(output).toContainEqual({
+            jsonrpc: '2.0',
+            id,
+            result: { stopReason: 'cancelled' },
+          }),
+        );
+        expect(proc.signalCode).toBeNull();
+      }
+    },
+  );
+
+  it('stops a task whose ID only arrives after the interrupt', async () => {
+    await start();
+    const id = send('session/prompt');
+    send('session/cancel');
+    backgroundCommand('watch', 'late');
+    messages.push(resultWithUsage(10));
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
+    );
+    expect(stopTask).toHaveBeenCalledWith('late');
+  });
+
   it('cancels an idle background wait without requiring another SDK result', async () => {
     const id = await watchChecks();
     messages.push(resultWithUsage(10));
     await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
-    let stopped!: () => void;
-    stopTask.mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        stopped = resolve;
-      }),
-    );
+    const stop = Promise.withResolvers<void>();
+    stopTask.mockReturnValueOnce(stop.promise);
     send('session/cancel');
     await vi.waitFor(() => expect(stopTask).toHaveBeenCalledWith('bg'));
     expect(output.some((line) => line.id === id)).toBe(false);
-    stopped();
+    stop.resolve();
     await vi.waitFor(() =>
       expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
     );

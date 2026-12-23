@@ -422,7 +422,7 @@ export function TurnWorkMessage({
         item.event.type === 'command_exec' &&
         item.event.toolStatus === 'running' &&
         /\bgh\s+pr\s+checks\b[^;&|\n]*\s--watch(?:=true)?(?=$|[\s;&|])/.test(
-          item.event.command ?? '',
+          displayCommand(item.event.command ?? ''),
         ),
     );
   const detail = watchingChecks

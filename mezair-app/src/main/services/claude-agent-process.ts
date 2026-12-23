@@ -42,9 +42,9 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
   private query?: Query;
   private sessionId = '';
   private promptId?: string | number;
-  private cancelled = false;
+  private cancellation?: Promise<unknown>;
   private readonly backgroundCommands = new Map<string, string>();
-  private commandPhase: 'active' | 'notified' | 'waiting' = 'active';
+  private commandPhase: 'active' | 'notified' | 'waiting' | 'resuming' = 'active';
   private resultSequence = 0;
   private closed = false;
   private streamedText = false;
@@ -152,7 +152,7 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
           content.push({ type: 'text', text: `Attached file: ${fileURLToPath(item.uri)}` });
       }
       this.promptId = id;
-      this.cancelled = false;
+      this.cancellation = undefined;
       this.resultSequence = 0;
       this.queued.push({
         type: 'user',
@@ -162,18 +162,22 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       });
       this.wake?.();
     } else if (method === 'session/cancel') {
-      this.cancelled = true;
       const pending = this.promptId;
+      if (pending === undefined || this.cancellation) return;
       // interrupt() alone leaves idle Bash tasks running and the CLI can resume later.
       try {
-        await Promise.all([this.stopBackgroundCommands(), this.requireQuery().interrupt()]);
+        this.cancellation = Promise.all([
+          this.stopBackgroundCommands(),
+          this.requireQuery().interrupt(),
+        ]);
+        await this.cancellation;
       } catch (error) {
         // Do not leave an unconfirmed stop free to resume in a subsequent turn.
-        if (this.backgroundCommands.size && pending === this.promptId) this.kill();
+        if (pending === this.promptId) this.kill();
         throw error;
       }
       // An idle CLI has already sent its result and may never send another.
-      if (pending !== undefined && pending === this.promptId && this.commandPhase === 'waiting') {
+      if (pending === this.promptId && this.awaitingFollowUp()) {
         this.finishPrompt('cancelled');
       }
     } else {
@@ -189,6 +193,10 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
   private stopBackgroundCommands(): Promise<void[]> {
     const query = this.requireQuery();
     return Promise.all(Array.from(this.backgroundCommands.keys(), (id) => query.stopTask(id)));
+  }
+
+  private awaitingFollowUp(): boolean {
+    return this.commandPhase === 'waiting' || this.commandPhase === 'resuming';
   }
 
   private async *prompts(): AsyncGenerator<SDKUserMessage> {
@@ -419,7 +427,7 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       const toolCallId = this.backgroundCommands.get(message.task_id);
       if (!toolCallId) return;
       this.backgroundCommands.delete(message.task_id);
-      if (this.cancelled && message.status === 'stopped') return;
+      if (this.cancellation && message.status === 'stopped') return;
       this.update({
         sessionUpdate: 'tool_call_update',
         toolCallId,
@@ -427,18 +435,19 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
         rawOutput: message.summary,
       });
       const resumes = message.status !== 'stopped' && !message.skip_transcript && !message.ambient;
-      if (this.commandPhase === 'active' && resumes) this.commandPhase = 'notified';
-      if (
-        !resumes &&
+      if (resumes) {
+        // Another command may stop before the queued response starts.
+        this.commandPhase = this.awaitingFollowUp() ? 'resuming' : 'notified';
+      } else if (
         !this.backgroundCommands.size &&
         this.commandPhase === 'waiting' &&
-        !this.cancelled
+        !this.cancellation
       )
         this.finishPrompt(message.status === 'stopped' ? 'cancelled' : 'end_turn');
       return;
     }
     if (
-      this.commandPhase === 'waiting' &&
+      this.awaitingFollowUp() &&
       (message.type === 'assistant' ||
         message.type === 'stream_event' ||
         (message.type === 'system' && message.subtype === 'init'))
@@ -514,6 +523,8 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
         ) {
           this.backgroundCommands.set(taskId, block.tool_use_id);
           this.tools.delete(block.tool_use_id);
+          // The CLI can acknowledge a new task after cancellation has already started.
+          if (this.cancellation) await this.requireQuery().stopTask(taskId);
           continue;
         }
         const content: Array<Record<string, unknown>> = [];
@@ -572,8 +583,11 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
         this.usage = totals;
         this.cost = message.total_cost_usd ?? 0;
       }
-      if (this.cancelled) this.finishPrompt('cancelled');
-      else if (message.is_error || message.subtype !== 'success') {
+      if (this.cancellation) {
+        // An interrupt result can arrive before the SDK confirms the task stops.
+        await this.cancellation;
+        if (this.promptId === id) this.finishPrompt('cancelled');
+      } else if (message.is_error || message.subtype !== 'success') {
         if (this.backgroundCommands.size) await this.stopBackgroundCommands();
         this.finishPrompt(
           new Error('errors' in message ? message.errors.join('\n') : message.result),
@@ -581,7 +595,7 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       } else if (this.backgroundCommands.size || this.commandPhase === 'notified') {
         // Streaming input lets the CLI resume itself. Keep the original RPC
         // open until that follow-up produces its own result.
-        this.commandPhase = 'waiting';
+        this.commandPhase = this.commandPhase === 'notified' ? 'resuming' : 'waiting';
       } else this.finishPrompt('end_turn');
     }
   }

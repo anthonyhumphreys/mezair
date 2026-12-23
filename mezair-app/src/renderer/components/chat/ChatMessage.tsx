@@ -55,7 +55,7 @@ import {
   getProcessingState,
   type ProcessingState,
 } from './processing-state';
-import { displayCommand } from '../../utils/command-display';
+import { displayCommand, watchesPullRequestChecks } from '../../utils/command-display';
 import { buildChatRequestTargetDomId, getChatQuestionTargetId } from './chat-run-outcome';
 import {
   ChatRequestEvidence,
@@ -421,9 +421,7 @@ export function TurnWorkMessage({
         item.kind === 'event' &&
         item.event.type === 'command_exec' &&
         item.event.toolStatus === 'running' &&
-        /\bgh\s+pr\s+checks\b[^;&|\n]*\s--watch(?:=true)?(?=$|[\s;&|])/.test(
-          displayCommand(item.event.command ?? ''),
-        ),
+        watchesPullRequestChecks(item.event.command ?? ''),
     );
   const detail = watchingChecks
     ? 'Waiting for checks'

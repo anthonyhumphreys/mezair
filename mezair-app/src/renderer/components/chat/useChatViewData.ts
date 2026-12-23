@@ -5,11 +5,10 @@ import { applyExecutionLifecycle } from '../../utils/execution-topology';
 
 /**
  * Data subscriptions for ChatView — extracted (Phase 5 split):
- * active session polling, recent agent-run polling, and the execution
+ * active session polling and the execution
  * lifecycle event reducer that feeds the Activity panel topology.
  */
-export function useChatViewData(activeWorkspaceId: string | undefined) {
-  const [recentRuns, setRecentRuns] = useState<AgentRunSummary[]>([]);
+export function useChatViewData() {
   const [activeSessions, setActiveSessions] = useState<CodexSession[]>([]);
   const [executionSessionStates, setExecutionSessionStates] = useState<
     Parameters<typeof applyExecutionLifecycle>[0]
@@ -42,29 +41,26 @@ export function useChatViewData(activeWorkspaceId: string | undefined) {
     };
   }, []);
 
-  useEffect(() => {
-    if (!activeWorkspaceId) {
-      setRecentRuns([]);
-      return;
-    }
+  return { activeSessions, executionSessionStates, setExecutionSessionStates };
+}
 
+/** Only the visible Activity history needs workspace-wide evidence counts. */
+export function useRecentRuns(workspaceId: string | undefined) {
+  const [history, setHistory] = useState<{ workspaceId: string; runs: AgentRunSummary[] }>();
+
+  useEffect(() => {
+    if (!workspaceId) return;
     let cancelled = false;
-    const refresh = () => {
-      return window.mezair.agentRuns
-        .list(activeWorkspaceId, 20)
-        .then((runs) => {
-          if (!cancelled) setRecentRuns(runs);
-        })
-        .catch(() => {
-          if (!cancelled) setRecentRuns([]);
-        });
-    };
-    const stop = pollWhileVisible(refresh, 10_000);
+    const stop = pollWhileVisible(async () => {
+      const runs = await window.mezair.agentRuns.list(workspaceId, 20).catch(() => []);
+      if (!cancelled) setHistory({ workspaceId, runs });
+    }, 10_000);
     return () => {
       cancelled = true;
       stop();
     };
-  }, [activeWorkspaceId]);
+  }, [workspaceId]);
 
-  return { recentRuns, activeSessions, executionSessionStates, setExecutionSessionStates };
+  if (!workspaceId) return [];
+  return history?.workspaceId === workspaceId ? history.runs : undefined;
 }

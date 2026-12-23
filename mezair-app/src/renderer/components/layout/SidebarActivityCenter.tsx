@@ -12,6 +12,7 @@ import type { RunStatus } from '../../../shared/run-types';
 import { useChatNavigation } from '../../contexts/ChatContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { useRepoIndex } from '../../contexts/RepoIndexContext';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import { WORKSPACE_REPOSITORIES_PATH } from '../../utils/sidebar-navigation';
 
 export type SidebarActivityStatus = 'running' | 'queued' | 'ready' | 'warning' | 'error';
@@ -79,7 +80,7 @@ function useSidebarActivityData(): SidebarActivityValue {
 
     let cancelled = false;
     const refresh = () => {
-      window.mezair.agentRuns
+      return window.mezair.agentRuns
         .list(activeWorkspace.id, 12)
         .then((runs) => {
           if (!cancelled) setAgentRuns(runs);
@@ -89,11 +90,10 @@ function useSidebarActivityData(): SidebarActivityValue {
         });
     };
 
-    refresh();
-    const interval = window.setInterval(refresh, 5000);
+    const stop = pollWhileVisible(refresh, 5000);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      stop();
     };
   }, [activeWorkspace?.id]);
 
@@ -105,7 +105,7 @@ function useSidebarActivityData(): SidebarActivityValue {
 
     let cancelled = false;
     const refresh = () => {
-      window.mezair.automations
+      return window.mezair.automations
         .triage(activeWorkspace.id)
         .then((items) => {
           if (!cancelled) setAutomationTriage(items);
@@ -115,11 +115,10 @@ function useSidebarActivityData(): SidebarActivityValue {
         });
     };
 
-    refresh();
-    const interval = window.setInterval(refresh, 10000);
+    const stop = pollWhileVisible(refresh, 10000);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      stop();
     };
   }, [activeWorkspace?.id]);
 
@@ -132,7 +131,9 @@ function useSidebarActivityData(): SidebarActivityValue {
 
     let cancelled = false;
     const refresh = () => {
-      Promise.all(repoIds.map((repoId) => window.mezair.run.getStatus(repoId).catch(() => null)))
+      return Promise.all(
+        repoIds.map((repoId) => window.mezair.run.getStatus(repoId).catch(() => null)),
+      )
         .then((statuses) => {
           if (!cancelled) {
             setRunStatuses(statuses.filter((status): status is RunStatus => !!status?.running));
@@ -143,18 +144,17 @@ function useSidebarActivityData(): SidebarActivityValue {
         });
     };
 
-    refresh();
-    const interval = window.setInterval(refresh, 5000);
+    const stop = pollWhileVisible(refresh, 5000);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      stop();
     };
   }, [repos]);
 
   useEffect(() => {
     let cancelled = false;
     const refresh = () => {
-      window.mezair.simulatorPreview
+      return window.mezair.simulatorPreview
         .getStatus()
         .then((status) => {
           if (!cancelled) setSimulatorStatus(status);
@@ -164,11 +164,10 @@ function useSidebarActivityData(): SidebarActivityValue {
         });
     };
 
-    refresh();
-    const interval = window.setInterval(refresh, 5000);
+    const stop = pollWhileVisible(refresh, 5000);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      stop();
     };
   }, []);
 

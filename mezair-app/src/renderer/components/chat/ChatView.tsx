@@ -346,8 +346,7 @@ export function ChatView({ userRole }: ChatViewProps) {
 
   const panels = useChatPanels();
 
-  const { recentRuns, activeSessions, executionSessionStates, setExecutionSessionStates } =
-    useChatViewData(panels.activityOpen ? activeWorkspace?.id : undefined);
+  const { activeSessions, executionSessionStates, setExecutionSessionStates } = useChatViewData();
 
   const {
     pendingWorkflowAction,
@@ -1417,7 +1416,7 @@ export function ChatView({ userRole }: ChatViewProps) {
           workspaceName: isTemporaryChat
             ? 'Temporary chat'
             : (activeWorkspace?.name ?? 'workspace'),
-          runs: recentRuns,
+          workspaceId: activeWorkspace?.id,
           topology: executionTopology,
           lastViewedAt:
             threadViewSnapshot?.threadId === activeThreadId
@@ -1464,7 +1463,6 @@ export function ChatView({ userRole }: ChatViewProps) {
       activeWorkspace?.name,
       requestChatAction,
       showActivitySidebar,
-      recentRuns,
       executionTopology,
       threadViewSnapshot,
       activeThreadId,

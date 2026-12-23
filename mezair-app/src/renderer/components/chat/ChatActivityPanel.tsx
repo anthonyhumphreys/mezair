@@ -3,6 +3,7 @@ import { Bot, CheckCircle2, Target, X } from 'lucide-react';
 import type { AgentRunSummary, ChatGoalSnapshot, ChatThread } from '../../../shared/types';
 import type { ExecutionTopology } from '../../utils/execution-topology';
 import { ExecutionTopologyPanel } from './ExecutionTopologyPanel';
+import { useRecentRuns } from './useChatViewData';
 import { formatGoalStatus } from './chat-view-utils';
 
 type ActivitySection = 'current' | 'history';
@@ -14,7 +15,7 @@ type ActivitySection = 'current' | 'history';
  */
 export function AgentActivitySidebar({
   workspaceName,
-  runs,
+  workspaceId,
   topology,
   activeGoal,
   busy,
@@ -34,7 +35,7 @@ export function AgentActivitySidebar({
   agentLabel = 'The agent',
 }: {
   workspaceName: string;
-  runs: AgentRunSummary[];
+  workspaceId: string | undefined;
   topology: ExecutionTopology;
   activeGoal: ChatGoalSnapshot | null;
   busy: boolean;
@@ -59,6 +60,7 @@ export function AgentActivitySidebar({
   agentLabel?: string;
 }) {
   const [section, setSection] = useState<ActivitySection>('current');
+  const runs = useRecentRuns(section === 'history' ? workspaceId : undefined);
   const panelRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<ActivitySection, HTMLButtonElement | null>>({
     current: null,
@@ -180,9 +182,9 @@ export function AgentActivitySidebar({
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto py-2">
             <p className="px-3 pb-2 text-xs text-text-tertiary">Recent in {workspaceName}</p>
-            {runs.length === 0 ? (
+            {!runs || runs.length === 0 ? (
               <p className="px-2 py-4 text-center text-sm text-text-tertiary">
-                No run history captured yet.
+                {runs ? 'No run history captured yet.' : 'Loading run history…'}
               </p>
             ) : (
               runs.map((run) => (

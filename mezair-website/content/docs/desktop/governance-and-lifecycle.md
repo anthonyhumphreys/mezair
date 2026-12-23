@@ -37,6 +37,10 @@ The default stages can be changed per workspace. You can update their labels, or
 
 Gate templates define the evidence expected at each checkpoint. Readiness checks inspect the current lifecycle item against a selected gate and report missing or available evidence.
 
+For **Document Requirement** and **ADR Exists**, enter exact repository-relative paths, one per line. Choose whether one or every listed file must contain text and whether one or every linked repository must match. Leave ADR paths blank to use automatic discovery. A file match confirms presence only. Review its relevance and approval separately.
+
+For evidence held outside the repository, choose **Work Item or external document** and describe where to find it. The automatic check stays pending. Review the evidence manually and record your decision.
+
 A recorded decision includes the gate, outcome, decision maker, and optional conditions or rationale. Decisions are durable workspace evidence. Record the actual reviewer and reason; a model-generated name defeats the audit trail with impressive efficiency.
 
 Gate templates are configurable and can be reset. Changing a template affects future readiness checks. It does not rewrite past decisions.

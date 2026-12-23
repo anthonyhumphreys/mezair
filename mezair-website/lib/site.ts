@@ -36,10 +36,9 @@ export const featureBeta = {
 } as const;
 
 export const individualMonthlyPrice = "£8.99";
-export const hostedSignupNotice = "Hosting is invite-only until full public launch.";
 
 /** Agent providers Mezair Desktop can drive today (mezair-app/src/shared/agent-providers.ts). */
-export const desktopProviders = ["Codex", "Claude Code", "Grok Build", "Devin", "OpenAI", "Azure OpenAI", "LLMGateway"] as const;
+export const desktopProviders = ["Codex", "Claude Code", "Grok Build", "Devin", "OpenAI", "Azure AI Foundry", "LLMGateway"] as const;
 
 export type ProductId = "desktop" | "sync" | "compliance" | "registry" | "node-base" | "cloud";
 
@@ -73,7 +72,7 @@ export const desktop: Product = {
   repoName: "mezair-app/",
   tagline: "The open-source harness for coding agents.",
   description:
-    "Mezair Desktop gives each repo a workspace where you plan with an agent, watch it work, and review every change before you keep it. The app runs locally and connects to Codex, Claude Code, Grok Build, Devin, OpenAI, Azure OpenAI or LLMGateway with your own provider account. No Mezair account is needed for local use.",
+    "Mezair Desktop gives each repo a workspace where you plan with an agent, watch it work, and review every change before you keep it. The app runs locally and connects to Codex, Claude Code, Grok Build, Devin, OpenAI, Azure AI Foundry or LLMGateway with your own provider account. No Mezair account is needed for local use.",
   boundary:
     "Runs your local workflow: repositories, agent sessions, terminals, reviews and the notes you hand on with finished work.",
   status: "Beta. Builds for macOS (Apple silicon), Windows and Linux ship from GitHub releases. User-definable software factories are in beta.",
@@ -85,7 +84,7 @@ export const desktop: Product = {
   repoHref: desktopRepositoryUrl,
   command: "pnpm dev",
   points: [
-    "Run Codex, Claude Code, Grok Build, Devin, OpenAI, Azure OpenAI or LLMGateway against a real checkout",
+    "Run Codex, Claude Code, Grok Build, Devin, OpenAI, Azure AI Foundry or LLMGateway against a real checkout",
     "Review diffs, test runs and security findings before you accept a change",
     "Threads and terminals keep running while you switch workspaces",
     "Work items, automations and multi-agent workflows with a human sign-off",
@@ -233,7 +232,7 @@ export const cloud: Product = {
   boundary:
     "Provides the backend tools for your own apps. It is separate from Desktop and the optional hosted Sync service.",
   status:
-    "Beta. The runtime, CLI and AWS preview work today. Hosted Mezair Cloud Agents is coming soon.",
+    "Beta. The runtime, CLI and AWS preview work today. Mezair Cloud Agents is in development with limited beta access.",
   statusLabel: "Beta",
   icon: Cloud,
   href: "/docs/cloud",
@@ -274,58 +273,6 @@ export const accountNavItems = [
   { label: "Data", href: "/account/data" }
 ];
 
-/** Where Sync & Mesh can keep your encrypted state. */
-export const syncBackends = [
-  {
-    name: "Just this machine",
-    body: "No workspace data goes to a Sync backend. No Mezair account needed. This is where every workspace starts.",
-    cost: "Free"
-  },
-  {
-    name: "Mezair-hosted",
-    body: "We run the backend and keep it updated. Request access through the waitlist; once approved, choose a subscription. Production hosting is not available yet.",
-    cost: `From ${individualMonthlyPrice} a month`
-  },
-  {
-    name: "Your Cloudflare account",
-    body: "Deploy the official backend with one command: mezair-cloud mesh apply.",
-    cost: "Free, plus your Cloudflare bill"
-  },
-  {
-    name: "Any compatible server",
-    body: "Point Mezair at your own implementation. A conformance suite checks Sync today.",
-    cost: "You run it"
-  }
-];
-
-/** Temporary environments a Desktop workflow can ask for. */
-export const agentEnvironments = [
-  {
-    provider: "AWS Lambda MicroVM",
-    detail: "An isolated workspace in the AWS account you connect.",
-    status: "Works today",
-    href: "/docs/cloud/aws-preview"
-  },
-  {
-    provider: "Cloudflare Sandbox",
-    detail: "A sandbox provisioner you deploy to your Cloudflare account.",
-    status: "Works today",
-    href: "/docs/cloud/agent-sandboxes"
-  },
-  {
-    provider: "Vercel Sandbox",
-    detail: "Short-lived sandboxes in the Vercel account you connect.",
-    status: "Works today",
-    href: "/docs/cloud/agent-sandboxes"
-  },
-  {
-    provider: "Mezair Cloud Agents",
-    detail: "Machines we run for you, as a separate fixed monthly add-on.",
-    status: "Coming soon",
-    href: "/pricing#hosted-compute"
-  }
-] as const;
-
 export type Plan = {
   id: "desktop" | "sync" | "compliance" | "team" | "self-host";
   name: string;
@@ -337,7 +284,6 @@ export type Plan = {
   cta: { label: string; href: string };
   /** An honest caveat shown under the features. */
   note?: string;
-  featured?: boolean;
 };
 
 /**
@@ -352,13 +298,62 @@ export const plans: Plan[] = [
     cadence: "forever",
     summary: "The whole app, on your machine.",
     features: [
-      "Codex, Claude Code, Grok Build, Devin, OpenAI, Azure OpenAI and LLMGateway agents",
+      "Codex, Claude Code, Grok Build, Devin, OpenAI, Azure AI Foundry and LLMGateway agents",
       "Review every change before you keep it",
       "Terminals, editor, work items and automations",
       "Repos and chat history stored locally",
       "Open source under the MIT licence"
     ],
     cta: { label: "Download for Mac · Apple silicon", href: latestDesktopDmgUrl }
+  },
+  {
+    id: "self-host",
+    name: "Self-hosted Sync & Mesh",
+    price: "Free",
+    cadence: "you pay your host",
+    summary: "Run the Sync & Mesh backend yourself.",
+    features: [
+      "The same open-source backend we run",
+      "Deploys to your Cloudflare account with one command",
+      "Your Sync data stays on the server you choose",
+      "Community support on GitHub"
+    ],
+    cta: { label: "Read the self-host guide", href: "/docs/sync/self-deploy" }
+  },
+  {
+    id: "sync",
+    name: "Hosted Sync & Mesh",
+    price: individualMonthlyPrice,
+    cadence: "a month",
+    annual: "or £89.90 a year",
+    summary: "Encrypted sync and Mesh jobs across your machines.",
+    features: [
+      "Everything in Desktop",
+      "Mezair Compliance project packs and evidence",
+      "Encrypted sync of workspaces, templates, agents and settings",
+      "Send jobs to your other machines with Mesh",
+      "Hand a running session to another machine",
+      "Encrypted share links, with 10 GB of storage",
+      "Up to 5 devices"
+    ],
+    cta: { label: "Join the waitlist", href: "/waitlist" }
+  },
+  {
+    id: "team",
+    name: "Hosted Team",
+    price: "£12",
+    cadence: "per member a month",
+    annual: "or £120 per member a year",
+    summary: "Shared setups for people who work together.",
+    features: [
+      "Everything in Sync, for each member",
+      "Share workspace templates and custom agents across your team",
+      "Add and remove members, and see their devices",
+      "One invoice for the organisation",
+      "Up to 10 devices and 25 GB of share storage per member"
+    ],
+    note: "Minimum 5 members. Team sharing and device administration are planned features.",
+    cta: { label: "Join the waitlist", href: "/waitlist" }
   },
   {
     id: "compliance",
@@ -373,85 +368,35 @@ export const plans: Plan[] = [
       "Project-scoped agent connections",
       "Section reviews and PDF exports"
     ],
-    note: "Already included with paid hosted Sync and assigned Team seats.",
+    note: "Included with paid hosted Sync & Mesh and assigned Team seats. Check your account for checkout availability.",
     cta: { label: "Explore Compliance", href: "/products/compliance" }
-  },
-  {
-    id: "sync",
-    name: "Sync",
-    price: individualMonthlyPrice,
-    cadence: "a month",
-    annual: "or £89.90 a year",
-    summary: "Encrypted sync and Mesh jobs across your machines.",
-    features: [
-      "Everything in Desktop",
-      "Mezair Compliance project packs and evidence",
-      "Encrypted sync of workspaces, templates, agents and settings",
-      "Send jobs to your other machines with Mesh",
-      "Hand a running session to another machine",
-      "Encrypted share links, with 10 GB of storage",
-      "Up to 5 devices"
-    ],
-    cta: { label: "Request beta access", href: "/waitlist" },
-    featured: true
-  },
-  {
-    id: "team",
-    name: "Team",
-    price: "£12",
-    cadence: "per member a month",
-    annual: "or £120 per member a year",
-    summary: "Shared setups for people who work together.",
-    features: [
-      "Everything in Sync, for each member",
-      "Share workspace templates and custom agents across your team",
-      "Add and remove members, and see their devices",
-      "One invoice for the organisation",
-      "Up to 10 devices and 25 GB of share storage per member"
-    ],
-    note: "Minimum 5 members. Team sharing and device administration are planned features.",
-    cta: { label: "Request beta access", href: "/waitlist" }
-  },
-  {
-    id: "self-host",
-    name: "Self-hosted backend",
-    price: "Free",
-    cadence: "you pay your host",
-    summary: "Run the Sync & Mesh backend yourself.",
-    features: [
-      "The same open-source backend we run",
-      "Deploys to your Cloudflare account with one command",
-      "Your Sync data stays on the server you choose",
-      "Community support on GitHub"
-    ],
-    cta: { label: "Read the self-host guide", href: "/docs/sync/self-deploy" }
   }
 ];
 
 export const pricingFaqs = [
   {
     q: "Is Mezair Desktop really free?",
-    a: "Yes. The desktop app is free and open source, with no account needed for local use. The self-hosted Sync & Mesh backend is free too; you cover your own infrastructure. Hosted Sync & Mesh and standalone Compliance are paid subscriptions. Model providers bill you separately."
+    a: "Yes. The desktop app is free and open source, with no account needed for local use. The self-hosted Sync & Mesh backend is free too. You cover your own infrastructure. Hosted Sync & Mesh and standalone Compliance are paid subscriptions. Model providers bill you separately."
   },
   {
     q: "Can I use my Claude Code subscription?",
-    a: "Yes. Install and sign in to Claude Code on your computer, then enable it in Mezair Settings. Choose a model from your CLI's catalog or keep your configured default. Claude's model access and usage limits apply; Mezair does not require a separate Anthropic API key for this login path."
+    a: "Yes. Install and sign in to Claude Code on your computer, then enable it in Mezair Settings. Choose a model from your CLI's catalog or keep your configured default. Claude's model access and usage limits apply. Mezair does not require a separate Anthropic API key for this login path."
   },
   {
     q: "How does hosted signup work?",
-    a: "Signup is invite-only until full public launch. Waitlist approval lets you create an account and subscribe; an active subscription is required for hosted Sync & Mesh. Approval does not include a free subscription. Self-hosting needs no Mezair subscription."
+    a: "Join the waitlist for hosted Sync & Mesh and Cloud Agents. A Sync & Mesh invitation does not guarantee Cloud Agents access. Paid hosted signup is still closed. When it opens, hosted Sync & Mesh will require a subscription."
   },
   {
     q: "Why charge for Mezair-hosted Sync?",
     a: "Running encrypted sync, job routing and share storage costs money every month. Charging for the hosted service keeps the desktop app free and keeps the project going."
   },
   {
-    q: "Do you see my code or chats?",
+    q: "Does Workspace Sync copy my code or chats?",
     a: "No. Workspace Sync excludes repository files, credentials and chat transcripts. What does sync is encrypted on your device with a key the server never has."
   },
   {
     q: "What about model and cloud costs?",
-    a: "You bring your own accounts. Anthropic, OpenAI, Azure, AWS, Cloudflare and the rest bill you directly; Mezair doesn't add a margin."
+    a: "You bring your own accounts. Anthropic, OpenAI, Azure, AWS, Cloudflare and the rest bill you directly. Mezair doesn't add a margin."
   },
   {
     q: "Can I leave?",

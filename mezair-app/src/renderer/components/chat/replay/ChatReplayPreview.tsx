@@ -626,10 +626,10 @@ export function ChatReplayPreview() {
                 }
                 onSideQuestion={askSyntheticSideQuestion}
                 personaColour="#48d597"
-                model="gpt-6.1-sol"
+                model="gpt-6.3-astra"
                 modelProvider="codex"
-                reasoningLevel="xhigh"
-                reasoningOptions={['medium', 'high', 'xhigh']}
+                reasoningLevel="persistent"
+                reasoningOptions={['medium', 'high', 'xhigh', 'persistent']}
                 draftKey={`mezair:chat-replay:${scenario.id}:${selectedThreadId}`}
                 prefill={reviewPrefill}
                 showSyntaxHint={false}

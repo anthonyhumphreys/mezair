@@ -40,11 +40,11 @@ const text: Record<ScreenId, ScreenText> = {
     caption: "The iPhone companion: approve a waiting agent and watch the rest run."
   },
   "desktop-run-complete": {
-    alt: "Mezair Desktop in the Acme workspace. A Codex thread asked to raise the checkout retry limit to five. The run finished in six actions; the answer explains the change, notes that the fifth attempt waits 1.6 seconds, reports 14 passing tests and offers Review these changes for two edited files.",
+    alt: "Mezair Desktop in the Acme workspace. A Codex thread using GPT-6.3 Astra with Persistent reasoning was asked to raise the checkout retry limit to five. The run finished in six actions; the answer explains the change, notes that the fifth attempt waits 1.6 seconds, reports 14 passing tests and offers Review these changes for two edited files.",
     caption: "A finished run with the agent's answer and the two files it changed."
   },
   "desktop-run-steps": {
-    alt: "The same Mezair thread with the work expanded: read src/lib/retry.ts, searched for withRetry, edited test/retry.test.ts, ran pnpm test -- retry with one failure, edited src/lib/retry.ts, then ran pnpm test with 14 passing.",
+    alt: "The GPT-6.3 Astra thread with Persistent reasoning and the work expanded: read src/lib/retry.ts, searched for withRetry, edited test/retry.test.ts, ran pnpm test -- retry with one failure, edited src/lib/retry.ts, then ran pnpm test with 14 passing.",
     caption: "Each step the agent took, including the failing test it wrote first."
   },
   "factories-line": {
@@ -60,7 +60,7 @@ const text: Record<ScreenId, ScreenText> = {
     caption: "Reusable agent workflows and the factories that use them."
   },
   "mesh-jobs": {
-    alt: "Mesh jobs in Settings. A start-session job runs on studio-mac with its live attempt stream: checkout verified, pnpm install, a failing test, an edit and 14 passing tests, with a marked gap in the stream. Other jobs show Needs approval, Completed, Lost contact and Stopping.",
+    alt: "Mesh jobs in Settings. A Codex job using GPT-6.3 Astra with Persistent reasoning runs on studio-mac with its live attempt stream: checkout verified, pnpm install, a failing test, an edit and 14 passing tests, with a marked gap in the stream. Other jobs show Needs approval, Completed, Lost contact and Stopping.",
     caption: "Jobs on your other machines, with the output of the running job."
   },
   "mesh-approval": {

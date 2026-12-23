@@ -1,141 +1,96 @@
 import Link from "next/link";
-import type { Metadata } from "next";
-import { Check, Plus } from "lucide-react";
-
-import { Button } from "@/components/ui/button";
-import { SiteFooter } from "@/components/site/footer";
-import { SiteHeader } from "@/components/site/header";
+import { Plus } from "lucide-react";
+import { Hero, MarketingPage, Waitlist } from "@/components/marketing/page";
 import { pageMetadata } from "@/lib/metadata";
-import { hostedSignupNotice, individualMonthlyPrice, plans, pricingFaqs } from "@/lib/site";
+import { plans, pricingFaqs, releasesUrl } from "@/lib/site";
 
-export const metadata: Metadata = pageMetadata({
+export const metadata = pageMetadata({
   title: "Pricing | Mezair",
   description:
-    `Desktop is free. Standalone Compliance costs ${planPrice("compliance")}. Paid hosted Sync & Mesh starts at ${individualMonthlyPrice} a month and includes Compliance.`,
+    "Desktop is free. Compare self-hosting with planned hosted Sync & Mesh prices, standalone Compliance and limited Cloud Agents beta access.",
   path: "/pricing"
 });
 
-function planPrice(id: (typeof plans)[number]["id"]) {
-  const plan = plans.find((item) => item.id === id);
-  return plan ? `${plan.price} ${plan.cadence}` : "";
-}
-
-const bill = [
-  { item: "Mezair Desktop", who: "Nobody. It's free and MIT licensed.", amount: "Free" },
-  { item: "Hosted Sync & Mesh", who: "Mezair, once paid signup opens", amount: planPrice("sync") },
-  { item: "Mezair Compliance (Beta)", who: "Project packs, agent evidence, reviews and PDF exports", amount: planPrice("compliance") + " or included with paid Sync & Mesh" },
-  { item: "Hosted Team", who: "Mezair, once paid signup opens", amount: planPrice("team") },
-  { item: "Self-hosted Sync backend", who: "Your host, such as Cloudflare", amount: "No Mezair fee" },
-  {
-    item: "Models and sandboxes",
-    who: "Your providers: OpenAI, Azure, AWS, Cloudflare, Vercel and the rest",
-    amount: "No Mezair margin"
-  },
-  { item: "Mezair Cloud Agents", who: "Separate fixed monthly add-on for machines we host.", amount: "Coming soon" }
-];
-
 export default function PricingPage() {
   return (
-    <div className="cine min-h-screen">
-      <SiteHeader active="pricing" showThemeToggle={false} />
-      <main id="main-content">
-        <section className="cine-hero cine-lit" aria-labelledby="pricing-title">
-          <div className="cine-wide">
-            <div className="pricing-intro">
-              <h1 id="pricing-title" className="cine-title pricing-title">
-                Pricing
-              </h1>
-              <p className="cine-lede mt-5">
-                The app is free. Self-host Sync &amp; Mesh for free, or let us run it for you.
+    <MarketingPage active="/pricing">
+      <Hero
+        title="Pricing."
+        secondary={
+          <Link className="text-link" prefetch={false} href="/account/billing">
+            Check your account
+          </Link>
+        }
+      >
+        Desktop is free. Run Sync &amp; Mesh yourself or join the hosted beta waitlist. Paid hosted signup hasn’t
+        opened yet.
+      </Hero>
+      <section className="wrap band" aria-label="Plans">
+        {plans.map((plan) => (
+          <article key={plan.id} className="plan" id={`plan-${plan.id}`}>
+            <div>
+              <h2>{plan.name}</h2>
+              <p>{plan.summary}</p>
+            </div>
+            <div>
+              <details>
+                <summary>
+                  What’s included<span className="sr-only"> in {plan.name}</span> <Plus size={18} aria-hidden="true" />
+                </summary>
+                <ul>
+                  {plan.features.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </details>
+              {plan.note && <p>{plan.note}</p>}
+            </div>
+            <div>
+              {(plan.id === "team" || plan.id === "sync") && <p>Planned price</p>}
+              <p>
+                <strong>{plan.price}</strong> {plan.cadence}
               </p>
-              <div className="mt-4 flex flex-wrap items-baseline gap-x-5 gap-y-2 text-sm">
-                <p className="cine-fine">
-                  {hostedSignupNotice}
-                </p>
-                <Link href="/waitlist" className="cine-link inline-flex min-h-11 items-center">
-                  Request beta access
-                </Link>
-                <Link href="/account" className="cine-link inline-flex min-h-11 items-center">
-                  Your account
-                </Link>
-              </div>
+              {plan.annual && <p>{plan.annual}</p>}
+              <a className="text-link" href={plan.cta.href}>
+                {plan.cta.label}
+              </a>
+              {plan.id === "desktop" && (
+                <a className="text-link" href={releasesUrl}>
+                  Windows and Linux
+                </a>
+              )}
             </div>
-
-            <section className="cine-stage cine-rise" aria-label="Plans">
-              <div className="plans">
-                {plans.map((plan) => (
-                  <article
-                    key={plan.id}
-                    className="plan"
-                    data-featured={plan.featured ? "true" : "false"}
-                    aria-labelledby={`plan-${plan.id}`}
-                  >
-                    <h2 id={`plan-${plan.id}`} className="text-lg font-semibold">
-                      {plan.name}
-                    </h2>
-                    <p className="mt-1 text-[0.9375rem] text-muted-foreground">{plan.summary}</p>
-                    <p className="plan-price">
-                      <strong>{plan.price}</strong>
-                      <span className="text-sm text-muted-foreground">{plan.cadence}</span>
-                    </p>
-                    <p className="mt-2 min-h-5 text-sm text-muted-foreground">{plan.annual ?? ""}</p>
-                    <ul className="mt-6 grid flex-1 content-start gap-2.5">
-                      {plan.features.map((feature) => (
-                        <li key={feature} className="flex gap-3 text-[0.9375rem] leading-6">
-                          <Check className="mt-1 size-4 shrink-0 text-accent" aria-hidden="true" />
-                          {feature}
-                        </li>
-                      ))}
-                    </ul>
-                    {plan.note ? <p className="mt-5 text-sm leading-6 text-muted-foreground">{plan.note}</p> : null}
-                    <Button asChild className="mt-8 w-full" variant={plan.featured ? "default" : "outline"}>
-                      <Link href={plan.cta.href}>{plan.cta.label}</Link>
-                    </Button>
-                  </article>
-                ))}
-              </div>
-            </section>
+          </article>
+        ))}
+        <article className="plan" id="hosted-compute">
+          <div>
+            <h2>Cloud Agents</h2>
+            <p>We’re building a way to run agents on machines we host.</p>
           </div>
-        </section>
-
-        <section id="hosted-compute" className="cine-section scroll-mt-24" aria-labelledby="bill-title">
-          <div className="page-shell">
-            <h2 id="bill-title" className="cine-h2 max-w-[14ch]">
-              Who bills you for what
-            </h2>
-            <p className="cine-lede mt-4">You use your own model and cloud accounts, and those providers bill you directly. Mezair adds no margin.</p>
-            <dl className="bill mt-10">
-              {bill.map((row) => (
-                <div key={row.item}>
-                  <dt>{row.item}</dt>
-                  <dd>{row.who}</dd>
-                  <dd>{row.amount}</dd>
-                </div>
-              ))}
-            </dl>
+          <p>Only selected beta testers get access. A Sync &amp; Mesh invitation doesn’t guarantee a place.</p>
+          <div>
+            <p>Pricing and availability to be confirmed.</p>
+            <Waitlist />
           </div>
-        </section>
-
-        <section className="cine-section" aria-labelledby="faq-title">
-          <div className="page-shell grid gap-10 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)]">
-            <h2 id="faq-title" className="cine-h2 max-w-[10ch]">
-              Common questions
-            </h2>
-            <div className="faq">
-              {pricingFaqs.map((item) => (
-                <details key={item.q}>
-                  <summary>
-                    {item.q}
-                    <Plus className="size-5" aria-hidden="true" />
-                  </summary>
-                  <p>{item.a}</p>
-                </details>
-              ))}
-            </div>
+        </article>
+        <p className="detail">You pay your own model and sandbox providers directly. Mezair adds no markup.</p>
+      </section>
+      <section className="orange band">
+        <div className="wrap split">
+          <h2>Common questions.</h2>
+          <div className="faq">
+            {pricingFaqs.map(({ q, a }) => (
+              <details key={q}>
+                <summary>
+                  {q}
+                  <Plus size={20} aria-hidden="true" />
+                </summary>
+                <p>{a}</p>
+              </details>
+            ))}
           </div>
-        </section>
-      </main>
-      <SiteFooter />
-    </div>
+        </div>
+      </section>
+    </MarketingPage>
   );
 }

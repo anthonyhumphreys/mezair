@@ -6,7 +6,8 @@ export const contentType = cardContentType;
 
 export default function Image() {
   return renderCard({
-    title: "Use Mezair on all your machines",
+    theme: "marketing",
+    title: "Put every machine to work.",
     description: "Encrypted sync, jobs on your other machines and session handoff.",
     label: "Sync & Mesh",
     status: "Beta",

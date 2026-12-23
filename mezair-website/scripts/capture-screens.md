@@ -21,13 +21,13 @@ The source code labels all fixture content as synthetic. The Acme workspace, its
 
 ## Homepage captures
 
-The homepage hero uses `agents-at-work`: the production `ChatView` from the ChatView probe in `mezair-app/scripts/chat-review-fixture/` (`agents-at-work.html?picker`), with five synthetic Acme threads and the open model picker. Phones get `agents-at-work-rail`, a crop of the same image. Refresh it with `node scripts/capture-screens.mjs agents-at-work` while the probe is served on port 4180; the derived crops (`agents-at-work-picker`, `agents-at-work-rail`, `surface-findings-mobile`, `factories-line-mobile`) are re-cut automatically when their source is recaptured.
+The homepage hero uses `desktop-run-complete` from the Electron fixture. At phone widths it shows `retry-workflow-mobile`, the same task in the narrow replay layout. The feature switcher uses `factories-line`, `surface-review`, `surface-findings`, `surface-pipeline`, `surface-dependencies` and `factories-workflows`. Check all six images before publishing, including after running the replay harness.
 
-The older `retry-workflow` captures are no longer used on the homepage. A manifest entry with `appWorkingTree: true` was captured from uncommitted source on top of `appCommit`; that commit alone does not reproduce the image.
+A manifest entry with `appWorkingTree: true` was captured from uncommitted source on top of `appCommit`; that commit alone does not reproduce the image.
 
 ## Companion captures
 
-`companion-home`, in the "Set them off. Walk away." section, is the real Mezair Companion iPhone app (`mezair-app/mobile`) running in the iOS simulator. It isn't produced by `capture-screens.mjs`: its manifest entry has `source: "simulator"`, and full runs keep it.
+`companion-home`, on the Sync & Mesh page, is the real Mezair Companion iPhone app (`mezair-app/mobile`) running in the iOS simulator. It isn't produced by `capture-screens.mjs`: its manifest entry has `source: "simulator"`, and full runs keep it.
 
 1. Build and install a development build once: `pnpm --dir mobile exec expo run:ios` from `mezair-app`.
 2. Serve it with the synthetic host. `mobile/lib/sample-host.ts` pairs a fake "Dana's MacBook Pro" and answers its companion routes. It only loads in development builds.
@@ -71,7 +71,7 @@ To reach another tab, send `xcrun simctl openurl booted mezair-companion:///appr
 
    If your shell sets `ELECTRON_RUN_AS_NODE`, unset it first. Finish the welcome flow with **Continue without Sync**, set the theme to Dark, and add a fixture workspace named Acme with a small local repository that has at least one commit.
 
-   Website examples use `gpt-6.1-sol` with `xhigh` reasoning (shown as **Extra high** in the composer). Keep the processing, factory, Mesh and chat replay fixtures consistent when refreshing the captures.
+   Website examples use `gpt-6.3-astra` with `persistent` reasoning (shown as **Persistent** in the composer). Keep the processing, factory, Mesh and chat replay fixtures consistent when refreshing the captures.
 
 3. Capture from `mezair-website`:
 

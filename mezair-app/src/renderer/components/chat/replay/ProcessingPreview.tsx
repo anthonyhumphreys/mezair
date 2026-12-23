@@ -306,10 +306,10 @@ export default function ProcessingPreview() {
           onSideQuestion={async () => true}
           personaColour="var(--color-accent)"
           modelProvider={provider}
-          model={isAcpAgentProvider(provider) ? 'auto' : 'gpt-6.1-sol'}
+          model={isAcpAgentProvider(provider) ? 'auto' : 'gpt-6.3-astra'}
           onModelChange={noop}
-          reasoningLevel="xhigh"
-          reasoningOptions={['medium', 'high', 'xhigh']}
+          reasoningLevel="persistent"
+          reasoningOptions={['medium', 'high', 'xhigh', 'persistent']}
           onReasoningChange={noop}
           codexMode={accessMode}
           accessOptions={chatAccessOptionsForProvider(provider).filter(

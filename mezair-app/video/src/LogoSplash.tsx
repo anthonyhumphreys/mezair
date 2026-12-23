@@ -1,17 +1,26 @@
 import React from 'react';
-import { AbsoluteFill, interpolate, useCurrentFrame } from 'remotion';
+import { AbsoluteFill, Easing, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { loadFont } from '@remotion/google-fonts/IBMPlexSans';
-import { MezairMark } from './components/MezairMark';
+import { MezairMotionMark } from './components/MezairMotionMark';
 
 const { fontFamily } = loadFont('normal', { weights: ['400', '600', '700'], subsets: ['latin'] });
-export const MEZAIR_LOGO_SPLASH_DURATION = 120;
+export const MEZAIR_LOGO_SPLASH_DURATION = 180;
 
-export const MezairLogoSplash: React.FC = () => {
-  const frame = useCurrentFrame();
-  const opacity = interpolate(frame, [18, 42], [0, 1], {
+const arrive = Easing.bezier(0.16, 1, 0.3, 1);
+
+const reveal = (t: number, start: number, end: number) =>
+  interpolate(t, [start, end], [0, 1], {
+    easing: arrive,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
+
+export const MezairLogoSplash: React.FC = () => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const t = frame / fps;
+  const word = reveal(t, 3.35, 4.15);
+  const phonetic = reveal(t, 3.75, 4.45);
   return (
     <AbsoluteFill
       style={{
@@ -22,7 +31,7 @@ export const MezairLogoSplash: React.FC = () => {
         fontFamily,
       }}
     >
-      <MezairMark size={390} />
+      <MezairMotionMark size={390} />
       <div
         style={{
           marginTop: 32,
@@ -30,10 +39,18 @@ export const MezairLogoSplash: React.FC = () => {
           flexDirection: 'column',
           alignItems: 'center',
           gap: 18,
-          opacity,
         }}
       >
-        <div style={{ fontSize: 82, fontWeight: 700, letterSpacing: '-0.03em', lineHeight: 1 }}>
+        <div
+          style={{
+            fontSize: 82,
+            fontWeight: 700,
+            letterSpacing: '-0.03em',
+            lineHeight: 1,
+            opacity: word,
+            transform: `translateY(${(1 - word) * 12}px)`,
+          }}
+        >
           mezair
         </div>
         <div
@@ -42,6 +59,8 @@ export const MezairLogoSplash: React.FC = () => {
             fontSize: 22,
             fontFamily: 'ui-monospace, monospace',
             letterSpacing: '0.08em',
+            opacity: phonetic,
+            transform: `translateY(${(1 - phonetic) * 8}px)`,
           }}
         >
           may-ZAIR

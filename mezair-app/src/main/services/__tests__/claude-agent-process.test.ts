@@ -45,6 +45,7 @@ let sequence = 0;
 const setModel = vi.fn();
 const setPermissionMode = vi.fn();
 const interrupt = vi.fn();
+const stopTask = vi.fn();
 
 function send(method: string, params: Record<string, unknown> = {}) {
   const id = ++sequence;
@@ -87,6 +88,7 @@ beforeEach(() => {
       setModel,
       setPermissionMode,
       interrupt,
+      stopTask,
       close: () => messages.close(),
       [Symbol.asyncIterator]: () => messages[Symbol.asyncIterator](),
     };
@@ -371,6 +373,216 @@ describe('Claude Code provider', () => {
       behavior: 'allow',
       updatedInput: { answers: { 'Which theme?': 'Dark' } },
     });
+  });
+
+  async function watchChecks() {
+    await start();
+    const id = send('session/prompt');
+    backgroundCommand('watch', 'bg');
+    return id;
+  }
+
+  function backgroundCommand(toolId: string, taskId: string) {
+    messages.push({
+      type: 'assistant',
+      message: {
+        content: [
+          {
+            type: 'tool_use',
+            name: 'Bash',
+            id: toolId,
+            input: { command: 'gh pr checks 13 --watch' },
+          },
+        ],
+      },
+    });
+    messages.push({
+      type: 'user',
+      tool_use_result: { backgroundTaskId: taskId },
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: toolId, content: 'Running in background' }],
+      },
+    });
+  }
+
+  function resultWithUsage(inputTokens: number) {
+    return {
+      type: 'result',
+      subtype: 'success',
+      modelUsage: {
+        m: { inputTokens, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      },
+    };
+  }
+
+  const checksFinished = {
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'bg',
+    status: 'completed',
+    summary: 'checks finished',
+  };
+
+  it.each(['before', 'after'])(
+    'keeps the watch attached when checks finish %s the first result',
+    async (order) => {
+      const id = await watchChecks();
+      if (order === 'before') messages.push(checksFinished);
+      messages.push(resultWithUsage(10));
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
+      expect(output.some((line) => line.id === id)).toBe(false);
+      if (order === 'after') messages.push(checksFinished);
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('checks finished'));
+      expect(output.some((line) => line.id === id)).toBe(false);
+      messages.push({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'Verified UAT' }] },
+      });
+      messages.push(resultWithUsage(15));
+      await vi.waitFor(() =>
+        expect(output.filter((line) => line.id === id)).toEqual([
+          { jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } },
+        ]),
+      );
+      const updates = output.map(
+        (line) => (line.params as { update?: Record<string, unknown> })?.update,
+      );
+      expect(updates).toContainEqual(
+        expect.objectContaining({ content: { type: 'text', text: 'Verified UAT' } }),
+      );
+      const usage = updates.filter((update) => update?.sessionUpdate === 'usage_update');
+      expect(new Set(usage.map((update) => update?.usageId)).size).toBe(2);
+      expect(usage[1]?.tokens).toMatchObject({ inputTokens: 5 });
+    },
+  );
+
+  it('completes if Claude consumed the notification alongside another tool result', async () => {
+    const id = await watchChecks();
+    messages.push({ ...checksFinished, status: 'failed' });
+    messages.push({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', name: 'Read', id: 'log', input: {} }] },
+    });
+    messages.push({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'log', content: 'CI failed' }] },
+    });
+    messages.push(resultWithUsage(10));
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } }),
+    );
+    expect(output).toContainEqual(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          update: expect.objectContaining({ toolCallId: 'watch', status: 'failed' }),
+        }),
+      }),
+    );
+  });
+
+  it('stops outstanding commands when the provider fails before the watch ends', async () => {
+    const id = await watchChecks();
+    messages.push({ type: 'result', subtype: 'success', is_error: true, result: 'API failed' });
+    await vi.waitFor(() =>
+      expect(output.find((line) => line.id === id)?.error).toMatchObject({ message: 'API failed' }),
+    );
+    expect(stopTask).toHaveBeenCalledWith('bg');
+  });
+
+  it('does not wait for a follow-up when a watch was stopped externally', async () => {
+    const id = await watchChecks();
+    messages.push(resultWithUsage(10));
+    messages.push({ ...checksFinished, status: 'stopped' });
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
+    );
+  });
+
+  it('keeps a queued follow-up when the last remaining command stops', async () => {
+    const id = await watchChecks();
+    backgroundCommand('other', 'bg2');
+    messages.push(resultWithUsage(10));
+    messages.push(checksFinished);
+    messages.push({
+      ...checksFinished,
+      task_id: 'bg2',
+      status: 'stopped',
+      summary: 'other stopped',
+    });
+    await vi.waitFor(() => expect(JSON.stringify(output)).toContain('other stopped'));
+    expect(output.some((line) => line.id === id)).toBe(false);
+    messages.push({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done' }] } });
+    messages.push(resultWithUsage(15));
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } }),
+    );
+  });
+
+  it.each(['confirmed', 'rejected'])(
+    'keeps ownership of an interrupted turn until the task stop is %s',
+    async (outcome) => {
+      const id = await watchChecks();
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('gh pr checks'));
+      const stop = Promise.withResolvers<void>();
+      stopTask.mockReturnValueOnce(stop.promise);
+      send('session/cancel');
+      await vi.waitFor(() => expect(stopTask).toHaveBeenCalledWith('bg'));
+      messages.push(resultWithUsage(10));
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
+      expect(output.some((line) => line.id === id)).toBe(false);
+      if (outcome === 'rejected') {
+        stop.reject(new Error('Cannot stop task'));
+        await vi.waitFor(() => expect(proc.signalCode).toBe('SIGTERM'));
+        expect(output.some((line) => line.id === id)).toBe(false);
+      } else {
+        stop.resolve();
+        await vi.waitFor(() =>
+          expect(output).toContainEqual({
+            jsonrpc: '2.0',
+            id,
+            result: { stopReason: 'cancelled' },
+          }),
+        );
+        expect(proc.signalCode).toBeNull();
+      }
+    },
+  );
+
+  it('stops a task whose ID only arrives after the interrupt', async () => {
+    await start();
+    const id = send('session/prompt');
+    send('session/cancel');
+    backgroundCommand('watch', 'late');
+    messages.push(resultWithUsage(10));
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
+    );
+    expect(stopTask).toHaveBeenCalledWith('late');
+  });
+
+  it('cancels an idle background wait without requiring another SDK result', async () => {
+    const id = await watchChecks();
+    messages.push(resultWithUsage(10));
+    await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
+    const stop = Promise.withResolvers<void>();
+    stopTask.mockReturnValueOnce(stop.promise);
+    send('session/cancel');
+    await vi.waitFor(() => expect(stopTask).toHaveBeenCalledWith('bg'));
+    expect(output.some((line) => line.id === id)).toBe(false);
+    stop.resolve();
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
+    );
+    expect(interrupt).toHaveBeenCalledOnce();
+    const next = send('session/prompt');
+    messages.push({ type: 'result', subtype: 'success' });
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({
+        jsonrpc: '2.0',
+        id: next,
+        result: { stopReason: 'end_turn' },
+      }),
+    );
   });
 
   it('reports provider errors and interruption as distinct terminal outcomes', async () => {

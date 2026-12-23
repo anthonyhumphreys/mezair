@@ -1038,6 +1038,12 @@ existing agent-client session controls; Claude is not an ACP subprocess.
   text already streamed. Only text deltas suppress the completed text fallback.
   Keep Claude sessions attributed to Claude in Dojo and allow its model rates.
   Stop the isolated CLI process group and verify teardown.
+- Keep a local chat turn open while Claude runs background Bash commands.
+  Match the SDK's structured task IDs to the original tool calls and let the
+  CLI deliver its own follow-up, including when checks finish before the first
+  result. Count each usage delta once. Show “Waiting for checks” for an active
+  GitHub PR watch. Stop outstanding commands on cancellation or provider
+  failure so they cannot resume work after the turn ends.
 - Attach Mezair MCP through SDK stdin configuration with the existing
   session-scoped bearer. Never put it in process arguments or diagnostics.
 - Map permission controls to Claude's default, acceptEdits,

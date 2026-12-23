@@ -37,6 +37,7 @@ jobs:
   package:
     name: Build and release Windows x64 installer and portable app
     runs-on: windows-latest
+    timeout-minutes: 30
     environment: ${{ github.ref_type == 'tag' && 'mezair-production' || 'mezair-staging' }}
     env:
       MEZAIR_DEPLOYMENT_ENV: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}

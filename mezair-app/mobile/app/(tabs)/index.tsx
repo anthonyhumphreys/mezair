@@ -1,6 +1,6 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
-import { router, type RelativePathString } from 'expo-router';
-import type { ComponentProps, ReactNode } from 'react';
+import { router } from 'expo-router';
+import { memo, useCallback, useMemo } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -10,19 +10,20 @@ import {
   Text,
   View,
 } from 'react-native';
+import { ActivityRow, CountPill, ListSection, listStyles } from '@/components/activity-list';
 import {
   ActionButton,
   companionColors as colors,
   screenStyle,
   scrollContentStyle,
 } from '@/components/companion-ui';
-import { WorkspaceBar } from '@/components/workspace-bar';
 import { useCompanion } from '@/contexts/companion-context';
-import { homeSummary } from '@/lib/home-summary';
-import { useOpenThread } from '@/lib/routes';
-import { agentProviderLabel } from '../../../src/shared/agent-providers';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
+import { buildDashboard, type DashboardItem, type WorkspaceCard } from '@/lib/dashboard';
+import { useOpenThread, useRootPush } from '@/lib/routes';
+import { relativeTime } from '@/lib/time';
 
-type IconName = ComponentProps<typeof MaterialIcons>['name'];
+const ATTENTION_LIMIT = 4;
 
 export default function HomeScreen() {
   const {
@@ -30,43 +31,81 @@ export default function HomeScreen() {
     connection,
     hostStatus,
     overview,
-    loading,
     refresh,
     error,
     usingCachedOverview,
     openOnDesktop,
   } = useCompanion();
   const openThread = useOpenThread();
-  const { attention, running, recent } = overview
-    ? homeSummary(overview)
-    : { attention: [], running: [], recent: [] };
-  const workspace = overview?.activeWorkspace;
+  const push = useRootPush();
+  const openWorkspace = useCallback(
+    (workspaceId: string) => push('workspace', { workspaceId }),
+    [push],
+  );
+  const dashboard = useMemo(() => (overview ? buildDashboard(overview) : null), [overview]);
   const stale = Boolean(error || usingCachedOverview || hostStatus === 'unreachable');
-  const retry = () => {
-    void refresh();
-    if (accountHosts.signedIn && !accountHosts.checking) void accountHosts.refresh();
-  };
+
+  const retry = useCallback(async () => {
+    await Promise.all([
+      refresh(),
+      accountHosts.signedIn && !accountHosts.checking ? accountHosts.refresh() : null,
+    ]);
+  }, [accountHosts, refresh]);
+  const pull = usePullRefresh(stale ? retry : refresh);
+
+  const open = useCallback(
+    (item: DashboardItem) => {
+      if (item.kind === 'approval') router.navigate('/(tabs)/approvals');
+      else if (item.threadId) openThread(item.threadId);
+      else void openOnDesktop().catch(() => undefined);
+    },
+    [openOnDesktop, openThread],
+  );
 
   return (
     <ScrollView
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
-      refreshControl={
-        connection ? (
-          <RefreshControl refreshing={loading} onRefresh={stale ? retry : refresh} />
-        ) : undefined
-      }
+      refreshControl={connection ? <RefreshControl {...pull} /> : undefined}
       contentContainerStyle={[scrollContentStyle, styles.content]}
     >
       <View style={styles.heading}>
-        <Text accessibilityRole="header" style={styles.title}>
-          Home
-        </Text>
+        <View style={styles.headingText}>
+          <Text accessibilityRole="header" style={styles.title}>
+            Home
+          </Text>
+          {connection && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint="Opens connection settings"
+              onPress={() => router.navigate('/(tabs)/settings')}
+              hitSlop={10}
+              style={styles.host}
+            >
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor: stale
+                      ? colors.red
+                      : hostStatus === 'connected'
+                        ? colors.green
+                        : colors.faint,
+                  },
+                ]}
+              />
+              <Text numberOfLines={1} style={styles.hostText}>
+                {connection.deviceName} ·{' '}
+                {stale ? 'Offline' : hostStatus === 'connected' ? 'Connected' : 'Connecting…'}
+              </Text>
+            </Pressable>
+          )}
+        </View>
         {connection && overview && (
           <ActionButton
             label="New task"
-            onPress={() => router.push('/new-task' as RelativePathString)}
-            disabled={!workspace || stale}
+            onPress={() => push('new-task')}
+            disabled={overview.workspaces.length === 0 || stale}
             style={styles.newTask}
             textStyle={styles.newTaskText}
           />
@@ -99,136 +138,94 @@ export default function HomeScreen() {
         </View>
       ) : (
         <>
-          <WorkspaceBar />
           {stale && (
             <View accessibilityRole="alert" style={styles.notice}>
-              <Text style={styles.rowTitle}>
-                {overview ? 'Showing last saved activity' : 'Unable to load your workspace'}
+              <Text style={listStyles.rowTitle}>
+                {overview ? 'Showing last saved activity' : 'Unable to load your workspaces'}
               </Text>
-              <Text style={styles.body}>
+              <Text selectable style={styles.body}>
                 {error || 'Reconnect to your Mac to get the latest activity.'}
               </Text>
-              <ActionButton label="Retry connection" variant="secondary" onPress={retry} />
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => router.navigate('/(tabs)/settings')}
-                style={styles.sectionAction}
-              >
-                <Text style={styles.actionText}>Connection settings</Text>
-              </Pressable>
+              <ActionButton
+                label={pull.refreshing ? 'Connecting…' : 'Retry connection'}
+                disabled={pull.refreshing}
+                variant="secondary"
+                onPress={pull.onRefresh}
+              />
             </View>
           )}
-          {!overview ? (
-            !stale ? (
-              <View style={styles.welcome}>
+          {!dashboard ? (
+            !stale && (
+              <View style={styles.loading}>
                 <ActivityIndicator color={colors.subtle} />
-                <Text style={styles.body}>Loading your workspace…</Text>
+                <Text style={styles.body}>Loading your workspaces…</Text>
               </View>
-            ) : null
+            )
           ) : (
             <>
-              {attention.length > 0 && (
-                <Section
+              {dashboard.workspaces.length > 0 ? (
+                <View style={listStyles.section}>
+                  <Text accessibilityRole="header" style={listStyles.sectionTitle}>
+                    Workspaces
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={styles.strip}
+                    contentContainerStyle={styles.stripContent}
+                  >
+                    {dashboard.workspaces.map((workspace) => (
+                      <WorkspaceTile
+                        key={workspace.id}
+                        workspace={workspace}
+                        onOpen={openWorkspace}
+                      />
+                    ))}
+                  </ScrollView>
+                </View>
+              ) : (
+                <Text style={styles.body}>Create a workspace on your Mac to start a task.</Text>
+              )}
+              {dashboard.attention.length > 0 && (
+                <ListSection
                   title="Needs attention"
-                  action="Open inbox"
+                  action={
+                    dashboard.attention.length > ATTENTION_LIMIT
+                      ? `All ${dashboard.attention.length}`
+                      : 'Open inbox'
+                  }
                   onAction={() => router.navigate('/(tabs)/approvals')}
                 >
-                  {attention.map((item) => (
-                    <HomeRow
-                      key={item.id}
-                      icon={item.kind === 'approval' ? 'pending-actions' : 'error-outline'}
-                      tone="attention"
-                      title={item.title}
-                      detail={`${item.statusLabel} · ${item.detail}`}
-                      onPress={() =>
-                        item.kind === 'approval'
-                          ? router.navigate('/(tabs)/approvals')
-                          : item.threadId
-                            ? openThread(item.threadId)
-                            : void openOnDesktop()
-                      }
-                    />
+                  {dashboard.attention.slice(0, ATTENTION_LIMIT).map((item) => (
+                    <ActivityRow key={item.id} item={item} onOpen={open} />
                   ))}
-                </Section>
+                </ListSection>
               )}
-              {running.length > 0 && (
-                <Section title="Running">
-                  {running.map((session) => {
-                    const thread = overview.threads.find(
-                      (candidate) =>
-                        candidate.id === session.appThreadId ||
-                        candidate.activeSessionId === session.id,
-                    );
-                    const threadId = thread?.id ?? session.appThreadId;
-                    const agent = agentProviderLabel(session.provider);
-                    return (
-                      <HomeRow
-                        key={session.id}
-                        icon="bolt"
-                        tone="running"
-                        title={thread?.title ?? `${agent ?? 'Agent'} session`}
-                        detail={[
-                          session.status === 'starting' ? 'Starting' : 'Working',
-                          agent,
-                          threadId ? null : 'Open on Mac',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                        onPress={() => (threadId ? openThread(threadId) : void openOnDesktop())}
-                      />
-                    );
-                  })}
-                </Section>
+              {dashboard.running.length > 0 && (
+                <ListSection title="Running now">
+                  {dashboard.running.map((item) => (
+                    <ActivityRow key={item.id} item={item} onOpen={open} />
+                  ))}
+                </ListSection>
               )}
-              {attention.length === 0 && running.length === 0 && (
-                <View style={styles.quiet}>
-                  <Text style={styles.rowTitle}>
-                    {stale ? 'No activity in this snapshot' : 'No work needs your attention'}
-                  </Text>
-                  <Text style={styles.body}>
-                    {stale
-                      ? 'Reconnect to your Mac to resume work.'
-                      : workspace
-                        ? 'Start a task or continue a conversation below.'
-                        : 'Choose a workspace above to start a task.'}
-                  </Text>
-                </View>
+              {dashboard.attention.length + dashboard.running.length === 0 && (
+                <Text style={styles.body}>
+                  {stale
+                    ? 'No activity in this snapshot. Reconnect to your Mac to resume work.'
+                    : 'Nothing is running and nothing needs you.'}
+                </Text>
               )}
-              {recent.length > 0 && (
-                <Section
+              {dashboard.recent.length > 0 && (
+                <ListSection
                   title="Recent threads"
                   action="All threads"
                   onAction={() => router.navigate('/(tabs)/chats')}
                 >
-                  {recent.map((thread) => (
-                    <HomeRow
-                      key={thread.id}
-                      icon="chat-bubble-outline"
-                      title={thread.title}
-                      detail={thread.preview || `${thread.messageCount} messages`}
-                      onPress={() => openThread(thread.id)}
-                    />
+                  {dashboard.recent.map((item) => (
+                    <ActivityRow key={item.id} item={item} onOpen={open} />
                   ))}
-                </Section>
+                </ListSection>
               )}
-              <Section title="Workspace">
-                <HomeRow
-                  icon="assignment"
-                  title="Work items"
-                  detail={
-                    overview.currentIterationPath
-                      ? `Current sprint · ${overview.workItems.length} open items in total`
-                      : `${overview.workItems.length} open items`
-                  }
-                  onPress={() => router.push('/work-items' as RelativePathString)}
-                />
-                <HomeRow
-                  icon="fact-check"
-                  title="Reviews & security"
-                  detail="Browse findings and workspace health"
-                  onPress={() => router.push('/(tabs)/work')}
-                />
-              </Section>
             </>
           )}
         </>
@@ -237,116 +234,84 @@ export default function HomeScreen() {
   );
 }
 
-function Section({
-  title,
-  action,
-  onAction,
-  children,
-}: {
-  title: string;
-  action?: string;
-  onAction?: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <View style={styles.section}>
-      <View style={styles.sectionHeading}>
-        <Text accessibilityRole="header" style={styles.sectionTitle}>
-          {title}
-        </Text>
-        {action && (
-          <Pressable
-            accessibilityRole="button"
-            onPress={onAction}
-            style={({ pressed }) => [styles.sectionAction, pressed && styles.pressed]}
-          >
-            <Text style={styles.actionText}>{action}</Text>
-          </Pressable>
-        )}
-      </View>
-      <View style={styles.list}>{children}</View>
-    </View>
-  );
-}
-
-function HomeRow({
-  icon,
-  title,
-  detail,
-  onPress,
-  tone,
-}: {
-  icon: IconName;
-  title: string;
-  detail: string;
-  onPress: () => void;
-  tone?: 'attention' | 'running';
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-    >
-      <MaterialIcons
-        name={icon}
-        size={22}
-        color={
-          tone === 'attention' ? colors.red : tone === 'running' ? colors.green : colors.subtle
-        }
-      />
-      <View style={styles.rowContent}>
-        <Text numberOfLines={2} style={styles.rowTitle}>
-          {title}
-        </Text>
-        <Text numberOfLines={2} style={styles.detail}>
-          {detail}
-        </Text>
-      </View>
-      <MaterialIcons name="chevron-right" size={22} color={colors.subtle} />
-    </Pressable>
-  );
-}
+const WorkspaceTile = memo(
+  function WorkspaceTile({
+    workspace,
+    onOpen,
+  }: {
+    workspace: WorkspaceCard;
+    onOpen: (workspaceId: string) => void;
+  }) {
+    const waiting = workspace.approvals + workspace.failed;
+    const activity = relativeTime(workspace.lastActivityAt);
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityHint="Opens threads, work items and reviews for this workspace"
+        onPress={() => onOpen(workspace.id)}
+        style={({ pressed }) => [styles.tile, pressed && listStyles.pressed]}
+      >
+        <View style={{ gap: 3 }}>
+          <Text numberOfLines={1} style={listStyles.rowTitle}>
+            {workspace.name}
+          </Text>
+          <Text numberOfLines={1} style={listStyles.meta}>
+            {workspace.repoCount} {workspace.repoCount === 1 ? 'repo' : 'repos'}
+            {activity ? ` · ${activity === 'now' ? 'active now' : `${activity} ago`}` : ''}
+          </Text>
+        </View>
+        <View style={styles.tileCounts}>
+          {waiting > 0 && <CountPill tone="red" text={`${waiting} waiting`} />}
+          {workspace.running > 0 && (
+            <CountPill tone="green" text={`${workspace.running} running`} />
+          )}
+          {waiting + workspace.running === 0 && <Text style={listStyles.meta}>Quiet</Text>}
+        </View>
+      </Pressable>
+    );
+  },
+  (a, b) => a.onOpen === b.onOpen && JSON.stringify(a.workspace) === JSON.stringify(b.workspace),
+);
 
 const styles = StyleSheet.create({
-  content: { gap: 24, width: '100%', maxWidth: 760, alignSelf: 'center' },
-  heading: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
+  content: { gap: 26, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  heading: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headingText: { flex: 1, minWidth: 0, gap: 4 },
   title: { color: colors.ink, fontSize: 32, fontWeight: '700' },
+  host: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  hostText: { flexShrink: 1, color: colors.subtle, fontSize: 13 },
   newTask: {
-    minHeight: 48,
+    minHeight: 46,
     backgroundColor: colors.accent,
     borderColor: colors.accent,
-    borderRadius: 12,
+    borderRadius: 14,
   },
   newTaskText: { color: '#33200a', fontWeight: '700' },
   welcome: { paddingVertical: 32, gap: 20, alignItems: 'flex-start' },
   welcomeTitle: { color: colors.ink, fontSize: 26, fontWeight: '700' },
   body: { color: colors.muted, fontSize: 16, lineHeight: 24 },
-  detail: { color: colors.subtle, fontSize: 14, lineHeight: 20 },
-  notice: { padding: 16, gap: 12, backgroundColor: colors.surface, borderRadius: 12 },
-  quiet: { gap: 6, paddingVertical: 8 },
-  section: { gap: 8 },
-  sectionHeading: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  sectionTitle: { flex: 1, color: colors.ink, fontSize: 18, fontWeight: '600' },
-  sectionAction: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 8, borderRadius: 8 },
-  actionText: { color: colors.accentInk, fontSize: 14, fontWeight: '600' },
-  list: { backgroundColor: colors.surface, borderRadius: 12, overflow: 'hidden' },
-  row: {
-    minHeight: 80,
-    flexDirection: 'row',
-    alignItems: 'center',
+  // Cards scroll edge to edge, past the screen padding.
+  strip: { marginHorizontal: -16 },
+  stripContent: { paddingHorizontal: 16, gap: 10 },
+  tile: {
+    minWidth: 176,
+    maxWidth: 260,
+    minHeight: 96,
+    padding: 14,
     gap: 12,
-    padding: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.borderSubtle,
+    justifyContent: 'space-between',
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    backgroundColor: colors.surface,
   },
-  pressed: { backgroundColor: colors.surfaceMuted },
-  rowContent: { flex: 1, minWidth: 0, gap: 4 },
-  rowTitle: { color: colors.ink, fontSize: 16, fontWeight: '600' },
+  tileCounts: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 24 },
+  loading: { paddingVertical: 48, gap: 14, alignItems: 'center' },
+  notice: {
+    padding: 16,
+    gap: 12,
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    borderCurve: 'continuous',
+  },
 });

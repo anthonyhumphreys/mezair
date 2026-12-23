@@ -496,7 +496,7 @@ export default function SettingsScreen() {
           </>
         )}
         {accountError || accountHosts.error ? (
-          <Text selectable style={{ color: companionColors.red, fontWeight: '800' }}>
+          <Text selectable style={{ color: companionColors.red, fontWeight: '600' }}>
             {accountError || accountHosts.error}
           </Text>
         ) : null}
@@ -626,7 +626,7 @@ export default function SettingsScreen() {
 
       {error && (!unavailable || temporary) && (
         <Panel tone="danger">
-          <Text selectable style={{ color: companionColors.red, fontWeight: '800' }}>
+          <Text selectable style={{ color: companionColors.red, fontWeight: '600' }}>
             {error}
           </Text>
         </Panel>
@@ -679,7 +679,7 @@ const pairingStepIndexStyle = {
 const pairingStepIndexTextStyle = {
   color: companionColors.onDark,
   fontSize: 12,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const pairingStepLabelStyle = {
   color: companionColors.muted,

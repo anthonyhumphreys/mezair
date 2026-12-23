@@ -1,66 +1,71 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
-import { useState, type ComponentProps } from 'react';
+import { memo, useState, type ComponentProps } from 'react';
 import { Text, TouchableOpacity, View, type TextStyle } from 'react-native';
 import { companionColors } from '@/components/companion-ui';
+import { sameMessages } from '@/lib/chat-timeline';
+import { messageTime } from '@/lib/time';
 import type { ChatMessage, CodexEvent } from '../../src/shared/types';
 
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
-export function ChatActivityGroup({ messages }: { messages: ChatMessage[] }) {
-  const [expanded, setExpanded] = useState(false);
-  const summary = summarizeActivity(messages);
-  const preview = describeActivity(messages[messages.length - 1]);
-  const hasError = messages.some(
-    (message) =>
-      message.event?.type === 'error' ||
-      (message.event?.type === 'command_exec' && (message.event.exitCode ?? 0) !== 0),
-  );
+export const ChatActivityGroup = memo(
+  function ChatActivityGroup({ messages }: { messages: ChatMessage[] }) {
+    const [expanded, setExpanded] = useState(false);
+    const summary = summarizeActivity(messages);
+    const preview = describeActivity(messages[messages.length - 1]);
+    const hasError = messages.some(
+      (message) =>
+        message.event?.type === 'error' ||
+        (message.event?.type === 'command_exec' && (message.event.exitCode ?? 0) !== 0),
+    );
 
-  return (
-    <View style={[activityGroupStyle, hasError && activityGroupErrorStyle]}>
-      <TouchableOpacity
-        accessibilityRole="button"
-        accessibilityLabel={expanded ? 'Collapse activity details' : 'Expand activity details'}
-        accessibilityState={{ expanded }}
-        activeOpacity={0.72}
-        onPress={() => setExpanded((current) => !current)}
-        style={activityGroupHeaderStyle}
-      >
-        <MaterialIcons
-          name={expanded ? 'keyboard-arrow-down' : 'keyboard-arrow-right'}
-          size={18}
-          color={companionColors.subtle}
-        />
-        <MaterialIcons
-          name={hasError ? 'error-outline' : 'build'}
-          size={16}
-          color={hasError ? companionColors.red : companionColors.subtle}
-        />
-        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <View style={activityTitleRowStyle}>
-            <Text style={activityTitleStyle}>Activity</Text>
-            <Text numberOfLines={1} style={activitySummaryStyle}>
-              {summary}
-            </Text>
+    return (
+      <View style={[activityGroupStyle, hasError && activityGroupErrorStyle]}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={expanded ? 'Collapse activity details' : 'Expand activity details'}
+          accessibilityState={{ expanded }}
+          activeOpacity={0.72}
+          onPress={() => setExpanded((current) => !current)}
+          style={activityGroupHeaderStyle}
+        >
+          <MaterialIcons
+            name={expanded ? 'keyboard-arrow-down' : 'keyboard-arrow-right'}
+            size={18}
+            color={companionColors.subtle}
+          />
+          <MaterialIcons
+            name={hasError ? 'error-outline' : 'build'}
+            size={16}
+            color={hasError ? companionColors.red : companionColors.subtle}
+          />
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <View style={activityTitleRowStyle}>
+              <Text style={activityTitleStyle}>Activity</Text>
+              <Text numberOfLines={1} style={activitySummaryStyle}>
+                {summary}
+              </Text>
+            </View>
+            {!expanded && (
+              <Text numberOfLines={1} style={activityPreviewStyle}>
+                {preview}
+              </Text>
+            )}
           </View>
-          {!expanded && (
-            <Text numberOfLines={1} style={activityPreviewStyle}>
-              {preview}
-            </Text>
-          )}
-        </View>
-        <Text style={timeStyle}>{relativeTime(messages[messages.length - 1].timestamp)}</Text>
-      </TouchableOpacity>
-      {expanded && (
-        <View style={activityDetailListStyle}>
-          {messages.map((message) => (
-            <ActivityDetail key={message.id} message={message} />
-          ))}
-        </View>
-      )}
-    </View>
-  );
-}
+          <Text style={timeStyle}>{messageTime(messages[messages.length - 1].timestamp)}</Text>
+        </TouchableOpacity>
+        {expanded && (
+          <View style={activityDetailListStyle}>
+            {messages.map((message) => (
+              <ActivityDetail key={message.id} message={message} />
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  },
+  (previous, next) => sameMessages(previous.messages, next.messages),
+);
 
 function ActivityDetail({ message }: { message: ChatMessage }) {
   const event = message.event;
@@ -70,7 +75,7 @@ function ActivityDetail({ message }: { message: ChatMessage }) {
       <View style={activityDetailHeaderStyle}>
         <MaterialIcons name={activityIcon(event)} size={15} color={activityColor(event)} />
         <Text style={activityDetailTitleStyle}>{describeActivity(message)}</Text>
-        <Text style={timeStyle}>{relativeTime(message.timestamp)}</Text>
+        <Text style={timeStyle}>{messageTime(message.timestamp)}</Text>
       </View>
       {detail ? (
         <Text selectable style={activityDetailTextStyle}>
@@ -191,16 +196,6 @@ function activityColor(event: CodexEvent | undefined) {
   return companionColors.subtle;
 }
 
-function relativeTime(value: string): string {
-  const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp)) return 'recently';
-  const diff = Date.now() - timestamp;
-  if (diff < 60_000) return 'now';
-  if (diff < 3_600_000) return `${Math.max(1, Math.floor(diff / 60_000))}m ago`;
-  if (diff < 86_400_000) return `${Math.max(1, Math.floor(diff / 3_600_000))}h ago`;
-  return `${Math.max(1, Math.floor(diff / 86_400_000))}d ago`;
-}
-
 const activityGroupStyle = {
   alignSelf: 'stretch' as const,
   overflow: 'hidden' as const,
@@ -225,7 +220,7 @@ const activityTitleRowStyle = {
 };
 const activityTitleStyle = {
   color: companionColors.muted,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
   fontSize: 13,
 };
 const activitySummaryStyle = { flex: 1, color: companionColors.subtle, fontSize: 12 };
@@ -252,7 +247,7 @@ const activityDetailTitleStyle = {
   flex: 1,
   color: companionColors.muted,
   fontSize: 12,
-  fontWeight: '800' as const,
+  fontWeight: '600' as const,
 };
 const activityDetailTextStyle = {
   color: companionColors.subtle,

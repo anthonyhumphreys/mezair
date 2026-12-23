@@ -1,186 +1,224 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
-import { useMemo, useState } from 'react';
-import { RefreshControl, ScrollView, Text, TextInput, Pressable, View } from 'react-native';
+import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
+import {
+  FlatList,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { CountPill, listStyles } from '@/components/activity-list';
 import {
   EmptyState,
-  companionColors,
+  companionColors as colors,
   inputStyle,
   screenStyle,
   scrollContentStyle,
 } from '@/components/companion-ui';
-import { WorkspaceBar } from '@/components/workspace-bar';
 import { useCompanion } from '@/contexts/companion-context';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useOpenThread } from '@/lib/routes';
+import { relativeTime } from '@/lib/time';
+import { agentProviderLabel } from '../../../../src/shared/agent-providers';
+import type { MobileChatThreadSummary } from '../../../../src/shared/types';
 
 export default function ThreadsScreen() {
-  const { overview, threads, loading, refresh } = useCompanion();
+  const { overview, threads, refresh } = useCompanion();
+  const pull = usePullRefresh(refresh);
   const openThread = useOpenThread();
   const [query, setQuery] = useState('');
-  const [allWorkspaces, setAllWorkspaces] = useState(false);
-  const workspace = overview?.activeWorkspace;
-  const visible = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return [...threads]
-      .filter((thread) => allWorkspaces || !workspace || thread.workspaceId === workspace.id)
-      .filter(
-        (thread) =>
-          !normalized ||
-          `${thread.title} ${thread.preview ?? ''} ${thread.personaId}`
-            .toLowerCase()
-            .includes(normalized),
-      )
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  }, [allWorkspaces, query, threads, workspace]);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const needle = useDeferredValue(query.trim().toLowerCase());
+  const workspaces = overview?.workspaces;
+  const names = useMemo(
+    () => new Map(workspaces?.map((workspace) => [workspace.id, workspace.name])),
+    [workspaces],
+  );
+  const visible = useMemo(
+    () =>
+      threads
+        .filter((thread) => !workspaceId || thread.workspaceId === workspaceId)
+        .filter(
+          (thread) =>
+            !needle ||
+            `${thread.title} ${thread.preview ?? ''} ${names.get(thread.workspaceId ?? '') ?? ''}`
+              .toLowerCase()
+              .includes(needle),
+        )
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+    [names, needle, threads, workspaceId],
+  );
+  const renderItem = useCallback(
+    ({ item }: { item: MobileChatThreadSummary }) => (
+      <ThreadRow
+        thread={item}
+        workspaceName={workspaceId ? undefined : names.get(item.workspaceId ?? '')}
+        onOpen={openThread}
+      />
+    ),
+    [names, openThread, workspaceId],
+  );
 
   return (
-    <ScrollView
+    <FlatList
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
       keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} />}
-      contentContainerStyle={scrollContentStyle}
-    >
-      <WorkspaceBar />
-      <TextInput
-        accessibilityLabel="Search threads"
-        value={query}
-        onChangeText={setQuery}
-        placeholder="Search threads"
-        placeholderTextColor={companionColors.faint}
-        returnKeyType="search"
-        style={[inputStyle, { minHeight: 48 }]}
-      />
-      <View
-        accessibilityRole="radiogroup"
-        style={{
-          flexDirection: 'row',
-          padding: 3,
-          borderRadius: 12,
-          backgroundColor: companionColors.surfaceMuted,
-        }}
-      >
-        <ScopeButton
-          title="Workspace"
-          selected={!allWorkspaces}
-          onPress={() => setAllWorkspaces(false)}
-        />
-        <ScopeButton
-          title="All workspaces"
-          selected={allWorkspaces}
-          onPress={() => setAllWorkspaces(true)}
-        />
-      </View>
-      {visible.length === 0 ? (
+      keyboardDismissMode="on-drag"
+      refreshControl={<RefreshControl {...pull} />}
+      contentContainerStyle={[
+        scrollContentStyle,
+        { gap: 0, width: '100%', maxWidth: 760, alignSelf: 'center' },
+      ]}
+      data={visible}
+      keyExtractor={threadKey}
+      renderItem={renderItem}
+      initialNumToRender={12}
+      ItemSeparatorComponent={Separator}
+      ListHeaderComponent={
+        <View style={{ gap: 12, paddingBottom: 14 }}>
+          <TextInput
+            accessibilityLabel="Search threads"
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search threads"
+            placeholderTextColor={colors.faint}
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+            autoCorrect={false}
+            style={[inputStyle, { minHeight: 48, borderRadius: 14 }]}
+          />
+          {(workspaces?.length ?? 0) > 1 && (
+            <ScrollView
+              horizontal
+              accessibilityRole="radiogroup"
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ gap: 8 }}
+            >
+              <Filter
+                label="All"
+                selected={workspaceId === null}
+                onPress={() => setWorkspaceId(null)}
+              />
+              {workspaces?.map((workspace) => (
+                <Filter
+                  key={workspace.id}
+                  label={workspace.name}
+                  selected={workspaceId === workspace.id}
+                  onPress={() => setWorkspaceId(workspace.id)}
+                />
+              ))}
+            </ScrollView>
+          )}
+        </View>
+      }
+      ListEmptyComponent={
         <EmptyState
           title="No threads found"
-          body={query ? 'Try a different search.' : 'Start a task from Home.'}
+          body={
+            query
+              ? 'Try a different search.'
+              : workspaceId
+                ? 'No recent threads in this workspace.'
+                : 'Start a task from Home.'
+          }
         />
-      ) : (
-        <View style={{ gap: 8 }}>
-          {visible.map((thread) => (
-            <Pressable
-              key={thread.id}
-              accessibilityRole="button"
-              accessibilityLabel={`${thread.title}${thread.pendingApprovalCount ? `, ${thread.pendingApprovalCount} approvals waiting` : ''}`}
-              onPress={() => openThread(thread.id)}
-              style={({ pressed }) => ({
-                minHeight: 70,
-                padding: 14,
-                borderRadius: 14,
-                borderCurve: 'continuous',
-                backgroundColor: pressed ? companionColors.surfaceMuted : companionColors.surface,
-                borderWidth: 1,
-                borderColor: companionColors.borderSubtle,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 11,
-              })}
-            >
-              <View
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 11,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  backgroundColor: thread.activeSessionId
-                    ? companionColors.greenSoft
-                    : companionColors.surfaceMuted,
-                }}
-              >
-                <MaterialIcons
-                  name={thread.activeSessionId ? 'bolt' : 'chat-bubble-outline'}
-                  size={18}
-                  color={thread.activeSessionId ? companionColors.green : companionColors.subtle}
-                />
-              </View>
-              <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      flex: 1,
-                      color: companionColors.ink,
-                      fontSize: 15,
-                      fontWeight: '800',
-                    }}
-                  >
-                    {thread.title}
-                  </Text>
-                  {thread.pendingApprovalCount > 0 && (
-                    <Text style={{ color: companionColors.red, fontSize: 12, fontWeight: '800' }}>
-                      {thread.pendingApprovalCount}
-                    </Text>
-                  )}
-                </View>
-                <Text
-                  numberOfLines={2}
-                  style={{ color: companionColors.subtle, fontSize: 13, lineHeight: 18 }}
-                >
-                  {thread.preview || `${thread.messageCount} messages`}
-                </Text>
-              </View>
-              <MaterialIcons name="chevron-right" size={22} color={companionColors.faint} />
-            </Pressable>
-          ))}
-        </View>
-      )}
-    </ScrollView>
+      }
+    />
   );
 }
 
-function ScopeButton({
-  title,
+const ThreadRow = memo(function ThreadRow({
+  thread,
+  workspaceName,
+  onOpen,
+}: {
+  thread: MobileChatThreadSummary;
+  workspaceName?: string;
+  onOpen: (threadId: string) => void;
+}) {
+  const failed = thread.activeSessionStatus === 'error';
+  const running =
+    thread.activeSessionStatus === 'busy' || thread.activeSessionStatus === 'starting';
+  const meta = [
+    workspaceName,
+    agentProviderLabel(thread.provider),
+    relativeTime(thread.updatedAt),
+  ].filter(Boolean);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => onOpen(thread.id)}
+      style={({ pressed }) => [
+        listStyles.row,
+        {
+          borderBottomWidth: 0,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          backgroundColor: pressed ? colors.surfaceMuted : colors.surface,
+        },
+      ]}
+    >
+      <View style={listStyles.rowContent}>
+        <Text numberOfLines={2} style={listStyles.rowTitle}>
+          {thread.title}
+        </Text>
+        <Text numberOfLines={2} style={listStyles.detail}>
+          {thread.preview || `${thread.messageCount} messages`}
+        </Text>
+        <Text numberOfLines={1} style={listStyles.meta}>
+          {meta.join(' · ')}
+        </Text>
+      </View>
+      {thread.pendingApprovalCount > 0 ? (
+        <CountPill tone="red" text={`${thread.pendingApprovalCount} waiting`} />
+      ) : failed ? (
+        <CountPill tone="red" text="Stopped" />
+      ) : running ? (
+        <CountPill tone="green" text="Running" />
+      ) : null}
+      <MaterialIcons name="chevron-right" size={22} color={colors.faint} />
+    </Pressable>
+  );
+});
+
+function Filter({
+  label,
   selected,
   onPress,
 }: {
-  title: string;
+  label: string;
   selected: boolean;
   onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="radio"
-      accessibilityState={{ selected }}
+      accessibilityState={{ checked: selected }}
       onPress={onPress}
       style={{
         minHeight: 44,
-        flex: 1,
-        alignItems: 'center',
+        paddingHorizontal: 14,
         justifyContent: 'center',
-        borderRadius: 9,
-        backgroundColor: selected ? companionColors.surface : 'transparent',
+        borderRadius: 12,
+        borderCurve: 'continuous',
+        backgroundColor: selected ? colors.accentSoft : colors.surface,
       }}
     >
-      <Text
-        style={{
-          color: selected ? companionColors.ink : companionColors.subtle,
-          fontSize: 13,
-          fontWeight: '800',
-        }}
-      >
-        {title}
+      <Text style={{ color: selected ? colors.accentInk : colors.muted, fontWeight: '600' }}>
+        {label}
       </Text>
     </Pressable>
   );
+}
+
+function Separator() {
+  return <View style={{ height: 8 }} />;
+}
+
+function threadKey(thread: MobileChatThreadSummary): string {
+  return thread.id;
 }

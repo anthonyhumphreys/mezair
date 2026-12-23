@@ -1,7 +1,9 @@
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
+import { useOpenThread, useRootPush } from '@/lib/routes';
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
-import { router, useLocalSearchParams, type RelativePathString } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState, type ComponentProps } from 'react';
-import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, RefreshControl, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import {
   ActionButton,
   EmptyState,
@@ -67,7 +69,9 @@ const QUICK_PLANS: {
 ];
 
 export function WorkspaceHealthBoard() {
-  const { connection, overview, loading, refresh, startWorkflow, openOnDesktop } = useCompanion();
+  const { connection, overview, refresh, startWorkflow, openOnDesktop } = useCompanion();
+  const openThread = useOpenThread();
+  const pull = usePullRefresh(refresh);
   const params = useLocalSearchParams<{ filter?: string }>();
   const [filter, setFilter] = useState<WorkFilter>(() => parseFilter(params.filter) ?? 'all');
   const [launchingActionId, setLaunchingActionId] = useState<string | null>(null);
@@ -84,12 +88,18 @@ export function WorkspaceHealthBoard() {
     if (!canLaunch) return;
     setLaunchingActionId(input.actionId ?? 'custom');
     try {
-      await startWorkflow({
+      const result = await startWorkflow({
         ...input,
         workspaceId: activeWorkspace?.id,
         repoIds: repos.map((repo) => repo.id),
         collaborationMode: 'plan',
       });
+      openThread(result.thread.id);
+    } catch (err) {
+      Alert.alert(
+        'Could not start this task',
+        err instanceof Error ? err.message : 'Check the connection to your Mac and try again.',
+      );
     } finally {
       setLaunchingActionId(null);
     }
@@ -99,7 +109,7 @@ export function WorkspaceHealthBoard() {
     <ScrollView
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} />}
+      refreshControl={<RefreshControl {...pull} />}
       contentContainerStyle={scrollContentStyle}
     >
       <ScreenHeader
@@ -249,13 +259,14 @@ export function WorkspaceHealthBoard() {
 }
 
 function WorkSignalRow({ signal }: { signal: MobileWorkspaceSignal }) {
+  const push = useRootPush();
   const source = signalSource(signal);
   const tone = signalTone(signal.priority);
 
   return (
     <TouchableOpacity
       activeOpacity={0.78}
-      onPress={() => router.push(healthSignalHref(signal.id))}
+      onPress={() => push('signal', { signalId: signal.id })}
       style={signalRowStyle}
     >
       <View style={[signalIconStyle, { backgroundColor: source.background }]}>
@@ -386,10 +397,6 @@ function relativeTime(value: string): string {
   return `${Math.max(1, Math.floor(diff / 86_400_000))}d ago`;
 }
 
-function healthSignalHref(signalId: string): RelativePathString {
-  return `/(tabs)/health/${encodeURIComponent(signalId)}` as RelativePathString;
-}
-
 const sectionStyle = { gap: 10 };
 const filterRailStyle = {
   flexDirection: 'row' as const,
@@ -414,7 +421,7 @@ const filterChipActiveStyle = {
 const filterChipTextStyle = {
   color: companionColors.subtle,
   fontSize: 12,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const filterChipTextActiveStyle = { color: companionColors.ink };
 const signalRowStyle = {
@@ -459,7 +466,7 @@ const metadataChipStyle = {
 const metadataChipTextStyle = {
   color: companionColors.subtle,
   fontSize: 11,
-  fontWeight: '800' as const,
+  fontWeight: '600' as const,
   maxWidth: 170,
 };
 const quickPlanStyle = {

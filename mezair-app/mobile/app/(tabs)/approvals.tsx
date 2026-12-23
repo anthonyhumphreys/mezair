@@ -1,5 +1,7 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
-import { RefreshControl, ScrollView, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { useState } from 'react';
+import { Alert, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import {
   ActionButton,
   EmptyState,
@@ -10,10 +12,26 @@ import {
   scrollContentStyle,
 } from '@/components/companion-ui';
 import { useCompanion } from '@/contexts/companion-context';
-import type { MobileApprovalRequest } from '../../../src/shared/types';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
+import { useOpenThread } from '@/lib/routes';
+import type { MobileApprovalRequest, MobileChatThreadSummary } from '../../../src/shared/types';
+
+type Decision = 'accept' | 'acceptForSession' | 'decline';
 
 export default function InboxScreen() {
-  const { overview, loading, refresh, resolve, openOnDesktop } = useCompanion();
+  const { overview, refresh, resolve, openOnDesktop } = useCompanion();
+  const pull = usePullRefresh(refresh);
+  const openThread = useOpenThread();
+  const openMac = () =>
+    openOnDesktop().catch((err: unknown) =>
+      Alert.alert('Could not open Mezair on your Mac', err instanceof Error ? err.message : ''),
+    );
+  const threadFor = (sessionId: string) => {
+    const session = overview?.activeSessions.find((candidate) => candidate.id === sessionId);
+    return overview?.threads.find(
+      (thread) => thread.id === session?.appThreadId || thread.activeSessionId === sessionId,
+    );
+  };
   const approvals = overview?.pendingApprovals ?? [];
   const failed = overview?.activeSessions.filter((session) => session.status === 'error') ?? [];
   const count = approvals.length + failed.length;
@@ -22,7 +40,7 @@ export default function InboxScreen() {
     <ScrollView
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} />}
+      refreshControl={<RefreshControl {...pull} />}
       contentContainerStyle={scrollContentStyle}
     >
       <SectionHeader title="Needs attention" count={count} detail="Across all workspaces" />
@@ -37,17 +55,26 @@ export default function InboxScreen() {
             <ApprovalRow
               key={`${approval.sessionId}:${approval.requestKey}`}
               approval={approval}
-              onDecision={(decision) => void resolve(approval, decision)}
-              onDesktop={() => void openOnDesktop()}
+              thread={threadFor(approval.sessionId)}
+              workspace={
+                overview?.workspaces.find(
+                  (item) => item.id === threadFor(approval.sessionId)?.workspaceId,
+                )?.name ?? approval.workspaceName
+              }
+              onOpenThread={openThread}
+              onDecision={(decision) => resolve(approval, decision)}
+              onDesktop={() => void openMac()}
             />
           ))}
           {failed.map((session) => (
             <View key={session.id} style={itemStyle}>
               <MaterialIcons name="error-outline" size={22} color={companionColors.red} />
               <View style={{ flex: 1, gap: 4 }}>
-                <Text style={itemTitleStyle}>{session.personaId} stopped</Text>
+                <Text style={itemTitleStyle}>
+                  {threadFor(session.id)?.title ?? 'Agent stopped'}
+                </Text>
                 <Text style={itemDetailStyle}>
-                  The session ended with an error. Open the thread or inspect it on your Mac.
+                  The agent stopped with an error. Open the thread to continue it.
                 </Text>
                 <Tag
                   text={
@@ -58,9 +85,13 @@ export default function InboxScreen() {
                 />
               </View>
               <ActionButton
-                label="Mac"
+                label={threadFor(session.id) ? 'Open' : 'Open Mac'}
                 variant="secondary"
-                onPress={() => void openOnDesktop()}
+                onPress={() => {
+                  const thread = threadFor(session.id);
+                  if (thread) openThread(thread.id);
+                  else void openMac();
+                }}
                 style={{ minHeight: 44, paddingVertical: 8 }}
               />
             </View>
@@ -73,13 +104,34 @@ export default function InboxScreen() {
 
 function ApprovalRow({
   approval,
+  thread,
+  workspace,
+  onOpenThread,
   onDecision,
   onDesktop,
 }: {
   approval: MobileApprovalRequest;
-  onDecision: (decision: 'accept' | 'acceptForSession' | 'decline') => void;
+  thread?: MobileChatThreadSummary;
+  workspace?: string;
+  onOpenThread: (threadId: string) => void;
+  onDecision: (decision: Decision) => Promise<void>;
   onDesktop: () => void;
 }) {
+  const [pending, setPending] = useState<Decision | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const decide = async (decision: Decision) => {
+    setPending(decision);
+    setError(null);
+    try {
+      await onDecision(decision);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      setError(err instanceof Error ? err.message : 'Not sent. Try again.');
+    } finally {
+      setPending(null);
+    }
+  };
   const desktopOnly = Boolean(approval.policy?.requiresFullReview);
   return (
     <View style={itemStyle}>
@@ -98,11 +150,33 @@ function ApprovalRow({
           </Text>
         </View>
       </View>
+      {thread && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint="Opens the thread"
+          hitSlop={8}
+          onPress={() => onOpenThread(thread.id)}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Text
+            numberOfLines={1}
+            style={{ flexShrink: 1, color: companionColors.blue, fontSize: 14, fontWeight: '600' }}
+          >
+            {thread.title}
+          </Text>
+          <MaterialIcons name="chevron-right" size={18} color={companionColors.blue} />
+        </Pressable>
+      )}
       <Text selectable style={monoStyle}>
         {approval.command || approval.grantRoot || 'Requested access'}
       </Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-        {approval.workspaceName && <Tag text={approval.workspaceName} />}
+        {workspace && <Tag text={workspace} />}
         {approval.repoName && <Tag text={approval.repoName} />}
         {approval.policy?.risk && (
           <Tag
@@ -122,26 +196,38 @@ function ApprovalRow({
         ) : (
           <>
             <ActionButton
-              label="Approve once"
+              label={pending === 'accept' ? 'Approving…' : 'Approve once'}
               variant="success"
-              onPress={() => onDecision('accept')}
+              disabled={pending !== null}
+              onPress={() => void decide('accept')}
               style={{ minHeight: 46, flexGrow: 1 }}
             />
             <ActionButton
               label="For session"
               variant="secondary"
-              onPress={() => onDecision('acceptForSession')}
+              disabled={pending !== null}
+              onPress={() => void decide('acceptForSession')}
               style={{ minHeight: 46, flexGrow: 1 }}
             />
           </>
         )}
         <ActionButton
-          label="Decline"
+          label={pending === 'decline' ? 'Declining…' : 'Decline'}
           variant="danger"
-          onPress={() => onDecision('decline')}
+          disabled={pending !== null}
+          onPress={() => void decide('decline')}
           style={{ minHeight: 46 }}
         />
       </View>
+      {error && (
+        <Text
+          selectable
+          accessibilityLiveRegion="polite"
+          style={{ color: companionColors.red, fontSize: 13, lineHeight: 18 }}
+        >
+          {error}
+        </Text>
+      )}
     </View>
   );
 }
@@ -161,7 +247,7 @@ function Tag({ text, danger = false }: { text: string; danger?: boolean }) {
         style={{
           color: danger ? companionColors.red : companionColors.subtle,
           fontSize: 11,
-          fontWeight: '800',
+          fontWeight: '600',
         }}
       >
         {text}
@@ -183,5 +269,5 @@ const itemStyle = {
   borderColor: companionColors.borderSubtle,
   backgroundColor: companionColors.surface,
 };
-const itemTitleStyle = { color: companionColors.ink, fontSize: 15, fontWeight: '900' as const };
+const itemTitleStyle = { color: companionColors.ink, fontSize: 15, fontWeight: '700' as const };
 const itemDetailStyle = { color: companionColors.muted, fontSize: 13, lineHeight: 18 };

@@ -31,6 +31,7 @@ import {
   findChatAttachmentThreadIds,
   getChatThread,
   getChatThreadAccessCeiling,
+  getWorkspaceAccessLimit,
   getChatThreadProviderBinding,
   listChatThreads,
   listWorkItemChatThreads,
@@ -196,6 +197,8 @@ describe('chat thread persistence', () => {
     expect(getChatThreadAccessCeiling(chosen)).toBe('full-access');
     expect(getChatThreadAccessCeiling(inherited)).toBe('read-only');
     expect(getChatThreadAccessCeiling(unset)).toBe('read-only');
+    expect(getWorkspaceAccessLimit('ws-1')).toBe('read-only');
+    expect(getChatThreadAccessCeiling(create())).toBe('read-only');
 
     // Raising the default never widens a thread until Desktop runs it.
     report('full-access');

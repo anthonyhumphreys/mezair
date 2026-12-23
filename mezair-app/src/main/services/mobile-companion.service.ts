@@ -102,6 +102,8 @@ import {
   findChatAttachmentThreadIds,
   getChatThread,
   getChatThreadAccessCeiling,
+  getChatThreadAccessMode,
+  getWorkspaceAccessLimit,
   getChatThreadProviderBinding,
   loadChatHistory,
   saveChatEntry,
@@ -3131,6 +3133,13 @@ function parseRepoIds(value: string | null | undefined): string[] {
   }
 }
 
+/** A live session keeps the access it started with, even after Desktop lowers it. */
+function exceedsThreadAccess(session: CodexSession, threadId: string): boolean {
+  const limit = getChatThreadAccessMode(threadId);
+  const current = session.requestedMode ?? session.mode;
+  return Boolean(limit && current && constrainPermissionMode(current, limit) !== current);
+}
+
 async function sendMobileMessage(
   threadId: string,
   input: MobileSendChatMessageInput,
@@ -3145,6 +3154,15 @@ async function sendMobileMessage(
     throw new Error('This thread has no running agent. Send again to continue it.');
   }
   if (session.provider === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
+  if (exceedsThreadAccess(session, threadId)) {
+    if (session.status !== 'ready' && session.status !== 'error')
+      throw new Error(
+        'Access for this thread was reduced on your computer. Stop the run, then send again.',
+      );
+    await stopSessionAndWait(targetSessionId);
+    await startMobileWorkflow({ ...input, threadId, provider: session.provider });
+    return;
+  }
   const thread = getChatThread(threadId);
   const timestamp = new Date().toISOString();
   const attachments = prepareChatAttachments(input.attachments ?? []);
@@ -3237,12 +3255,16 @@ export async function startMobileWorkflow(
     repoIds,
     activeRepoId: repoIds[0] ?? null,
   });
+  const accessLimit = workspace ? getWorkspaceAccessLimit(workspace.id) : undefined;
   let session: Awaited<ReturnType<typeof startSession>>;
   try {
     session = await startSession(repoPaths, repoIds, personaId, {
       threadId: thread.id,
       provider,
       model,
+      ...(accessLimit && {
+        codexMode: constrainPermissionMode(settings.codexMode ?? 'on-request', accessLimit),
+      }),
       workspace: workspace ? { workspaceId: workspace.id } : undefined,
     });
   } catch (err) {

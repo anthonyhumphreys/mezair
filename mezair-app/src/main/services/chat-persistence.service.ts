@@ -1042,6 +1042,12 @@ export function getChatThreadAccessMode(threadId: string): CodexMode | null {
 }
 
 let desktopAccessReported = false;
+let workspaceAccessLimits = new Map<string, CodexMode>();
+
+/** The default the user chose for a workspace, once Desktop has reported it. */
+export function getWorkspaceAccessLimit(workspaceId: string): CodexMode | undefined {
+  return workspaceAccessLimits.get(workspaceId);
+}
 
 /**
  * Import the choices the desktop window keeps. Until it reports, a thread with no recorded
@@ -1066,12 +1072,17 @@ export function reportDesktopThreadAccess({ threads, workspaces }: DesktopAccess
       }
     }
   })();
+  workspaceAccessLimits = new Map(Object.entries(workspaces));
   desktopAccessReported = true;
 }
 
 /** The most access another surface may resume this thread with. */
 export function getChatThreadAccessCeiling(threadId: string): CodexMode {
-  return getChatThreadAccessMode(threadId) ?? (desktopAccessReported ? 'on-request' : 'read-only');
+  const recorded = getChatThreadAccessMode(threadId);
+  if (recorded) return recorded;
+  if (!desktopAccessReported) return 'read-only';
+  const workspaceId = getChatThread(threadId)?.workspaceId;
+  return (workspaceId && getWorkspaceAccessLimit(workspaceId)) || 'on-request';
 }
 
 export function setChatThreadAccessMode(threadId: string, mode: CodexMode): void {

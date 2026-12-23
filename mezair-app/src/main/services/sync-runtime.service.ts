@@ -425,6 +425,7 @@ let createSocketOverride: WebSocketFactory | undefined;
  * unpackaged development; index.ts passes `!app.isPackaged`.
  */
 let devSpikeEnabled = false;
+let oneShot = false;
 /** Test hook: routes ALL backend HTTP (enroll/refresh/revoke/issue + engine rpc). */
 let fetchOverride: typeof fetch | undefined;
 let runtimeUserDataDir: string | null = null;
@@ -489,6 +490,8 @@ function isMeshMachineOperation(
 }
 
 export interface SyncRuntimeInitOptions {
+  /** CLI commands share credentials and RPCs, never host recovery, listeners or leases. */
+  oneShot?: boolean;
   /** Enables the spike enrollment fixture. Pass `!app.isPackaged`. */
   devSpikeEnabled?: boolean;
   /** Test seam: replaces global fetch for every backend HTTP call. */
@@ -501,6 +504,7 @@ export interface SyncRuntimeInitOptions {
 }
 
 function syncLocalMeshHostListener(): void {
+  if (oneShot || isExecutionWorker()) return;
   void import('./mobile-companion.service.js')
     .then(async ({ syncMobileCompanionServer }) => {
       await syncMobileCompanionServer();
@@ -543,6 +547,7 @@ function stopMeshNetworkMonitoring(): void {
 }
 
 export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOptions = {}): void {
+  oneShot = options.oneShot === true;
   meshNetworkBlocked = false;
   runtimeUserDataDir = userDataDir;
   auth = createSyncAuthService({
@@ -561,34 +566,11 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
     try {
       apiUrlFor(savedBackend);
     } catch (error) {
-      disconnectBackend();
+      if (!oneShot) disconnectBackend();
       const reason = error instanceof Error ? error.message : String(error);
       lastError = `Saved sync connection is incompatible with this build: ${reason}. Rediscover the backend and reconnect in Settings.`;
     }
   }
-  meshHostPool?.stop();
-  meshHostPool = new MeshHostRuntimePool(getMeshHostRuntimeContext);
-  meshNetworkMonitor?.stop();
-  meshNetworkMonitor = new MeshNetworkMonitor({
-    isActive: () =>
-      isSyncEnabled() &&
-      (getMeshMachineHostStatus().running || meshHostPool?.hasActiveDemand() === true),
-    onChanged: refreshMeshNetwork,
-  });
-  startMeshNetworkMonitoring();
-  configureMeshHostSessionRuntimeBindings();
-  configureMeshManagedEndpointLifecycle({
-    context: () => {
-      const context = currentHostSessionRpcContext();
-      return context === null ? null : { apiUrl: context.apiUrl, accessToken: context.accessToken };
-    },
-    enabled: () => isMeshMachineEndpointEnabled() && isMeshManagedEndpointEnabled(),
-    ...(fetchOverride === undefined ? {} : { fetch: fetchOverride }),
-  });
-  syncLocalMeshHostListener();
-  // Compact terminal sync metadata (acknowledged/rejected outbox rows,
-  // resolved conflicts) past the local retention window.
-  sweepLocalSyncRetention();
   // MESH-02: the worker reads its session/backend context through an
   // injected getter so it never imports this module.
   configureMeshWorkerContext(() => {
@@ -634,6 +616,39 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
       },
     };
   });
+  // A separate CLI process can inspect a profile while its owner is running.
+  // Boot reconciliation treats active journals as abandoned, so even a brief
+  // start followed by immediate shutdown would corrupt the owner's state.
+  if (!oneShot) startSyncRuntime();
+}
+
+/** Promote the authenticated profile after the daemon has applied its saved preferences. */
+export function startSyncRuntime(): void {
+  const service = requireAuth();
+  oneShot = false;
+  meshHostPool?.stop();
+  meshHostPool = new MeshHostRuntimePool(getMeshHostRuntimeContext);
+  meshNetworkMonitor?.stop();
+  meshNetworkMonitor = new MeshNetworkMonitor({
+    isActive: () =>
+      isSyncEnabled() &&
+      (getMeshMachineHostStatus().running || meshHostPool?.hasActiveDemand() === true),
+    onChanged: refreshMeshNetwork,
+  });
+  startMeshNetworkMonitoring();
+  configureMeshHostSessionRuntimeBindings();
+  configureMeshManagedEndpointLifecycle({
+    context: () => {
+      const context = currentHostSessionRpcContext();
+      return context === null ? null : { apiUrl: context.apiUrl, accessToken: context.accessToken };
+    },
+    enabled: () => isMeshMachineEndpointEnabled() && isMeshManagedEndpointEnabled(),
+    ...(fetchOverride === undefined ? {} : { fetch: fetchOverride }),
+  });
+  syncLocalMeshHostListener();
+  // Compact terminal sync metadata (acknowledged/rejected outbox rows,
+  // resolved conflicts) past the local retention window.
+  sweepLocalSyncRetention();
   // MESH-03: the observer shares the same session context and live socket.
   configureMeshObserverContext(() => {
     const backend = getActiveBackend();
@@ -951,7 +966,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   void reconcileMeshAttemptsOnBoot().catch(() => undefined);
   void reconcileHandoffsOnBoot().catch(() => undefined);
   void reconcileDispatchesOnBoot().catch(() => undefined);
-  if (auth.getPublicSnapshot().state === 'signed-in') {
+  if (service.getPublicSnapshot().state === 'signed-in') {
     scheduleSessionRefresh();
   }
   if (isSyncEnabled()) {
@@ -976,7 +991,7 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
     void requestSync().catch(() => {
       // Last error is stored on the runtime snapshot.
     });
-  } else if (auth.getPublicSnapshot().state === 'signed-in') {
+  } else if (service.getPublicSnapshot().state === 'signed-in') {
     ensureCurrentEnrollment();
     startKeyringOnboardingPoll();
   }
@@ -2157,6 +2172,7 @@ export function resetSyncRuntimeForTests(): void {
   setSessionExpired(false);
   rpcOverride = undefined;
   devSpikeEnabled = false;
+  oneShot = false;
   fetchOverride = undefined;
   createSocketOverride = undefined;
   lastHostedRefreshAt = 0;
@@ -2314,7 +2330,7 @@ async function prepareDeviceKeyBeforeConnect(): Promise<void> {
     timer.unref?.();
   });
   try {
-    await Promise.race([runKeyringOnboardingCycle(), deadline]);
+    await Promise.race([runKeyringOnboardingCycle({ scheduleRetry: !oneShot }), deadline]);
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
@@ -3012,8 +3028,10 @@ async function redeemEnrollmentCode(
         : { pairingNonce: pairing.pairingNonce, pairingSecret: pairing.pairingSecret },
     );
     await prepareDeviceKeyBeforeConnect();
-    void refreshHostedEntitlement().catch(() => undefined);
-    resumeSyncAfterEnrollment();
+    if (!oneShot) {
+      void refreshHostedEntitlement().catch(() => undefined);
+      resumeSyncAfterEnrollment();
+    }
   }
   return snapshot;
 }
@@ -4672,6 +4690,7 @@ function pauseForSignIn(): void {
   retireDeferredSyncWork();
   stopPolling();
   clearSessionRefresh();
+  if (oneShot) return;
   teardownLiveChannel();
   stopMeshNetworkMonitoring();
   meshHostPool?.stop();
@@ -4697,6 +4716,7 @@ function runtimeAccessToken(): string | null {
  * stale response is fenced by the session epoch there.
  */
 function scheduleSessionRefresh(): void {
+  if (oneShot) return;
   clearSessionRefresh();
   refreshRetryMs = 0;
   if (sessionExpired) return;
@@ -4792,6 +4812,7 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
       pauseForSignIn();
       return;
     }
+    if (oneShot) return;
     // The socket can stay live (no fallback poll). Retry even then, starting
     // inside the broker's 30s replay grace if a rotation response was lost.
     clearSessionRefresh();
@@ -4836,7 +4857,7 @@ export function enableSync(): SyncRuntimeStatus {
   ensureCurrentEnrollment();
   if (isExecutionWorker()) {
     initializeSyncCrypto();
-    void resumeExecutionWorker();
+    if (!oneShot) void resumeExecutionWorker();
     return getRuntimeStatus();
   }
   bindLocalEntities(scope);
@@ -4845,6 +4866,7 @@ export function enableSync(): SyncRuntimeStatus {
   // publish the device identity again when Sync is actually enabled. This
   // also marks the first device trusted locally before key provisioning.
   initializeSyncCrypto();
+  if (oneShot) return getRuntimeStatus();
   meshHostPool?.start();
   startMeshNetworkMonitoring();
   syncLocalMeshHostListener();
@@ -4984,13 +5006,25 @@ export function stopSyncRuntimeForOneShot(): void {
   stopMeshNetworkMonitoring();
   stopPolling();
   clearSessionRefresh();
+  // A CLI process owns no worker lease to clear in the shared database.
+  if (oneShot) return;
   teardownLiveChannel();
   meshHostPool?.stop();
-  configureMeshManagedEndpointLifecycle(null);
+  // Keep the signed-in broker context for the companion's final endpoint release.
   meshWorkerOnSyncGone();
   remoteChatOnGone();
   stopHandoffRecovery();
   meshObserverOnGone();
+}
+
+/** Online CLI commands have no background rotation timer. Local inspection stays offline. */
+export async function refreshSessionForOneShot(): Promise<void> {
+  if (!oneShot || requireAuth().getPublicSnapshot().state !== 'signed-in') return;
+  if (lastError) throw new Error(lastError);
+  if (runtimeAccessToken() !== null) return;
+  await runSessionRefresh();
+  if (sessionExpired) throw new Error('Sync session expired; sign in again.');
+  if (runtimeAccessToken() === null) throw new Error(lastError ?? 'Unable to refresh Sync session.');
 }
 
 /**
@@ -5237,15 +5271,14 @@ export async function openHostedAccountPage(): Promise<void> {
 }
 
 /**
- * MESH-02: local worker opt-in. Requires an enabled sync scope — the policy
- * publish and worker incarnation are account-scoped operations. The toggle
- * itself is device-local and never syncs.
+ * The daemon can save its device-local preference after sign-in while still
+ * paused. Only an enabled Sync runtime may publish policy and claim a lease.
  */
 export async function setMeshWorkerOptIn(enabled: boolean): Promise<MeshWorkerStatus> {
-  if (enabled && !isSyncEnabled()) {
+  if (enabled && !isSyncEnabled() && !(oneShot && reviewedSessionScope() !== null)) {
     throw new Error('Enable sync before opting this device in as a worker.');
   }
-  return setMeshWorkerEnabled(enabled);
+  return setMeshWorkerEnabled(enabled, { deferConnect: oneShot });
 }
 
 function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
@@ -5450,7 +5483,7 @@ export async function requestSync(): Promise<void> {
       // the opaque bundle is harmless when unchanged and remains blocked by
       // the local invalidation fence after a revocation.
       await refreshDeviceRecovery().catch(() => undefined);
-      await serviceDashboardGrants(scope, guard).catch(() => undefined);
+      if (!oneShot) await serviceDashboardGrants(scope, guard).catch(() => undefined);
     }
     if (automaticTrustChanged && guard()) {
       // Trust was recorded after this cycle's push phase. Kick one bounded
@@ -5634,7 +5667,7 @@ function stopPolling(): void {
  * schedules a full-jitter reconnect while the fallback poll keeps progress.
  */
 function connectLiveChannel(): void {
-  if (!isSyncEnabled()) {
+  if (oneShot || !isSyncEnabled()) {
     return;
   }
   if (liveSocket !== null) {

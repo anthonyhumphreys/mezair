@@ -20,6 +20,7 @@ Mezair is the brain; your coding agents are the hands.
 - **Terminal** — built-in xterm.js terminal with PTY support and powerline font rendering
 - **Workspaces** — group repos, configure integrations per workspace, and export to VS Code
 - **Sync & Mesh (alpha)** — opt in to syncing selected workspace settings and run jobs on your own machines. Local and self-hosted use carry no Mezair subscription charge. Hosted beta writes require a paid entitlement or a time-limited beta code. Production hosting is not available yet.
+- **[Headless host](docs/runbooks/hosted-sync/headless-daemon.md)** — run Sync, an optional Mesh worker and the companion server on an always-on Node host. The daemon archive and checksum share the Desktop release version.
 - **Governance** — document and board management for governance oversight
 - **Optional Cloud Workbench** — connect to an authenticated Mezair Cloud execution plane, upload committed read-only snapshots, request Codex/Cursor subscription auth without model API keys, and inspect remote evidence and approvals
 

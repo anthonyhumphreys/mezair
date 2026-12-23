@@ -22,20 +22,27 @@ export function getDb(): Database.Database {
   return db;
 }
 
-export function initDatabase(defaultTheme: AppTheme = 'dark'): void {
+export function initDatabase(
+  defaultTheme: AppTheme = 'dark',
+  log: (message: string) => void = console.log,
+): void {
   const userDataPath = app.getPath('userData');
   mkdirSync(userDataPath, { recursive: true });
   const dbPath = path.join(userDataPath, PRIMARY_DB_FILENAME);
-  console.log(`[Database] Opening database at ${dbPath}`);
+  log(`[Database] Opening database at ${dbPath}`);
 
   db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
 
-  runMigrations(db, defaultTheme);
+  runMigrations(db, defaultTheme, log);
 }
 
-export function runMigrations(database: Database.Database, defaultTheme: AppTheme): void {
+export function runMigrations(
+  database: Database.Database,
+  defaultTheme: AppTheme,
+  log: (message: string) => void = console.log,
+): void {
   database.exec('CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)');
 
   const row = database
@@ -45,7 +52,7 @@ export function runMigrations(database: Database.Database, defaultTheme: AppThem
   const currentVersion = row ? parseInt(row.value, 10) : 0;
 
   if (currentVersion < SCHEMA_VERSION) {
-    console.log(`[Database] Migrating from v${currentVersion} to v${SCHEMA_VERSION}`);
+    log(`[Database] Migrating from v${currentVersion} to v${SCHEMA_VERSION}`);
 
     if (currentVersion === 0) {
       // Fresh install — run full schema
@@ -72,7 +79,7 @@ export function runMigrations(database: Database.Database, defaultTheme: AppThem
           continue;
         }
         if (migration) {
-          console.log(`[Database] Running migration to v${v}`);
+          log(`[Database] Running migration to v${v}`);
           // Run each ALTER statement separately (SQLite doesn't support multiple ALTERs in one exec)
           for (const stmt of migration
             .replace(/^[ \t]*--[^\r\n]*/gm, '')
@@ -85,7 +92,7 @@ export function runMigrations(database: Database.Database, defaultTheme: AppThem
               // Column may already exist if user ran a dev build — ignore
               const msg = err instanceof Error ? err.message : '';
               if (msg.includes('duplicate column')) {
-                console.log(`[Database] Column already exists, skipping: ${stmt.slice(0, 60)}`);
+                log(`[Database] Column already exists, skipping: ${stmt.slice(0, 60)}`);
               } else {
                 throw err;
               }
@@ -105,11 +112,11 @@ export function runMigrations(database: Database.Database, defaultTheme: AppThem
       database.prepare("UPDATE settings SET theme = 'system' WHERE id = 1").run();
     }
 
-    console.log('[Database] Migration complete');
+    log('[Database] Migration complete');
   }
 
   // Every start: heal columns older installs never received from migrations.
-  repairMissingColumns(database, SCHEMA_SQL);
+  repairMissingColumns(database, SCHEMA_SQL, log);
   // Trigger bodies contain semicolons, so install them as one idempotent statement
   // after table/column migrations rather than through the legacy statement splitter.
   database.exec(CHECKPOINT_CLEANUP_TRIGGER_SQL);

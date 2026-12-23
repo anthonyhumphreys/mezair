@@ -16,7 +16,9 @@
     "types": ["node"]
   },
   "include": [
+    "package.json",
     "src/main/**/*",
+    "src/daemon/**/*",
     "src/shared/**/*",
     "src/preload/**/*",
     "scripts/fixtures/mesh-device.ts",

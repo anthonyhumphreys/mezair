@@ -753,16 +753,19 @@ export async function getMobileCompanionStatus(): Promise<MobileCompanionStatus>
   return buildStatus(settings);
 }
 
-export async function setMobileCompanionEnabled(enabled: boolean): Promise<MobileCompanionStatus> {
+export function saveMobileCompanionEnabled(enabled: boolean, port?: number): void {
   ensureMobileCompanionSettings();
   getDb()
     .prepare(
       `UPDATE mobile_companion_settings
-       SET enabled = ?, updated_at = ?
+       SET enabled = ?, port = COALESCE(?, port), updated_at = ?
        WHERE id = 1`,
     )
-    .run(enabled ? 1 : 0, new Date().toISOString());
+    .run(enabled ? 1 : 0, port ?? null, new Date().toISOString());
+}
 
+export async function setMobileCompanionEnabled(enabled: boolean): Promise<MobileCompanionStatus> {
+  saveMobileCompanionEnabled(enabled);
   if (enabled) {
     await startMobileCompanionServer();
   } else if (isMeshMachineEndpointEnabled()) {

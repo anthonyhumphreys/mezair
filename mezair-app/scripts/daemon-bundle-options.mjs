@@ -7,13 +7,14 @@ export const daemonBundleOptions = {
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node20',
+  target: 'node22.13',
   alias: {
     electron: join(root, 'src/daemon/electron-stub.ts'),
     // Its UMD build shadows require, leaving relative imports outside the bundle.
     'jsonc-parser': 'jsonc-parser/lib/esm/main.js',
   },
-  external: ['better-sqlite3', 'node-pty', '@cursor/sdk'],
+  // ws is also required at runtime via createRequire in the live Mesh transports.
+  external: ['better-sqlite3', 'node-pty', '@cursor/sdk', 'ws'],
   banner: {
     // Bundled CommonJS code (including TypeScript during indexing) also reads
     // its module path when started from the standalone ESM daemon.

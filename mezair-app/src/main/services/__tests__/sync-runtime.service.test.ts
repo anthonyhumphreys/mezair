@@ -81,6 +81,7 @@ import {
   requestSync,
   resetEncryptedSyncAccount,
   setupDeviceRecovery,
+  setMeshWorkerOptIn,
   setSyncRuntimeRpcForTests,
   signInWithWorkOSDevice,
   signInWithBrowser,
@@ -92,6 +93,7 @@ import {
   resumeCloudEnvironment,
 } from '../sync-runtime.service';
 import { MeshHostRuntimePool } from '../mesh-host-runtime.service';
+import { stopManagedEndpointForHost } from '../mesh-managed-connector.service';
 import {
   configureSecretVault,
   lockSecretVault,
@@ -1687,6 +1689,28 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(backend.calls.filter((call) => call.path === '/v1/enrollment-codes')).toHaveLength(1);
   });
 
+  it('saves explicit daemon worker consent while paused without taking a lease or opening a socket', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const factory = fakeSocketFactory();
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      oneShot: true,
+      fetchFn: workosFetch(backend),
+      createSocket: factory.createSocket,
+    });
+    await expect(setMeshWorkerOptIn(true)).rejects.toThrow('Enable sync');
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
+    await signInWithWorkOSDevice({ startRuntime: false, timeoutMs: 10_000 });
+    expect(getRuntimeStatus().meshWorker.enabled).toBe(false);
+    await expect(setMeshWorkerOptIn(true)).resolves.toMatchObject({
+      enabled: true,
+      connected: false,
+    });
+    expect(getRuntimeStatus().syncEnabled).toBe(false);
+    expect(enableSync().syncEnabled).toBe(true);
+    expect(backend.calls.some((call) => call.operation === 'worker.connect')).toBe(false);
+    expect(factory.sockets).toHaveLength(0);
+  });
+
   it('runs one-shot WorkOS bootstrap without starting runtime timers or sockets', async () => {
     const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
     const factory = fakeSocketFactory();
@@ -2788,6 +2812,26 @@ describe('live channel', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps broker authorization until the daemon releases its endpoint on shutdown', async () => {
+    const fetchFn = vi.fn(liveControlFetch);
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      devSpikeEnabled: true,
+      createSocket: fakeSocketFactory().createSocket,
+      fetchFn,
+    });
+    pinTestBackend();
+    spikeEnroll({ accountId: 'account-1' });
+    enableSync();
+    stopSyncRuntimeForOneShot();
+    await stopManagedEndpointForHost({ machineId: 'host-a', endpointGeneration: 'generation' });
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://backend.example.test/v1/mesh/hosts/host-a/endpoint',
+      expect.objectContaining({
+        body: JSON.stringify({ action: 'release', endpointGeneration: 'generation' }),
+      }),
+    );
   });
 
   it('runs a bounded one-shot identity refresh and leaves the session for run', async () => {

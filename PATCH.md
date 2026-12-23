@@ -776,6 +776,13 @@ command receipts separate from transient session state. Preserve backend admissi
 and the existing continuing authorization deadlines; LAN routing is not offline
 Mesh and does not grant worker execution.
 
+Only one headless `run` process may own a profile. Reserve it before recovery.
+Inspection and setup commands must exit without opening listeners, acquiring
+or clearing a live worker lease, or reconciling another process's attempts.
+Keep JSON output parseable and opt-in explicit. Ship the Node archive and
+checksum with the matching Desktop tag. Verify the installed CLI outside
+the checkout and exercise the real host with Desktop services in CI.
+
 Monitor local interfaces only while hosting or serving demand. Changed endpoints
 publish the latest scoped revision; unchanged samples do not write to the backend.
 Account route-change hints contain enrollment IDs only and require the explicit

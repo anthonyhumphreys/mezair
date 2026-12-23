@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- launchd template for mezair-daemon (DAEMON-01).
      Install: copy to ~/Library/LaunchAgents/com.mezair.daemon.plist,
-     replace __MEZAIR_APP_DIR__, then `launchctl load` the plist. -->
+     replace __MEZAIR_APP_DIR__ and __HOME__, then `launchctl load` the plist. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>

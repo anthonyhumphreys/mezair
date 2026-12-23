@@ -93,6 +93,22 @@ jobs:
       - name: Test
         run: pnpm test
 
+      # A portable Node package with the same version and release as Desktop.
+      # Verify it before electron-builder switches the native dependencies to Electron.
+      - name: Package and install the headless daemon outside the checkout
+        run: |
+          pnpm pack:daemon
+          pnpm verify:daemon-package
+
+      - name: Upload headless daemon and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: mezair-daemon
+          if-no-files-found: error
+          path: |
+            mezair-app/dist-daemon/mezair-daemon-*.tgz
+            mezair-app/dist-daemon/mezair-daemon-*.tgz.sha256
+
       - name: Package Linux x64
         run: pnpm run dist:linux:x64
 
@@ -144,7 +160,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          assets=(dist/*.AppImage dist/*.deb dist/*.pacman dist/latest-linux.yml dist/SHA256SUMS-linux-x64)
+          daemon="mezair-daemon-${GITHUB_REF_NAME#app-v}.tgz"
+          (cd dist-daemon && sha256sum --check "$daemon.sha256")
+          assets=(dist/*.AppImage dist/*.deb dist/*.pacman dist/latest-linux.yml dist/SHA256SUMS-linux-x64 "dist-daemon/$daemon" "dist-daemon/$daemon.sha256")
 
           if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release create "${GITHUB_REF_NAME}" --verify-tag \

@@ -89,10 +89,11 @@ export function parseSecurityCommand(args: readonly string[]): SecurityCommand {
     let policySeen = false;
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index];
-      if (policySeen || flag !== '--policy' || !isDeviceTrustPolicy(rest[index + 1])) {
+      const value = rest[index + 1];
+      if (policySeen || flag !== '--policy' || !isDeviceTrustPolicy(value)) {
         throw usageError('security setup accepts only --policy <policy>');
       }
-      policy = rest[index + 1];
+      policy = value;
       policySeen = true;
       index += 1;
     }

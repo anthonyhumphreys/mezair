@@ -53,6 +53,9 @@ const errors: string[] = [];
 const presetSelections: unknown[] = [];
 window.addEventListener('error', (event) => errors.push(event.message));
 let state: Record<string, unknown>;
+let workspaceId = 'ws';
+let switchWorkspace: (id: string) => void;
+const historyRequests: Array<(titles: string[]) => void> = [];
 const noop = () => undefined;
 const api = (parts: string[] = []): unknown =>
   new Proxy(noop, {
@@ -60,6 +63,22 @@ const api = (parts: string[] = []): unknown =>
     apply: () => {
       const method = parts.at(-1)!;
       if (method.startsWith('on')) return noop;
+      if (parts.join('.') === 'agentRuns.list')
+        return new Promise((resolve) => {
+          historyRequests.push((titles) =>
+            resolve(
+              titles.map((title) => ({
+                id: title,
+                title,
+                source: 'chat',
+                status: 'completed',
+                startedAt: when,
+                changedFileCount: 0,
+                evidenceCount: 0,
+              })),
+            ),
+          );
+        });
       if (parts.join('.') === 'git.log')
         return Promise.resolve(firstCommitMade ? [{ hash: 'abc' }] : []);
       if (parts.join('.') === 'git.status')
@@ -158,7 +177,7 @@ Object.assign(window, {
       hook === 'useWorkspace'
         ? {
             repos: [repo],
-            activeWorkspace: { id: 'ws', name: 'Synthetic workspace', repos: [repo] },
+            activeWorkspace: { id: workspaceId, name: 'Synthetic workspace', repos: [repo] },
             workspaceAccessDefault: 'workspace-auto',
             setWorkspaceAccessDefault: noop,
             featureAvailability: { chatEnabled: true, repoFeaturesEnabled: true },
@@ -169,6 +188,7 @@ Object.assign(window, {
 });
 
 function Probe() {
+  [workspaceId, switchWorkspace] = useState('ws');
   const [thread, setThread] = useState('source');
   const [attached, setAttached] = useState(false);
   const [recovered, setRecovered] = useState(false);
@@ -385,6 +405,34 @@ Object.assign(window, {
     };
     const turns = () => [...document.querySelectorAll('[data-chat-turn-key]')];
     const openThread = state.selectThread as (id: string) => Promise<void>;
+    const activity = () =>
+      document.querySelector<HTMLButtonElement>('[aria-label^="Activity panel"]')!;
+    await until(activity);
+    activity().click();
+    await until(() => button('history'));
+    check(historyRequests.length === 0, 'Current must not read run history');
+    button('history').click();
+    await until(() => historyRequests.length === 1);
+    const panelText = () => document.getElementById('activity-panel-content')?.textContent;
+    check(panelText()?.includes('Loading run history'), 'History must indicate its first read');
+    historyRequests[0](['First workspace run']);
+    await until(() => panelText()?.includes('First workspace run'));
+    switchWorkspace('second');
+    await until(() => historyRequests.length === 2);
+    check(
+      !panelText()?.includes('First workspace run'),
+      'Hide stale runs during workspace changes',
+    );
+    switchWorkspace('ws');
+    await until(() => historyRequests.length === 3);
+    historyRequests[2]([]);
+    await until(() => panelText()?.includes('No run history'));
+    historyRequests[1](['Late second workspace run']);
+    await frame();
+    check(panelText()?.includes('No run history'), 'Ignore history responses after cleanup');
+    activity().click();
+    await until(() => !document.getElementById('activity-panel-content'));
+
     await openThread('interrupted');
     await until(() => button('Attach Synthetic'));
     button('Attach Synthetic').click();

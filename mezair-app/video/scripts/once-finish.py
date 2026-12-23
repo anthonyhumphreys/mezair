@@ -1,18 +1,24 @@
 """Trim the AAC encoder padding, make a share copy and check both deliveries."""
 
 import json
+import sys
 from pathlib import Path
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 import wave
 
-master = Path("out/Mezair-Once.mp4")
+feed = "--swarm-feed" in sys.argv
+film = "Swarm" if feed or "--swarm" in sys.argv else "Brace" if "--brace" in sys.argv else "Once"
+name = "Swarm-Feed" if feed else film
+master = Path(f"out/Mezair-{name}.mp4")
 share = master.with_stem(master.stem + "-1080p")
 ffmpeg = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y"]
 probe = ["ffprobe", "-v", "error"]
-with wave.open("public/once.wav") as source:
+with wave.open(f"public/{film.lower()}.wav") as source:
     samples = source.getnframes()
     rate = source.getframerate()
+if film in ("Swarm", "Brace"):
+    assert rate == 48000 and samples == 384000
 seconds = samples / rate
 fps = 60
 frames = round(seconds * fps)
@@ -20,7 +26,7 @@ frames = round(seconds * fps)
 
 def verify(path, width):
     v, a = json.loads(check_output([*probe, "-show_streams", "-of", "json", path]))["streams"]
-    assert v["width"] == width and v["height"] == width * 9 // 16
+    assert v["width"] == width and v["height"] == (1350 if feed else width * 9 // 16)
     assert v["avg_frame_rate"] == "60/1" and int(v["nb_frames"]) == frames
     assert int(a["sample_rate"]) == rate and a["channels"] == 2
     for stream in (v, a):
@@ -61,7 +67,7 @@ with TemporaryDirectory(dir=master.parent) as tmp:
             "-bsf:a",
             f"setts=duration='min(DURATION,{samples}-PTS)'",
             "-metadata",
-            "title=Mezair — Once",
+            f"title=Mezair — {film}",
             "-metadata",
             "artist=Mezair",
             *flags,
@@ -69,8 +75,10 @@ with TemporaryDirectory(dir=master.parent) as tmp:
         ],
         check=True,
     )
-    verify(ready, 3840)
+    verify(ready, 1080 if feed else 3840)
     ready.replace(master)
+    if feed:
+        sys.exit(0)
     music = Path(tmp) / master.with_suffix(".m4a").name
     run(
         [
@@ -81,7 +89,7 @@ with TemporaryDirectory(dir=master.parent) as tmp:
             "-c:a",
             "copy",
             "-metadata",
-            "title=Once",
+            f"title={film}",
             "-metadata",
             "genre=Electronic",
             *flags,

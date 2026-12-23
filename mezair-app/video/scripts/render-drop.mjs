@@ -9,21 +9,28 @@ import { renderFrames, selectComposition } from '@remotion/renderer';
 
 import { cuts, gainDb } from '../src/pulse/score.ts';
 const cut = cuts.find((c) => process.argv.includes('--' + c.id));
+const feed = process.argv.includes('--swarm-feed');
+const swarm = feed || process.argv.includes('--swarm');
+const brace = process.argv.includes('--brace');
 const onceFilm = process.argv.includes('--once');
 const arena = process.argv.includes('--blackout');
-const [id, file, track, concurrency] = onceFilm
-  ? ['Once', 'Once', 'once', 2]
-  : arena
-    ? ['Blackout', 'Blackout', 'blackout', 2]
-    : cut
-      ? ['Pulse' + cut.id, 'Pulse-' + cut.id, 'pulse-' + cut.id, 2]
-      : process.argv.includes('--seat')
-        ? ['LastSeat', 'The-Last-Seat', 'seat', 2]
-        : process.argv.includes('--relay')
-          ? ['Relay', 'Relay', 'relay', 2]
-          : process.argv.includes('--overdrive')
-            ? ['Overdrive', 'Overdrive-v3', 'overdrive', 1]
-            : ['DropOnApproval', 'Drop-on-Approval-v2', 'drop', 1];
+const [id, file, track, concurrency] = swarm
+  ? [feed ? 'SwarmFeed' : 'Swarm', feed ? 'Swarm-Feed' : 'Swarm', 'swarm', 2]
+  : onceFilm || brace
+    ? brace
+      ? ['Brace', 'Brace', 'brace', 2]
+      : ['Once', 'Once', 'once', 2]
+    : arena
+      ? ['Blackout', 'Blackout', 'blackout', 2]
+      : cut
+        ? ['Pulse' + cut.id, 'Pulse-' + cut.id, 'pulse-' + cut.id, 2]
+        : process.argv.includes('--seat')
+          ? ['LastSeat', 'The-Last-Seat', 'seat', 2]
+          : process.argv.includes('--relay')
+            ? ['Relay', 'Relay', 'relay', 2]
+            : process.argv.includes('--overdrive')
+              ? ['Overdrive', 'Overdrive-v3', 'overdrive', 1]
+              : ['DropOnApproval', 'Drop-on-Approval-v2', 'drop', 1];
 mkdirSync('out', { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), 'mezair-drop-'));
 try {
@@ -67,11 +74,11 @@ try {
       '-crf',
       '16',
       '-maxrate',
-      arena || onceFilm ? '56M' : '27M',
+      feed ? '14M' : arena || onceFilm || brace || swarm ? '56M' : '27M',
       '-bufsize',
-      arena || onceFilm ? '112M' : '54M',
+      feed ? '28M' : arena || onceFilm || brace || swarm ? '112M' : '54M',
       '-af',
-      'volume=' + (onceFilm ? -0.85 : cut ? gainDb(cut) : -3) + 'dB',
+      'volume=' + (onceFilm || brace || swarm ? -0.85 : cut ? gainDb(cut) : -3) + 'dB',
       '-c:a',
       onceFilm ? 'aac_at' : 'aac',
       '-b:a',

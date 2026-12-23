@@ -1,3 +1,6 @@
+import { SwarmFilm } from './swarm/Film';
+import { fps as swarmFps, frames as swarmFrames } from './swarm/timeline';
+import { Brace } from './brace/Film';
 import { Once } from './once/Film';
 import { length as onceFrames } from './once/score';
 import { Blackout } from './blackout/Film';
@@ -18,6 +21,30 @@ import { MEZAIR_LOGO_SPLASH_DURATION, MezairLogoSplash } from './LogoSplash';
 export const RemotionRoot: React.FC = () => {
   return (
     <>
+      <Composition
+        id="Swarm"
+        component={SwarmFilm}
+        width={3840}
+        height={2160}
+        fps={swarmFps}
+        durationInFrames={swarmFrames}
+      />
+      <Composition
+        id="SwarmFeed"
+        component={SwarmFilm}
+        width={1080}
+        height={1350}
+        fps={swarmFps}
+        durationInFrames={swarmFrames}
+      />
+      <Composition
+        id="Brace"
+        component={Brace}
+        width={3840}
+        height={2160}
+        fps={60}
+        durationInFrames={480}
+      />
       <Composition
         id="Once"
         component={Once}

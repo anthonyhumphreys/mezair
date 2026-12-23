@@ -9,3 +9,5 @@ dist/
 /public/pulse-*.wav
 /public/blackout.wav
 /public/once.wav
+/public/brace.wav
+/public/swarm.wav

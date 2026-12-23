@@ -221,3 +221,47 @@ test('only other enrolled devices appear, with no usable addresses or credential
     { enrollmentId: 'mac', displayName: 'Mac', detail: 'Online in Sync · Mesh unavailable' },
   ]);
 });
+
+test('opening the picker refreshes Mesh provider discovery without forcing routine polls', async () => {
+  const f = fixture();
+  await f.discover();
+  const connection = await f.loadConnection();
+  const models = [{ id: 'opus', label: 'Opus' }];
+  const calls = [];
+  f.scope.connect = async () => ({
+    request: async (operation, params) => {
+      assert.equal(operation, 'read.snapshot');
+      assert.equal(params.workspaceId, 'workspace');
+      calls.push(params.refreshProviders);
+      if (calls.length === 1) return { tag: 'old' };
+      if (calls.length === 3) return { tag: 'new', unchanged: true, generatedAt: 'now' };
+      return {
+        tag: 'new',
+        defaultProvider: 'claude',
+        providers: [{ id: 'claude', label: 'Claude Code', available: true, models }],
+      };
+    },
+  });
+  assert.equal((await f.fetchOverview(connection, 'workspace')).providers, undefined);
+  const fresh = await f.fetchOverview(connection, 'workspace', true);
+  assert.equal(fresh.defaultProvider, 'claude');
+  assert.deepEqual(fresh.providers[0].models, models);
+  assert.deepEqual((await f.fetchOverview(connection, 'workspace')).providers, fresh.providers);
+  assert.deepEqual(calls, [undefined, true, undefined]);
+});
+
+test('paired host refresh preserves the workspace and leaves normal reads cached', async (t) => {
+  const f = fixture();
+  const paths = [];
+  t.mock.method(globalThis, 'fetch', async (path) => {
+    paths.push(path);
+    return Response.json({ providers: [] });
+  });
+  const connection = { baseUrl: url, token: 'paired' };
+  await f.fetchOverview(connection);
+  await f.fetchOverview(connection, 'a&b', true);
+  assert.deepEqual(paths, [
+    url + '/api/overview',
+    url + '/api/overview?workspaceId=a%26b&refreshProviders=1',
+  ]);
+});

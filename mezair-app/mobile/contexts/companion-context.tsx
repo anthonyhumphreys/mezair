@@ -94,6 +94,7 @@ interface CompanionContextValue {
   disconnect: () => Promise<void>;
   refreshConnections: () => Promise<void>;
   refresh: () => Promise<void>;
+  refreshProviders: () => Promise<void>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   followDesktopWorkspace: () => Promise<void>;
   selectThread: (threadId: string | null) => Promise<void>;
@@ -224,7 +225,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
 
   const lastDriveRoster = useRef<string | null>(null);
   const refresh = useCallback(
-    async (workspaceIdOverride?: string | null) => {
+    async (workspaceIdOverride?: string | null, refreshProviders = false) => {
       const workspaceId =
         workspaceIdOverride === undefined ? selectedWorkspaceIdRef.current : workspaceIdOverride;
       const requestId = ++overviewRequestIdRef.current;
@@ -238,7 +239,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const nextOverview = await fetchOverview(connection, workspaceId);
+        const nextOverview = await fetchOverview(connection, workspaceId, refreshProviders);
         if (requestId !== overviewRequestIdRef.current) return;
         const ids = nextOverview.workspaces.map((workspace) => workspace.id).sort();
         const roster = JSON.stringify([connection.id, ids]);
@@ -796,6 +797,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       disconnect,
       refreshConnections,
       refresh,
+      refreshProviders: () => refresh(undefined, true),
       selectWorkspace,
       followDesktopWorkspace,
       selectThread,

@@ -4,12 +4,7 @@ import {
   WORKER_AGENT_PROVIDERS,
   isAcpAgentProvider,
 } from '../../shared/agent-providers.js';
-import {
-  CODEX_MODEL_OPTIONS,
-  CODEX_REASONING_EFFORTS,
-  DEFAULT_CODEX_MODEL,
-} from '../../shared/codex-models.js';
-import { CLAUDE_MODEL_OPTIONS } from '../../shared/claude-models.js';
+import { CODEX_REASONING_EFFORTS, DEFAULT_CODEX_MODEL } from '../../shared/codex-models.js';
 import { getSettings } from './settings.service.js';
 import { detectCodexCli } from './codex-bridge.service.js';
 import { detectCursorCli } from './cursor-bridge.service.js';
@@ -40,17 +35,17 @@ export function enabledWorkerProviders(settings: Settings = getSettings()): Agen
 }
 
 /** Probe installed agents. Returns public metadata only, never configuration or credentials. */
-export async function discoverLocalAgentProviders(): Promise<LocalAgentProvider[]> {
+export async function discoverLocalAgentProviders(force = false): Promise<LocalAgentProvider[]> {
   const settings = getSettings();
   const enabled = enabledWorkerProviders(settings);
   const [codex, cursor, devin, gateway, claude] = await Promise.all([
     enabled.some((p) => p !== 'cursor' && p !== 'devin' && p !== 'claude')
-      ? detectCodexCli().catch(() => null)
+      ? detectCodexCli(force).catch(() => null)
       : null,
-    enabled.includes('cursor') ? detectCursorCli().catch(() => null) : null,
-    enabled.includes('devin') ? detectDevinCli().catch(() => null) : null,
-    enabled.includes('llmgateway') ? getLlmGatewayStatus().catch(() => null) : null,
-    enabled.includes('claude') ? getClaudeCliStatus().catch(() => null) : null,
+    enabled.includes('cursor') ? detectCursorCli(force).catch(() => null) : null,
+    enabled.includes('devin') ? detectDevinCli(force).catch(() => null) : null,
+    enabled.includes('llmgateway') ? getLlmGatewayStatus(force).catch(() => null) : null,
+    enabled.includes('claude') ? getClaudeCliStatus(force).catch(() => null) : null,
   ]);
   return enabled.map((id) => {
     const models =
@@ -94,7 +89,7 @@ export async function discoverLocalAgentProviders(): Promise<LocalAgentProvider[
 }
 
 let cache: { key: string; at: number; providers: LocalAgentProvider[] } | null = null;
-let refreshing: Promise<void> | null = null;
+let refreshing: { key: string; task: Promise<void> } | null = null;
 
 function settingsKey(settings: Settings): string {
   return JSON.stringify([
@@ -109,27 +104,23 @@ function settingsKey(settings: Settings): string {
 
 /**
  * Providers a companion may start or hand work to. Synchronous because the overview is:
- * until the first probe finishes, enabled providers are listed from built-in catalogues
- * and the start request itself reports anything that is not installed.
+ * show enabled agents as pending until discovery reports their availability.
  */
 export function listCompanionProviders(): MobileProviderOption[] {
   const settings = getSettings();
   const key = settingsKey(settings);
   if (cache?.key !== key || Date.now() - cache.at > REFRESH_AFTER_MS) void refresh(key);
   const known = cache?.key === key ? cache.providers : null;
-  const providers =
-    known ??
-    enabledWorkerProviders(settings).map((id) => ({
-      id,
-      localAvailable: true,
-      defaultModel: isAcpAgentProvider(id)
-        ? 'auto'
-        : id === 'llmgateway'
-          ? ''
-          : (settings.openaiModel ?? DEFAULT_CODEX_MODEL),
-      models: [],
-    }));
-  return providers.map(toCompanionProvider);
+  if (known) return known.map(toCompanionProvider);
+  return enabledWorkerProviders(settings).map((id) => ({
+    id,
+    label: companionProviderLabel(id),
+    available: false,
+    unavailableReason: 'Checking availability…',
+    defaultModel: '',
+    models: [],
+    reasoningEfforts: [],
+  }));
 }
 
 /** Resolve the provider for a companion start; Antigravity never leaves local Desktop chat. */
@@ -159,9 +150,27 @@ export function resolveCompanionProvider(requested?: unknown): AgentProvider {
   return provider;
 }
 
-function refresh(key: string): Promise<void> {
-  refreshing ??= discoverLocalAgentProviders()
+/** Explicit picker reads bypass the poll cache. Slow probes still publish a sessions event. */
+export async function refreshCompanionProviders(): Promise<void> {
+  const key = settingsKey(getSettings());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      refresh(key, true),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 8000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function refresh(key: string, force = false): Promise<void> {
+  if (refreshing?.key === key) return refreshing.task;
+  const task = discoverLocalAgentProviders(force)
     .then((providers) => {
+      if (refreshing?.task !== task) return;
       const changed =
         cache?.key !== key || JSON.stringify(cache.providers) !== JSON.stringify(providers);
       cache = { key, at: Date.now(), providers };
@@ -171,26 +180,21 @@ function refresh(key: string): Promise<void> {
       console.warn('[Companion] Could not refresh agent providers:', error);
     })
     .finally(() => {
-      refreshing = null;
+      if (refreshing?.task === task) refreshing = null;
     });
-  return refreshing;
+  refreshing = { key, task };
+  return task;
 }
 
 function toCompanionProvider(provider: LocalAgentProvider): MobileProviderOption {
   const { id, defaultModel } = provider;
-  const catalogue = provider.models.length
-    ? provider.models
-    : id === 'claude'
-      ? CLAUDE_MODEL_OPTIONS.map(({ id: modelId, label }) => ({ id: modelId, label }))
-      : isAcpAgentProvider(id)
-        ? [{ id: 'auto', label: 'Use CLI default' }]
-        : id === 'llmgateway'
-          ? []
-          : CODEX_MODEL_OPTIONS.map(({ id: modelId, label }) => ({ id: modelId, label }));
+  const catalogue = provider.localAvailable ? provider.models : [];
   const models = catalogue.slice(0, MAX_COMPANION_MODELS);
-  if (defaultModel && !models.some((model) => model.id === defaultModel)) {
-    const known = catalogue.find((model) => model.id === defaultModel);
-    models.unshift(known ?? { id: defaultModel, label: defaultModel });
+  // Keep a real default beyond the snapshot limit, but never resurrect a hidden model.
+  const known = catalogue.find((model) => model.id === defaultModel);
+  if (known && !models.includes(known)) models.unshift(known);
+  if (provider.localAvailable && isAcpAgentProvider(id) && !known) {
+    models.unshift({ id: 'auto', label: 'Use CLI default' });
   }
   return {
     id,

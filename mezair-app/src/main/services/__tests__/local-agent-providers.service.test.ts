@@ -45,7 +45,7 @@ describe('companion providers', () => {
   it('lists enabled providers immediately, then reports what is really available', async () => {
     const first = service.listCompanionProviders();
     expect(first.map((p) => p.id)).toEqual(['codex', 'claude', 'cursor']);
-    expect(first.every((p) => p.models.length > 0)).toBe(true);
+    expect(first.every((p) => !p.available && !p.models.length)).toBe(true);
 
     await vi.waitFor(() => expect(mocks.emit).toHaveBeenCalledWith('sessions'));
     const [codex, claude, cursor] = service.listCompanionProviders();
@@ -53,9 +53,32 @@ describe('companion providers', () => {
     expect(claude).toMatchObject({ available: false, label: 'Claude Code', reasoningEfforts: [] });
     expect(claude?.unavailableReason).toContain('sign in');
     expect(cursor?.models.length).toBeLessThanOrEqual(41);
-    expect(cursor?.models[0]).toEqual({ id: 'auto', label: 'auto' });
+    expect(cursor?.models[0]).toEqual({ id: 'auto', label: 'Use CLI default' });
     expect(JSON.stringify(service.listCompanionProviders())).not.toContain('secret');
     expect(mocks.codex).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes sign-in and models on demand, sharing concurrent probes', async () => {
+    await service.refreshCompanionProviders();
+    expect(service.listCompanionProviders()[1]?.models).toEqual([]);
+    const models = [{ id: 'opus', label: 'Opus' }];
+    mocks.claude.mockResolvedValue({ installed: true, authenticated: true, models });
+    await Promise.all([service.refreshCompanionProviders(), service.refreshCompanionProviders()]);
+    expect(mocks.claude).toHaveBeenCalledTimes(2);
+    expect(mocks.claude).toHaveBeenLastCalledWith(true);
+    expect(service.listCompanionProviders()[1]).toMatchObject({
+      available: true,
+      models: expect.arrayContaining(models),
+    });
+  });
+
+  it('does not restore hidden models from the configured default or bundled list', async () => {
+    mocks.codex.mockResolvedValue({
+      installed: true,
+      models: [{ id: 'gpt-5.6-sol', displayName: 'Sol', hidden: true }],
+    });
+    await service.refreshCompanionProviders();
+    expect(service.listCompanionProviders()[0]?.models).toEqual([]);
   });
 
   it('re-probes when the enabled providers change', async () => {

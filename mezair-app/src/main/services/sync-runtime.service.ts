@@ -1262,6 +1262,14 @@ async function dispatchMeshHostOperationOnce(
       }
     }
     const { getMeshCompanionOverview } = await import('./mobile-companion.service.js');
+    if (
+      input.principal.kind !== 'dashboard' &&
+      isRecord(payload) &&
+      payload['refreshProviders'] === true
+    ) {
+      const { refreshCompanionProviders } = await import('./local-agent-providers.service.js');
+      await refreshCompanionProviders();
+    }
     const overview = getMeshCompanionOverview(workspaceId);
     if (input.principal.kind !== 'dashboard') return snapshotResponse(overview, payload);
     const scopedWorkspaceId = workspaceId;

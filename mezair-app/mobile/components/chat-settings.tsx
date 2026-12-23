@@ -12,14 +12,15 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import {
-  CODEX_MODEL_OPTIONS,
-  CODEX_REASONING_EFFORTS,
-  getCodexModelOption,
-  resolveCodexReasoningEffort,
-} from '../../src/shared/codex-models';
+import { getCodexModelOption, resolveCodexReasoningEffort } from '../../src/shared/codex-models';
 import type { AgentProvider, MobileProviderOption } from '../../src/shared/types';
-import { chooseProvider, effectiveProvider, type ChatSettings } from '@/lib/chat-options';
+import { useCompanion } from '@/contexts/companion-context';
+import {
+  chooseProvider,
+  effectiveProvider,
+  selectedModel,
+  type ChatSettings,
+} from '@/lib/chat-options';
 import { companionColors as colors, inputStyle } from './companion-ui';
 
 const SEARCH_FROM = 10;
@@ -50,20 +51,29 @@ export function ChatSettingsPicker({
   const insets = useSafeAreaInsets();
   const provider = effectiveProvider(value, providers, defaultProvider);
   const legacy = !providers;
-  const models: { id: string; label: string; description?: string }[] = legacy
-    ? CODEX_MODEL_OPTIONS
-    : (provider?.models ?? []);
-  const model = models.find((option) => option.id === value.model);
+  const { refreshProviders, hostStatus } = useCompanion();
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshProviders();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  const models = provider?.available ? provider.models : [];
+  const modelId = selectedModel(value, provider);
+  const model = models.find((option) => option.id === modelId);
   const defaultModel = models.find((option) => option.id === provider?.defaultModel);
-  const modelLabel = model?.label ?? value.model ?? 'Default model';
-  const efforts = legacy
-    ? (getCodexModelOption(value.model)?.supportedReasoningEfforts ?? CODEX_REASONING_EFFORTS)
-    : provider?.reasoningEfforts.length
-      ? (getCodexModelOption(value.model ?? provider.defaultModel)?.supportedReasoningEfforts ??
+  const modelLabel = model?.label ?? 'Default model';
+  const efforts =
+    provider?.available && provider.reasoningEfforts.length
+      ? (getCodexModelOption(modelId ?? provider.defaultModel)?.supportedReasoningEfforts ??
         provider.reasoningEfforts)
       : [];
   const mode = value.collaborationMode === 'plan' ? 'Plan' : 'Build';
-  const agentLabel = legacy ? 'Model' : (provider?.label ?? 'Choose agent');
+  const agentLabel = legacy ? 'Computer default' : (provider?.label ?? 'Choose agent');
   const summary = [
     prominent ? null : mode,
     efforts.length ? `${effortLabel(value.reasoningEffort)} reasoning` : null,
@@ -75,11 +85,6 @@ export function ChatSettingsPicker({
     {
       id: '',
       label: 'Default',
-      description: legacy
-        ? 'Let the connected machine choose.'
-        : defaultModel
-          ? defaultModel.label
-          : undefined,
     },
     ...models,
   ].filter((option) => !needle || option.label.toLowerCase().includes(needle));
@@ -103,6 +108,7 @@ export function ChatSettingsPicker({
         onPress={() => {
           Keyboard.dismiss();
           setOpen(true);
+          void refresh();
         }}
         style={({ pressed }) => [
           styles.trigger,
@@ -148,11 +154,28 @@ export function ChatSettingsPicker({
             keyboardDismissMode="on-drag"
             contentContainerStyle={{ padding: 20, gap: 24, paddingBottom: insets.bottom + 20 }}
           >
-            {legacy ? (
-              <Text style={styles.note}>
-                Update Mezair on your computer to choose another agent from here. This task uses the
-                default agent on that computer.
+            <Pressable
+              accessibilityRole="button"
+              disabled={refreshing}
+              onPress={() => void refresh()}
+            >
+              <Text style={{ color: colors.blue }}>
+                {refreshing ? 'Checking agents and models…' : 'Refresh agents and models'}
               </Text>
+            </Pressable>
+            {hostStatus === 'unreachable' && (
+              <Text style={styles.note}>
+                Couldn’t reach your computer. Agent availability may be out of date.
+              </Text>
+            )}
+            {legacy ? (
+              !refreshing &&
+              hostStatus === 'connected' && (
+                <Text style={styles.note}>
+                  This computer uses its default agent and model. Update Mezair Desktop to 0.8.10 or
+                  later, then refresh to choose another agent.
+                </Text>
+              )
             ) : (
               <Group title="Agent" note={providerLock}>
                 {providers.length === 0 && (
@@ -204,40 +227,43 @@ export function ChatSettingsPicker({
                 select={(reasoningEffort) => update({ ...value, reasoningEffort })}
               />
             )}
-            <Group title="Model">
-              {models.length > SEARCH_FROM && (
-                <TextInput
-                  accessibilityLabel="Search models"
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder="Search models"
-                  placeholderTextColor={colors.faint}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[inputStyle, { margin: 10 }]}
-                />
-              )}
-              {visibleModels.map((option) => (
-                <Option
-                  key={option.id}
-                  label={option.label}
-                  detail={option.description}
-                  checked={(value.model ?? '') === option.id}
-                  onPress={() =>
-                    update({
-                      ...value,
-                      model: option.id || undefined,
-                      reasoningEffort: efforts.length
-                        ? resolveCodexReasoningEffort(option.id, value.reasoningEffort)
-                        : value.reasoningEffort,
-                    })
-                  }
-                />
-              ))}
-              {visibleModels.length === 0 && (
-                <Text style={[styles.note, { padding: 14 }]}>No models match.</Text>
-              )}
-            </Group>
+            {provider?.available && (
+              <Group title="Model">
+                {models.length > SEARCH_FROM && (
+                  <TextInput
+                    accessibilityLabel="Search models"
+                    value={query}
+                    onChangeText={setQuery}
+                    placeholder="Search models"
+                    placeholderTextColor={colors.faint}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[inputStyle, { margin: 10 }]}
+                  />
+                )}
+                {visibleModels.map((option) => (
+                  <Option
+                    key={option.id}
+                    label={option.label}
+                    detail={option.id ? undefined : defaultModel?.label}
+                    checked={(modelId ?? '') === option.id}
+                    onPress={() =>
+                      update({
+                        ...value,
+                        provider: provider.id,
+                        model: option.id || undefined,
+                        reasoningEffort: efforts.length
+                          ? resolveCodexReasoningEffort(option.id, value.reasoningEffort)
+                          : value.reasoningEffort,
+                      })
+                    }
+                  />
+                ))}
+                {visibleModels.length === 0 && (
+                  <Text style={[styles.note, { padding: 14 }]}>No models match.</Text>
+                )}
+              </Group>
+            )}
           </ScrollView>
         </View>
       </Modal>

@@ -328,17 +328,25 @@ function readsFor(connection: CompanionConnection) {
 export async function fetchOverview(
   connection: CompanionConnection,
   workspaceId?: string | null,
+  refreshProviders = false,
 ): Promise<MobileOverview> {
   if (connection.authMode === 'account') {
     const machine = await getMeshMachineSession(requireAccountHostEnrollment(connection));
     return readsFor(connection).overview(
       workspaceId ?? null,
       (params) =>
-        machine.request('read.snapshot', { ...params, workspaceId: workspaceId || undefined }),
+        machine.request('read.snapshot', {
+          ...params,
+          workspaceId: workspaceId || undefined,
+          ...(refreshProviders ? { refreshProviders: true } : {}),
+        }),
       (raw) => normalizeMobileOverview(raw, true),
     );
   }
-  const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+  const params = new URLSearchParams();
+  if (workspaceId) params.set('workspaceId', workspaceId);
+  if (refreshProviders) params.set('refreshProviders', '1');
+  const query = params.toString() ? `?${params}` : '';
   return normalizeMobileOverview(await fetchJson(connection, `/api/overview${query}`));
 }
 

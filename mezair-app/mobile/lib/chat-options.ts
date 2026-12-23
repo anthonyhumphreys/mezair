@@ -33,13 +33,21 @@ export function chooseProvider(settings: ChatSettings, provider: AgentProvider):
   return { ...settings, provider, model: undefined };
 }
 
+/** A saved draft or open thread can outlive the host's model catalogue. */
+export function selectedModel(settings: ChatSettings, provider?: MobileProviderOption) {
+  return provider?.available && provider.models.some(({ id }) => id === settings.model)
+    ? settings.model
+    : undefined;
+}
+
 /** What to send: hosts without a provider list keep the original request shape. */
 export function chatRequestOptions(
   settings: ChatSettings,
   provider: MobileProviderOption | undefined,
 ): Partial<ChatSettings> {
-  const { collaborationMode, reasoningEffort, model } = settings;
-  if (!provider) return { collaborationMode, reasoningEffort, ...(model ? { model } : {}) };
+  const { collaborationMode, reasoningEffort } = settings;
+  if (!provider) return { collaborationMode, reasoningEffort };
+  const model = selectedModel(settings, provider);
   return {
     provider: provider.id,
     collaborationMode,

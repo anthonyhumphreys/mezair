@@ -87,6 +87,7 @@ import {
 } from './codex-session.service.js';
 import {
   listCompanionProviders,
+  refreshCompanionProviders,
   resolveCompanionProvider,
 } from './local-agent-providers.service.js';
 import { resolveReviewRepairPaths } from './change-review.service.js';
@@ -1199,6 +1200,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   if (req.method === 'GET' && url.pathname === '/api/overview') {
+    if (url.searchParams.get('refreshProviders') === '1') await refreshCompanionProviders();
     sendJson(res, 200, getMobileOverview(url.searchParams.get('workspaceId') ?? undefined));
     return;
   }

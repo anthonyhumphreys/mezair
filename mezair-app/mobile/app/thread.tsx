@@ -114,12 +114,11 @@ function ChatThread() {
     if (!thread) return;
     const options = message.options ?? chatRequestOptions(settings, provider);
     const input = { ...message.input, ...options };
+    const target = providers?.find((candidate) => candidate.id === options.provider);
     const route = sendRoute({
       activeSessionId: thread.activeSessionId,
       threadProvider: thread.provider,
-      provider: message.options
-        ? providers?.find((candidate) => candidate.id === options.provider)
-        : provider,
+      provider: target,
     });
     setSending(true);
     setOptimistic((current) => [
@@ -127,6 +126,12 @@ function ChatThread() {
       { ...message, options, state: 'sending', error: undefined },
     ]);
     try {
+      if ((providers || options.provider) && !target?.available) {
+        throw new Error('Choose an available agent before sending.');
+      }
+      if (options.model && !target?.models.some(({ id }) => id === options.model)) {
+        throw new Error('That model is no longer available. Choose another model and send again.');
+      }
       if (route === 'message') {
         await sendMessage(thread.id, thread.activeSessionId, input);
       } else if (route === 'continue') {

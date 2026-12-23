@@ -18,7 +18,7 @@ const option = (id, extra = {}) => ({
   ...extra,
 });
 const codex = option('codex', { reasoningEfforts: ['low', 'medium'] });
-const claude = option('claude');
+const claude = option('claude', { models: [{ id: 'opus', label: 'Opus' }] });
 const settings = { collaborationMode: 'plan', reasoningEffort: 'medium' };
 
 test('uses the explicit choice, then the thread or host default', () => {
@@ -70,4 +70,17 @@ test('turning off the last repository selects none, and a new workspace starts w
   assert.deepEqual(selectedRepoIds(repos, 'w1', { ids: [] }), ['a', 'b']);
   assert.deepEqual(selectedRepoIds(repos, 'w1', { workspaceId: 'w1', ids: ['a', 'b'] }), []);
   assert.deepEqual(selectedRepoIds(repos, 'w2', { workspaceId: 'w1', ids: ['a'] }), ['a', 'b']);
+});
+
+test('refresh drops stale model overrides for changed, unavailable and legacy hosts', () => {
+  const draft = { ...settings, model: 'opus' };
+  assert.equal(chatRequestOptions(draft, claude).model, 'opus');
+  for (const provider of [
+    undefined,
+    codex,
+    { ...claude, available: false },
+    { ...claude, models: [] },
+  ]) {
+    assert.equal(chatRequestOptions(draft, provider).model, undefined);
+  }
 });

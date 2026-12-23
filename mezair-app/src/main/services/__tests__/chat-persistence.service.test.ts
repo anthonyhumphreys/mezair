@@ -200,6 +200,11 @@ describe('chat thread persistence', () => {
     expect(getWorkspaceAccessLimit('ws-1')).toBe('read-only');
     expect(getChatThreadAccessCeiling(create())).toBe('read-only');
 
+    // A run that began before the change cannot raise the limit again.
+    setChatThreadAccessMode(inherited, 'full-access');
+    expect(getChatThreadAccessCeiling(inherited)).toBe('read-only');
+    report('read-only');
+
     // Raising the default never widens a thread until Desktop runs it.
     report('full-access');
     expect(getChatThreadAccessCeiling(inherited)).toBe('read-only');

@@ -102,8 +102,9 @@ import {
   findChatAttachmentThreadIds,
   getChatThread,
   getChatThreadAccessCeiling,
-  getChatThreadAccessMode,
+  getChatThreadAccessLimit,
   getWorkspaceAccessLimit,
+  hasDesktopReportedAccess,
   getChatThreadProviderBinding,
   loadChatHistory,
   saveChatEntry,
@@ -115,6 +116,7 @@ import {
   saveConfirmedDriveNote,
 } from './workspace-notes.service.js';
 import { listAgentRuns } from './agent-run.service.js';
+import { isAutomationDaemonMode } from './automation-daemon.service.js';
 import {
   getItem as getLifecycleItem,
   listItems as listLifecycleItems,
@@ -3135,7 +3137,7 @@ function parseRepoIds(value: string | null | undefined): string[] {
 
 /** A live session keeps the access it started with, even after Desktop lowers it. */
 function exceedsThreadAccess(session: CodexSession, threadId: string): boolean {
-  const limit = getChatThreadAccessMode(threadId);
+  const limit = getChatThreadAccessLimit(threadId);
   const current = session.requestedMode ?? session.mode;
   return Boolean(limit && current && constrainPermissionMode(current, limit) !== current);
 }
@@ -3153,6 +3155,8 @@ async function sendMobileMessage(
   if (!targetSessionId || !session) {
     throw new Error('This thread has no running agent. Send again to continue it.');
   }
+  if (session.appThreadId && session.appThreadId !== threadId)
+    throw new Error('That agent belongs to a different thread. Refresh and try again.');
   if (session.provider === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
   if (exceedsThreadAccess(session, threadId)) {
     if (session.status !== 'ready' && session.status !== 'error')
@@ -3245,6 +3249,11 @@ export async function startMobileWorkflow(
     );
   }
 
+  // The window reports workspace defaults as it opens. A headless host has no window or defaults.
+  if (!hasDesktopReportedAccess() && !isAutomationDaemonMode())
+    throw new Error('Mezair is still starting on your computer. Try again in a moment.');
+  const accessLimit = workspace ? getWorkspaceAccessLimit(workspace.id) : undefined;
+
   const personaId = input.personaId?.trim() || action?.personaId || 'coder';
   const title = input.title?.trim() || action?.title || titleFromMessage(message);
   const attachments = prepareChatAttachments(input.attachments ?? []);
@@ -3255,7 +3264,6 @@ export async function startMobileWorkflow(
     repoIds,
     activeRepoId: repoIds[0] ?? null,
   });
-  const accessLimit = workspace ? getWorkspaceAccessLimit(workspace.id) : undefined;
   let session: Awaited<ReturnType<typeof startSession>>;
   try {
     session = await startSession(repoPaths, repoIds, personaId, {
@@ -3366,6 +3374,10 @@ async function runMobileTurn(turn: {
   input: MobileStartChatInput;
 }): Promise<MobileStartChatResult> {
   const { thread, session, message, attachments, input } = turn;
+  if (exceedsThreadAccess(session, thread.id)) {
+    await stopSessionAndWait(session.id);
+    throw new Error('Access changed on your computer while this was starting. Send it again.');
+  }
   const repoId = thread.repoIds[0] ?? null;
   createChatSession(
     thread.id,

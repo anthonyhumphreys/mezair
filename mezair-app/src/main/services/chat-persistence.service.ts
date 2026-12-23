@@ -1043,6 +1043,11 @@ export function getChatThreadAccessMode(threadId: string): CodexMode | null {
 
 let desktopAccessReported = false;
 let workspaceAccessLimits = new Map<string, CodexMode>();
+let threadsWithOwnAccess = new Set<string>();
+
+export function hasDesktopReportedAccess(): boolean {
+  return desktopAccessReported;
+}
 
 /** The default the user chose for a workspace, once Desktop has reported it. */
 export function getWorkspaceAccessLimit(workspaceId: string): CodexMode | undefined {
@@ -1073,16 +1078,27 @@ export function reportDesktopThreadAccess({ threads, workspaces }: DesktopAccess
     }
   })();
   workspaceAccessLimits = new Map(Object.entries(workspaces));
+  threadsWithOwnAccess = new Set(Object.keys(threads));
   desktopAccessReported = true;
+}
+
+/**
+ * The known limit for a thread. A run that started earlier can record its old access again,
+ * so the workspace default still applies unless the thread has its own choice.
+ */
+export function getChatThreadAccessLimit(threadId: string): CodexMode | undefined {
+  const recorded = getChatThreadAccessMode(threadId) ?? undefined;
+  if (threadsWithOwnAccess.has(threadId)) return recorded;
+  const workspaceId = getChatThread(threadId)?.workspaceId;
+  const inherited = workspaceId ? getWorkspaceAccessLimit(workspaceId) : undefined;
+  return recorded && inherited
+    ? constrainPermissionMode(recorded, inherited)
+    : (recorded ?? inherited);
 }
 
 /** The most access another surface may resume this thread with. */
 export function getChatThreadAccessCeiling(threadId: string): CodexMode {
-  const recorded = getChatThreadAccessMode(threadId);
-  if (recorded) return recorded;
-  if (!desktopAccessReported) return 'read-only';
-  const workspaceId = getChatThread(threadId)?.workspaceId;
-  return (workspaceId && getWorkspaceAccessLimit(workspaceId)) || 'on-request';
+  return getChatThreadAccessLimit(threadId) ?? (desktopAccessReported ? 'on-request' : 'read-only');
 }
 
 export function setChatThreadAccessMode(threadId: string, mode: CodexMode): void {

@@ -1,4 +1,4 @@
-// node scripts/performance/native-profile.mjs APP_EXECUTABLE FIXTURE_DIRECTORY OUTPUT_JSON [SOAK_SECONDS=1800]
+// node scripts/performance/native-profile.mjs APP_EXECUTABLE FIXTURE_DIRECTORY OUTPUT_JSON [--check-highlighting]
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -8,20 +8,20 @@ import { pathToFileURL } from 'node:url';
 import { connectCdp } from './cdp.mjs';
 
 const exec = promisify(execFile);
-const [executable, fixture, output, seconds = '1800'] = process.argv.slice(2);
+const [executable, fixture, output, option] = process.argv.slice(2);
 if (!executable || !fixture || !output)
   throw new Error('Pass app executable, built fixture directory and output JSON.');
-const durationMs = Number(seconds) * 1000;
-if (!Number.isFinite(durationMs) || durationMs < 0) throw new Error('Invalid soak duration.');
+if (option !== undefined && option !== '--check-highlighting')
+  throw new Error(`Unknown option: ${option}`);
+const checkHighlighting = option === '--check-highlighting';
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const report = {
   source: process.env.PERF_SOURCE_SHA ?? null,
   measuredAt: new Date().toISOString(),
   environment: { platform: platform(), arch: arch(), cpu: cpus()[0].model },
   methodology:
-    'Unsigned packaged app, isolated fresh profile for each of three launches. Launch-to-interactive waits for the production welcome heading, role controls and two animation frames. Idle RSS is sampled 15 seconds later. Profiling disables background throttling through the main-process inspector so screen sleep/occlusion cannot stall animation-frame samples. Sum of OS working sets/RSS for the app process tree (shared pages can count more than once). Five-second sampled peak, no forced GC. A profiling-only display-sleep blocker and 16-ms timer-paced animation callbacks keep the memory soak running independently of display vsync; renderer latency is measured separately with native animation frames. Main process remains running during a synthetic production-renderer stream; no model/provider is invoked.',
+    'Unsigned packaged app, isolated fresh profile for each of three launches. Launch-to-interactive waits for the production welcome heading, role controls and two animation frames. Idle RSS is sampled 15 seconds later. Profiling disables background throttling through the main-process inspector so screen sleep/occlusion cannot stall startup measurements. Sum of OS working sets/RSS for the app process tree (shared pages can count more than once). No forced GC. Renderer latency is measured separately. No model/provider is invoked.',
   launches: [],
-  samples: [],
   complete: false,
 };
 const save = () => writeFileSync(resolve(output), JSON.stringify(report, null, 2) + '\n');
@@ -160,7 +160,7 @@ for (let launch = 0; launch < 3; launch++) {
       processes: idle.processes,
     });
     save();
-    if (launch === 2 && durationMs > 0) {
+    if (launch === 2 && checkHighlighting) {
       await cdp.command('Page.enable', {}, sessionId);
       await cdp.command(
         'Page.navigate',
@@ -169,34 +169,10 @@ for (let launch = 0; launch < 3; launch++) {
       );
       await cdp.evaluate(
         sessionId,
-        `new Promise((resolve,reject)=>{const deadline=Date.now()+30000;const check=()=>typeof window.runPerformanceScenario==='function'?resolve(true):Date.now()>deadline?reject(new Error('Stream fixture did not load')):setTimeout(check,25);check()})`,
-      );
-      // Memory soak uses timer-paced frames, independent of display vsync or screen lock.
-      // Cold startup above still uses native animation frames.
-      await cdp.evaluate(
-        sessionId,
-        `(() => {
-        window.requestAnimationFrame = (callback) => setTimeout(() => callback(performance.now()), 16);
-        window.cancelAnimationFrame = (id) => clearTimeout(id);
-      })()`,
+        `new Promise((resolve,reject)=>{const deadline=Date.now()+30000;const check=()=>typeof window.checkNativeHighlight==='function'?resolve(true):Date.now()>deadline?reject(new Error('Highlight fixture did not load')):setTimeout(check,25);check()})`,
       );
       report.highlightCheck = await cdp.evaluate(sessionId, 'window.checkNativeHighlight()');
       save();
-      const soakStart = performance.now();
-      let nextSample = 0;
-      let cycles = 0;
-      while (performance.now() - soakStart < durationMs) {
-        await cdp.evaluate(sessionId, 'window.runPerformanceScenario()');
-        cycles++;
-        const elapsedMs = performance.now() - soakStart;
-        if (elapsedMs >= nextSample) {
-          report.samples.push({ elapsedMs, cycles, ...(await memory(child.pid)) });
-          nextSample = elapsedMs + 5000;
-          save();
-        }
-      }
-      report.soakElapsedMs = performance.now() - soakStart;
-      report.streamCycles = cycles;
     }
   } catch (error) {
     report.error = String(error);
@@ -212,13 +188,10 @@ for (let launch = 0; launch < 3; launch++) {
   }
 }
 report.complete = true;
-report.sampledPeakRssBytes = Math.max(0, ...report.samples.map((sample) => sample.rssBytes));
 save();
 console.log(
   JSON.stringify({
     complete: report.complete,
     launches: report.launches,
-    soakElapsedMs: report.soakElapsedMs,
-    sampledPeakRssBytes: report.sampledPeakRssBytes,
   }),
 );

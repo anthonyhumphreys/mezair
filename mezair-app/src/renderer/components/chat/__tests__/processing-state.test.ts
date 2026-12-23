@@ -12,21 +12,25 @@ import {
 } from '../processing-state';
 
 describe('processing evidence and rendering', () => {
-  it('shows a running PR watch even after Claude sends progress', () => {
+  it.each([
+    ['--watch --interval 15', true],
+    ['--watch=true;', true],
+    ['--watch=false', false],
+  ])('shows the correct PR check state after progress for %s', (flags, watching) => {
     const items: ChatTurnWorkItem[] = [
       {
         kind: 'event',
         sourceIndex: 0,
         event: {
           type: 'command_exec',
-          command: 'gh pr checks 13 --watch --interval 15',
+          command: `gh pr checks 13 ${flags}`,
           toolStatus: 'running',
         },
       },
       { kind: 'progress', sourceIndex: 1, content: 'I will merge when they pass.' },
     ];
     const html = renderToStaticMarkup(createElement(TurnWorkMessage, { items, active: true }));
-    expect(html).toContain('Waiting for checks');
+    expect(html.includes('Waiting for checks')).toBe(watching);
     expect(html).not.toContain('Work completed');
   });
 

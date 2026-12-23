@@ -421,7 +421,9 @@ export function TurnWorkMessage({
         item.kind === 'event' &&
         item.event.type === 'command_exec' &&
         item.event.toolStatus === 'running' &&
-        /\bgh\s+pr\s+checks\b[^;&|\n]*\s--watch\b/.test(item.event.command ?? ''),
+        /\bgh\s+pr\s+checks\b[^;&|\n]*\s--watch(?:=true)?(?=$|[\s;&|])/.test(
+          item.event.command ?? '',
+        ),
     );
   const detail = watchingChecks
     ? 'Waiting for checks'

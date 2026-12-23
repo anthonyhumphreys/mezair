@@ -45,6 +45,7 @@ let sequence = 0;
 const setModel = vi.fn();
 const setPermissionMode = vi.fn();
 const interrupt = vi.fn();
+const stopTask = vi.fn();
 
 function send(method: string, params: Record<string, unknown> = {}) {
   const id = ++sequence;
@@ -87,6 +88,7 @@ beforeEach(() => {
       setModel,
       setPermissionMode,
       interrupt,
+      stopTask,
       close: () => messages.close(),
       [Symbol.asyncIterator]: () => messages[Symbol.asyncIterator](),
     };
@@ -396,69 +398,116 @@ describe('Claude Code provider', () => {
         content: [{ type: 'tool_result', tool_use_id: 'watch', content: 'Running in background' }],
       },
     });
-    messages.push({
-      type: 'result',
-      subtype: 'success',
-      modelUsage: {
-        m: {
-          inputTokens: 10,
-          outputTokens: 1,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        },
-      },
-    });
-    await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
-    expect(output.some((line) => line.id === id)).toBe(false);
     return id;
   }
 
-  it('keeps a background PR watch attached through the CLI follow-up result', async () => {
-    const id = await watchChecks();
-    messages.push({
-      type: 'system',
-      subtype: 'task_notification',
-      task_id: 'bg',
-      status: 'completed',
-      summary: 'checks finished',
-    });
-    await vi.waitFor(() => expect(JSON.stringify(output)).toContain('checks finished'));
-    expect(output.some((line) => line.id === id)).toBe(false);
-    messages.push({
-      type: 'assistant',
-      message: { content: [{ type: 'text', text: 'Verified UAT' }] },
-    });
-    messages.push({
+  function resultWithUsage(inputTokens: number) {
+    return {
       type: 'result',
       subtype: 'success',
       modelUsage: {
-        m: {
-          inputTokens: 15,
-          outputTokens: 2,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        },
+        m: { inputTokens, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
       },
+    };
+  }
+
+  const checksFinished = {
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'bg',
+    status: 'completed',
+    summary: 'checks finished',
+  };
+
+  it.each(['before', 'after'])(
+    'keeps the watch attached when checks finish %s the first result',
+    async (order) => {
+      const id = await watchChecks();
+      if (order === 'before') messages.push(checksFinished);
+      messages.push(resultWithUsage(10));
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
+      expect(output.some((line) => line.id === id)).toBe(false);
+      if (order === 'after') messages.push(checksFinished);
+      await vi.waitFor(() => expect(JSON.stringify(output)).toContain('checks finished'));
+      expect(output.some((line) => line.id === id)).toBe(false);
+      messages.push({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'Verified UAT' }] },
+      });
+      messages.push(resultWithUsage(15));
+      await vi.waitFor(() =>
+        expect(output.filter((line) => line.id === id)).toEqual([
+          { jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } },
+        ]),
+      );
+      const updates = output.map(
+        (line) => (line.params as { update?: Record<string, unknown> })?.update,
+      );
+      expect(updates).toContainEqual(
+        expect.objectContaining({ content: { type: 'text', text: 'Verified UAT' } }),
+      );
+      const usage = updates.filter((update) => update?.sessionUpdate === 'usage_update');
+      expect(new Set(usage.map((update) => update?.usageId)).size).toBe(2);
+      expect(usage[1]?.tokens).toMatchObject({ inputTokens: 5 });
+    },
+  );
+
+  it('completes if Claude consumed the notification alongside another tool result', async () => {
+    const id = await watchChecks();
+    messages.push({ ...checksFinished, status: 'failed' });
+    messages.push({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', name: 'Read', id: 'log', input: {} }] },
     });
+    messages.push({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'log', content: 'CI failed' }] },
+    });
+    messages.push(resultWithUsage(10));
     await vi.waitFor(() =>
-      expect(output.filter((line) => line.id === id)).toEqual([
-        { jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } },
-      ]),
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } }),
     );
-    const updates = output.map(
-      (line) => (line.params as { update?: Record<string, unknown> })?.update,
+    expect(output).toContainEqual(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          update: expect.objectContaining({ toolCallId: 'watch', status: 'failed' }),
+        }),
+      }),
     );
-    expect(updates).toContainEqual(
-      expect.objectContaining({ content: { type: 'text', text: 'Verified UAT' } }),
+  });
+
+  it('stops outstanding commands when the provider fails before the watch ends', async () => {
+    const id = await watchChecks();
+    messages.push({ type: 'result', subtype: 'success', is_error: true, result: 'API failed' });
+    await vi.waitFor(() =>
+      expect(output.find((line) => line.id === id)?.error).toMatchObject({ message: 'API failed' }),
     );
-    const usage = updates.filter((update) => update?.sessionUpdate === 'usage_update');
-    expect(new Set(usage.map((update) => update?.usageId)).size).toBe(2);
-    expect(usage[1]?.tokens).toMatchObject({ inputTokens: 5 });
+    expect(stopTask).toHaveBeenCalledWith('bg');
+  });
+
+  it('does not wait for a follow-up when a watch was stopped externally', async () => {
+    const id = await watchChecks();
+    messages.push(resultWithUsage(10));
+    messages.push({ ...checksFinished, status: 'stopped' });
+    await vi.waitFor(() =>
+      expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
+    );
   });
 
   it('cancels an idle background wait without requiring another SDK result', async () => {
     const id = await watchChecks();
+    messages.push(resultWithUsage(10));
+    await vi.waitFor(() => expect(JSON.stringify(output)).toContain('usage_update'));
+    let stopped!: () => void;
+    stopTask.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        stopped = resolve;
+      }),
+    );
     send('session/cancel');
+    await vi.waitFor(() => expect(stopTask).toHaveBeenCalledWith('bg'));
+    expect(output.some((line) => line.id === id)).toBe(false);
+    stopped();
     await vi.waitFor(() =>
       expect(output).toContainEqual({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }),
     );

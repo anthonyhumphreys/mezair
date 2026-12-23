@@ -81,6 +81,7 @@ import {
   requestSync,
   resetEncryptedSyncAccount,
   setupDeviceRecovery,
+  setMeshWorkerOptIn,
   setSyncRuntimeRpcForTests,
   signInWithWorkOSDevice,
   signInWithBrowser,
@@ -1685,6 +1686,28 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(result.accountId).toBe('workos-account-1');
     expect(result.pairingPayload).toBeNull();
     expect(backend.calls.filter((call) => call.path === '/v1/enrollment-codes')).toHaveLength(1);
+  });
+
+  it('saves explicit daemon worker consent while paused without taking a lease or opening a socket', async () => {
+    const backend = fakeBackend({ workosDeviceCode: 'private-device-code' });
+    const factory = fakeSocketFactory();
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      oneShot: true,
+      fetchFn: workosFetch(backend),
+      createSocket: factory.createSocket,
+    });
+    await expect(setMeshWorkerOptIn(true)).rejects.toThrow('Enable sync');
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
+    await signInWithWorkOSDevice({ startRuntime: false, timeoutMs: 10_000 });
+    expect(getRuntimeStatus().meshWorker.enabled).toBe(false);
+    await expect(setMeshWorkerOptIn(true)).resolves.toMatchObject({
+      enabled: true,
+      connected: false,
+    });
+    expect(getRuntimeStatus().syncEnabled).toBe(false);
+    expect(enableSync().syncEnabled).toBe(true);
+    expect(backend.calls.some((call) => call.operation === 'worker.connect')).toBe(false);
+    expect(factory.sockets).toHaveLength(0);
   });
 
   it('runs one-shot WorkOS bootstrap without starting runtime timers or sockets', async () => {

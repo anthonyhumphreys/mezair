@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { isPermissionMode } from '../../cloud/contract/permissions.js';
 import {
   setMeshMaximumPermissionMode,
@@ -12,7 +13,10 @@ import {
  * under MEZAIR_DATA_DIR (default ~/.mezair-daemon). See
  * docs/runbooks/hosted-sync/headless-daemon.md.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import Database from 'better-sqlite3';
+import { app } from 'electron';
 import { join } from 'node:path';
 import { initDatabase } from '../main/db/database.js';
 import { discover } from '../main/services/sync-backend-client.service.js';
@@ -31,9 +35,11 @@ import {
   listCloudEnvironments,
   reapCloudEnvironment,
   refreshDeviceIdentitiesForOneShot,
+  refreshSessionForOneShot,
   requestCloudEnvironment,
   setMeshWorkerOptIn,
   signOutSync,
+  startSyncRuntime,
   stopSyncRuntimeForOneShot,
 } from '../main/services/sync-runtime.service.js';
 import {
@@ -48,8 +54,9 @@ import {
   removeCompanionEnrollmentPolicy,
   setCompanionDefaultPolicyTier,
   setCompanionEnrollmentPolicy,
-  setMobileCompanionEnabled,
+  saveMobileCompanionEnabled,
   startMobileCompanionServer,
+  stopMobileCompanionServer,
 } from '../main/services/mobile-companion.service.js';
 import {
   approveDeviceTrust,
@@ -77,6 +84,7 @@ import { parseSignInCommand, runSignIn } from './signin-cli.js';
 import { parseEphemeralEnvironmentEnrollmentCommand } from './enroll-cli.js';
 import { parseVaultCommand, readVaultPassphraseFromStdin } from './vault-cli.js';
 import {
+  assertSecretStorageReady,
   configureSecretVault,
   unlockSecretVault,
   selectSecretStorageProvider,
@@ -86,7 +94,7 @@ import {
   migrateSavedCredentials,
 } from '../main/services/credential-storage.service.js';
 
-const DATA_DIR = process.env.MEZAIR_DATA_DIR ?? join(process.env.HOME ?? '.', '.mezair-daemon');
+const DATA_DIR = app.getPath('userData');
 const CONFIG_PATH = join(DATA_DIR, 'daemon.json');
 
 type PolicyTier = 'observe' | 'approve' | 'steer' | 'denied';
@@ -100,17 +108,33 @@ interface DaemonConfig {
 
 function readConfig(): DaemonConfig {
   if (!existsSync(CONFIG_PATH)) return {};
+  const raw = readFileSync(CONFIG_PATH, 'utf8');
+  let config: DaemonConfig;
   try {
-    return JSON.parse(readFileSync(CONFIG_PATH, 'utf8')) as DaemonConfig;
+    config = JSON.parse(raw) as DaemonConfig;
   } catch {
-    return {};
+    throw new Error('Invalid JSON in daemon.json.');
   }
+  // Never interpret a malformed preference such as "false" as an opt-in.
+  if (
+    config === null ||
+    typeof config !== 'object' ||
+    Array.isArray(config) ||
+    (config.worker !== undefined && typeof config.worker !== 'boolean') ||
+    (config.companion !== undefined && typeof config.companion !== 'boolean') ||
+    (config.defaultPolicyTier !== undefined &&
+      config.defaultPolicyTier !== 'pending' &&
+      !TIERS.includes(config.defaultPolicyTier))
+  )
+    throw new Error('Invalid preferences in daemon.json.');
+  return config;
 }
 
-function writeConfig(patch: Partial<DaemonConfig>): DaemonConfig {
+function writeConfig(patch: DaemonConfig): void {
   const next = { ...readConfig(), ...patch };
-  writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { mode: 0o600 });
-  return next;
+  const temporary = CONFIG_PATH + '.' + randomUUID();
+  writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600, flag: 'wx' });
+  renameSync(temporary, CONFIG_PATH);
 }
 
 function arg(flag: string): string | undefined {
@@ -124,9 +148,10 @@ function hasFlag(flag: string): boolean {
   return process.argv.includes(flag);
 }
 
-function usage(): never {
+function usage(exitCode = 1): never {
   console.log(`mezair-daemon — headless Mezair host
 
+  mezair-daemon --version
   mezair-daemon enroll --api-url <url> (--code <code> | --pair <payload>) [--worker]
   mezair-daemon enroll-environment --api-url <url> --code <ephemeral-code> --worker
   mezair-daemon sign-in --api-url <url> [--worker]
@@ -171,18 +196,35 @@ imageIdentifier in --config; keys in --secret, encrypted at rest) so this
 host can claim provision-environment jobs.
 
 State dir: MEZAIR_DATA_DIR (current: ${DATA_DIR})`);
-  process.exit(1);
+  process.exit(exitCode);
+}
+
+// Hold an OS-backed lock outside the application database. A second host
+// must fail before startup recovery, even if it never binds a network port.
+// SQLite releases the lock on exit (including a killed service).
+function reserveProfile(): void {
+  const lock = new Database(join(DATA_DIR, 'daemon.lock'), { timeout: 0 });
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+  } catch (error) {
+    lock.close();
+    if (error instanceof Database.SqliteError && error.code === 'SQLITE_BUSY') {
+      throw new Error(
+        'Profile in use. Stop the running daemon before starting another host or changing its configuration.',
+      );
+    }
+    throw error;
+  }
+  process.once('exit', () => lock.close());
 }
 
 function boot(): void {
-  initDatabase();
+  initDatabase('dark', console.error);
   const config = readConfig();
   if (config.defaultPolicyTier !== undefined && config.defaultPolicyTier !== 'pending') {
     setCompanionDefaultPolicyTier(config.defaultPolicyTier);
   }
-  initSyncRuntime(DATA_DIR, {
-    openExternal: (url) => console.log(`[mezair-daemon] openExternal: ${url}`),
-  });
+  initSyncRuntime(DATA_DIR, { oneShot: true });
 }
 
 async function cmdEnroll(): Promise<void> {
@@ -215,9 +257,9 @@ async function cmdEnroll(): Promise<void> {
   pinBackend({ baseUrl: conn.baseUrl, descriptor: conn.descriptor });
   await enrollWithEnrollmentCode(code);
   enableSync();
-  await setMobileCompanionEnabled(true);
   if (hasFlag('--worker') || readConfig().worker === true) {
     await setMeshWorkerOptIn(true);
+    writeConfig({ worker: true });
   }
   console.log('[mezair-daemon] enrolled and sync enabled.');
   console.log(
@@ -271,8 +313,11 @@ async function cmdSignIn(args: readonly string[]): Promise<void> {
 
   const result = await runSignIn({
     start: (signal) => beginDeviceAuthorizationSignIn(signal, { startRuntime: false }),
-    onSuccess: () => {
-      if (command.worker) writeConfig({ worker: true });
+    onSuccess: async () => {
+      if (command.worker || readConfig().worker === true) {
+        await setMeshWorkerOptIn(true);
+        writeConfig({ worker: true });
+      }
     },
     nextSteps: async () =>
       formatSignInNextSteps(
@@ -286,22 +331,23 @@ async function cmdSignIn(args: readonly string[]): Promise<void> {
 
 async function cmdRun(): Promise<void> {
   boot();
-  let status = getRuntimeStatus();
+  const status = getRuntimeStatus();
   if (!status.auth || status.auth.state !== 'signed-in') {
     console.error('[mezair-daemon] not signed in — run `mezair-daemon sign-in` or `enroll` first');
     process.exit(1);
   }
+  if (status.lastError) throw new Error(status.lastError);
+  assertSecretStorageReady();
   if (!status.syncEnabled) {
     enableSync();
   }
   const config = readConfig();
-  if (config.companion !== false) {
-    await setMobileCompanionEnabled(true);
-    await startMobileCompanionServer();
+  saveMobileCompanionEnabled(config.companion !== false);
+  if (config.worker !== undefined && config.worker !== status.meshWorker.enabled) {
+    await setMeshWorkerOptIn(config.worker);
   }
-  if (config.worker === true) {
-    await setMeshWorkerOptIn(true);
-  }
+  startSyncRuntime();
+  if (config.companion !== false) await startMobileCompanionServer();
   const runningStatus = getRuntimeStatus();
   console.log(
     `[mezair-daemon] running — sync ${runningStatus.connectionState}; mesh worker ${runningStatus.meshWorker.enabled ? 'enabled' : 'off'}.`,
@@ -309,10 +355,12 @@ async function cmdRun(): Promise<void> {
 
   const shutdown = (signal: string) => {
     console.log(`[mezair-daemon] ${signal} — shutting down`);
-    process.exit(0);
+    stopSyncRuntimeForOneShot();
+    setTimeout(() => process.exit(1), 5000).unref();
+    void stopMobileCompanionServer().then(() => process.exit(0));
   };
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
   setInterval(() => undefined, 60_000); // keepalive — real work rides sockets/timers
 }
 
@@ -326,7 +374,7 @@ function formatRuntimeStatus(status: ReturnType<typeof getRuntimeStatus>): strin
   const lines = [
     'Mezair daemon status',
     `  Sign-in: ${authLabel}`,
-    `  Sync: ${status.syncEnabled ? status.connectionState : 'stopped'}`,
+    `  Sync: ${status.syncEnabled ? 'enabled' : 'stopped'} (saved profile)`,
     `  Mesh worker: ${status.meshWorker.enabled ? `enabled (${status.meshWorker.maxPermissionMode})` : 'off'}`,
     `  Pending changes: ${status.pendingCount}`,
     `  Conflicts: ${status.conflictCount}`,
@@ -366,6 +414,7 @@ async function cmdSecurity(args: readonly string[]): Promise<void> {
     if (getRuntimeStatus().auth.state !== 'signed-in') {
       throw new Error('sign in first with `mezair-daemon sign-in --api-url <url>`.');
     }
+    await refreshSessionForOneShot();
     if (command.kind === 'devices' || command.kind === 'verify' || command.kind === 'approve') {
       await refreshDeviceIdentitiesForOneShot();
     }
@@ -458,9 +507,7 @@ async function cmdSecurity(args: readonly string[]): Promise<void> {
       }
     }
   } finally {
-    // `boot()` may have restored a signed-in runtime with refresh/poll/live
-    // timers. Security commands are one-shot and must leave only the saved
-    // session behind for a later explicit `run`.
+    // Fence a timed-out identity refresh before returning to the shell.
     stopSyncRuntimeForOneShot();
   }
 }
@@ -551,6 +598,7 @@ function cmdProvider(sub: string | undefined): void {
  */
 async function cmdEnv(sub: string | undefined): Promise<void> {
   boot();
+  await refreshSessionForOneShot();
   switch (sub) {
     case 'list': {
       const listed = await listCloudEnvironments(process.argv[4] === '--all');
@@ -656,10 +704,25 @@ async function main(): Promise<void> {
     process.argv = process.argv.filter((value) => value !== '--vault-passphrase-stdin');
   }
   const command = process.argv[2];
+  if (
+    ['run', 'sign-in', 'sign-out', 'enroll', 'enroll-environment', 'companion'].includes(command) ||
+    (command === 'worker' && (process.argv[3] !== 'mode' || process.argv[4] !== undefined)) ||
+    (command === 'policy' && process.argv[3] === 'default-tier') ||
+    (command === 'vault' && process.argv[3] !== 'status')
+  ) {
+    reserveProfile();
+  }
   switch (command) {
+    case '--version':
+    case '-v':
+      console.log(app.getVersion());
+      break;
+    case '--help':
+    case '-h':
+      return usage(0);
     case 'vault': {
       const action = parseVaultCommand(process.argv.slice(3));
-      initDatabase();
+      initDatabase('dark', console.error);
       if (action.kind === 'setup') {
         await configureSecretVault(
           action.mode === 'passphrase'
@@ -702,13 +765,14 @@ async function main(): Promise<void> {
       boot();
       const action = process.argv[3];
       if (action === 'mode') {
+        if (process.argv.length > 5) throw new Error('Specify at most one worker mode.');
         const mode = process.argv[4];
         try {
           if (mode === undefined) console.log(getMeshWorkerStatus().maxPermissionMode);
           else {
             if (!isPermissionMode(mode))
               throw new Error('Use read-only, on-request, workspace-auto, or full-access.');
-            await setMeshMaximumPermissionMode(mode);
+            await setMeshMaximumPermissionMode(mode, { deferConnect: true });
             console.log(`[mezair-daemon] maximum job permission mode: ${mode}`);
           }
         } finally {
@@ -716,11 +780,13 @@ async function main(): Promise<void> {
         }
         break;
       }
-      if (action !== 'on' && action !== 'off') throw new Error('Use worker on, off, or mode.');
+      if ((action !== 'on' && action !== 'off') || process.argv.length !== 4)
+        throw new Error('Use worker on, off, or mode.');
       const on = action === 'on';
       try {
+        if (!on) writeConfig({ worker: false });
         await setMeshWorkerOptIn(on);
-        writeConfig({ worker: on });
+        if (on) writeConfig({ worker: true });
         console.log(`[mezair-daemon] mesh worker ${on ? 'enabled' : 'disabled'}`);
       } finally {
         // The worker command saves an opt-in; `run` owns its long-lived lease.
@@ -729,10 +795,13 @@ async function main(): Promise<void> {
       break;
     }
     case 'companion': {
-      boot();
-      const on = process.argv[3] === 'on';
-      await setMobileCompanionEnabled(on);
+      const action = process.argv[3];
+      if ((action !== 'on' && action !== 'off') || process.argv.length !== 4)
+        throw new Error('Use companion on or off.');
+      initDatabase('dark', console.error);
+      const on = action === 'on';
       writeConfig({ companion: on });
+      saveMobileCompanionEnabled(on);
       console.log(`[mezair-daemon] companion server ${on ? 'enabled' : 'disabled'}`);
       break;
     }

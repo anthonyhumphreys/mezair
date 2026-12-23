@@ -1,0 +1,83 @@
+// Exercise the real CLI in separate processes. Run from outside the package so
+// missing assets or imports cannot be hidden by the operator's working directory.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import Database from 'better-sqlite3';
+
+const cli = resolve(process.argv[2] ?? 'dist-daemon/mezair-daemon.mjs');
+const home = mkdtempSync(join(tmpdir(), 'mezair-daemon-cli-'));
+const data = join(home, 'profile');
+const portOwner = createServer();
+let db;
+function invoke(args, expected = 0) {
+  const result = spawnSync(process.execPath, [cli, ...args], {
+    cwd: home,
+    env: { HOME: home, PATH: process.env.PATH, MEZAIR_DATA_DIR: data },
+    encoding: 'utf8',
+    timeout: 8000,
+    killSignal: 'SIGKILL',
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, expected, args.join(' ') + '\n' + result.stderr);
+  return result;
+}
+try {
+  const status = () => JSON.parse(invoke(['status', '--json']).stdout);
+  assert.equal(status().auth.state, 'signed-out');
+  db = new Database(join(data, 'mezair.db'), { fileMustExist: true });
+  db.exec(`
+    INSERT INTO mesh_attempts
+      (id, job_id, enrollment_id, incarnation, fence, kind, state, manifest_json, created_at, updated_at)
+    VALUES ('a', 'j', 'e', 'i', 1, 'diagnostic', 'running', '{}', datetime('now'), datetime('now'));
+    INSERT INTO mesh_worker_state (id, enabled, incarnation, lease_expires_at, updated_at)
+    VALUES (1, 1, 'i', datetime('now', '+1 hour'), datetime('now'));
+    INSERT OR REPLACE INTO mobile_companion_settings (id, enabled, host, port, instance_id, updated_at)
+    VALUES (1, 1, '127.0.0.1', 0, 'test', datetime('now'));
+  `);
+  assert.equal(status().meshWorker.activeAttempts, 1);
+  assert.equal(invoke(['worker', 'mode']).stdout.trim(), 'on-request');
+  assert.deepEqual(JSON.parse(invoke(['policy', 'list']).stdout), []);
+  assert.deepEqual(db.prepare('SELECT state, journal_json FROM mesh_attempts').get(), {
+    state: 'running',
+    journal_json: '[]',
+  });
+  assert.equal(db.prepare('SELECT incarnation FROM mesh_worker_state').get().incarnation, 'i');
+  console.log('PASS Status and inspection commands preserve active attempts and leases and exit');
+
+  portOwner.listen(0, '127.0.0.1');
+  await once(portOwner, 'listening');
+  db.prepare('UPDATE mobile_companion_settings SET port = ?').run(portOwner.address().port);
+  for (const action of ['off', 'on']) {
+    invoke(['companion', action]);
+    const config = JSON.parse(readFileSync(join(data, 'daemon.json'), 'utf8'));
+    assert.equal(config.companion, action === 'on');
+    assert.equal(
+      db.prepare('SELECT enabled FROM mobile_companion_settings').get().enabled,
+      Number(config.companion),
+    );
+  }
+  invoke(['companion', 'typo'], 1);
+  invoke(['worker', 'on', 'typo'], 1);
+  assert.equal(db.prepare('SELECT enabled FROM mobile_companion_settings').get().enabled, 1);
+  console.log('PASS Companion settings persist without binding a port or accepting invalid input');
+
+  for (const invalid of [
+    '{',
+    '{"worker":"false"}',
+    '{"companion":0}',
+    '{"defaultPolicyTier":"typo"}',
+  ]) {
+    writeFileSync(join(data, 'daemon.json'), invalid);
+    assert.match(invoke(['run'], 1).stderr, /Invalid .*daemon.json/);
+  }
+  console.log('PASS Invalid preferences are rejected before host startup');
+} finally {
+  portOwner.close();
+  db?.close();
+  rmSync(home, { recursive: true, force: true });
+}

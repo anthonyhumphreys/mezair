@@ -89,7 +89,7 @@ jobs:
       - name: Check native header installation with an empty cache
         run: node scripts/verify-native-headers.mjs
 
-      - name: Typecheck desktop processes
+      - name: Typecheck Desktop and headless processes
         run: |
           pnpm exec tsc --noEmit -p tsconfig.node.json
           pnpm exec tsc --noEmit -p tsconfig.web.json
@@ -107,17 +107,18 @@ jobs:
           pnpm --dir mobile typecheck
           pnpm --dir mobile lint
 
-      - name: Build and start the headless daemon
-        run: |
-          pnpm build:daemon
-          MEZAIR_DATA_DIR="$(mktemp -d)" node dist-daemon/mezair-daemon.mjs status --json
+      - name: Build the same headless archive as the Desktop release
+        run: pnpm pack:daemon
 
       - name: Install loopback Worker dependencies
         working-directory: mezair-app/cloud/backend
         run: pnpm install --ignore-workspace --frozen-lockfile
 
-      - name: Verify encrypted Sync and Mesh between isolated device profiles
-        run: pnpm verify:mesh-devices
+      - name: Verify headless device authorization with a local provider
+        run: pnpm verify:daemon-device-auth
+
+      - name: Verify installed CLI isolation, JSON output and encrypted Mesh with Desktop services
+        run: pnpm verify:daemon-package --mesh
 
       - name: Install website dependencies for browser cryptography tests
         working-directory: mezair-website

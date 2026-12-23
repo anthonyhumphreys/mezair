@@ -7,28 +7,60 @@ For a coordinated desktop, daemon, dashboard, and iPhone rehearsal, follow the
 For the operator-controlled direct host-session rollout, see
 [host connections](host-connections.md).
 
+## Install or upgrade
+
+Choose a Desktop release that includes the daemon archive. Use the same version
+on both hosts. Install Node.js 22.13 or later and npm. If prebuilt native
+modules are unavailable, npm also needs Python and a C++ toolchain. This
+example uses the GitHub CLI and a user-owned prefix on macOS or Linux.
+
+```sh
+version=0.8.12  # replace with the release you selected
+archive="mezair-daemon-$version.tgz"
+gh release download "app-v$version" -R anthonyhumphreys/mezair -p "$archive" -p "$archive.sha256"
+shasum -a 256 -c "$archive.sha256" || exit 1  # or sha256sum -c on Linux
+prefix="$HOME/.local/share/mezair"
+npm install --prefix "$prefix" --omit=dev "./$archive"
+export PATH="$prefix/node_modules/.bin:$PATH"
+mezair-daemon --version
+```
+
+The archive includes the Node bundle and runtime assets. npm installs its
+platform-specific dependencies. For an upgrade, stop the service first,
+keep its profile and vault, repeat the install for the new release and
+verify the version before restarting. The daemon has its own profile.
+Keep it separate from Desktop and other hosts.
+
 ## Build
 
 ```sh
+# From the repository root
+node .github/scripts/prepare-desktop-clis.mjs
 cd mezair-app
-pnpm install            # daemon needs better-sqlite3 (native) at runtime
-pnpm run build:daemon   # → dist-daemon/mezair-daemon.mjs
+pnpm install --frozen-lockfile
+pnpm run build:daemon
+# For the examples below, use the local build in this shell.
+alias mezair-daemon='node dist-daemon/mezair-daemon.mjs'
 ```
 
 Check the built entry point and exercise two disposable devices before a rollout.
 
 ```sh
 pnpm --dir cloud/backend install --ignore-workspace --frozen-lockfile
-MEZAIR_DATA_DIR="$(mktemp -d)" node dist-daemon/mezair-daemon.mjs status --json
+pnpm verify:daemon-cli
+pnpm pack:daemon
 pnpm verify:daemon-device-auth
-pnpm verify:mesh-devices
+pnpm verify:daemon-package --mesh
 ```
 
-The first integration check uses an in-memory WorkOS-compatible provider.
-The second starts a loopback Worker and two processes with separate SQLite
-databases and vaults. It verifies mutual approval, workspace selection, a
-sealed Mesh diagnostic, worker opt-out and revocation. Both checks use
-temporary credentials and leave the everyday profile untouched.
+The CLI check verifies clean JSON, process exit and preservation of active jobs.
+The package check verifies the checksum and runs the CLI after an isolated npm
+install outside the checkout. Device authorization uses an in-memory WorkOS
+provider. The `--mesh` test runs Desktop services, the installed daemon and a
+loopback Worker with separate databases and vaults. It verifies mutual
+approval, workspace selection, a sealed job, opt-out and revocation. These
+checks use temporary credentials and leave the everyday profile untouched.
+For a source-only rehearsal, use `pnpm verify:mesh-devices`.
 
 If this checkout most recently built or ran Electron, run
 `pnpm run rebuild:native:node` before starting the daemon. Desktop `pnpm dev`
@@ -73,7 +105,7 @@ provider-side setup and polling contract.
 
 ```sh
 export MEZAIR_DATA_DIR=~/.mezair-daemon   # optional; this is the default
-node dist-daemon/mezair-daemon.mjs sign-in --api-url https://<backend>
+mezair-daemon sign-in --api-url https://<backend>
 ```
 
 The command discovers and pins the backend, prints the verification URI and
@@ -88,7 +120,7 @@ before starting a new sign-in.
 Pass `--worker` only when this host should opt into Mesh execution:
 
 ```sh
-node dist-daemon/mezair-daemon.mjs sign-in --api-url https://<backend> --worker
+mezair-daemon sign-in --api-url https://<backend> --worker
 ```
 
 The worker choice is device-local and independent of authentication. Without
@@ -157,7 +189,7 @@ WorkOS backends use the `sign-in` flow above; `enroll --code` and `enroll
 
 ```sh
 export MEZAIR_DATA_DIR=~/.mezair-daemon   # optional; this is the default
-node dist-daemon/mezair-daemon.mjs enroll --api-url https://<self-hosted-backend> --code <CODE>
+mezair-daemon enroll --api-url https://<self-hosted-backend> --code <CODE>
 ```
 
 This discovers `<base>/.well-known/mezair-backend`, pins the backend, redeems the
@@ -172,10 +204,23 @@ ephemeral enrollment. This is not a human device sign-in flow.
 ## Run
 
 ```sh
-node dist-daemon/mezair-daemon.mjs run
+mezair-daemon run
 ```
 
-Starts the live sync socket, companion server (`:47631` by default — same settings store as desktop), and endpoint advertisement (Tailscale → LAN → loopback). Reference service templates: `daemon/com.mezair.daemon.plist` (launchd) and `daemon/mezair-daemon.service` (systemd user unit).
+Only `run` starts the live Sync socket, worker leases, companion server
+(port 47631 by default) and endpoint advertisement. A second host using the
+same profile exits before startup recovery. Stop the service with its service
+manager, or use Ctrl-C for a foreground host, before changing worker settings,
+companion enablement, the default permission tier, sign-in or vault settings.
+Restart it to apply the changes. Per-device companion policy changes and
+inspection commands are available while the host runs.
+
+For unattended use, copy the launchd or systemd user template from
+`$prefix/node_modules/mezair-daemon/daemon/` (or `mezair-app/daemon/` in a
+checkout). Replace `__MEZAIR_APP_DIR__` with the absolute package directory
+containing `dist-daemon/` and `__HOME__` with your home directory. Ensure
+the service PATH includes Node and any required provider CLIs. These
+templates assume the vault can unlock without interactive input.
 
 ## Direct host sessions
 
@@ -197,6 +242,11 @@ the intended administrator. See [host connections](host-connections.md) for
 the broker, tunnel and acceptance details.
 
 ## Operate
+
+`status` reads the saved profile and worker lease. The JSON connection state
+belongs to the short-lived command. Check the service manager and host logs
+for the live socket. Database diagnostics go to stderr so a script can parse
+stdout directly.
 
 ```sh
 mezair-daemon status                              # readable runtime + worker status
@@ -239,11 +289,10 @@ exits. `security status` reports whether this device has an encrypted account
 key and whether recovery is available locally.
 
 Device trust does not enable the mesh worker or grant companion observe,
-approve, or steer permissions. Self-hosted enrollment-code bootstrap enables
-sync and the companion server immediately. WorkOS `sign-in` stores
-authentication and returns to the shell; `run` enables sync and starts the
-companion server, while `--worker` or the saved worker setting is required to
-opt this host into mesh execution.
+approve, or steer permissions. Self-hosted enrollment saves an enabled
+Sync profile. WorkOS `sign-in` saves authentication. Both return to the shell.
+Use `run` to start serving. The host accepts jobs only after explicit opt-in
+with `--worker` or `worker on`.
 
 The destructive encrypted-account reset is deliberately not a daemon command.
 Use the desktop/account security flow with its exact confirmation and account
@@ -253,7 +302,7 @@ encrypted data generation. Full account deletion follows the separate
 
 ## Security notes
 
-- The data dir (`~/.mezair-daemon`) holds the device session and `.daemon-key` master key, both `0600`. Treat it like `~/.ssh` — possession is authority. Backups of the dir clone the enrollment; revoking the device on the web dashboard kills it.
+- Protect the profile (`~/.mezair-daemon`) and keep the vault key separate from backups. Legacy installations may still contain a `.daemon-key` alongside their encrypted session. Revoke the enrollment if a device or its secrets are lost.
 - `default-tier` is a real grant, not a convenience: `observe` exposes workspace/session reads to every enrollment on the account. `steer` should essentially never be a default.
 - Job kinds needing provider CLIs (codex etc.) only work if installed on the host — capability reporting reflects what exists.
 - Revocation propagates on the same paths as desktop: session kill at the backend, attestation cache expiry (≤60s) on direct companion connections.
@@ -281,4 +330,5 @@ mode accepts decisions from another trusted device through Mesh, so the target
 needs no desktop window. Workspace automation and read-only commands use the
 installed Codex app-server sandbox without a model turn; there is no unsandboxed
 fallback if the CLI or sandbox is unavailable. Workspace automation disables
-network access. Lowering the maximum cancels active jobs.
+network access. Stop the service before changing its maximum. A downgrade
+requests cancellation of any outstanding attempts.

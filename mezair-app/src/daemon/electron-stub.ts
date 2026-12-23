@@ -9,7 +9,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { version } from '../../package.json';
 import { readProtectedVaultKey } from '../main/services/secret-vault.service.js';
 
 const dataDir = process.env.MEZAIR_DATA_DIR ?? join(homedir(), '.mezair-daemon');
@@ -29,13 +30,15 @@ export const app = {
     }
   },
   getVersion(): string {
-    return process.env.MEZAIR_VERSION ?? '0.0.0-daemon';
+    return version;
   },
   getName(): string {
     return 'mezair-daemon';
   },
   getAppPath(): string {
-    return process.cwd();
+    // The worker image puts the bundle at its root. Packages use dist-daemon/.
+    const dir = import.meta.dirname;
+    return basename(dir) === 'dist-daemon' ? dirname(dir) : dir;
   },
   getLocale(): string {
     return 'en-US';
@@ -189,16 +192,18 @@ export const dialog = {
 
 export const net = { fetch };
 
-export const session = {
-  defaultSession: {
-    webRequest: { onBeforeSendHeaders(): void {}, onHeadersReceived(): void {} },
-    setPermissionRequestHandler(): void {},
-    clearCache(): Promise<void> {
-      return Promise.resolve();
-    },
+const defaultSession = {
+  webRequest: { onBeforeSendHeaders(): void {}, onHeadersReceived(): void {} },
+  setPermissionRequestHandler(): void {},
+  clearCache(): Promise<void> {
+    return Promise.resolve();
   },
-  fromPartition(): typeof session.defaultSession {
-    return session.defaultSession;
+};
+
+export const session = {
+  defaultSession,
+  fromPartition(): typeof defaultSession {
+    return defaultSession;
   },
 };
 

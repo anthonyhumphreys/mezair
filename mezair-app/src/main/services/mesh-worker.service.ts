@@ -581,7 +581,10 @@ export function getMeshWorkerStatus(): MeshWorkerStatus {
  * the heartbeat, and drops the local incarnation record — in-flight local
  * attempt rows keep their journals for inspection.
  */
-export async function setMeshWorkerEnabled(enabled: boolean): Promise<MeshWorkerStatus> {
+export async function setMeshWorkerEnabled(
+  enabled: boolean,
+  options: { deferConnect?: boolean } = {},
+): Promise<MeshWorkerStatus> {
   while (disablingWorker !== null) await disablingWorker;
   if (!enabled) {
     stopHeartbeat();
@@ -618,6 +621,7 @@ export async function setMeshWorkerEnabled(enabled: boolean): Promise<MeshWorker
   }
 
   writeWorkerState({ enabled: 1, last_error: null });
+  if (options.deferConnect) return getMeshWorkerStatus();
   // Arm before connect: if the first connect fails (offline, policy lag),
   // the 30s tick retries instead of leaving the worker enabled-but-dead.
   armHeartbeat();
@@ -645,6 +649,7 @@ export function buildDevicePolicy(): DevicePolicy {
 
 export async function setMeshMaximumPermissionMode(
   mode: PermissionMode,
+  options: { deferConnect?: boolean } = {},
 ): Promise<MeshWorkerStatus> {
   if (!isPermissionMode(mode)) throw new Error('Invalid Mesh permission mode.');
   const previous = getMeshMaximumPermissionMode();
@@ -669,7 +674,7 @@ export async function setMeshMaximumPermissionMode(
       }
     }
   }
-  if (isMeshWorkerEnabled()) {
+  if (!options.deferConnect && isMeshWorkerEnabled()) {
     try {
       // A registration already in progress may have sent the old policy.
       await workerRegistration?.inFlight?.catch(() => undefined);

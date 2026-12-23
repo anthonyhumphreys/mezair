@@ -2,10 +2,21 @@
 // Exercise two devices and the hosted worker entrypoint against a disposable Worker.
 // No shared profile, spike auth, paid provider, or real account is involved.
 import assert from 'node:assert/strict';
-import { execFileSync, fork, spawn } from 'node:child_process';
+import { execFile, execFileSync, fork, spawn } from 'node:child_process';
 import { createHmac, randomUUID, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { promisify } from 'node:util';
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -133,6 +144,115 @@ async function device(name, bootstrap) {
   const id = await call('enroll', { code });
   assert.ok(id);
   return { call, id };
+}
+
+// Exercise a durable host, including the actual CLI process boundaries. Neither
+// enrollment nor inspection may take a lease or open the companion listener.
+async function checkStandaloneHost(desktop, observed) {
+  const { origin } = await worker.ready;
+  const home = join(scratch, 'daemon-host');
+  const data = join(home, 'profile');
+  await mkdir(home, { mode: 0o700 });
+  // The package check supplies the installed binary. Source-only runs build their own.
+  const cli = process.argv[2] ?? join(scratch, 'mezair-daemon.mjs');
+  const options = {
+    cwd: home,
+    env: { HOME: home, MEZAIR_DATA_DIR: data, PATH: '/usr/bin:/bin' },
+  };
+  async function command(...args) {
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, [cli, ...args], {
+        ...options,
+        timeout: 20000,
+        killSignal: 'SIGKILL',
+      });
+      return stdout;
+    } catch (error) {
+      // execFile errors include argv, which may contain a single-use code.
+      throw new Error(args[0] + ' failed: ' + (error.stderr || error.code));
+    }
+  }
+  const status = async () => JSON.parse(await command('status', '--json'));
+  await command('vault', 'setup', '--key-file', join(home, 'vault.key'));
+  await command('enroll', '--api-url', origin, '--code', await issueCode());
+  const initial = await status();
+  assert.equal(initial.auth.state, 'signed-in');
+  assert.equal(initial.meshWorker.enabled, false);
+  const peer = initial.auth.enrollmentId;
+  await desktop.call('sync');
+  const verification = await desktop.call('verify', { peer });
+  const instructions = await command('security', 'verify', desktop.id);
+  assert.ok(
+    instructions.match(/\d{3}-\d{3}-\d{3}/)?.[0].replaceAll('-', '') === verification,
+    'Device verification codes must match',
+  );
+  await desktop.call('approve', { peer, code: verification });
+  await command('security', 'approve', desktop.id, '--verification-code', verification);
+  // Simulate an idle host. Reading local status must leave rotation to the online command.
+  const sessionPath = join(data, 'sync-mesh-session.json');
+  const session = JSON.parse(await readFile(sessionPath, 'utf8'));
+  session.accessExpiresAt = new Date(0).toISOString();
+  await writeFile(sessionPath, JSON.stringify(session));
+  assert.equal((await status()).auth.expiresAt, session.accessExpiresAt);
+  assert.equal(JSON.parse(await command('security', 'status', '--json')).hasAccountKey, true);
+  assert.ok(Date.parse((await status()).auth.expiresAt) > Date.now());
+  await command('companion', 'on');
+  const baseline = observed.length;
+  await command('worker', 'on');
+  await command('worker', 'mode', 'read-only');
+  assert.equal((await status()).meshWorker.connected, false);
+  assert.ok(
+    !observed.slice(baseline).some((body) => JSON.parse(body).operation === 'worker.connect'),
+  );
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address();
+  listener.close();
+  await once(listener, 'close');
+  const db = new Database(join(data, 'mezair.db'), { fileMustExist: true });
+  db.prepare("UPDATE mobile_companion_settings SET host = '127.0.0.1', port = ?").run(port);
+  db.close();
+
+  const host = spawn(process.execPath, [cli, 'run'], {
+    ...options,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  clients.push(host);
+  let output = '';
+  host.stdout.on('data', (chunk) => {
+    output += chunk;
+  });
+  await eventually(() => {
+    assert.equal(host.exitCode, null, 'Standalone host exited during startup');
+    return output.includes('[mezair-daemon] running');
+  }, 'standalone host startup');
+  const health = await fetch('http://127.0.0.1:' + port + '/health');
+  assert.equal((await health.json()).status.running, true);
+  await eventually(async () => (await status()).meshWorker.connected, 'standalone worker lease');
+  const live = (await status()).meshWorker;
+  assert.equal(live.connected, true);
+  assert.equal(live.maxPermissionMode, 'read-only');
+  await assert.rejects(command('run'), /Profile in use/);
+  await assert.rejects(command('worker', 'off'), /Profile in use/);
+  await assert.rejects(command('companion', 'off'), /Profile in use/);
+  await assert.rejects(command('sign-out'), /Profile in use/);
+  await command('worker', 'mode');
+  assert.equal((await status()).meshWorker.workerIncarnation, live.workerIncarnation);
+  const id = await desktop.call('submit', { peer, canary });
+  await eventually(
+    async () => (await desktop.call('job', { id })).state === 'completed',
+    'standalone sealed diagnostic',
+  );
+  const exited = once(host, 'exit');
+  host.kill('SIGTERM');
+  assert.deepEqual(await exited, [0, null]);
+  await command('worker', 'off');
+  assert.equal((await status()).meshWorker.enabled, false);
+  await command('sign-out');
+  assert.equal((await status()).auth.state, 'signed-out');
+  console.log(
+    'PASS Desktop services and standalone CLI host verify trust, serve companion, preserve a live lease, run a sealed job and stop',
+  );
 }
 
 let temporary;
@@ -657,6 +777,7 @@ try {
   console.log(
     'PASS Customer provisioner, private sign-in, encrypted checkout and patch, revocation after teardown',
   );
+  await checkStandaloneHost(a, observed);
   const operations = observed.map((body) => JSON.parse(body));
   const published = operations
     .filter((entry) => entry.operation === 'sync.push')

@@ -784,6 +784,7 @@ async function startManagedSession(
       setSessionThreadAttention(session, 'idle');
       return;
     }
+    const starting = session.status === 'starting';
     session.status = 'error';
     clearPendingProviderFollowUps(id);
     clearPendingUserTurnRequests(id);
@@ -801,8 +802,8 @@ async function startManagedSession(
       status: 'error',
       errorMessage: `${acpProcessLabel(provider)} exited (code=${code}, signal=${signal}).`,
     });
-    // The renderer drops failed sessions on reopen. A dead provider must not own the thread.
-    sessions.delete(id);
+    // Startup owns process-group cleanup until its catch block releases the thread.
+    if (!starting) sessions.delete(id);
   });
 
   proc.on('error', (err) => {
@@ -915,6 +916,7 @@ async function startManagedSession(
 
     // Wait for thread/started before marking ready
     await waitForThreadReady(threadReady, id);
+    if (!isCurrentSession(session)) throw new Error('Provider stopped during startup.');
   } catch (error) {
     if (session.headless) await stopHeadlessSession(id);
     else await stopSessionAndWait(id);

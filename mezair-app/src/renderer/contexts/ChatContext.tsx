@@ -361,6 +361,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     DEFAULT_MODEL_PICKER_PREFERENCES,
   );
   const modelSelectionRequestRef = useRef(0);
+  const selectedProviderRef = useRef(modelProvider);
   const [reasoningOptions, setReasoningOptions] =
     useState<ReasoningEffort[]>(CODEX_REASONING_EFFORTS);
   const reasoningLevelRef = useRef<ReasoningEffort>('medium');
@@ -1320,6 +1321,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const threadId = findThreadIdForSession(currentSession.id);
         if (threadId) await stopThreadLiveSession(threadId);
       }
+      if (requestId !== modelSelectionRequestRef.current) return;
+      selectedProviderRef.current = provider;
       setModelState(model);
       setModelProvider(provider);
       setModelOptions(options);
@@ -1360,6 +1363,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           ),
         );
       }
+      selectedProviderRef.current = nextProvider;
       setModelState(nextModel);
       setModelProvider(nextProvider);
       if (!isAcpAgentProvider(nextProvider)) {
@@ -2436,6 +2440,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         attachments,
         id: generateId(),
       };
+      // A provider switch may finish while thread updates or access checks are pending.
+      const selectionIsCurrent = () =>
+        activeThreadRef.current?.id === thread.id && selectedProviderRef.current === modelProvider;
+      if (!selectionIsCurrent()) return false;
       const threadLiveSession = liveSessionsByThreadIdRef.current[thread.id] ?? null;
       const renderedSession = sessionRef.current;
       const renderedSessionThreadId = renderedSession
@@ -2458,11 +2466,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           return false;
         }
         await stopThreadLiveSession(thread.id);
-        if (activeThreadRef.current?.id !== thread.id) return false;
+        if (!selectionIsCurrent()) return false;
       }
       if (currentSessionForThread) {
         await livePersistQueueBySessionIdRef.current[currentSessionForThread.id];
-        if (activeThreadRef.current?.id !== thread.id) return false;
+        if (!selectionIsCurrent()) return false;
       }
       const providerMessage =
         isTemporaryChat && !currentSessionForThread
@@ -2542,7 +2550,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                     })
                   : null;
         } catch (err) {
-          if (activeThreadRef.current?.id === thread.id) {
+          if (selectionIsCurrent()) {
             setError(err instanceof Error ? err.message : 'Failed to start session');
             setBusy(false);
           }
@@ -2550,7 +2558,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }
 
         if (!startedSession) return false;
-        if (activeThreadRef.current?.id !== thread.id) {
+        if (!selectionIsCurrent()) {
           await window.mezair.chat.stopSession(startedSession.id).catch(console.error);
           return false;
         }

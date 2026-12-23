@@ -479,6 +479,20 @@ describe('codex-session agent MCP wiring', () => {
     });
     expect(getAgentToolSessionContext(session.id)?.mode).toBe('read-only');
   });
+  it('runs startup cleanup before releasing a provider that exits before readiness', async () => {
+    const proc = createFakeProcess();
+    mocks.spawnResults.push(proc);
+    mocks.threads.set('thread-1', { id: 'thread-1', repoIds: ['r1'] });
+    const failed = expect(
+      startSession(['/repo'], ['r1'], 'coder', { provider: 'codex', threadId: 'thread-1' }),
+    ).rejects.toThrow('exited before the session was ready');
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+    proc.emit('exit', 1, null);
+    await failed;
+    expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(hasActiveThreadSession('thread-1')).toBe(false);
+  });
+
   it('revokes the token and releases the thread when the provider process exits', async () => {
     const { proc, session } = await startCodex({ threadId: 'thread-1' }, ['r1']);
     expect(getAgentMcpTokenForSession(session.id)).toBeDefined();

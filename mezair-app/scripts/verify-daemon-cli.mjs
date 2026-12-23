@@ -51,7 +51,8 @@ try {
 
   portOwner.listen(0, '127.0.0.1');
   await once(portOwner, 'listening');
-  db.prepare('UPDATE mobile_companion_settings SET port = ?').run(portOwner.address().port);
+  const { port } = portOwner.address();
+  invoke(['companion', 'on', '--port', String(port)]);
   for (const action of ['off', 'on']) {
     invoke(['companion', action]);
     const config = JSON.parse(readFileSync(join(data, 'daemon.json'), 'utf8'));
@@ -62,6 +63,10 @@ try {
     );
   }
   invoke(['companion', 'typo'], 1);
+  for (const invalid of ['0', '65536', '1.5', '-1', 'abc']) {
+    invoke(['companion', 'off', '--port', invalid], 1);
+  }
+  assert.equal(db.prepare('SELECT port FROM mobile_companion_settings').get().port, port);
   invoke(['worker', 'on', 'typo'], 1);
   assert.equal(db.prepare('SELECT enabled FROM mobile_companion_settings').get().enabled, 1);
   console.log('PASS Companion settings persist without binding a port or accepting invalid input');

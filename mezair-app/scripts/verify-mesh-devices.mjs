@@ -196,7 +196,6 @@ async function checkStandaloneHost(desktop, observed) {
   assert.equal((await status()).auth.expiresAt, session.accessExpiresAt);
   assert.equal(JSON.parse(await command('security', 'status', '--json')).hasAccountKey, true);
   assert.ok(Date.parse((await status()).auth.expiresAt) > Date.now());
-  await command('companion', 'on');
   const baseline = observed.length;
   await command('worker', 'on');
   await command('worker', 'mode', 'read-only');
@@ -207,11 +206,18 @@ async function checkStandaloneHost(desktop, observed) {
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const { port } = listener.address();
-  listener.close();
-  await once(listener, 'close');
-  const db = new Database(join(data, 'mezair.db'), { fileMustExist: true });
-  db.prepare("UPDATE mobile_companion_settings SET host = '127.0.0.1', port = ?").run(port);
-  db.close();
+  try {
+    await command('companion', 'on', '--port', String(port));
+    // Keep the fixture private. Operators select the port using the CLI above.
+    const db = new Database(join(data, 'mezair.db'), { fileMustExist: true });
+    db.exec("UPDATE mobile_companion_settings SET host = '127.0.0.1'");
+    db.close();
+    await assert.rejects(command('run'), /Listener port in use/);
+    assert.equal((await status()).meshWorker.connected, false);
+  } finally {
+    listener.close();
+    await once(listener, 'close');
+  }
 
   const host = spawn(process.execPath, [cli, 'run'], {
     ...options,
@@ -236,6 +242,9 @@ async function checkStandaloneHost(desktop, observed) {
   await assert.rejects(command('worker', 'off'), /Profile in use/);
   await assert.rejects(command('companion', 'off'), /Profile in use/);
   await assert.rejects(command('sign-out'), /Profile in use/);
+  await assert.rejects(command('security', 'devices'), /Profile in use/);
+  await assert.rejects(command('security', 'setup'), /Profile in use/);
+  assert.equal(JSON.parse(await command('security', 'status', '--json')).hasAccountKey, true);
   await command('worker', 'mode');
   assert.equal((await status()).meshWorker.workerIncarnation, live.workerIncarnation);
   const id = await desktop.call('submit', { peer, canary });
@@ -246,6 +255,7 @@ async function checkStandaloneHost(desktop, observed) {
   const exited = once(host, 'exit');
   host.kill('SIGTERM');
   assert.deepEqual(await exited, [0, null]);
+  assert.equal((await status()).meshWorker.connected, false);
   await command('worker', 'off');
   assert.equal((await status()).meshWorker.enabled, false);
   await command('sign-out');

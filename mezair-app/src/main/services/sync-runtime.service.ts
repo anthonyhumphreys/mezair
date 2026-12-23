@@ -5010,7 +5010,7 @@ export function stopSyncRuntimeForOneShot(): void {
   if (oneShot) return;
   teardownLiveChannel();
   meshHostPool?.stop();
-  configureMeshManagedEndpointLifecycle(null);
+  // Keep the signed-in broker context for the companion's final endpoint release.
   meshWorkerOnSyncGone();
   remoteChatOnGone();
   stopHandoffRecovery();

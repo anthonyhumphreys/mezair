@@ -211,9 +211,16 @@ Only `run` starts the live Sync socket, worker leases, companion server
 (port 47631 by default) and endpoint advertisement. A second host using the
 same profile exits before startup recovery. Stop the service with its service
 manager, or use Ctrl-C for a foreground host, before changing worker settings,
-companion enablement, the default permission tier, sign-in or vault settings.
-Restart it to apply the changes. Per-device companion policy changes and
-inspection commands are available while the host runs.
+companion settings, the default permission tier, sign-in or vault settings.
+Also stop it before using `security` commands other than `security status`.
+Device verification can pull Sync data and needs exclusive access to the
+profile. Restart the service afterwards. Per-device companion policy changes,
+`status`, `security status` and `worker mode` inspection remain available live.
+
+If Desktop or another service already uses port 47631 on this machine, choose
+a free port for the daemon before starting it. For example, run
+`mezair-daemon companion on --port 47632`. This choice persists across restarts
+and applies to the shared direct Mesh listener even with `companion off`.
 
 For unattended use, copy the launchd or systemd user template from
 `$prefix/node_modules/mezair-daemon/daemon/` (or `mezair-app/daemon/` in a
@@ -268,7 +275,7 @@ mezair-daemon policy set <enrollmentId> observe   # grant a tier (device must ha
 mezair-daemon policy forget <enrollmentId>        # next contact re-pends
 mezair-daemon policy default-tier observe         # auto-grant tier for first-seen enrollments
 mezair-daemon worker on|off
-mezair-daemon companion on|off
+mezair-daemon companion on|off [--port <port>]
 mezair-daemon sign-out
 ```
 

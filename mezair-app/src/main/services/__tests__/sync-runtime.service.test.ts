@@ -93,6 +93,7 @@ import {
   resumeCloudEnvironment,
 } from '../sync-runtime.service';
 import { MeshHostRuntimePool } from '../mesh-host-runtime.service';
+import { stopManagedEndpointForHost } from '../mesh-managed-connector.service';
 import {
   configureSecretVault,
   lockSecretVault,
@@ -2811,6 +2812,26 @@ describe('live channel', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps broker authorization until the daemon releases its endpoint on shutdown', async () => {
+    const fetchFn = vi.fn(liveControlFetch);
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      devSpikeEnabled: true,
+      createSocket: fakeSocketFactory().createSocket,
+      fetchFn,
+    });
+    pinTestBackend();
+    spikeEnroll({ accountId: 'account-1' });
+    enableSync();
+    stopSyncRuntimeForOneShot();
+    await stopManagedEndpointForHost({ machineId: 'host-a', endpointGeneration: 'generation' });
+    expect(fetchFn).toHaveBeenCalledWith(
+      'https://backend.example.test/v1/mesh/hosts/host-a/endpoint',
+      expect.objectContaining({
+        body: JSON.stringify({ action: 'release', endpointGeneration: 'generation' }),
+      }),
+    );
   });
 
   it('runs a bounded one-shot identity refresh and leaves the session for run', async () => {

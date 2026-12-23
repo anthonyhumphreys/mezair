@@ -175,7 +175,7 @@ function usage(exitCode = 1): never {
   mezair-daemon sign-out
   mezair-daemon worker on|off
   mezair-daemon worker mode [read-only|on-request|workspace-auto|full-access]
-  mezair-daemon companion on|off
+  mezair-daemon companion on|off [--port <port>]
   mezair-daemon provider list
   mezair-daemon provider add <provider> [--name <name>] [--config <json>] [--secret <json>]
   mezair-daemon provider remove <connectionId>
@@ -346,8 +346,20 @@ async function cmdRun(): Promise<void> {
   if (config.worker !== undefined && config.worker !== status.meshWorker.enabled) {
     await setMeshWorkerOptIn(config.worker);
   }
+  // Fail a port collision before recovering attempts or claiming new work.
+  if (config.companion !== false) {
+    try {
+      await startMobileCompanionServer();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+        throw new Error(
+          'Listener port in use. Choose a free port with `mezair-daemon companion on --port <port>`.',
+        );
+      }
+      throw error;
+    }
+  }
   startSyncRuntime();
-  if (config.companion !== false) await startMobileCompanionServer();
   const runningStatus = getRuntimeStatus();
   console.log(
     `[mezair-daemon] running — sync ${runningStatus.connectionState}; mesh worker ${runningStatus.meshWorker.enabled ? 'enabled' : 'off'}.`,
@@ -707,6 +719,8 @@ async function main(): Promise<void> {
   if (
     ['run', 'sign-in', 'sign-out', 'enroll', 'enroll-environment', 'companion'].includes(command) ||
     (command === 'worker' && (process.argv[3] !== 'mode' || process.argv[4] !== undefined)) ||
+    // Roster and trust commands can write the same Sync cursor and scan staging as run.
+    (command === 'security' && process.argv[3] !== 'status') ||
     (command === 'policy' && process.argv[3] === 'default-tier') ||
     (command === 'vault' && process.argv[3] !== 'status')
   ) {
@@ -796,12 +810,20 @@ async function main(): Promise<void> {
     }
     case 'companion': {
       const action = process.argv[3];
-      if ((action !== 'on' && action !== 'off') || process.argv.length !== 4)
-        throw new Error('Use companion on or off.');
+      const port = arg('--port');
+      if (
+        (action !== 'on' && action !== 'off') ||
+        (process.argv.length !== 4 &&
+          (process.argv.length !== 6 ||
+            !port ||
+            !/^[1-9]\d{0,4}$/.test(port) ||
+            Number(port) > 65535))
+      )
+        throw new Error('Use companion on|off [--port <1-65535>].');
       initDatabase('dark', console.error);
       const on = action === 'on';
       writeConfig({ companion: on });
-      saveMobileCompanionEnabled(on);
+      saveMobileCompanionEnabled(on, port === undefined ? undefined : Number(port));
       console.log(`[mezair-daemon] companion server ${on ? 'enabled' : 'disabled'}`);
       break;
     }

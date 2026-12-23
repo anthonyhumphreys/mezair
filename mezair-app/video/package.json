@@ -43,16 +43,16 @@
   },
   "dependencies": {
     "@react-three/fiber": "^9.8.2",
-    "@remotion/bundler": "4.0.507",
-    "@remotion/cli": "4.0.507",
-    "@remotion/google-fonts": "4.0.507",
-    "@remotion/media": "4.0.507",
-    "@remotion/renderer": "4.0.507",
-    "@remotion/three": "4.0.507",
-    "@remotion/transitions": "4.0.507",
+    "@remotion/bundler": "4.0.551",
+    "@remotion/cli": "4.0.551",
+    "@remotion/google-fonts": "4.0.551",
+    "@remotion/media": "4.0.551",
+    "@remotion/renderer": "4.0.551",
+    "@remotion/three": "4.0.551",
+    "@remotion/transitions": "4.0.551",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "remotion": "4.0.507",
+    "remotion": "4.0.551",
     "three": "^0.187.0"
   },
   "overrides": {
@@ -60,7 +60,7 @@
     "fast-uri": "3.1.9",
     "js-yaml": "4.3.2",
     "source-map-js": "1.2.2",
-    "postcss-selector-parser": "7.1.7",
+    "postcss-selector-parser": "7.1.8",
     "zod": "4.6.7"
   },
   "devDependencies": {

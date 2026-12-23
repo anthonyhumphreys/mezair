@@ -43,6 +43,9 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
   private sessionId = '';
   private promptId?: string | number;
   private cancelled = false;
+  private readonly backgroundCommands = new Map<string, string>();
+  private waitingForCommands = false;
+  private resultSequence = 0;
   private closed = false;
   private streamedText = false;
   private buffer = '';
@@ -150,6 +153,7 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       }
       this.promptId = id;
       this.cancelled = false;
+      this.resultSequence = 0;
       this.queued.push({
         type: 'user',
         session_id: this.sessionId,
@@ -159,7 +163,13 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       this.wake?.();
     } else if (method === 'session/cancel') {
       this.cancelled = true;
+      const pending = this.promptId;
       await this.requireQuery().interrupt();
+      // An idle CLI has already sent its result and may never send another.
+      if (pending !== undefined && pending === this.promptId && this.waitingForCommands) {
+        this.finishPrompt(pending);
+        this.send({ id: pending, result: { stopReason: 'cancelled' } });
+      }
     } else {
       throw new Error(`Claude Code does not support ${method}.`);
     }
@@ -381,9 +391,30 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
     }
   }
 
+  private finishPrompt(id: string | number): void {
+    if (this.promptId !== id) return;
+    this.promptId = undefined;
+    this.backgroundCommands.clear();
+    this.waitingForCommands = false;
+  }
+
   private observe(message: SDKMessage): void {
     // Subagent content belongs to its tool, not the parent assistant message.
     if ('parent_tool_use_id' in message && message.parent_tool_use_id) return;
+    if (message.type === 'system' && message.subtype === 'task_notification') {
+      const toolCallId = this.backgroundCommands.get(message.task_id);
+      if (!toolCallId) return;
+      this.backgroundCommands.delete(message.task_id);
+      this.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId,
+        status: message.status === 'completed' ? 'completed' : 'failed',
+        rawOutput: message.summary,
+      });
+      return;
+    }
+    if (message.type === 'assistant' || message.type === 'stream_event')
+      this.waitingForCommands = false;
     if (message.type === 'stream_event') {
       const { event } = message;
       if (event.type === 'message_start' || event.type === 'content_block_start') {
@@ -440,6 +471,19 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       for (const block of message.message.content) {
         if (block.type !== 'tool_result') continue;
         const tool = this.tools.get(block.tool_use_id);
+        const result = message.tool_use_result as { backgroundTaskId?: unknown } | undefined;
+        const taskId = result?.backgroundTaskId;
+        if (
+          this.promptId !== undefined &&
+          tool?.name === 'Bash' &&
+          !block.is_error &&
+          typeof taskId === 'string' &&
+          taskId
+        ) {
+          this.backgroundCommands.set(taskId, block.tool_use_id);
+          this.tools.delete(block.tool_use_id);
+          continue;
+        }
         const content: Array<Record<string, unknown>> = [];
         if (
           tool &&
@@ -465,7 +509,7 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
     } else if (message.type === 'result') {
       if (this.promptId === undefined) return;
       const id = this.promptId;
-      this.promptId = undefined;
+      const sequence = this.resultSequence++;
       // Failed startup/limit results may omit accounting; keep the last baseline.
       if (Object.keys(message.modelUsage ?? {}).length > 0) {
         const totals = Object.values(message.modelUsage ?? {}).reduce(
@@ -489,13 +533,25 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
         this.update({
           sessionUpdate: 'usage_update',
           tokens: delta.inputTokens < 0 || delta.outputTokens < 0 ? totals : delta,
-          usageId: `${this.sessionId}:${id}`,
+          usageId: `${this.sessionId}:${id}:${sequence}`,
           model: this.activeModel,
           costDelta: Math.max(0, (message.total_cost_usd ?? 0) - this.cost),
         });
         this.usage = totals;
         this.cost = message.total_cost_usd ?? 0;
       }
+      // With streaming input the CLI resumes itself after the task notification.
+      // Keep the original RPC open until that follow-up produces its own result.
+      if (
+        !this.cancelled &&
+        !message.is_error &&
+        message.subtype === 'success' &&
+        this.backgroundCommands.size > 0
+      ) {
+        this.waitingForCommands = true;
+        return;
+      }
+      this.finishPrompt(id);
       if (this.cancelled) this.send({ id, result: { stopReason: 'cancelled' } });
       else if (message.is_error || message.subtype !== 'success') {
         this.fail(id, new Error('errors' in message ? message.errors.join('\n') : message.result));

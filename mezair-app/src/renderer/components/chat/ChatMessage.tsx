@@ -414,7 +414,18 @@ export function TurnWorkMessage({
         (!['request_resolved', 'agent_ui_intent_resolved'].includes(item.event.type) &&
           !resolvedTargets.has(getChatQuestionTargetId(item.event))),
     );
-  const detail = formatTurnWorkItemSummary(latest, state === 'working') || IDLE_DETAIL[state];
+  const watchingChecks =
+    liveSteps &&
+    items.some(
+      (item) =>
+        item.kind === 'event' &&
+        item.event.type === 'command_exec' &&
+        item.event.toolStatus === 'running' &&
+        /\bgh\s+pr\s+checks\b[^;&|\n]*\s--watch\b/.test(item.event.command ?? ''),
+    );
+  const detail = watchingChecks
+    ? 'Waiting for checks'
+    : formatTurnWorkItemSummary(latest, liveSteps) || IDLE_DETAIL[state];
   if (items.length === 0 && !active && !waiting && !outcome) return null;
 
   return (

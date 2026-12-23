@@ -16,6 +16,9 @@ export type DialOutcome =
   | 'approval-required'
   | 'denied'
   | 'protocol-mismatch'
+  | 'companion-update-required'
+  | 'socket-unavailable'
+  | 'save-failed'
   | 'route-unavailable'
   | 'authorization-unavailable';
 
@@ -69,7 +72,12 @@ export function needsDiscoveryRetry(hosts: DialedHost[]): boolean {
     hosts.length === 0 ||
     hosts.some((host) => host.outcome === 'approval-required') ||
     (!hosts.some((host) => host.outcome === 'ready') &&
-      hosts.some((host) => host.outcome === 'offline' || host.outcome === 'route-unavailable'))
+      hosts.some(
+        (host) =>
+          host.outcome === 'offline' ||
+          host.outcome === 'route-unavailable' ||
+          host.outcome === 'socket-unavailable',
+      ))
   );
 }
 
@@ -111,10 +119,19 @@ export async function dialAccountHosts(
       });
       continue;
     }
+    let routeUrl: string;
     try {
       const session = await getMeshMachineSession(host.enrollmentId);
       if (signal.aborted) break;
-      const routeUrl = session.route.url;
+      routeUrl = session.route.url;
+    } catch (error) {
+      if (signal.aborted) break;
+      const code =
+        error instanceof MeshMachineRequestError ? error.code : 'machine-route-unavailable';
+      results.push({ enrollmentId: host.enrollmentId, displayName, outcome: dialFailure(code) });
+      continue;
+    }
+    try {
       await saveAccountConnection(
         {
           id: `acct:${host.enrollmentId}`,
@@ -125,15 +142,11 @@ export async function dialAccountHosts(
         },
         signal,
       );
+      if (signal.aborted) break;
       results.push({ enrollmentId: host.enrollmentId, displayName, outcome: 'ready' });
-    } catch (error) {
-      const code =
-        error instanceof MeshMachineRequestError ? error.code : 'machine-route-unavailable';
-      results.push({
-        enrollmentId: host.enrollmentId,
-        displayName,
-        outcome: dialFailure(code),
-      });
+    } catch {
+      if (signal.aborted) break;
+      results.push({ enrollmentId: host.enrollmentId, displayName, outcome: 'save-failed' });
     }
   }
   return results;
@@ -145,6 +158,13 @@ function dialFailure(code: string): DialOutcome {
       return 'approval-required';
     case 'device-denied':
       return 'denied';
+    case 'companion-update-required':
+      return 'companion-update-required';
+    case 'machine-socket-error':
+    case 'machine-session-closed':
+    case 'machine-session-timeout':
+    case 'machine-send-failed':
+      return 'socket-unavailable';
     case 'machine-protocol-upgrade-required':
     case 'machine-protocol-mismatch':
       return 'protocol-mismatch';
@@ -161,17 +181,23 @@ function dialFailure(code: string): DialOutcome {
 export function hostGuidance(outcome: DialOutcome): string {
   switch (outcome) {
     case 'approval-required':
-      return 'On your Mac, open Settings → Devices & local setup → Account device access and choose View, Approve or Control for this phone. Then refresh devices here.';
+      return 'On your Mac, open Settings → Devices & local setup → Account device access. Choose View, Approve or Control for this phone. Stay signed in and tap Refresh devices.';
     case 'offline':
       return 'Open Mezair on this Mac, then refresh devices.';
     case 'denied':
-      return 'Access denied. Review Account device access on this Mac.';
+      return 'Access denied. On your Mac, open Settings → Devices & local setup → Account device access to change it.';
     case 'protocol-mismatch':
       return 'Update Mezair on this Mac to connect over Mesh.';
+    case 'companion-update-required':
+      return 'Update Mezair Companion on this device to connect. You can stay signed in.';
+    case 'socket-unavailable':
+      return 'Mac found, but the live connection failed. Stay signed in and tap Refresh devices to retry.';
+    case 'save-failed':
+      return 'Companion reached this Mac but couldn’t save the connection securely. Unlock this device and tap Refresh devices.';
     case 'route-unavailable':
       return 'Mac unreachable. Check your network and allow local network access for Mezair.';
     case 'authorization-unavailable':
-      return 'This Mac was found, but the connection could not be verified. Update Mezair on the Mac, then refresh devices.';
+      return 'Mezair couldn’t verify the connection to this Mac. Check Sync & Mesh on the Mac, then tap Refresh devices.';
     case 'ready':
       return 'Encrypted Mesh connection ready';
   }

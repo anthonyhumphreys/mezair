@@ -375,16 +375,12 @@ async function writeCompanionSurfaceSources(iosRoot, projectName, iosBundleId, a
 
 async function patchAppDelegateForSceneLifecycle(appDelegatePath) {
   const source = await fs.readFile(appDelegatePath, 'utf8');
-  if (source.includes('configureReactNativeFactoryIfNeeded()')) return;
+  const hasHelper = source.includes('func configureReactNativeFactoryIfNeeded()');
+  if (hasHelper && !source.includes('startReactNative(')) return;
 
-  const startupBlock = `    let delegate = ReactNativeDelegate()
-    let factory = ExpoReactNativeFactory(delegate: delegate)
-    delegate.dependencyProvider = RCTAppDependencyProvider()
-
-    reactNativeDelegate = delegate
-    reactNativeFactory = factory
-    bindReactNativeFactory(factory)
-
+  // Expo's factory setup varies by SDK. Keep it intact and remove only its
+  // extra root window. The scene owns the app UI and account discovery.
+  const startupBlock = `
 #if os(iOS) || os(tvOS)
     window = UIWindow(frame: UIScreen.main.bounds)
     factory.startReactNative(
@@ -392,19 +388,14 @@ async function patchAppDelegateForSceneLifecycle(appDelegatePath) {
       in: window,
       launchOptions: launchOptions)
 #endif
+`;
 
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)`;
-
-  const nextSource = source
-    .replace(
-      startupBlock,
-      `    configureReactNativeFactoryIfNeeded()
-
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)`,
-    )
-    .replace(
-      '\n  // Linking API\n',
-      `
+  const withoutWindow = source.replace(startupBlock, '');
+  const nextSource = hasHelper
+    ? withoutWindow
+    : withoutWindow.replace(
+        '\n  // Linking API\n',
+        `
   func configureReactNativeFactoryIfNeeded() -> RCTReactNativeFactory {
     if let reactNativeFactory {
       return reactNativeFactory
@@ -422,9 +413,12 @@ async function patchAppDelegateForSceneLifecycle(appDelegatePath) {
 
   // Linking API
 `,
-    );
+      );
 
-  if (nextSource === source) {
+  if (
+    nextSource.includes('startReactNative(') ||
+    !nextSource.includes('func configureReactNativeFactoryIfNeeded()')
+  ) {
     throw new Error('Unable to patch AppDelegate.swift for scene lifecycle support.');
   }
 

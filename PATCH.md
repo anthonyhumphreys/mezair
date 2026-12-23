@@ -799,6 +799,13 @@ configuration; application URL restrictions, HTTPS broker credentials and encryp
 machine sessions remain mandatory. Generated config and loopback wire tests do
 not establish physical permission, LAN latency or native release acceptance.
 
+On iOS, use the local `MezairMeshSocket` Expo module and
+`URLSessionWebSocketTask` for the Mesh socket. React Native's iOS WebSocket
+adds a browser Origin even when the enrollment bootstrap had none. Preserve the
+host's exact Origin checks for browsers and native enrollments, the negotiated
+subprotocol, frame bounds and ordered sends. A missing native module calls for
+a Companion update. A dropped socket is separate from a Mac approval decision.
+
 Owner modules: shared machine route contracts/policy/scheduler, hosted discovery
 and account socket hints, Mesh client/runtime/session services, network monitor
 and advertisement integration, mobile account/session/network adapters and the

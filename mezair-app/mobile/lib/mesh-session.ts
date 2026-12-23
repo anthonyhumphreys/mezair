@@ -9,7 +9,6 @@ import {
   MESH_MACHINE_PROTOCOL_VERSION,
   MESH_MACHINE_ROUTE_PATHS,
   MESH_MACHINE_SESSION_REFRESH_INTERVAL_MS,
-  MESH_MACHINE_SOCKET_SUBPROTOCOL,
   meshMachineAdmissionBootstrapProofMessage,
   meshMachineAdmissionProofKeyAssociatedData,
   meshMachineAdmissionClaimsCanonicalJson,
@@ -31,6 +30,7 @@ import {
 import { getAccountConnection, listMeshMachineHosts } from './mezair-account';
 import { readBoundedResponseText } from './bounded-response';
 import { OrderedMeshQueue } from './mesh-ordered-queue';
+import { openMeshSocket, type MeshSocket } from './mesh-socket';
 import { connectMeshRoutes } from '../../cloud/contract/machine-route-connect';
 import {
   isMeshLoopbackHost,
@@ -45,10 +45,7 @@ import {
 import { mobileMeshAccountScope, onMobileMeshAccountInvalidated } from './mesh-account-lifecycle';
 
 const encoder = new TextEncoder();
-import {
-  XWING_RECIPIENT,
-  XWING_RECIPIENT_SEAL,
-} from '../../cloud/contract/recipient-seal';
+import { XWING_RECIPIENT, XWING_RECIPIENT_SEAL } from '../../cloud/contract/recipient-seal';
 const ACCOUNT_REQUEST_TIMEOUT_MS = 10_000;
 
 export interface MeshMachineEvent {
@@ -516,11 +513,7 @@ async function bootstrapRoute(
     ] as MeshMachineOperation[]
   ).filter((operation) => host.operations.includes(operation));
   const capabilities = (
-    [
-      'machine.session/2',
-      'machine.stream/1',
-      'machine.stream-handoff/1',
-        ] as const
+    ['machine.session/2', 'machine.stream/1', 'machine.stream-handoff/1'] as const
   ).filter((capability) => host.capabilities.includes(capability));
   if (
     operations.length === 0 ||
@@ -678,7 +671,7 @@ async function bootstrapRoute(
     const socketUrl = new URL(info.transport.socketPath, route.url);
     socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
     await assertMobileMeshAccount(account, options.signal);
-    const socket = new WebSocket(socketUrl.href, MESH_MACHINE_SOCKET_SUBPROTOCOL);
+    const socket = openMeshSocket(socketUrl.href);
     const connection = await MeshMachineSessionConnection.open({
       host,
       route,
@@ -710,7 +703,7 @@ interface PendingRequest {
 export class MeshMachineSessionConnection {
   readonly host: MeshMachineHost;
   readonly route: MeshMachineRoute;
-  private readonly socket: WebSocket;
+  private readonly socket: MeshSocket;
   private readonly sessionId: string;
   private readonly sessionToken: Uint8Array;
   private readonly clientToHostKey: Uint8Array;
@@ -735,7 +728,7 @@ export class MeshMachineSessionConnection {
   private constructor(input: {
     host: MeshMachineHost;
     route: MeshMachineRoute;
-    socket: WebSocket;
+    socket: MeshSocket;
     sessionId: string;
     sessionToken: Uint8Array;
     epoch: string;
@@ -784,7 +777,7 @@ export class MeshMachineSessionConnection {
   static async open(input: {
     host: MeshMachineHost;
     route: MeshMachineRoute;
-    socket: WebSocket;
+    socket: MeshSocket;
     sessionId: string;
     sessionToken: Uint8Array;
     epoch: string;
@@ -841,26 +834,36 @@ export class MeshMachineSessionConnection {
   }
 
   private attach(): void {
-    this.socket.addEventListener('message', (event) => {
-      const data: unknown = event.data;
-      const bytes =
-        typeof data === 'string'
-          ? encoder.encode(data).byteLength
-          : data instanceof ArrayBuffer
-            ? data.byteLength
-            : MESH_MACHINE_MAX_FRAME_BYTES + 1;
-      if (bytes > MESH_MACHINE_MAX_FRAME_BYTES) {
-        this.terminate('machine-frame-too-large');
-        return;
-      }
-      void this.inbound
-        .run(() => this.handleMessage(data), bytes)
-        .catch((error: unknown) => {
-          this.terminate(error instanceof Error ? error.message : 'machine-protocol');
-        });
-    });
-    this.socket.addEventListener('error', () => this.terminate('machine-socket-error'));
-    this.socket.addEventListener('close', () => this.terminate('machine-session-closed'));
+    this.socket.listen(
+      (data) => {
+        const bytes =
+          typeof data === 'string'
+            ? encoder.encode(data).byteLength
+            : data instanceof ArrayBuffer
+              ? data.byteLength
+              : MESH_MACHINE_MAX_FRAME_BYTES + 1;
+        if (bytes > MESH_MACHINE_MAX_FRAME_BYTES) {
+          this.terminate('machine-frame-too-large');
+          return;
+        }
+        void this.inbound
+          .run(() => this.handleMessage(data), bytes)
+          .catch((error: unknown) => {
+            this.terminate(error instanceof Error ? error.message : 'machine-protocol');
+          });
+      },
+      (reason) => this.terminate(reason),
+    );
+  }
+
+  private async sendFrame(text: string): Promise<void> {
+    try {
+      await this.socket.send(text);
+    } catch {
+      // A native send can fail after the request timed out. Never reuse a
+      // session once it is uncertain which frame the peer received.
+      this.terminate('machine-send-failed');
+    }
   }
 
   private async handleMessage(data: unknown): Promise<void> {
@@ -895,7 +898,7 @@ export class MeshMachineSessionConnection {
         ),
       );
       if (!this.closed)
-        this.socket.send(JSON.stringify({ type: 'auth', sessionId: this.sessionId, proof }));
+        await this.sendFrame(JSON.stringify({ type: 'auth', sessionId: this.sessionId, proof }));
       return;
     }
     if (
@@ -1098,7 +1101,7 @@ export class MeshMachineSessionConnection {
               throw new MeshMachineRequestError('machine-session-closed');
             // A timed-out queued encryption must not consume a sequence that was never sent.
             this.clientSequence += 1;
-            this.socket.send(
+            await this.sendFrame(
               JSON.stringify({
                 type: 'data',
                 sessionId: this.sessionId,
@@ -1146,7 +1149,7 @@ export class MeshMachineSessionConnection {
     }
     this.pending.clear();
     try {
-      this.socket.close(1000, 'client-close');
+      this.socket.close();
     } catch {
       /* The native socket may already be closed. */
     }

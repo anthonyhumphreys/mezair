@@ -32,17 +32,32 @@ pnpm --dir mobile lint
 pnpm --dir mobile test:mesh-session
 ```
 
-The desktop app must have Settings -> Devices & system -> Mobile Companion enabled before pairing.
+For direct QR pairing, open **Settings → Devices & local setup → Mobile Companion**
+on the Mac. Turn on **Allow direct connections** and choose **Create QR code**.
+On a signed-in phone, expand **Pair directly by QR code** to reach the scanner.
 
 ## Account Mesh networking
 
 For hosted Sync & Mesh, open **Settings → Mezair account → Sign in with WorkOS**.
 Complete the browser sign-in and return to the companion. Use the same WorkOS
-account as Desktop. The companion finds Macs through Mesh. On first connection choose a
-permission under **Settings → Devices & local setup → Account device access** on the Mac. View is enough
-to read status. The phone retries pending approval while in the foreground for a minute.
-Tap **Refresh devices** to check again. Existing QR pairings stay selected until you choose
-another connection. A staging build can set
+account as Desktop. The companion finds Macs through Mesh without a QR code.
+
+1. On your phone, open **Settings** and note the **Device ID** under **Mezair account**.
+2. On the Mac, open **Settings → Devices & local setup → Account device access**.
+   Match the ID on the request. Choose **View** to read activity, **Approve** to also
+   answer approvals or **Control** to start, message and interrupt work.
+3. Stay signed in. The phone retries for a minute in the foreground. Tap **Refresh devices**
+   to check again, then **Connect** if offered. Existing QR pairings stay selected until
+   you choose another connection.
+
+Signing back in can create a new device ID that needs its own approval, even if the
+device name is identical.
+
+For iPhone and iPad with Desktop 0.8.9, use Companion 2.0.1 build 11 or later.
+The installed build appears under **Settings → Mezair account**. If a Mac already
+has access configured, update Companion in place and tap **Refresh devices**.
+
+A staging build can set
 `EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=staging`. For a compatible self-hosted
 backend, choose **Use a self-hosted backend** and use a code from its administrator.
 
@@ -62,6 +77,10 @@ Local networking requires a new native build after these configuration changes:
 
 - iOS declares its local-network purpose and allows local networking through ATS. Permission
   denial must leave managed HTTPS routes usable.
+- The local iOS module `MezairMeshSocket` uses `URLSessionWebSocketTask` so a native
+  enrollment keeps the same Origin behavior through bootstrap and socket upgrade.
+  Run `pnpm --dir mobile exec expo prebuild --platform ios` and rebuild the app when
+  adding the module. A JavaScript update alone cannot install native code.
 - Android's `withMezairMeshNetworking` plugin enables cleartext HTTP/WS in the release manifest
   because dynamically discovered private IPs cannot be listed in static domain rules. The Mesh
   client independently restricts private HTTP origins, authenticates hosts, and encrypts session

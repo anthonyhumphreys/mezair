@@ -33,7 +33,10 @@ const host = {
 
 function fixture(hosts = [host]) {
   const store = new Map();
-  const scope = { connect: async () => ({ route: { url } }) };
+  const scope = {
+    connect: async () => ({ route: { url } }),
+    save: async (key, value) => store.set(key, value),
+  };
   class MeshMachineRequestError extends Error {
     constructor(code) {
       super(code);
@@ -43,7 +46,7 @@ function fixture(hosts = [host]) {
   const adapters = {
     'expo-secure-store': {
       getItemAsync: async (key) => store.get(key),
-      setItemAsync: async (key, value) => store.set(key, value),
+      setItemAsync: (key, value) => scope.save(key, value),
       deleteItemAsync: async (key) => store.delete(key),
     },
     'react-native': { Platform: { OS: 'ios' } },
@@ -89,6 +92,49 @@ test('WorkOS host becomes active on approval without a QR code or presence RPC',
   assert.equal(active.id, 'acct:mac');
   assert.equal(active.authMode, 'account');
   assert.equal(active.token, '');
+});
+
+test('a socket failure after approval retries without asking for another Mac approval', async () => {
+  const f = fixture();
+  for (const code of [
+    'machine-socket-error',
+    'machine-session-closed',
+    'machine-session-timeout',
+    'machine-send-failed',
+  ]) {
+    f.scope.connect = async () => {
+      throw new f.MeshMachineRequestError(code);
+    };
+    const hosts = await f.discover();
+    assert.equal(hosts[0].outcome, 'socket-unavailable');
+    assert.match(f.hostGuidance(hosts[0].outcome), /Mac found.*Stay signed in.*Refresh devices/);
+    assert.ok(f.needsDiscoveryRetry(hosts));
+    assert.equal(await f.loadConnection(), null);
+  }
+});
+
+test('a failed device save after connecting never reports the Mac as unreachable', async () => {
+  const f = fixture();
+  f.scope.save = async () => {
+    throw new Error('keychain unavailable');
+  };
+  const hosts = await f.discover();
+  assert.equal(hosts[0].outcome, 'save-failed');
+  assert.match(f.hostGuidance(hosts[0].outcome), /reached this Mac.*save the connection securely/);
+  assert.equal(f.needsDiscoveryRetry(hosts), false);
+  assert.equal(await f.loadConnection(), null);
+});
+
+test('missing native support points to the phone and avoids futile retries', async () => {
+  const f = fixture();
+  f.scope.connect = async () => {
+    throw new f.MeshMachineRequestError('companion-update-required');
+  };
+  const hosts = await f.discover();
+  assert.equal(hosts[0].outcome, 'companion-update-required');
+  assert.match(f.hostGuidance(hosts[0].outcome), /Update Mezair Companion on this device/);
+  assert.equal(f.needsDiscoveryRetry(hosts), false);
+  assert.match(f.hostGuidance('protocol-mismatch'), /Update Mezair on this Mac/);
 });
 
 test('approving a second Mac on retry preserves the active Mac', async () => {

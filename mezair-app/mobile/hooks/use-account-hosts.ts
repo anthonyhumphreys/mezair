@@ -18,6 +18,7 @@ import { onMobileMeshAccountInvalidated } from '@/lib/mesh-account-lifecycle';
 
 interface Discovery {
   signedIn: boolean;
+  selfEnrollmentId?: string;
   checking: boolean;
   hosts: DialedHost[];
   devices?: ReturnType<typeof otherAccountDevices>;
@@ -58,11 +59,13 @@ export function useAccountHosts(
           setState(initial);
           return;
         }
+        const selfEnrollmentId = account.session.enrollmentId;
         setState((previous) => ({
           signedIn: true,
+          selfEnrollmentId,
           checking: true,
-          hosts: previous.hosts,
-          devices: previous.devices,
+          hosts: previous.selfEnrollmentId === selfEnrollmentId ? previous.hosts : [],
+          devices: previous.selfEnrollmentId === selfEnrollmentId ? previous.devices : undefined,
         }));
         const hosts = await dialAccountHosts(account, signal);
         if (signal.aborted) return;

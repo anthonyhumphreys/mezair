@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { expo } = require('../../app.json');
 const withDriveMode = require('../withMezairDriveModeCarPlay');
+const withSurfaces = require('../withMezairCompanionSurfaces');
 const entitlement = 'com.apple.developer.carplay-voice-based-conversation';
 
 function driveMods(enabled, shortcuts = false) {
@@ -30,6 +34,56 @@ test('the phone and Android app use the registered companion ID', () => {
   assert.equal(expo.ios.bundleIdentifier, 'dev.mezair.app.mobile.companion');
   assert.equal(expo.android.package, expo.ios.bundleIdentifier);
   assert.equal(expo.ios.appleTeamId, '8JKS2SZ3MY');
+});
+
+test('only the phone scene starts account discovery, including on repeated prebuilds', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'mezair-scenes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectName = 'MezairCompanion';
+  const app = join(root, projectName);
+  await mkdir(app);
+  await writeFile(join(root, 'Podfile'), "if pod_target.name == 'fmt'");
+  const delegate = join(app, 'AppDelegate.swift');
+  const patch = () =>
+    withSurfaces(structuredClone(expo)).mods.ios.dangerous({
+      ...expo,
+      modResults: {},
+      modRequest: { projectName, platform: 'ios', platformProjectRoot: root },
+    });
+  // The current Expo template no longer calls bindReactNativeFactory.
+  const window = `
+#if os(iOS) || os(tvOS)
+    window = UIWindow(frame: UIScreen.main.bounds)
+    factory.startReactNative(
+      withModuleName: "main",
+      in: window,
+      launchOptions: launchOptions)
+#endif
+`;
+  const template = `    reactNativeFactory = factory
+${window}
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  // Linking API
+`;
+  await writeFile(delegate, template);
+  await patch();
+  const patched = await readFile(delegate, 'utf8');
+  assert.doesNotMatch(patched, /startReactNative\(/);
+  assert.match(patched, /reactNativeFactory = factory/);
+  assert.equal(patched.match(/func configureReactNativeFactoryIfNeeded/g)?.length, 1);
+  const scene = await readFile(join(app, 'MezairAppSceneDelegate.swift'), 'utf8');
+  assert.equal(scene.match(/\.startReactNative\(/g)?.length, 1);
+  await patch();
+  assert.equal(await readFile(delegate, 'utf8'), patched);
+
+  // Repair native projects that already gained the helper but kept the extra window.
+  await writeFile(delegate, patched.replace('    return super', window + '    return super'));
+  await patch();
+  assert.equal(await readFile(delegate, 'utf8'), patched);
+  await writeFile(delegate, template.replace('factory.startReactNative', 'other.startReactNative'));
+  await assert.rejects(patch, /Unable to patch AppDelegate/);
 });
 
 test('enabling and disabling CarPlay keeps the app group and phone scene intact', async () => {

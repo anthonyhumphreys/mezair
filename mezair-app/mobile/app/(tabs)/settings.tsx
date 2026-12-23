@@ -3,6 +3,7 @@ import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, Linking, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import Constants from 'expo-constants';
 import { enrollWithCode, signInWithWorkOS, signOutAccount } from '@/lib/mezair-account';
 import { hostGuidance, isTemporaryPairing } from '@/lib/account-dial';
 import { removeAccountConnections } from '@/lib/mezair-api';
@@ -24,6 +25,8 @@ import { useCompanion } from '@/contexts/companion-context';
 import { DriveModeSetup } from '@/components/drive-mode-setup';
 
 const subscribeMeshStatus = (listener: () => void) => mobileMeshSessions.onStatus(listener);
+const buildNumber =
+  Constants.platform?.ios?.buildNumber ?? Constants.platform?.android?.versionCode;
 
 export default function SettingsScreen() {
   const {
@@ -41,12 +44,16 @@ export default function SettingsScreen() {
   } = useCompanion();
   const [permission, requestPermission] = useCameraPermissions();
   const [scanning, setScanning] = useState(false);
+  const [showDirect, setShowDirect] = useState(false);
+  const [showManual, setShowManual] = useState(false);
   const [pairing, setPairing] = useState(false);
   const pairingInFlightRef = useRef(false);
   const [deviceName, setDeviceName] = useState('Mezair Mobile');
   const [manualBaseUrl, setManualBaseUrl] = useState('');
   const [manualToken, setManualToken] = useState('');
   const { signedIn: account, refresh: refreshAccount } = accountHosts;
+  const pending = accountHosts.hosts.some((host) => host.outcome === 'approval-required');
+  const deviceId = accountHosts.selfEnrollmentId?.slice(0, 12);
   const hostName = (host: (typeof connections)[number]) =>
     (host.authMode === 'account' &&
       accountHosts.hosts.find((item) => item.enrollmentId === host.enrollmentId)?.displayName) ||
@@ -117,21 +124,25 @@ export default function SettingsScreen() {
   };
 
   const confirmSignOutAccount = () => {
-    Alert.alert('Sign out of account?', 'This device loses access to account-connected hosts.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign out',
-        style: 'destructive',
-        onPress: () => {
-          void (async () => {
-            await signOutAccount();
-            await removeAccountConnections();
-            await refreshConnections();
-            await refreshAccount();
-          })();
+    Alert.alert(
+      'Sign out of account?',
+      'This device will lose access to account-connected Macs. Signing in again can create a new device ID and require fresh approval.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Sign out',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              await signOutAccount();
+              await removeAccountConnections();
+              await refreshConnections();
+              await refreshAccount();
+            })();
+          },
         },
-      },
-    ]);
+      ],
+    );
   };
 
   const handleBarcode = async (result: BarcodeScanningResult) => {
@@ -198,7 +209,7 @@ export default function SettingsScreen() {
           <Text style={titleStyle}>
             {unavailable ? 'Pair by QR again' : connection ? 'Pair another Mac' : 'Pair by QR'}
           </Text>
-          <Text style={bodyStyle}>Desktop Settings, Mobile Companion, QR.</Text>
+          <Text style={bodyStyle}>Use a direct connection over Wi-Fi or Tailscale.</Text>
         </View>
       </View>
       <TextInput
@@ -209,8 +220,8 @@ export default function SettingsScreen() {
         style={inputStyle}
       />
       <View style={pairingStepsStyle}>
-        <PairingStep index="1" label="Open Settings on the Mac" />
-        <PairingStep index="2" label="Show Mobile Companion QR" />
+        <PairingStep index="1" label="On the Mac, open Settings → Devices &amp; local setup" />
+        <PairingStep index="2" label="In Mobile Companion, choose Create QR code" />
         <PairingStep index="3" label="Scan it here" />
       </View>
       {scanning ? (
@@ -235,13 +246,18 @@ export default function SettingsScreen() {
     <ScrollView
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={scrollContentStyle}
+      contentContainerStyle={[
+        scrollContentStyle,
+        { width: '100%', maxWidth: 680, alignSelf: 'center' },
+      ]}
     >
       <ScreenHeader
-        eyebrow={connection ? statusLabel : account ? 'Signed in' : 'Get started'}
+        eyebrow={
+          connection ? statusLabel : pending ? 'Mac found' : account ? 'Signed in' : 'Get started'
+        }
         title="Connection"
         right={
-          connection || account ? (
+          connection ? (
             <ActionButton
               label="Refresh"
               variant="secondary"
@@ -303,11 +319,21 @@ export default function SettingsScreen() {
           </View>
           <View style={{ flex: 1 }}>
             <Text style={titleStyle}>Mezair account</Text>
-            <Text style={bodyStyle}>
-              {account
-                ? 'Signed in. Your Mac controls what this phone can access.'
-                : 'Sign in with the same account as your Mac. Approve this phone on the Mac to connect without a QR code.'}
-            </Text>
+            {account ? (
+              <Text selectable style={bodyStyle}>
+                {deviceId ? `Device ID · ${deviceId}` : 'Signed in'}
+              </Text>
+            ) : (
+              <Text style={bodyStyle}>
+                Sign in with the same account as your Mac. Approve this device on the Mac to connect
+                without a QR code.
+              </Text>
+            )}
+            {buildNumber != null && (
+              <Text selectable style={subtleStyle}>
+                Companion {Constants.expoConfig?.version} · Build {buildNumber}
+              </Text>
+            )}
           </View>
         </View>
         {account ? (
@@ -317,19 +343,34 @@ export default function SettingsScreen() {
                 connection?.authMode === 'account' && connection.enrollmentId === host.enrollmentId;
               return (
                 <View key={host.enrollmentId} style={accountDeviceRowStyle}>
-                  <View style={{ flex: 1, gap: 4 }}>
+                  <View style={{ gap: 6 }}>
                     <Text style={titleStyle}>{host.displayName}</Text>
-                    {host.unnamed && (
-                      <Text style={subtleStyle}>
-                        To name this Mac, open Settings → Sync &amp; Mesh → Account, devices, and
-                        browser access on the Mac. Choose Rename next to This device.
+                    {host.outcome === 'approval-required' && (
+                      <Text
+                        accessibilityLiveRegion="polite"
+                        style={[bodyStyle, { color: companionColors.accentInk, fontWeight: '700' }]}
+                      >
+                        Waiting for approval on your Mac
                       </Text>
                     )}
-                    <Text style={bodyStyle}>
-                      {active && connected && host.outcome === 'ready'
-                        ? 'Active Mac'
-                        : hostGuidance(host.outcome)}
-                    </Text>
+                    {host.outcome === 'approval-required' ? (
+                      <>
+                        <Text style={bodyStyle}>
+                          Open Settings → Devices &amp; local setup → Account device access on your
+                          Mac.
+                        </Text>
+                        <Text style={bodyStyle}>
+                          {deviceId ? 'Match the device ID above and choose' : 'Choose'} View,
+                          Approve or Control.
+                        </Text>
+                      </>
+                    ) : (
+                      <Text style={bodyStyle}>
+                        {active && connected && host.outcome === 'ready'
+                          ? 'Active Mac'
+                          : hostGuidance(host.outcome)}
+                      </Text>
+                    )}
                   </View>
                   {(!active || unavailable) && host.outcome === 'ready' && (
                     <ActionButton
@@ -339,6 +380,12 @@ export default function SettingsScreen() {
                         active ? void refresh() : void selectHost(`acct:${host.enrollmentId}`)
                       }
                     />
+                  )}
+                  {host.unnamed && host.outcome === 'ready' && (
+                    <Text style={subtleStyle}>
+                      To name this Mac, open Settings → Sync &amp; Mesh → Account, devices, and
+                      browser access on the Mac. Choose Rename next to This device.
+                    </Text>
                   )}
                 </View>
               );
@@ -361,17 +408,24 @@ export default function SettingsScreen() {
                 {accountHosts.message}
               </Text>
             )}
+            {pending && (
+              <Text style={bodyStyle}>Stay signed in. After approval, tap Refresh devices.</Text>
+            )}
             <ActionButton
               label={accountHosts.checking ? 'Checking devices…' : 'Refresh devices'}
-              variant="secondary"
+              variant={pending ? 'primary' : 'secondary'}
+              style={pending ? { backgroundColor: companionColors.accent } : undefined}
+              textStyle={pending ? { color: companionColors.dark } : undefined}
               disabled={accountBusy !== null || accountHosts.checking}
               onPress={() => void refreshAccount()}
             />
-            <ActionButton
-              label="Sign out of account"
-              variant="danger"
+            <TouchableOpacity
+              accessibilityRole="button"
               onPress={confirmSignOutAccount}
-            />
+              style={refreshLinkStyle}
+            >
+              <Text style={bodyStyle}>Sign out of account</Text>
+            </TouchableOpacity>
           </>
         ) : (
           <>
@@ -448,7 +502,7 @@ export default function SettingsScreen() {
         ) : null}
       </Panel>
 
-      {unavailable && pairingPanel}
+      {unavailable && !account && pairingPanel}
       <DriveModeSetup />
 
       {connections.length > 0 && (
@@ -510,35 +564,65 @@ export default function SettingsScreen() {
           })}
         </Panel>
       )}
-      {!unavailable && pairingPanel}
+      {account && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityState={{ expanded: showDirect }}
+          onPress={() => {
+            setScanning(false);
+            setShowDirect(!showDirect);
+          }}
+          style={refreshLinkStyle}
+        >
+          <MaterialIcons name="qr-code-scanner" size={18} color={companionColors.muted} />
+          <Text style={bodyStyle}>
+            {showDirect ? 'Hide QR pairing' : 'Pair directly by QR code'}
+          </Text>
+        </TouchableOpacity>
+      )}
+      {(account ? showDirect : !unavailable) && pairingPanel}
 
-      <Panel>
-        <Text style={titleStyle}>Manual connection</Text>
-        <Text style={bodyStyle}>Base URL and token.</Text>
-        <TextInput
-          value={manualBaseUrl}
-          onChangeText={setManualBaseUrl}
-          placeholder="http://100.x.y.z:47631"
-          placeholderTextColor={companionColors.faint}
-          autoCapitalize="none"
-          style={inputStyle}
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityState={{ expanded: showManual }}
+        onPress={() => setShowManual(!showManual)}
+        style={refreshLinkStyle}
+      >
+        <MaterialIcons
+          name={showManual ? 'expand-less' : 'expand-more'}
+          size={20}
+          color={companionColors.muted}
         />
-        <TextInput
-          value={manualToken}
-          onChangeText={setManualToken}
-          placeholder="Device token"
-          placeholderTextColor={companionColors.faint}
-          autoCapitalize="none"
-          secureTextEntry
-          style={inputStyle}
-        />
-        <ActionButton
-          label="Save Manual Connection"
-          variant="secondary"
-          onPress={saveManual}
-          disabled={!manualBaseUrl.trim() || !manualToken.trim()}
-        />
-      </Panel>
+        <Text style={bodyStyle}>Manual connection</Text>
+      </TouchableOpacity>
+      {showManual && (
+        <Panel>
+          <Text style={titleStyle}>Base URL and device token</Text>
+          <TextInput
+            value={manualBaseUrl}
+            onChangeText={setManualBaseUrl}
+            placeholder="http://100.x.y.z:47631"
+            placeholderTextColor={companionColors.faint}
+            autoCapitalize="none"
+            style={inputStyle}
+          />
+          <TextInput
+            value={manualToken}
+            onChangeText={setManualToken}
+            placeholder="Device token"
+            placeholderTextColor={companionColors.faint}
+            autoCapitalize="none"
+            secureTextEntry
+            style={inputStyle}
+          />
+          <ActionButton
+            label="Save Manual Connection"
+            variant="secondary"
+            onPress={saveManual}
+            disabled={!manualBaseUrl.trim() || !manualToken.trim()}
+          />
+        </Panel>
+      )}
 
       {error && (!unavailable || temporary) && (
         <Panel tone="danger">
@@ -547,11 +631,6 @@ export default function SettingsScreen() {
           </Text>
         </Panel>
       )}
-
-      <TouchableOpacity onPress={() => void refresh()} style={refreshLinkStyle}>
-        <MaterialIcons name="sync" size={16} color={companionColors.subtle} />
-        <Text style={subtleStyle}>Refresh companion state</Text>
-      </TouchableOpacity>
     </ScrollView>
   );
 }
@@ -609,6 +688,7 @@ const pairingStepLabelStyle = {
   flex: 1,
 };
 const refreshLinkStyle = {
+  minHeight: 44,
   flexDirection: 'row' as const,
   alignItems: 'center' as const,
   justifyContent: 'center' as const,
@@ -643,8 +723,6 @@ const hostIconStyle = {
   borderRadius: 9,
 };
 const accountDeviceRowStyle = {
-  flexDirection: 'row' as const,
-  alignItems: 'center' as const,
   gap: 10,
   borderWidth: 1,
   borderColor: companionColors.borderSubtle,
@@ -655,8 +733,8 @@ const accountDeviceRowStyle = {
 const forgetButtonStyle = {
   alignItems: 'center' as const,
   justifyContent: 'center' as const,
-  width: 38,
-  height: 38,
+  width: 44,
+  height: 44,
   borderRadius: 8,
   backgroundColor: companionColors.redSoft,
 };

@@ -155,7 +155,8 @@ function peer({ replayComplete = true } = {}) {
   const epoch = 'epoch';
   let serverSequence = 1;
   let expectedClientSequence = 1;
-  const listeners = new Map();
+  let receive;
+  let disconnect;
   const commands = [];
   const derive = (direction) => {
     const { salt, info } = meshMachineTrafficKeyDerivation({
@@ -180,9 +181,6 @@ function peer({ replayComplete = true } = {}) {
         ...(requestId === undefined ? {} : { requestId }),
       }),
     );
-  const emit = (kind, value) => {
-    for (const listener of listeners.get(kind) ?? []) listener(value);
-  };
   const send = (payload) => {
     const sequence = serverSequence++;
     const requestId = payload.requestId;
@@ -194,8 +192,8 @@ function peer({ replayComplete = true } = {}) {
       cipher.final(),
       cipher.getAuthTag(),
     ]);
-    emit('message', {
-      data: JSON.stringify({
+    receive(
+      JSON.stringify({
         type: 'data',
         sessionId,
         sequence,
@@ -206,16 +204,15 @@ function peer({ replayComplete = true } = {}) {
           ct: ciphertext.toString('base64'),
         },
       }),
-    });
+    );
   };
   const socket = {
-    addEventListener(name, listener) {
-      const list = listeners.get(name) ?? [];
-      list.push(listener);
-      listeners.set(name, list);
+    listen(message, terminate) {
+      receive = message;
+      disconnect = terminate;
     },
     close() {
-      emit('close');
+      disconnect('machine-session-closed');
     },
     send(raw) {
       const frame = JSON.parse(raw);
@@ -274,9 +271,7 @@ function peer({ replayComplete = true } = {}) {
     },
     commands,
     challenge: () =>
-      emit('message', {
-        data: JSON.stringify({ type: 'auth-challenge', epoch, nonce: 'test-nonce' }),
-      }),
+      receive(JSON.stringify({ type: 'auth-challenge', epoch, nonce: 'test-nonce' })),
     send,
   };
 }
@@ -314,6 +309,33 @@ test('wire readiness waits for replay and keeps encrypted frame sequence indepen
     connection.close();
   }
   assert.deepEqual(closes, ['retired']);
+});
+
+test('an async socket failure during authentication closes the session without leaking native errors', async () => {
+  const server = peer();
+  server.input.socket.send = async () => {
+    throw new Error('native error with route details');
+  };
+  const pending = MeshMachineSessionConnection.open(server.input);
+  server.challenge();
+  await assert.rejects(pending, { message: 'machine-send-failed' });
+  assert.equal(server.commands.length, 0);
+});
+
+test('a rejected native send closes the session and never replays a command', async () => {
+  const server = peer();
+  const pending = MeshMachineSessionConnection.open(server.input);
+  server.challenge();
+  const connection = await pending;
+  let sends = 0;
+  server.input.socket.send = async () => {
+    sends++;
+    throw new Error('socket disconnected');
+  };
+  await assert.rejects(connection.request('command.cancel', {}), /machine-request-uncertain/);
+  assert.equal(sends, 1);
+  assert.equal(connection.isOpen, false);
+  await assert.rejects(connection.request('read.snapshot', {}), /machine-session-closed/);
 });
 
 test('host advertising handoff must provide the authenticated completion barrier', async () => {

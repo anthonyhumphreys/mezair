@@ -1473,12 +1473,19 @@ async function dispatchMeshHostOperationOnce(
     if (isRecord(payload) && !('requestedTarget' in payload)) {
       requireMeshEnrollmentPrincipal(input, 'steer');
       const mobileInput = omitMeshAttachmentClaim(payload) as MobileStartChatInput;
+      const companion = await import('./mobile-companion.service.js');
+      if (mobileInput.threadId !== undefined) {
+        const thread =
+          typeof mobileInput.threadId === 'string'
+            ? companion.getMeshCompanionThreadAccess(mobileInput.threadId)
+            : null;
+        assertMobileThreadScope(input, mobileInput, thread);
+      }
       assertMobileWorkflowScope(input, mobileInput);
       if (mobileInput.attachments?.some((attachment) => attachment.path !== undefined)) {
         throw new Error('Mesh workflow attachments must use encrypted upload references.');
       }
       const { claimedAttachments, batchId } = await claimMeshCompanionAttachments(input, payload);
-      const companion = await import('./mobile-companion.service.js');
       const fileAttachments = await resolveMeshFileMentions(
         input,
         payload,
@@ -1815,6 +1822,30 @@ function assertMobileWorkflowScope(
   ) {
     throw new Error('Workflow repositories are outside the Mesh scope.');
   }
+}
+
+/**
+ * A continued thread runs in its own workspace, so authorize that rather than the payload,
+ * and fill it in for the checks that follow.
+ */
+export function assertMobileThreadScope(
+  input: Pick<MeshHostOperationInput, 'scope'>,
+  workflow: MobileStartChatInput,
+  thread: { workspaceId?: string; repoIds: string[] } | null,
+): void {
+  if (thread === null) throw new Error('This thread is no longer available.');
+  if (workflow.workspaceId !== undefined && workflow.workspaceId !== thread.workspaceId)
+    throw new Error('This thread belongs to a different workspace.');
+  if (
+    (input.scope.workspaceIds.length > 0 &&
+      (thread.workspaceId === undefined ||
+        !input.scope.workspaceIds.includes(thread.workspaceId))) ||
+    (input.scope.repositoryIds.length > 0 &&
+      thread.repoIds.some((repoId) => !input.scope.repositoryIds.includes(repoId)))
+  ) {
+    throw new Error('This thread is outside the Mesh scope.');
+  }
+  workflow.workspaceId = thread.workspaceId;
 }
 
 function omitMeshAttachmentClaim(payload: Record<string, unknown>): Record<string, unknown> {
@@ -2716,7 +2747,8 @@ export async function signInWithWorkOSDevice(
   const generation = runtimeGeneration;
   runtimeGeneration += 1;
   retireDeferredSyncWork();
-  const canCommit = () => runtimeGeneration === generation + 1 && isCurrentWorkOSSignInTarget(backend);
+  const canCommit = () =>
+    runtimeGeneration === generation + 1 && isCurrentWorkOSSignInTarget(backend);
   const snapshot = await enrollWithWorkOSDeviceAgainst(backend, deviceOptions, canCommit);
   if (!canCommit() || snapshot.state !== 'signed-in') {
     return snapshot;
@@ -4093,7 +4125,12 @@ function keyringOnboardingPolicyEnabled(security: SecurityView | null | undefine
 }
 
 async function runKeyringOnboardingCycle(options: { scheduleRetry?: boolean } = {}): Promise<void> {
-  if (sessionExpired || isExecutionWorker() || keyringOnboardingRunning || !isSecretStorageAvailable()) {
+  if (
+    sessionExpired ||
+    isExecutionWorker() ||
+    keyringOnboardingRunning ||
+    !isSecretStorageAvailable()
+  ) {
     return;
   }
   keyringOnboardingRunning = true;
@@ -4688,7 +4725,8 @@ function runSessionRefresh(force = false): Promise<void> {
     force &&
     forcedRotation?.generation === generation &&
     Date.now() - forcedRotation.at < REFRESH_AHEAD_MS
-  ) return Promise.resolve();
+  )
+    return Promise.resolve();
   const promise = refreshRuntimeSession(generation, force).finally(() => {
     if (sessionRefreshInFlight?.promise === promise) sessionRefreshInFlight = null;
   });
@@ -4739,7 +4777,9 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
     if (
       error instanceof BackendRpcError &&
       !error.retryable &&
-      ['invalid-proof', 'refresh-reuse-detected', 'unauthenticated', 'forbidden'].includes(error.code)
+      ['invalid-proof', 'refresh-reuse-detected', 'unauthenticated', 'forbidden'].includes(
+        error.code,
+      )
     ) {
       pauseForSignIn();
       return;

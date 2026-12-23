@@ -1,3 +1,4 @@
+import { reportStoredAccess } from './components/chat/thread-access';
 import { lazy, Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import { AppRouter } from './components/layout/AppRouter';
 import { ErrorBoundary } from './components/layout/ErrorBoundary';
@@ -101,6 +102,11 @@ function AppContent() {
       stopPickup();
     };
   }, [connectorsConfigured]);
+
+  // Other surfaces may resume threads, and only this window knows the access chosen for them.
+  useEffect(() => {
+    reportStoredAccess();
+  }, []);
 
   // Check on mount
   useEffect(() => {

@@ -8,8 +8,21 @@ import { useCallback } from 'react';
 type RootStackParamList = {
   '(tabs)': undefined;
   thread: { threadId: string };
-  'new-task': undefined;
+  'thread-inbox': undefined;
+  'new-task': { workspaceId?: string } | undefined;
+  workspace: { workspaceId: string };
+  'work-items': undefined;
+  reviews: undefined;
+  signal: { signalId: string };
 };
+
+type RootNavigation = NativeStackNavigationProp<RootStackParamList>;
+
+/** Push a screen above the tabs, from any screen, with typed params. */
+export function useRootPush(): RootNavigation['push'] {
+  const navigation = useNavigation<RootNavigation>('/');
+  return useCallback<RootNavigation['push']>((...args) => navigation.push(...args), [navigation]);
+}
 
 export function threadHref(
   threadId: string,
@@ -22,10 +35,6 @@ export function threadHref(
 }
 
 export function useOpenThread(): (threadId: string) => void {
-  const rootNavigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>('/');
-
-  return useCallback(
-    (threadId: string) => rootNavigation.push('thread', { threadId }),
-    [rootNavigation],
-  );
+  const push = useRootPush();
+  return useCallback((threadId: string) => push('thread', { threadId }), [push]);
 }

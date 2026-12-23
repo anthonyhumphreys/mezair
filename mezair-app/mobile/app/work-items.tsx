@@ -1,5 +1,4 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
-import { router, type RelativePathString } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { RefreshControl, FlatList, Text, TextInput, Pressable, View } from 'react-native';
 import {
@@ -12,9 +11,13 @@ import {
 } from '@/components/companion-ui';
 import { WorkspaceBar } from '@/components/workspace-bar';
 import { useCompanion } from '@/contexts/companion-context';
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
+import { useRootPush } from '@/lib/routes';
 
 export default function WorkItemsScreen() {
-  const { overview, loading, refresh } = useCompanion();
+  const { overview, refresh } = useCompanion();
+  const pull = usePullRefresh(refresh);
+  const push = useRootPush();
   const [workQuery, setWorkQuery] = useState('');
   const [showAllWorkItems, setShowAllWorkItems] = useState(false);
   const currentIteration = overview?.currentIterationPath;
@@ -39,7 +42,7 @@ export default function WorkItemsScreen() {
       contentInsetAdjustmentBehavior="automatic"
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} />}
+      refreshControl={<RefreshControl {...pull} />}
       contentContainerStyle={[
         scrollContentStyle,
         { width: '100%', maxWidth: 760, alignSelf: 'center' },
@@ -95,11 +98,7 @@ export default function WorkItemsScreen() {
         <Pressable
           key={item.id}
           accessibilityRole="button"
-          onPress={() =>
-            router.push(
-              `/(tabs)/health/work-item:${encodeURIComponent(item.id)}` as RelativePathString,
-            )
-          }
+          onPress={() => push('signal', { signalId: `work-item:${item.id}` })}
           style={rowStyle}
         >
           <View style={{ minWidth: 54 }}>

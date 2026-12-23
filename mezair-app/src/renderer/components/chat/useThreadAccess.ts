@@ -25,7 +25,7 @@ export function useThreadAccess(
      */
     workspaceDefault?: CodexMode | null;
     provider?: AgentProvider;
-    onBeforeChange?: () => Promise<void>;
+    onBeforeChange?: (mode: CodexMode) => Promise<void>;
     /** Called when the chip is changed on an empty thread (no threadId). */
     onWorkspaceDefaultChange?: (level: CodexMode) => void | Promise<void>;
   },
@@ -87,7 +87,7 @@ export function useThreadAccess(
       setChanging(true);
       try {
         await beginThreadAccessChange(storeKey, activeThreadId, async () => {
-          await onBeforeChange?.();
+          await onBeforeChange?.(mode);
           const base = readThreadAccessStore(storeKey);
           const next = markAccessLevelApplied(
             setThreadAccessLevel(base, activeThreadId, mode),

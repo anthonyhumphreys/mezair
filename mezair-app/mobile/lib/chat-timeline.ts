@@ -1,0 +1,67 @@
+import type { ChatRequestOptions } from './chat-options';
+import type {
+  ChatAttachmentInput,
+  ChatMessage,
+  MobileCompanionFileMentionReference,
+} from '../../src/shared/types';
+
+export interface OutgoingMessage {
+  message: string;
+  attachments: ChatAttachmentInput[];
+  fileMentions?: MobileCompanionFileMentionReference[];
+}
+
+export interface OptimisticMessage {
+  id: string;
+  content: string;
+  state: 'sending' | 'failed';
+  error?: string;
+  input: OutgoingMessage;
+  /** Agent, model and mode at the first attempt, so a retry sends the same request. */
+  options?: ChatRequestOptions;
+}
+
+export type TimelineMessage =
+  | { kind: 'outcome'; message: ChatMessage }
+  | { kind: 'persisted'; message: ChatMessage }
+  | { kind: 'activity'; id: string; messages: ChatMessage[] }
+  | { kind: 'optimistic'; message: OptimisticMessage };
+
+/** Oldest first. Consecutive tool activity becomes one entry. */
+export function buildTimelineMessages(
+  history: ChatMessage[],
+  optimisticMessages: OptimisticMessage[],
+): TimelineMessage[] {
+  const timeline: TimelineMessage[] = [];
+
+  for (const message of history) {
+    if (message.role !== 'system') {
+      timeline.push({ kind: 'persisted', message });
+      continue;
+    }
+
+    if (message.event?.type === 'turn_outcome') {
+      if (message.event.turnOutcome === 'failed' || message.event.turnOutcome === 'interrupted') {
+        timeline.push({ kind: 'outcome', message });
+      }
+      continue;
+    }
+    if (!message.event && message.content.trim() === 'turn_outcome') continue;
+    const previous = timeline[timeline.length - 1];
+    if (previous?.kind === 'activity') {
+      previous.messages.push(message);
+    } else {
+      timeline.push({ kind: 'activity', id: `activity:${message.id}`, messages: [message] });
+    }
+  }
+
+  timeline.push(
+    ...optimisticMessages.map((message): TimelineMessage => ({ kind: 'optimistic', message })),
+  );
+  return timeline;
+}
+
+/** Activity groups are rebuilt on every read, so compare what they hold. */
+export function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
+  return a === b || (a.length === b.length && a.every((message, index) => message === b[index]));
+}

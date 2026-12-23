@@ -363,8 +363,9 @@ const api: MezairAPI = {
       ipcRenderer.on('chat:event', handler);
       return () => ipcRenderer.removeListener('chat:event', handler);
     },
-    invalidateThreadAccess: (threadId: string) =>
-      ipcRenderer.invoke('chat:invalidate-thread-access', threadId),
+    reportThreadAccess: (choices) => ipcRenderer.invoke('chat:report-thread-access', choices),
+    invalidateThreadAccess: (threadId, nextMode) =>
+      ipcRenderer.invoke('chat:invalidate-thread-access', threadId, nextMode),
     stopSession: (sessionId: string) => ipcRenderer.invoke('chat:stop-session', sessionId),
     interrupt: (sessionId: string) => ipcRenderer.invoke('chat:interrupt', sessionId),
     steer: (sessionId: string, message: string, attachments?: ChatAttachment[]) =>

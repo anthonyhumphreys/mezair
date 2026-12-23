@@ -11,8 +11,32 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatMessage, MobileOverview } from '../../../shared/types.js';
-import { loadChatHistory } from '../chat-persistence.service.js';
+import type {
+  ChatMessage,
+  ChatThread,
+  CodexSession,
+  MobileOverview,
+} from '../../../shared/types.js';
+import {
+  createChatSession,
+  createChatThread,
+  deleteChatThread,
+  getChatThread,
+  getChatThreadAccessCeiling,
+  getChatThreadAccessLimit,
+  getWorkspaceAccessLimit,
+  hasDesktopReportedAccess,
+  getChatThreadProviderBinding,
+  loadChatHistory,
+} from '../chat-persistence.service.js';
+import {
+  followUpTurn,
+  getCodexSession,
+  listActiveCodexSessions,
+  sendMessage,
+  startSession,
+  stopSessionAndWait,
+} from '../codex-session.service.js';
 import { getSettings } from '../settings.service.js';
 import { getWorkspace } from '../workspace.service.js';
 
@@ -21,10 +45,21 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
 }));
 
+const dbMock = vi.hoisted(() => ({ prepare: null as null | ((sql: string) => unknown) }));
 vi.mock('../../db/database.js', () => ({
   getDb: () => {
-    throw new Error('Database should not be used by workflow digest tests');
+    if (!dbMock.prepare) throw new Error('Database should not be used by workflow digest tests');
+    return { prepare: dbMock.prepare };
   },
+}));
+
+vi.mock('../local-agent-providers.service.js', () => ({
+  listCompanionProviders: vi.fn(() => []),
+  resolveCompanionProvider: vi.fn((requested?: string) => requested ?? 'codex'),
+}));
+
+vi.mock('../change-review.service.js', () => ({
+  resolveReviewRepairPaths: vi.fn(() => undefined),
 }));
 
 vi.mock('../settings.service.js', () => ({
@@ -42,13 +77,16 @@ vi.mock('../companion-events.service.js', () => ({
 }));
 
 vi.mock('../codex-session.service.js', () => ({
+  followUpTurn: vi.fn(async () => ({ status: 'queued' })),
   getCodexSession: vi.fn(),
+  getCodexSessionModel: vi.fn(() => null),
   interruptTurn: vi.fn(),
   listActiveCodexSessions: vi.fn(() => []),
   listPendingApprovalRequests: vi.fn(() => []),
   resolveApproval: vi.fn(),
   sendMessage: vi.fn(),
   startSession: vi.fn(),
+  stopSessionAndWait: vi.fn(),
 }));
 
 vi.mock('../chat-persistence.service.js', () => ({
@@ -56,6 +94,11 @@ vi.mock('../chat-persistence.service.js', () => ({
   createChatThread: vi.fn(),
   deleteChatThread: vi.fn(),
   getChatThread: vi.fn(),
+  getChatThreadAccessCeiling: vi.fn(() => 'on-request'),
+  getChatThreadAccessLimit: vi.fn(),
+  getWorkspaceAccessLimit: vi.fn(),
+  hasDesktopReportedAccess: vi.fn(() => true),
+  getChatThreadProviderBinding: vi.fn(() => null),
   loadChatHistory: vi.fn(() => []),
   saveChatEntry: vi.fn(),
 }));
@@ -67,6 +110,7 @@ import {
   readMeshCompanionThreadHistory,
   resolveMeshCompanionFileMentions,
   resolveMobileActiveWorkspace,
+  startMobileWorkflow,
 } from '../mobile-companion.service.js';
 
 const workspace = {
@@ -418,5 +462,258 @@ describe('mobile companion work queue', () => {
       statusLabel: 'Recent',
       actionLabel: 'Continue',
     });
+  });
+});
+
+describe('companion task start and continuation', () => {
+  const thread = {
+    id: 'thread-1',
+    workspaceId: 'ws-1',
+    personaId: 'coder',
+    title: 'Fix the parser',
+    repoIds: ['repo-1'],
+  } as ChatThread;
+  const live = (overrides: Partial<CodexSession> = {}): CodexSession => ({
+    id: 'old-session',
+    appThreadId: 'thread-1',
+    workspaceId: 'ws-1',
+    personaId: 'coder',
+    provider: 'codex',
+    status: 'ready',
+    startedAt: '2026-12-23T10:00:00.000Z',
+    ...overrides,
+  });
+  let sessions: CodexSession[];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessions = [];
+    dbMock.prepare = (sql) => ({
+      all: () => [],
+      get: () => (sql.includes('FROM repos') ? { path: '/tmp/mezair' } : undefined),
+      run: () => undefined,
+    });
+    vi.mocked(getSettings).mockReturnValue({
+      activeWorkspaceId: 'ws-1',
+      llmProvider: 'codex',
+      codexMode: 'full-access',
+    } as ReturnType<typeof getSettings>);
+    vi.mocked(getWorkspace).mockReturnValue(workspace);
+    vi.mocked(createChatThread).mockReturnValue(thread);
+    vi.mocked(getChatThread).mockReturnValue(thread);
+    vi.mocked(getChatThreadAccessCeiling).mockReturnValue('on-request');
+    vi.mocked(getChatThreadAccessLimit).mockReturnValue(undefined);
+    vi.mocked(getWorkspaceAccessLimit).mockReturnValue(undefined);
+    vi.mocked(getChatThreadProviderBinding).mockReturnValue(null);
+    vi.mocked(listActiveCodexSessions).mockImplementation(() => sessions);
+    vi.mocked(getCodexSession).mockImplementation(
+      (id) => sessions.find((session) => session.id === id) ?? null,
+    );
+    vi.mocked(stopSessionAndWait).mockImplementation(async (id) => {
+      sessions = sessions.filter((session) => session.id !== id);
+    });
+    vi.mocked(startSession).mockImplementation(async (_paths, _ids, _persona, options) => {
+      const session = live({
+        id: 'new-session',
+        provider: options?.provider,
+        providerThreadId: 'native-new',
+      });
+      sessions = [...sessions, session];
+      return session;
+    });
+  });
+  afterEach(() => {
+    dbMock.prepare = null;
+  });
+
+  it('starts a new thread with the chosen provider and never sends it a Codex model', async () => {
+    const result = await startMobileWorkflow({ message: 'Hello', provider: 'claude' });
+
+    expect(startSession).toHaveBeenCalledWith(
+      ['/tmp/mezair'],
+      ['repo-1'],
+      'coder',
+      expect.objectContaining({ threadId: 'thread-1', provider: 'claude', model: 'auto' }),
+    );
+    expect(createChatSession).toHaveBeenCalledWith(
+      'thread-1',
+      'repo-1',
+      'coder',
+      'new-session',
+      'native-new',
+      'claude',
+    );
+    expect(sendMessage).toHaveBeenCalledWith(
+      'new-session',
+      'Hello',
+      [],
+      expect.objectContaining({ model: 'auto' }),
+    );
+    expect(result.thread).toMatchObject({ id: 'thread-1', provider: 'claude' });
+  });
+
+  it('continues an idle thread in place and resumes the same provider natively', async () => {
+    vi.mocked(getChatThreadProviderBinding).mockReturnValue({
+      provider: 'codex',
+      providerThreadId: 'native-1',
+    });
+
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+
+    expect(createChatThread).not.toHaveBeenCalled();
+    expect(startSession).toHaveBeenCalledWith(
+      ['/tmp/mezair'],
+      ['repo-1'],
+      'coder',
+      expect.objectContaining({ provider: 'codex', providerThreadId: 'native-1' }),
+    );
+  });
+
+  it('hands a ready thread to another provider without the old native session', async () => {
+    sessions = [live()];
+    vi.mocked(getChatThreadProviderBinding).mockReturnValue({
+      provider: 'codex',
+      providerThreadId: 'native-1',
+    });
+
+    const result = await startMobileWorkflow({
+      threadId: 'thread-1',
+      provider: 'claude',
+      model: 'opus',
+      message: 'Take over',
+    });
+
+    expect(stopSessionAndWait).toHaveBeenCalledWith('old-session');
+    expect(vi.mocked(startSession).mock.calls[0]?.[3]).toMatchObject({
+      provider: 'claude',
+      model: 'opus',
+      providerThreadId: undefined,
+    });
+    expect(result.session.id).toBe('new-session');
+  });
+
+  it('refuses to hand off while an agent is running', async () => {
+    sessions = [live({ status: 'busy' })];
+    await expect(
+      startMobileWorkflow({ threadId: 'thread-1', provider: 'claude', message: 'Take over' }),
+    ).rejects.toThrow('Stop the running agent');
+    expect(stopSessionAndWait).not.toHaveBeenCalled();
+  });
+
+  it.each([['read-only'], ['workspace-auto']] as const)(
+    'never exceeds the desktop access choice (%s)',
+    async (ceiling) => {
+      vi.mocked(getChatThreadAccessCeiling).mockReturnValue(ceiling);
+      await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+      expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe(ceiling);
+    },
+  );
+
+  it('applies access that Desktop tightens while the old agent is stopping', async () => {
+    sessions = [live()];
+    vi.mocked(getChatThreadAccessCeiling).mockReturnValue('full-access');
+    vi.mocked(stopSessionAndWait).mockImplementationOnce(async () => {
+      sessions = [];
+      vi.mocked(getChatThreadAccessCeiling).mockReturnValue('read-only');
+    });
+    await startMobileWorkflow({ threadId: 'thread-1', provider: 'claude', message: 'Take over' });
+    expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe('read-only');
+  });
+
+  it('starts a new thread within the workspace default', async () => {
+    vi.mocked(getWorkspaceAccessLimit).mockReturnValue('read-only');
+    await startMobileWorkflow({ message: 'Hello' });
+    expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe('read-only');
+  });
+
+  it('waits for Desktop to report access before starting a new thread', async () => {
+    vi.mocked(hasDesktopReportedAccess).mockReturnValueOnce(false);
+    await expect(startMobileWorkflow({ message: 'Hello' })).rejects.toThrow('still starting');
+    expect(createChatThread).not.toHaveBeenCalled();
+  });
+
+  it('does not send when access is reduced while the agent starts', async () => {
+    vi.mocked(startSession).mockImplementationOnce(async () => {
+      vi.mocked(getChatThreadAccessLimit).mockReturnValue('read-only');
+      return live({ id: 'new-session', mode: 'full-access' });
+    });
+    await expect(startMobileWorkflow({ message: 'Hello' })).rejects.toThrow('Access changed');
+    expect(stopSessionAndWait).toHaveBeenCalledWith('new-session');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('restarts an idle session that has more access than Desktop now allows', async () => {
+    sessions = [live({ status: 'ready', mode: 'full-access' })];
+    vi.mocked(getChatThreadAccessLimit).mockReturnValue('on-request');
+    const result = await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+    expect(result.session.id).toBe('new-session');
+    expect(stopSessionAndWait).toHaveBeenCalledWith('old-session');
+    expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe('on-request');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendMessage).mock.calls[0]?.[0]).toBe('new-session');
+  });
+
+  it('refuses to steer a running session that has more access than Desktop now allows', async () => {
+    sessions = [live({ status: 'busy', mode: 'full-access' })];
+    vi.mocked(getChatThreadAccessLimit).mockReturnValue('read-only');
+    await expect(
+      startMobileWorkflow({ threadId: 'thread-1', message: 'Also do this' }),
+    ).rejects.toThrow('Stop the run');
+    expect(followUpTurn).not.toHaveBeenCalled();
+    expect(stopSessionAndWait).not.toHaveBeenCalled();
+  });
+
+  it('keeps the thread when continuing it fails', async () => {
+    vi.mocked(startSession).mockRejectedValueOnce(new Error('CLI missing'));
+    await expect(
+      startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' }),
+    ).rejects.toThrow('CLI missing');
+    expect(deleteChatThread).not.toHaveBeenCalled();
+  });
+
+  it('rejects another workspace, a temporary thread and an external conversation', async () => {
+    await expect(
+      startMobileWorkflow({ threadId: 'thread-1', workspaceId: 'ws-2', message: 'Hi' }),
+    ).rejects.toThrow('different workspace');
+    vi.mocked(getChatThread).mockReturnValue({ ...thread, temporary: true });
+    await expect(startMobileWorkflow({ threadId: 'thread-1', message: 'Hi' })).rejects.toThrow(
+      'no longer available',
+    );
+    vi.mocked(getChatThread).mockReturnValue({ ...thread, externalAgentConnectionId: 'agent' });
+    await expect(startMobileWorkflow({ threadId: 'thread-1', message: 'Hi' })).rejects.toThrow(
+      'external agent',
+    );
+    expect(startSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['claude', undefined, 'queue'],
+    ['codex', 'turn-1', 'guide'],
+    ['codex', undefined, 'queue'],
+  ] as const)(
+    'follows a running %s turn instead of starting a second one',
+    async (provider, currentTurnId, intent) => {
+      sessions = [live({ status: 'busy', provider, currentTurnId })];
+      await startMobileWorkflow({ threadId: 'thread-1', message: 'Also do this' });
+      expect(followUpTurn).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 'old-session', intent, message: 'Also do this' }),
+        expect.anything(),
+      );
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('queues a plan as its own turn, with the chosen settings', async () => {
+    sessions = [live({ status: 'busy', provider: 'codex', currentTurnId: 'turn-1' })];
+    await startMobileWorkflow({
+      threadId: 'thread-1',
+      message: 'Plan the next step',
+      collaborationMode: 'plan',
+      reasoningEffort: 'high',
+    });
+    expect(followUpTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ intent: 'queue' }),
+      expect.objectContaining({ collaborationMode: 'plan', reasoningEffort: 'high' }),
+    );
   });
 });

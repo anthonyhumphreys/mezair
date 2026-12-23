@@ -46,7 +46,7 @@ export function WorkspaceBar() {
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text
             numberOfLines={1}
-            style={{ color: companionColors.ink, fontSize: 15, fontWeight: '800' }}
+            style={{ color: companionColors.ink, fontSize: 15, fontWeight: '600' }}
           >
             {workspace?.name ?? 'Choose a workspace'}
           </Text>

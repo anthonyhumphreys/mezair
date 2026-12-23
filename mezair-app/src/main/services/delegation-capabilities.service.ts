@@ -1,16 +1,10 @@
 import type { AgentProvider } from '../../shared/types.js';
-import { WORKER_AGENT_PROVIDERS } from '../../shared/agent-providers.js';
 import type { ChatDelegationDestination } from '../../shared/chat-delegation.js';
 import type { AgentToolSessionContext } from '../agent-tools/dispatch.js';
 import { supportsRemoteWorkflowProvider } from '../../shared/workflow-target.js';
-import { DEFAULT_CODEX_MODEL } from '../../shared/codex-models.js';
 import { getSettings } from './settings.service.js';
 import { getCodexSessionModel } from './codex-session.service.js';
-import { detectCodexCli } from './codex-bridge.service.js';
-import { detectCursorCli } from './cursor-bridge.service.js';
-import { getClaudeCliStatus } from './claude-bridge.service.js';
-import { detectDevinCli } from './devin-bridge.service.js';
-import { getLlmGatewayStatus } from './llm-gateway.service.js';
+import { discoverLocalAgentProviders } from './local-agent-providers.service.js';
 import { getCloudAgentSettings } from './cloud-agent-settings.service.js';
 import {
   getRuntimeStatus,
@@ -34,63 +28,16 @@ export interface DelegationCapabilities {
 export async function discoverDelegationCapabilities(
   ctx: AgentToolSessionContext,
 ): Promise<DelegationCapabilities> {
-  const settings = getSettings();
-  const enabled = (
-    settings.enabledLlmProviders?.length ? settings.enabledLlmProviders : [settings.llmProvider]
-  ).filter((provider) => WORKER_AGENT_PROVIDERS.includes(provider));
-  const [codex, cursor, devin, gateway, claude] = await Promise.all([
-    enabled.some((p) => p !== 'cursor' && p !== 'devin' && p !== 'claude')
-      ? detectCodexCli().catch(() => null)
-      : null,
-    enabled.includes('cursor') ? detectCursorCli().catch(() => null) : null,
-    enabled.includes('devin') ? detectDevinCli().catch(() => null) : null,
-    enabled.includes('llmgateway') ? getLlmGatewayStatus().catch(() => null) : null,
-    enabled.includes('claude') ? getClaudeCliStatus().catch(() => null) : null,
-  ]);
-  const providers = enabled.map((id): DelegationCapabilities['providers'][number] => {
-    const models =
-      id === 'claude'
-        ? (claude?.models ?? [])
-        : id === 'cursor'
-          ? (cursor?.models.map((m) => ({ id: m.id, label: m.label })) ?? [])
-          : id === 'devin'
-            ? (devin?.models.map((m) => ({ id: m.id, label: m.label })) ?? [])
-            : id === 'llmgateway'
-              ? (gateway?.models
-                  .filter((m) => !m.hidden)
-                  .map((m) => ({ id: m.id, label: m.displayName })) ?? [])
-              : (codex?.models
-                  ?.filter((m) => !m.hidden)
-                  .map((m) => ({ id: m.id, label: m.displayName })) ?? []);
+  const discovered = await discoverLocalAgentProviders();
+  const providers = discovered.map((provider): DelegationCapabilities['providers'][number] => {
     const defaultModel =
-      id === ctx.provider
-        ? (getCodexSessionModel(ctx.sessionId) ?? settings.openaiModel)
-        : id === 'cursor' || id === 'devin' || id === 'claude'
-          ? 'auto'
-          : id === 'llmgateway'
-            ? (models[0]?.id ?? '')
-            : settings.llmProvider === id ||
-                models.some((model) => model.id === settings.openaiModel)
-              ? settings.openaiModel
-              : (codex?.configuredModel ?? DEFAULT_CODEX_MODEL);
+      provider.id === ctx.provider
+        ? (getCodexSessionModel(ctx.sessionId) ?? getSettings().openaiModel)
+        : provider.defaultModel;
+    const models = [...provider.models];
     if (defaultModel && !models.some((m) => m.id === defaultModel))
       models.unshift({ id: defaultModel, label: defaultModel });
-    const localAvailable =
-      id === 'claude'
-        ? claude?.installed === true && claude.authenticated === true
-        : id === 'cursor'
-          ? cursor?.installed === true
-          : id === 'devin'
-            ? devin?.installed === true && devin.authenticated !== false
-            : id === 'llmgateway'
-              ? codex?.installed === true && gateway?.connected === true
-              : id === 'openai'
-                ? codex?.installed === true && Boolean(settings.openaiApiKey)
-                : id === 'azure'
-                  ? codex?.installed === true &&
-                    Boolean(settings.foundryApiKey && settings.foundryEndpoint)
-                  : codex?.installed === true;
-    return { id, localAvailable, defaultModel, models };
+    return { ...provider, defaultModel, models };
   });
   const destinations: ChatDelegationDestination[] = [
     {

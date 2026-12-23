@@ -1,7 +1,8 @@
+import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState, type ComponentProps } from 'react';
-import { RefreshControl, ScrollView, Text, View } from 'react-native';
+import { Alert, RefreshControl, ScrollView, Text, View } from 'react-native';
 import {
   ActionButton,
   BlockedNotice,
@@ -25,15 +26,9 @@ import type { MobileWorkspaceSignal, MobileWorkspaceSignalDetail } from '../../s
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
 export function WorkspaceSignalDetail({ signalId }: { signalId?: string }) {
-  const {
-    connection,
-    overview,
-    loading,
-    refresh,
-    fetchSignalDetail,
-    startWorkflow,
-    openOnDesktop,
-  } = useCompanion();
+  const { connection, overview, refresh, fetchSignalDetail, startWorkflow, openOnDesktop } =
+    useCompanion();
+  const pull = usePullRefresh(refresh);
   const [launching, setLaunching] = useState(false);
   const [detailState, setDetailState] = useState<{
     signalId?: string;
@@ -92,9 +87,12 @@ export function WorkspaceSignalDetail({ signalId }: { signalId?: string }) {
         repoIds,
         collaborationMode: 'plan',
       });
-      if (result?.thread.id) {
-        router.replace(threadHref(result.thread.id));
-      }
+      router.replace(threadHref(result.thread.id));
+    } catch (err) {
+      Alert.alert(
+        'Could not start this task',
+        err instanceof Error ? err.message : 'Check the connection to your Mac and try again.',
+      );
     } finally {
       setLaunching(false);
     }
@@ -104,7 +102,7 @@ export function WorkspaceSignalDetail({ signalId }: { signalId?: string }) {
     <ScrollView
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} />}
+      refreshControl={<RefreshControl {...pull} />}
       contentContainerStyle={scrollContentStyle}
     >
       {!signal || !source || !tone ? (
@@ -458,7 +456,7 @@ const metadataChipStyle = {
 const metadataTextStyle = {
   color: companionColors.subtle,
   fontSize: 12,
-  fontWeight: '800' as const,
+  fontWeight: '600' as const,
   maxWidth: 190,
 };
 const actionHeaderStyle = {
@@ -486,7 +484,7 @@ const filePathStyle = {
   color: companionColors.ink,
   fontSize: 13,
   lineHeight: 18,
-  fontWeight: '800' as const,
+  fontWeight: '600' as const,
 };
 const provenanceRowStyle = {
   gap: 3,
@@ -497,7 +495,7 @@ const provenanceRowStyle = {
 const provenanceLabelStyle = {
   color: companionColors.subtle,
   fontSize: 11,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
   textTransform: 'uppercase' as const,
 };
 const provenanceValueStyle = {
@@ -509,7 +507,7 @@ const provenanceValueStyle = {
 const darkTitleStyle = {
   color: companionColors.onDark,
   fontSize: 16,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const darkBodyStyle = {
   color: companionColors.darkMuted,

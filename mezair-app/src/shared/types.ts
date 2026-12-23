@@ -1546,6 +1546,12 @@ export interface ChatSteerResult {
 
 export type CodexMode = import('../../cloud/contract/permissions.js').PermissionMode;
 
+/** Access chosen in the desktop window: per thread, and each workspace's own default. */
+export interface DesktopAccessChoices {
+  threads: Record<string, CodexMode>;
+  workspaces: Record<string, CodexMode>;
+}
+
 // ---------------------------------------------------------------------------
 // Mobile Companion
 // ---------------------------------------------------------------------------
@@ -1757,6 +1763,22 @@ export interface MobileChatThreadSummary {
   activeSessionId?: string;
   activeSessionStatus?: CodexSession['status'];
   pendingApprovalCount: number;
+  /** Provider of the live session, or the last one that worked on this thread. */
+  provider?: AgentProvider;
+  /** True when an external agent owns this conversation and a companion cannot continue it. */
+  external?: boolean;
+}
+
+/** Public metadata for a provider that a companion may start or hand a thread to. */
+export interface MobileProviderOption {
+  id: AgentProvider;
+  label: string;
+  available: boolean;
+  unavailableReason?: string;
+  defaultModel: string;
+  models: Array<{ id: string; label: string }>;
+  /** Empty when the provider does not accept an effort per message. */
+  reasoningEfforts: ReasoningEffort[];
 }
 
 export type MobileWorkflowHealth = 'needs-approval' | 'busy' | 'ready' | 'idle' | 'unconfigured';
@@ -1867,6 +1889,13 @@ export interface MobileQuickAction {
 }
 
 export interface MobileStartChatInput {
+  /**
+   * Continue this thread instead of creating one. The thread keeps its own workspace,
+   * repositories and persona; a different provider receives the transcript.
+   */
+  threadId?: string;
+  /** Defaults to the thread's last provider, then the host's default provider. */
+  provider?: AgentProvider;
   actionId?: string;
   message?: string;
   title?: string;
@@ -1919,6 +1948,9 @@ export interface MobileOverview {
   quickActions: MobileQuickAction[];
   companion: MobileCompanionStatus;
   notifications: MobileCompanionNotification[];
+  /** Absent on hosts that predate companion provider choice and in-place continuation. */
+  providers?: MobileProviderOption[];
+  defaultProvider?: AgentProvider;
 }
 
 export interface MobilePairingPayload {

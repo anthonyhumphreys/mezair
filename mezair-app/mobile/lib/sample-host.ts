@@ -7,7 +7,7 @@
  *
  * It stands in for a paired desktop host at the transport boundary: it stores one
  * paired connection the same way manual pairing does, and answers that host's
- * companion HTTP routes (`/api/overview`, thread history, approvals) through the
+ * companion HTTP routes (`/api/overview`, thread history, starting and messaging a task, approvals) through the
  * global `fetch` that `lib/mezair-api.ts` already calls. The production
  * normalisers, context and screens run unchanged on top of it. Requests to any
  * other origin pass through untouched.
@@ -25,6 +25,8 @@ import type {
   MobileChatThreadSummary,
   MobileCompanionStatus,
   MobileOverview,
+  MobileProviderOption,
+  MobileStartChatInput,
   RepoInfo,
 } from '../../src/shared/types';
 import { COMPANION_CONNECTIONS_KEY, type CompanionConnection } from './mezair-api';
@@ -49,8 +51,72 @@ const REPO = {
 
 const WORKSPACE_ID = 'ws-acme';
 
+const repo = (id: string, name: string) => ({
+  ...REPO,
+  id,
+  name,
+  path: `/Users/demo/code/${name}`,
+});
+const WORKSPACES = [
+  { id: WORKSPACE_ID, name: 'Acme', repos: [REPO] },
+  {
+    id: 'ws-atlas',
+    name: 'Atlas Mobile',
+    repos: [repo('repo-app', 'atlas-app'), repo('repo-api', 'atlas-api')],
+  },
+  { id: 'ws-docs', name: 'Docs', repos: [repo('repo-docs', 'handbook')] },
+];
+const workspaceOf = (thread: ThreadSeed) => thread.workspaceId ?? WORKSPACE_ID;
+const reposOf = (thread: ThreadSeed) =>
+  WORKSPACES.find((workspace) => workspace.id === workspaceOf(thread))!.repos;
+
+const EFFORTS: MobileProviderOption['reasoningEfforts'] = ['low', 'medium', 'high', 'xhigh'];
+const PROVIDERS: MobileProviderOption[] = [
+  {
+    id: 'codex',
+    label: 'Codex',
+    available: true,
+    defaultModel: 'gpt-5.6-sol',
+    models: [
+      { id: 'gpt-5.6-sol', label: '5.6 Sol' },
+      { id: 'gpt-5.6-terra', label: '5.6 Terra' },
+    ],
+    reasoningEfforts: EFFORTS,
+  },
+  {
+    id: 'claude',
+    label: 'Claude Code',
+    available: true,
+    defaultModel: 'auto',
+    models: [
+      { id: 'auto', label: 'Use CLI default' },
+      { id: 'sonnet', label: 'Sonnet' },
+      { id: 'opus', label: 'Opus' },
+    ],
+    reasoningEfforts: [],
+  },
+  {
+    id: 'cursor',
+    label: 'Grok Build',
+    available: true,
+    defaultModel: 'auto',
+    models: [{ id: 'auto', label: 'Use CLI default' }],
+    reasoningEfforts: [],
+  },
+  {
+    id: 'devin',
+    label: 'Devin',
+    available: false,
+    unavailableReason: 'Install it and sign in on your computer.',
+    defaultModel: 'auto',
+    models: [{ id: 'auto', label: 'Use CLI default' }],
+    reasoningEfforts: [],
+  },
+];
+
 type ThreadSeed = {
   id: string;
+  workspaceId?: string;
   title: string;
   provider: NonNullable<CodexSession['provider']>;
   /** Minutes since the last message. */
@@ -111,16 +177,78 @@ const THREADS: ThreadSeed[] = [
     messageCount: 4,
     preview: 'Balances now round half-cents to even in one place. 9 tests passed.',
   },
+  {
+    id: 'thread-offline-queue',
+    workspaceId: 'ws-atlas',
+    title: 'Queue uploads while the device is offline',
+    provider: 'claude',
+    updated: 2,
+    messageCount: 4,
+    preview: 'Uploads now wait in SQLite. Next I am testing reconnects.',
+    session: 'busy',
+  },
+  {
+    id: 'thread-token-refresh',
+    workspaceId: 'ws-atlas',
+    title: 'Refresh expired tokens before retrying',
+    provider: 'codex',
+    updated: 9,
+    messageCount: 4,
+    preview: 'The API process exited while the tests were running.',
+    session: 'error',
+  },
 ];
+
+/** Messages sent to this run of the sample host. */
+const sent = new Map<string, ChatMessage[]>();
+
+function record(threadId: string, message: string): void {
+  const entry = (role: 'user' | 'assistant', content: string, offset: number): ChatMessage => ({
+    id: `${threadId}-${role}-${Date.now()}-${offset}`,
+    role,
+    content,
+    timestamp: new Date(Date.now() + offset).toISOString(),
+    threadId,
+  });
+  sent.set(threadId, [
+    ...(sent.get(threadId) ?? []),
+    entry('user', message, 0),
+    entry('assistant', 'Reading the thread and starting on this now.', 1),
+  ]);
+}
+
+/** Behaves like the host: `threadId` continues in place, anything else is a new thread. */
+function start(input: MobileStartChatInput): Response {
+  const provider = input.provider ?? 'codex';
+  let thread = THREADS.find((candidate) => candidate.id === input.threadId);
+  if (input.threadId && !thread) return respond(400, { error: 'This thread is gone.' });
+  if (!thread) {
+    thread = {
+      id: `thread-new-${Date.now()}`,
+      workspaceId: input.workspaceId,
+      title: input.message ?? 'New task',
+      provider,
+      updated: 0,
+      messageCount: 1,
+      preview: input.message ?? '',
+    };
+    THREADS.unshift(thread);
+  }
+  Object.assign(thread, { provider, session: 'busy', updated: 0 });
+  record(thread.id, input.message ?? '');
+  const summary = threads(approvals()).find((candidate) => candidate.id === thread.id);
+  const session = sessions().find((candidate) => candidate.appThreadId === thread.id);
+  return respond(201, { thread: summary, session, queuedMessage: input.message ?? '' });
+}
 
 const sessionId = (thread: ThreadSeed) => `sample-session-${thread.id}`;
 
 function sessions(): CodexSession[] {
   return THREADS.filter((thread) => thread.session).map((thread) => ({
     id: sessionId(thread),
-    repoId: REPO.id,
-    repoIds: [REPO.id],
-    workspaceId: WORKSPACE_ID,
+    repoId: reposOf(thread)[0].id,
+    repoIds: reposOf(thread).map((item) => item.id),
+    workspaceId: workspaceOf(thread),
     appThreadId: thread.id,
     kind: 'repo',
     personaId: 'coder',
@@ -162,8 +290,9 @@ function threads(pending: MobileApprovalRequest[]): MobileChatThreadSummary[] {
     id: thread.id,
     personaId: 'coder',
     title: thread.title,
-    workspaceId: WORKSPACE_ID,
-    repoIds: [REPO.id],
+    workspaceId: workspaceOf(thread),
+    repoIds: reposOf(thread).map((item) => item.id),
+    provider: thread.provider,
     preview: thread.preview,
     messageCount: thread.messageCount,
     updatedAt: minutesAgo(thread.updated),
@@ -174,7 +303,8 @@ function threads(pending: MobileApprovalRequest[]): MobileChatThreadSummary[] {
   }));
 }
 
-function overview(): MobileOverview {
+function overview(workspaceId: string | null): MobileOverview {
+  const active = WORKSPACES.find((workspace) => workspace.id === workspaceId) ?? WORKSPACES[0];
   const pendingApprovals = approvals();
   const activeSessions = sessions();
   const busy = activeSessions.filter((session) => session.status === 'busy').length;
@@ -191,23 +321,21 @@ function overview(): MobileOverview {
   return {
     generatedAt: now,
     activeWorkspace: {
-      id: WORKSPACE_ID,
-      name: 'Acme',
+      id: active.id,
+      name: active.name,
       syncSelected: false,
       createdAt: minutesAgo(60 * 24 * 30),
       updatedAt: now,
-      repos: [REPO],
+      repos: active.repos,
     },
-    workspaces: [
-      {
-        id: WORKSPACE_ID,
-        name: 'Acme',
-        syncSelected: false,
-        createdAt: minutesAgo(60 * 24 * 30),
-        updatedAt: now,
-        repoCount: 1,
-      },
-    ],
+    workspaces: WORKSPACES.map(({ id, name, repos }) => ({
+      id,
+      name,
+      syncSelected: false,
+      createdAt: minutesAgo(60 * 24 * 30),
+      updatedAt: now,
+      repoCount: repos.length,
+    })),
     activeSessions,
     pendingApprovals,
     threads: threads(pendingApprovals),
@@ -252,7 +380,28 @@ function overview(): MobileOverview {
               workspaceRepos: 1,
             },
           },
-    quickActions: [],
+    quickActions: [
+      {
+        id: 'review-branch',
+        title: 'Review this branch',
+        subtitle: 'Find bugs before you merge',
+        prompt: 'Review the current branch for bugs and missing tests.',
+        personaId: 'coder',
+        tone: 'blue',
+        requiresActiveWorkspace: true,
+      },
+      {
+        id: 'fix-build',
+        title: 'Fix the build',
+        subtitle: 'Find the root cause',
+        prompt: 'Find why the build fails and fix the root cause.',
+        personaId: 'coder',
+        tone: 'amber',
+        requiresActiveWorkspace: true,
+      },
+    ],
+    providers: PROVIDERS,
+    defaultProvider: 'codex',
     companion,
     notifications: [],
   };
@@ -279,7 +428,7 @@ function history(threadId: string): ChatMessage[] {
       sessionId: thread.session ? sessionId(thread) : undefined,
     },
   ];
-  return messages;
+  return [...messages, ...(sent.get(threadId) ?? [])];
 }
 
 function respond(status: number, body: unknown): Response {
@@ -293,13 +442,32 @@ async function handle(url: URL, init: RequestInit | undefined): Promise<Response
   const method = (init?.method ?? 'GET').toUpperCase();
   const path = url.pathname;
 
-  if (method === 'GET' && path === '/api/overview') return respond(200, overview());
+  if (method === 'GET' && path === '/api/overview')
+    return respond(200, overview(url.searchParams.get('workspaceId')));
   if (method === 'GET' && path === '/api/chat/threads') {
     return respond(200, threads(approvals()));
   }
   const historyMatch = path.match(/^\/api\/chat\/threads\/([^/]+)\/history$/);
   if (method === 'GET' && historyMatch) {
     return respond(200, history(decodeURIComponent(historyMatch[1])));
+  }
+  const body = () => JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+  if (method === 'POST' && path === '/api/chat/start') return start(body());
+  const messageMatch = path.match(/^\/api\/chat\/threads\/([^/]+)\/messages$/);
+  if (method === 'POST' && messageMatch) {
+    const id = decodeURIComponent(messageMatch[1]);
+    const thread = THREADS.find((candidate) => candidate.id === id);
+    if (thread) Object.assign(thread, { session: 'busy', updated: 0 });
+    record(id, body().message);
+    return respond(202, { ok: true });
+  }
+  const interruptMatch = path.match(/^\/api\/sessions\/([^/]+)\/interrupt$/);
+  if (method === 'POST' && interruptMatch) {
+    const thread = THREADS.find(
+      (candidate) => sessionId(candidate) === decodeURIComponent(interruptMatch[1]),
+    );
+    if (thread) thread.session = 'ready';
+    return respond(200, { ok: true });
   }
   const approvalMatch = path.match(/^\/api\/approvals\/[^/]+\/([^/]+)\/resolve$/);
   if (method === 'POST' && approvalMatch) {

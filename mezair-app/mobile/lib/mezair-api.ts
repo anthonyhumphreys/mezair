@@ -1,3 +1,5 @@
+import { isAgentProvider } from '../../src/shared/agent-providers';
+import { isReasoningEffort } from '../../src/shared/codex-models';
 import { createConditionalReads } from './mesh-conditional-reads';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
@@ -21,6 +23,7 @@ import type {
   MobileCompanionClientType,
   MobileCompanionStatus,
   MobileOverview,
+  MobileProviderOption,
   MobilePairingPayload,
   MobileSendChatMessageInput,
   MobileStartChatInput,
@@ -840,6 +843,8 @@ function mapChatThreads(value: unknown): MobileChatThreadSummary[] {
       ...(isSessionStatus(item.activeSessionStatus)
         ? { activeSessionStatus: item.activeSessionStatus }
         : {}),
+      ...(isAgentProvider(item.provider) ? { provider: item.provider } : {}),
+      ...(item.external === true ? { external: true } : {}),
     };
   });
 }
@@ -1240,6 +1245,7 @@ function mapStartChatResult(value: unknown): MobileStartChatResult {
       startedAt: session.startedAt,
       status: session.status,
       ...(typeof session.appThreadId === 'string' ? { appThreadId: session.appThreadId } : {}),
+      ...(isAgentProvider(session.provider) ? { provider: session.provider } : {}),
     },
     queuedMessage: value.queuedMessage,
   };
@@ -1386,11 +1392,40 @@ function normalizeMobileOverview(raw: unknown, hideHostPaths = false): MobileOve
     workQueue,
     workflow,
     quickActions,
+    providers: normalizeProviders(overview.providers),
+    defaultProvider: isAgentProvider(overview.defaultProvider)
+      ? overview.defaultProvider
+      : undefined,
     companion: isRecord(overview.companion)
       ? ({ ...DEFAULT_COMPANION_STATUS, ...overview.companion } as MobileCompanionStatus)
       : DEFAULT_COMPANION_STATUS,
     notifications,
   };
+}
+
+/** Undefined means the host predates provider choice, which is different from having none. */
+function normalizeProviders(raw: unknown): MobileOverview['providers'] {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((item): MobileProviderOption[] => {
+    if (!isRecord(item) || !isAgentProvider(item.id) || typeof item.label !== 'string') return [];
+    return [
+      {
+        id: item.id,
+        label: item.label,
+        available: item.available === true,
+        ...(typeof item.unavailableReason === 'string'
+          ? { unavailableReason: item.unavailableReason }
+          : {}),
+        defaultModel: stringValue(item.defaultModel, ''),
+        models: arrayValue(item.models).flatMap((model) =>
+          isRecord(model) && typeof model.id === 'string' && typeof model.label === 'string'
+            ? [{ id: model.id, label: model.label }]
+            : [],
+        ),
+        reasoningEfforts: arrayValue(item.reasoningEfforts).filter(isReasoningEffort),
+      },
+    ];
+  });
 }
 
 function normalizeWorkspaceHealth(raw: unknown): MobileWorkspaceHealth {

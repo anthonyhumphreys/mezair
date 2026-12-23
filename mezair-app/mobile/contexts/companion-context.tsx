@@ -12,8 +12,6 @@ import { AppState, Linking } from 'react-native';
 import { router, type RelativePathString } from 'expo-router';
 import type {
   ChatMessage,
-  ChatAttachment,
-  ChatAttachmentInput,
   ChatFileMentionSearchResult,
   CodexRegisteredSkill,
   MobileApprovalRequest,
@@ -35,7 +33,6 @@ import {
   loadConnectionState,
   openDesktop,
   pairWithDesktop,
-  prepareChatAttachments,
   parsePairingPayload,
   removeConnection,
   resolveApproval,
@@ -64,6 +61,7 @@ import {
   syncDriveWorkspaces,
 } from '@/lib/drive-mode-bridge';
 import { createRefreshQueue, sessionEnded } from '@/lib/mesh-refresh';
+import { shareStructure } from '@/lib/structural-share';
 import { useAccountHosts } from '@/hooks/use-account-hosts';
 import { startMobileMeshNetworkMonitor } from '@/lib/mesh-network';
 import {
@@ -82,11 +80,7 @@ interface CompanionContextValue {
   usingCachedOverview: boolean;
   hostStatus: 'connecting' | 'connected' | 'unreachable';
   threads: MobileChatThreadSummary[];
-  selectedThreadId: string | null;
-  loadedThread: { threadId: string; messages: ChatMessage[] } | null;
   loading: boolean;
-  live: boolean;
-  lastUpdatedAt: string | null;
   error: string | null;
   pendingThreadId: string | null;
   consumePendingThread: () => void;
@@ -103,13 +97,13 @@ interface CompanionContextValue {
   selectWorkspace: (workspaceId: string) => Promise<void>;
   followDesktopWorkspace: () => Promise<void>;
   selectThread: (threadId: string | null) => Promise<void>;
-  startWorkflow: (input: MobileStartChatInput) => Promise<MobileStartChatResult | null>;
+  /** Start or continue a thread. Rejects with the host's reason, for the caller to show. */
+  startWorkflow: (input: MobileStartChatInput) => Promise<MobileStartChatResult>;
   sendMessage: (
     threadId: string,
     sessionId: string | undefined,
     input: string | Parameters<typeof sendThreadMessage>[3],
   ) => Promise<void>;
-  prepareAttachments: (attachments: ChatAttachmentInput[]) => Promise<ChatAttachment[]>;
   searchFiles: (input: {
     repoIds: string[];
     query?: string;
@@ -127,6 +121,14 @@ interface CompanionContextValue {
 
 const CompanionContext = createContext<CompanionContextValue | null>(null);
 
+type ThreadHistory = { threadId: string; messages: ChatMessage[] } | null;
+/** Separate because messages stream every couple of seconds and only the thread shows them. */
+const ThreadHistoryContext = createContext<ThreadHistory>(null);
+
+/** Widgets read the snapshot's age, so an unchanged one is still republished occasionally. */
+const PUBLISH_UNCHANGED_AFTER_MS = 60_000;
+const SAVE_CACHE_AFTER_MS = 5_000;
+
 export function CompanionProvider({ children }: { children: ReactNode }) {
   useEffect(subscribeDrive, []);
   const [connection, setConnection] = useState<CompanionConnection | null>(null);
@@ -135,7 +137,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [hostStatus, setHostStatus] = useState<CompanionContextValue['hostStatus']>('connecting');
   const [usingCachedOverview, setUsingCachedOverview] = useState(false);
-  const [threads, setThreads] = useState<MobileChatThreadSummary[]>([]);
+  const threads = overview?.threads ?? NO_THREADS;
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [history, setHistory] = useState<{
     connection: CompanionConnection;
@@ -144,8 +146,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const loadedThread = history?.connection === connection ? history : null;
   const [loading, setLoading] = useState(true);
-  const [live, setLive] = useState(false);
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [actionError, setError] = useState<string | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const error = overviewError ?? actionError;
@@ -153,6 +153,12 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const overviewRef = useRef<MobileOverview | null>(null);
   const focusedThread = useRef<string | null>(null);
   const threadRequestIdRef = useRef(0);
+  const publishedAt = useRef(0);
+  const launchUrlHandled = useRef(false);
+  const cacheWrite = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    connectionId: string;
+  } | null>(null);
   const overviewRequestIdRef = useRef(0);
   const selectedWorkspaceIdRef = useRef<string | null>(null);
 
@@ -175,7 +181,23 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     history: ReturnType<typeof createRefreshQueue>;
   } | null>(null);
 
-  const applyOverview = useCallback((nextOverview: MobileOverview, cached = false) => {
+  const flushCache = useCallback(() => {
+    const pending = cacheWrite.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    cacheWrite.current = null;
+    if (overviewRef.current) void saveCachedOverview(pending.connectionId, overviewRef.current);
+  }, []);
+
+  const applyOverview = useCallback((incoming: MobileOverview, cached = false) => {
+    const previous = overviewRef.current;
+    // The timestamp changes on every read, so compare without it.
+    const shared = shareStructure(previous, {
+      ...incoming,
+      generatedAt: previous?.generatedAt ?? incoming.generatedAt,
+    });
+    const changed = shared !== previous;
+    const nextOverview = changed ? { ...shared, generatedAt: incoming.generatedAt } : shared;
     // The last busy poll may have been skipped during reconnect. Fetch the final
     // messages before the refreshed overview retires the active-thread timer.
     if (
@@ -186,15 +208,18 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     }
     overviewRef.current = nextOverview;
     setOverview(nextOverview);
-    setThreads(nextOverview.threads);
-    setLastUpdatedAt(nextOverview.generatedAt);
     setUsingCachedOverview(cached);
     if (!cached) {
       setHostStatus('connected');
       setOverviewError(null);
     }
-    void publishWidgetSnapshot(nextOverview);
-    void publishLiveActivitySnapshot(nextOverview);
+    if (changed || Date.now() - publishedAt.current > PUBLISH_UNCHANGED_AFTER_MS) {
+      publishedAt.current = Date.now();
+      const snapshot = { ...nextOverview, generatedAt: incoming.generatedAt };
+      void publishWidgetSnapshot(snapshot);
+      void publishLiveActivitySnapshot(snapshot);
+    }
+    return changed;
   }, []);
 
   const lastDriveRoster = useRef<string | null>(null);
@@ -206,9 +231,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       if (!connection) {
         overviewRef.current = null;
         setOverview(null);
-        setThreads([]);
         setLoading(false);
-        setLive(false);
         publishPairedHostSnapshot(null, connections.length);
         void clearLiveActivitySnapshot();
         return;
@@ -225,23 +248,31 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
             if (lastDriveRoster.current === roster) lastDriveRoster.current = null;
           });
         }
-        applyOverview(nextOverview);
-        void saveCachedOverview(connection.id, nextOverview);
+        if (applyOverview(nextOverview) && !cacheWrite.current) {
+          cacheWrite.current = {
+            connectionId: connection.id,
+            timer: setTimeout(flushCache, SAVE_CACHE_AFTER_MS),
+          };
+        }
       } catch (err) {
         if (requestId !== overviewRequestIdRef.current) return;
         setHostStatus('unreachable');
-        setOverviewError(err instanceof Error ? err.message : 'Unable to reach Mezair on your Mac.');
+        setOverviewError(
+          err instanceof Error ? err.message : 'Unable to reach Mezair on your Mac.',
+        );
         if (!overviewRef.current) {
           const cached = await loadCachedOverview(connection.id);
           if (requestId !== overviewRequestIdRef.current) return;
           if (cached) applyOverview(cached, true);
         }
+        // That replaced the full widget, so publish the next good overview even if unchanged.
+        publishedAt.current = 0;
         publishPairedHostSnapshot(connection, connections.length);
       } finally {
         if (requestId === overviewRequestIdRef.current) setLoading(false);
       }
     },
-    [applyOverview, connection, connections.length, publishPairedHostSnapshot],
+    [applyOverview, connection, connections.length, flushCache, publishPairedHostSnapshot],
   );
 
   useEffect(() => {
@@ -326,9 +357,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void refresh();
+      else flushCache();
     });
     return () => subscription.remove();
-  }, [refresh]);
+  }, [flushCache, refresh]);
 
   useEffect(() => {
     if (connection?.authMode !== 'account') return;
@@ -338,20 +370,20 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const resetHostState = useCallback(
     async (nextConnection: CompanionConnection | null, nextConnectionCount: number) => {
       overviewRequestIdRef.current++;
+      // Save the old host's snapshot before its overview is cleared.
+      flushCache();
       overviewRef.current = null;
+      publishedAt.current = 0;
       lastDriveRoster.current = null;
       setError(null);
       setOverviewError(null);
       setHostStatus('connecting');
       setUsingCachedOverview(false);
       setOverview(null);
-      setThreads([]);
       focusedThread.current = null;
       threadRequestIdRef.current++;
       setSelectedThreadId(null);
       setHistory(null);
-      setLastUpdatedAt(null);
-      setLive(false);
       if (nextConnection || nextConnectionCount > 0) {
         await publishConnectionWidgetSnapshot(nextConnection, nextConnectionCount);
       } else {
@@ -359,7 +391,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       }
       await clearLiveActivitySnapshot();
     },
-    [],
+    [flushCache],
   );
 
   const pairFromQr = useCallback(
@@ -403,29 +435,32 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     [resetHostState],
   );
 
-  const refreshConnections = useCallback(async (signal?: AbortSignal) => {
-    const state = await loadConnectionState();
-    if (signal?.aborted) return;
-    const activeConnection =
-      state.connections.find((candidate) => candidate.id === state.activeConnectionId) ?? null;
-    const changed = activeConnection?.id !== connection?.id;
-    if (changed) await disableDrive();
-    // Sign-out and newer discovery attempts cancel the old host list, even during Drive cleanup.
-    if (signal?.aborted) return;
-    setConnections(state.connections);
-    setConnection((current) =>
-      current !== null &&
-      activeConnection !== null &&
-      sameConnectionRoute(current, activeConnection)
-        ? current
-        : activeConnection,
-    );
-    if (changed) {
-      await resetHostState(activeConnection, state.connections.length);
-    } else {
-      await publishConnectionWidgetSnapshot(activeConnection, state.connections.length);
-    }
-  }, [connection?.id, resetHostState]);
+  const refreshConnections = useCallback(
+    async (signal?: AbortSignal) => {
+      const state = await loadConnectionState();
+      if (signal?.aborted) return;
+      const activeConnection =
+        state.connections.find((candidate) => candidate.id === state.activeConnectionId) ?? null;
+      const changed = activeConnection?.id !== connection?.id;
+      if (changed) await disableDrive();
+      // Sign-out and newer discovery attempts cancel the old host list, even during Drive cleanup.
+      if (signal?.aborted) return;
+      setConnections(state.connections);
+      setConnection((current) =>
+        current !== null &&
+        activeConnection !== null &&
+        sameConnectionRoute(current, activeConnection)
+          ? current
+          : activeConnection,
+      );
+      if (changed) {
+        await resetHostState(activeConnection, state.connections.length);
+      } else {
+        await publishConnectionWidgetSnapshot(activeConnection, state.connections.length);
+      }
+    },
+    [connection?.id, resetHostState],
+  );
 
   const accountHosts = useAccountHosts(
     Boolean(connection) && hostStatus === 'connected',
@@ -481,13 +516,12 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       try {
         const messages = await fetchThreadHistory(connection, threadId);
         if (requestId === threadRequestIdRef.current) {
-          setHistory((previous) =>
-            previous?.connection === connection &&
-            previous.threadId === threadId &&
-            previous.messages === messages
-              ? previous
-              : { connection, threadId, messages },
-          );
+          setHistory((previous) => {
+            if (previous?.connection !== connection || previous.threadId !== threadId)
+              return { connection, threadId, messages };
+            const shared = shareStructure(previous.messages, messages);
+            return shared === previous.messages ? previous : { ...previous, messages: shared };
+          });
         }
       } catch (err) {
         if (requestId !== threadRequestIdRef.current) return;
@@ -497,24 +531,34 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     [connection],
   );
 
+  const connectionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    connectionIdRef.current = connection?.id ?? null;
+  }, [connection?.id]);
+
   const startWorkflow = useCallback(
-    async (input: MobileStartChatInput): Promise<MobileStartChatResult | null> => {
-      if (!connection) return null;
-      setLoading(true);
+    async (input: MobileStartChatInput): Promise<MobileStartChatResult> => {
+      if (!connection) throw new Error('Connect to your computer first.');
       setError(null);
-      try {
-        const result = await startCompanionWorkflow(connection, input);
-        await Promise.all([
-          refresh(),
-          focusedThread.current === result.thread.id && selectThread(result.thread.id),
-        ]);
-        return result;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to start remote workflow.');
-        return null;
-      } finally {
-        setLoading(false);
+      const result = await startCompanionWorkflow(connection, input);
+      // The user may have switched to another computer while this one was answering.
+      if (connectionIdRef.current !== connection.id) return result;
+      // Show the thread at once instead of holding navigation for another round trip.
+      const current = overviewRef.current;
+      if (current) {
+        const next = {
+          ...current,
+          threads: [
+            result.thread,
+            ...current.threads.filter((thread) => thread.id !== result.thread.id),
+          ],
+        };
+        overviewRef.current = next;
+        setOverview(next);
       }
+      void refresh();
+      if (focusedThread.current === result.thread.id) await selectThread(result.thread.id);
+      return result;
     },
     [connection, refresh, selectThread],
   );
@@ -529,7 +573,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         void startWorkflow({
           actionId: action.actionId,
           workspaceId: action.workspaceId ?? selectedWorkspaceId ?? undefined,
-        });
+        })
+          .then((result) => setPendingThreadId(result.thread.id))
+          .catch((err: unknown) =>
+            setError(err instanceof Error ? err.message : 'Failed to start the task.'),
+          );
         return;
       }
       if (action.type === 'thread') {
@@ -539,7 +587,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       router.navigate(action.route);
     };
 
-    void Linking.getInitialURL().then(handleUrl);
+    // This effect reruns when the workspace changes; the launch link must only act once.
+    if (!launchUrlHandled.current) {
+      launchUrlHandled.current = true;
+      void Linking.getInitialURL().then(handleUrl);
+    }
     const subscription = Linking.addEventListener('url', (event) => handleUrl(event.url));
     return () => subscription.remove();
   }, [connection, selectedWorkspaceId, startWorkflow]);
@@ -551,10 +603,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   )?.activeSessionId;
 
   useEffect(() => {
-    if (!connection) {
-      setLive(false);
-      return;
-    }
+    if (!connection) return;
     const overview = createRefreshQueue(() => refresh());
     const history = createRefreshQueue(async () => {
       if (focusedThread.current) await selectThread(focusedThread.current);
@@ -563,7 +612,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     const unsubscribe = subscribeToCompanionEvents(
       connection,
       (event) => {
-        setLive(true);
         if (event.event?.eventKind === 'activity') {
           overview.activity();
           history.activity();
@@ -573,7 +621,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         }
       },
       () => {
-        setLive(false);
         // QR hosts still poll over REST when their optional event stream closes.
         if (connection.authMode === 'account') setHostStatus('unreachable');
       },
@@ -651,34 +698,20 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     return subscribeToWatchRequests(handleWatchRequest);
   }, [connection, handleWatchRequest]);
 
+  /** Rejects with the host's reason; the thread shows it beside the message. */
   const sendMessage = useCallback(
     async (
       threadId: string,
       sessionId: string | undefined,
       input: string | Parameters<typeof sendThreadMessage>[3],
     ) => {
-      if (!connection) return;
+      if (!connection) throw new Error('Connect to your computer first.');
       setError(null);
-      try {
-        await sendThreadMessage(connection, threadId, sessionId, input);
-        await Promise.all([
-          refresh(),
-          focusedThread.current === threadId && selectThread(threadId),
-        ]);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to send message.');
-        throw err;
-      }
+      await sendThreadMessage(connection, threadId, sessionId, input);
+      void refresh();
+      if (focusedThread.current === threadId) await selectThread(threadId);
     },
     [connection, refresh, selectThread],
-  );
-
-  const prepareAttachments = useCallback(
-    async (attachments: ChatAttachmentInput[]): Promise<ChatAttachment[]> => {
-      if (!connection) return [];
-      return prepareChatAttachments(connection, attachments);
-    },
-    [connection],
   );
 
   const searchFiles = useCallback(
@@ -752,11 +785,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       usingCachedOverview,
       hostStatus,
       threads,
-      selectedThreadId,
-      loadedThread,
       loading,
-      live,
-      lastUpdatedAt,
       error,
       pendingThreadId,
       consumePendingThread,
@@ -772,7 +801,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       selectThread,
       startWorkflow,
       sendMessage,
-      prepareAttachments,
       searchFiles,
       searchSkills,
       fetchSignalDetail,
@@ -789,8 +817,6 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       error,
       fetchSignalDetail,
       interrupt,
-      lastUpdatedAt,
-      live,
       loading,
       openOnDesktop,
       overview,
@@ -807,10 +833,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       selectThread,
       selectHost,
       selectWorkspace,
-      loadedThread,
-      selectedThreadId,
       sendMessage,
-      prepareAttachments,
       searchFiles,
       searchSkills,
       setManualConnection,
@@ -819,7 +842,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return <CompanionContext.Provider value={value}>{children}</CompanionContext.Provider>;
+  return (
+    <CompanionContext.Provider value={value}>
+      <ThreadHistoryContext.Provider value={loadedThread}>{children}</ThreadHistoryContext.Provider>
+    </CompanionContext.Provider>
+  );
 }
 
 function sameConnectionRoute(left: CompanionConnection, right: CompanionConnection): boolean {
@@ -839,6 +866,14 @@ export function useCompanion(): CompanionContextValue {
   if (!value) throw new Error('useCompanion must be used inside CompanionProvider');
   return value;
 }
+
+/** The open thread's transcript, or null until it loads. Updates independently. */
+export function useThreadHistory(threadId: string): ChatMessage[] | null {
+  const history = useContext(ThreadHistoryContext);
+  return history?.threadId === threadId ? history.messages : null;
+}
+
+const NO_THREADS: MobileChatThreadSummary[] = [];
 
 function parseCompanionUrl(url: string | null):
   | { type: 'workflow'; actionId: string; workspaceId?: string }

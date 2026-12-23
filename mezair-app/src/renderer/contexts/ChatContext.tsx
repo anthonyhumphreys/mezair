@@ -24,6 +24,7 @@ import {
 import type { ExternalAgentAnswer } from '../../shared/ag-ui';
 import type { AgentUIIntent, AgentUIPlanIntent } from '../../shared/agent-ui-intents';
 import type {
+  CodexMode,
   AgentProvider,
   ChatAttachment,
   ChatArtifact,
@@ -184,7 +185,7 @@ export interface ChatContextValue {
   switchPersona: (persona: Persona) => Promise<void>;
   interrupt: () => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
-  invalidateThreadAccess: (threadId: string) => Promise<void>;
+  invalidateThreadAccess: (threadId: string, nextMode?: CodexMode) => Promise<void>;
   startNewSession: () => Promise<string | undefined>;
   ensureChatThread: (firstPrompt?: string) => Promise<string>;
   loadHistory: () => Promise<void>;
@@ -1142,12 +1143,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [discardPendingStreamEntry, persistAssistantForSession]);
 
   const stopThreadLiveSession = useCallback(
-    async (threadId: string) => {
+    async (threadId: string, nextMode?: CodexMode) => {
       const existing = threadSessionStops.current.get(threadId);
-      if (existing) return existing;
+      if (existing) {
+        // Record a choice made while an earlier stop is still draining.
+        if (nextMode) await window.mezair.chat.invalidateThreadAccess(threadId, nextMode);
+        return existing;
+      }
       const liveSession = liveSessionsByThreadIdRef.current[threadId];
       // Revoke main authority immediately, including starts which have not returned a session ID.
-      const stopRequest = window.mezair.chat.invalidateThreadAccess(threadId);
+      const stopRequest = window.mezair.chat.invalidateThreadAccess(threadId, nextMode);
       void stopRequest.catch(() => undefined);
       const stopping = (async () => {
         if (liveSession) {
@@ -2414,7 +2419,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
 
       if (activeWorkspace) await awaitThreadAccessChange(activeWorkspace.id, thread.id);
-      let threadPermissionMode: import('../../shared/types').CodexMode = 'read-only';
+      let threadPermissionMode: CodexMode = 'read-only';
       let permissionProfile: import('../../shared/agent-access').PermissionProfile = 'default';
       try {
         if (activeWorkspace) assertThreadAccessReady(activeWorkspace.id, thread.id);

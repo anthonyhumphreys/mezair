@@ -10,6 +10,8 @@ import {
 } from './thread-checkout.service.js';
 import { randomUUID } from 'node:crypto';
 import type {
+  CodexMode,
+  DesktopAccessChoices,
   AgentProvider,
   ChatAttachment,
   ChatGoalSnapshot,
@@ -22,6 +24,7 @@ import type {
 } from '../../shared/types.js';
 import { getDb } from '../db/database.js';
 import { isAgentProvider } from '../../shared/agent-providers.js';
+import { constrainPermissionMode, isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { revokeThreadSharesInBackground } from './share-deletion-hooks.js';
 
 interface TemporaryChatRecord {
@@ -1026,6 +1029,83 @@ export function setChatThreadProviderThreadId(
        WHERE id = ?`,
     )
     .run(providerThreadId, provider, new Date().toISOString(), threadId);
+}
+
+/**
+ * Access last applied to or chosen for a thread. Desktop owns the choice in its window;
+ * this copy lets other surfaces resume a thread without exceeding it.
+ */
+export function getChatThreadAccessMode(threadId: string): CodexMode | null {
+  const row = getDb().prepare('SELECT access_mode FROM chat_threads WHERE id = ?').get(threadId) as
+    { access_mode: string | null } | undefined;
+  return isPermissionMode(row?.access_mode) ? row.access_mode : null;
+}
+
+let desktopAccessReported = false;
+let workspaceAccessLimits = new Map<string, CodexMode>();
+let threadsWithOwnAccess = new Set<string>();
+
+export function hasDesktopReportedAccess(): boolean {
+  return desktopAccessReported;
+}
+
+/** The default the user chose for a workspace, once Desktop has reported it. */
+export function getWorkspaceAccessLimit(workspaceId: string): CodexMode | undefined {
+  return workspaceAccessLimits.get(workspaceId);
+}
+
+/**
+ * Import the choices the desktop window keeps. Until it reports, a thread with no recorded
+ * access may be one the user restricted. A workspace default only ever lowers its threads
+ * here: Desktop records any increase when it next runs the thread.
+ */
+export function reportDesktopThreadAccess({ threads, workspaces }: DesktopAccessChoices): void {
+  const db = getDb();
+  const importLevel = db.prepare(
+    'UPDATE chat_threads SET access_mode = ? WHERE id = ? AND access_mode IS NULL',
+  );
+  const list = db.prepare('SELECT id, access_mode FROM chat_threads WHERE workspace_id = ?');
+  const setLevel = db.prepare('UPDATE chat_threads SET access_mode = ? WHERE id = ?');
+  db.transaction(() => {
+    for (const [threadId, mode] of Object.entries(threads)) importLevel.run(mode, threadId);
+    for (const [workspaceId, limit] of Object.entries(workspaces)) {
+      const rows = list.all(workspaceId) as { id: string; access_mode: string | null }[];
+      for (const { id, access_mode: recorded } of rows) {
+        if (Object.hasOwn(threads, id)) continue;
+        const mode = isPermissionMode(recorded) ? constrainPermissionMode(recorded, limit) : limit;
+        if (mode !== recorded) setLevel.run(mode, id);
+      }
+    }
+  })();
+  workspaceAccessLimits = new Map(Object.entries(workspaces));
+  threadsWithOwnAccess = new Set(Object.keys(threads));
+  desktopAccessReported = true;
+}
+
+/**
+ * The known limit for a thread. A run that started earlier can record its old access again,
+ * so the workspace default still applies unless the thread has its own choice.
+ */
+export function getChatThreadAccessLimit(threadId: string): CodexMode | undefined {
+  const recorded = getChatThreadAccessMode(threadId) ?? undefined;
+  if (threadsWithOwnAccess.has(threadId)) return recorded;
+  const workspaceId = getChatThread(threadId)?.workspaceId;
+  const inherited = workspaceId ? getWorkspaceAccessLimit(workspaceId) : undefined;
+  return recorded && inherited
+    ? constrainPermissionMode(recorded, inherited)
+    : (recorded ?? inherited);
+}
+
+/** The most access another surface may resume this thread with. */
+export function getChatThreadAccessCeiling(threadId: string): CodexMode {
+  return getChatThreadAccessLimit(threadId) ?? (desktopAccessReported ? 'on-request' : 'read-only');
+}
+
+export function setChatThreadAccessMode(threadId: string, mode: CodexMode): void {
+  if (isTemporaryChatThread(threadId)) return;
+  getDb()
+    .prepare('UPDATE chat_threads SET access_mode = ? WHERE id = ? AND access_mode IS NOT ?')
+    .run(mode, threadId, mode);
 }
 
 export function setChatSessionProviderTurnId(

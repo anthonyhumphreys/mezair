@@ -281,7 +281,7 @@ export function StatusPill({
 }) {
   return (
     <View style={[statusPillStyle, { backgroundColor: background }]}>
-      <Text style={{ color, fontWeight: '800', fontSize: 12 }}>{label}</Text>
+      <Text style={{ color, fontWeight: '600', fontSize: 12 }}>{label}</Text>
     </View>
   );
 }
@@ -296,7 +296,7 @@ export const scrollContentStyle = {
 export const titleStyle = {
   color: companionColors.ink,
   fontSize: 17,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 export const bodyStyle = {
   color: companionColors.muted,
@@ -337,13 +337,13 @@ const screenTitleStyle = {
   color: companionColors.ink,
   fontSize: 30,
   lineHeight: 36,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
   letterSpacing: 0,
 };
 const eyebrowStyle = {
   color: companionColors.subtle,
   fontSize: 12,
-  fontWeight: '800' as const,
+  fontWeight: '600' as const,
   letterSpacing: 0,
 };
 const panelBaseStyle = {
@@ -385,7 +385,7 @@ const sectionHeaderStyle = {
 const sectionTitleStyle = {
   color: companionColors.ink,
   fontSize: 18,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const countPillStyle = {
   minWidth: 30,
@@ -400,7 +400,7 @@ const countPillStyle = {
 const countPillTextStyle = {
   color: companionColors.subtle,
   fontSize: 13,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const emptyStateStyle = {
   borderColor: companionColors.borderSubtle,
@@ -438,10 +438,10 @@ const buttonStyles = {
   },
 };
 const buttonTextStyles = {
-  primary: { color: companionColors.onDark, fontSize: 15, fontWeight: '900' as const },
-  secondary: { color: companionColors.ink, fontSize: 15, fontWeight: '800' as const },
-  danger: { color: companionColors.red, fontSize: 15, fontWeight: '900' as const },
-  success: { color: companionColors.onDark, fontSize: 15, fontWeight: '900' as const },
+  primary: { color: companionColors.onDark, fontSize: 15, fontWeight: '700' as const },
+  secondary: { color: companionColors.ink, fontSize: 15, fontWeight: '600' as const },
+  danger: { color: companionColors.red, fontSize: 15, fontWeight: '700' as const },
+  success: { color: companionColors.onDark, fontSize: 15, fontWeight: '700' as const },
 };
 const disabledStyle = { opacity: 0.46 };
 const statusPillStyle = {
@@ -522,11 +522,11 @@ const signalGridStyle = {
 };
 const signalLabelStyle = {
   fontSize: 11,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const signalValueStyle = {
   fontSize: 22,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const signalDetailStyle = {
   fontSize: 12,
@@ -550,14 +550,14 @@ const blockedNoticeMarkStyle = {
   color: companionColors.onDark,
   textAlign: 'center' as const,
   fontSize: 13,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };
 const blockedNoticeTextStyle = {
   flex: 1,
   color: companionColors.red,
   fontSize: 13,
   lineHeight: 19,
-  fontWeight: '800' as const,
+  fontWeight: '600' as const,
 };
 const attentionPanelStyle = {
   borderWidth: 1,
@@ -578,5 +578,5 @@ const attentionHeaderStyle = {
 const attentionTitleStyle = {
   fontSize: 20,
   lineHeight: 25,
-  fontWeight: '900' as const,
+  fontWeight: '700' as const,
 };

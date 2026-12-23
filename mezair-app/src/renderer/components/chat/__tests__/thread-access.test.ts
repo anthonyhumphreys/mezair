@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CHAT_ACCESS_LEVELS,
   readThreadAccessStore,
+  storedAccessChoices,
   applyWorkspaceAccessDefault,
   writeThreadAccessStore,
   resolveThreadAccessSelection,
@@ -640,5 +641,51 @@ describe('resolveChatAccessDisplay / resolveThreadAccessDisplay', () => {
     expect(resolveChatAccessDisplay([], 'read-only', undefined, 'Choose a replacement').label).toBe(
       'Choose access',
     );
+  });
+});
+
+describe('storedAccessChoices', () => {
+  const stub = (entries: Record<string, string>) =>
+    vi.stubGlobal('localStorage', {
+      length: Object.keys(entries).length,
+      key: (index: number) => Object.keys(entries)[index] ?? null,
+      getItem: (key: string) => entries[key] ?? null,
+    });
+
+  it('collects thread choices and the strictest default for each workspace', () => {
+    stub({
+      unrelated: 'full-access',
+      'mezair:workspace-access-default:report-a': 'read-only',
+      'mezair:workspace-access-default:report-b': 'not-a-level',
+      'mezair:chat-thread-access:v1:report-a': JSON.stringify({
+        defaultLevel: 'full-access',
+        defaultSelected: true,
+        threads: { one: 'on-request' },
+      }),
+      'mezair:chat-thread-access:v1:report-c': JSON.stringify({
+        defaultLevel: 'read-only',
+        threads: {},
+      }),
+    });
+    const choices = storedAccessChoices();
+    expect(choices).toMatchObject({
+      threads: { one: 'on-request' },
+      workspaces: { 'report-a': 'read-only', 'report-b': 'read-only' },
+    });
+    expect(choices?.workspaces).not.toHaveProperty('report-c');
+    vi.unstubAllGlobals();
+  });
+
+  it('includes a default that could not be saved', () => {
+    stub({});
+    applyWorkspaceAccessDefault('report-unsaved', 'read-only');
+    expect(storedAccessChoices()?.workspaces).toMatchObject({ 'report-unsaved': 'read-only' });
+    vi.unstubAllGlobals();
+  });
+
+  it('reports nothing when storage is unavailable', () => {
+    vi.stubGlobal('localStorage', undefined);
+    expect(storedAccessChoices()).toBeNull();
+    vi.unstubAllGlobals();
   });
 });

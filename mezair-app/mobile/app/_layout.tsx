@@ -39,12 +39,22 @@ export default function RootLayout() {
           />
           <Stack.Screen name="work-items" options={{ title: 'Work items' }} />
           <Stack.Screen
+            name="workspace"
+            options={{ title: 'Workspace', headerBackButtonDisplayMode: 'minimal' }}
+          />
+          <Stack.Screen
+            name="signal"
+            options={{ title: 'Detail', headerBackButtonDisplayMode: 'minimal' }}
+          />
+          <Stack.Screen
+            name="reviews"
+            options={{ title: 'Reviews & security', headerBackButtonDisplayMode: 'minimal' }}
+          />
+          <Stack.Screen
             name="new-task"
             options={{
               title: 'New task',
-              presentation: 'formSheet',
-              sheetGrabberVisible: true,
-              sheetAllowedDetents: [0.75, 1],
+              presentation: 'modal',
             }}
           />
         </Stack>

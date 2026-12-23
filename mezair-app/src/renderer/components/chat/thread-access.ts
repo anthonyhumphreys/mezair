@@ -1,4 +1,4 @@
-import type { AgentProvider, CodexMode } from '../../../shared/types';
+import type { AgentProvider, CodexMode, DesktopAccessChoices } from '../../../shared/types';
 import { constrainPermissionMode } from '../../../../cloud/contract/permissions';
 import {
   isAgentProvider,
@@ -485,6 +485,54 @@ function storage(): Storage | null {
   }
 }
 
+const WORKSPACE_ACCESS_DEFAULT_PREFIX = 'mezair:workspace-access-default:';
+
+export function workspaceAccessDefaultKey(workspaceId: string): string {
+  return `${WORKSPACE_ACCESS_DEFAULT_PREFIX}${workspaceId}`;
+}
+
+/** The explicit choices this window has stored, or null when they cannot be read. */
+export function storedAccessChoices(): DesktopAccessChoices | null {
+  const local = storage();
+  if (!local) return null;
+  const choices: DesktopAccessChoices = { threads: {}, workspaces: {} };
+  const limit = (workspaceId: string, level: CodexMode) => {
+    const current = choices.workspaces[workspaceId];
+    choices.workspaces[workspaceId] = current ? constrainPermissionMode(current, level) : level;
+  };
+  try {
+    for (let index = 0; index < local.length; index += 1) {
+      const key = local.key(index);
+      if (key?.startsWith(WORKSPACE_ACCESS_DEFAULT_PREFIX)) {
+        const level = local.getItem(key);
+        // An unreadable default may have been a restriction.
+        limit(
+          key.slice(WORKSPACE_ACCESS_DEFAULT_PREFIX.length),
+          isChatAccessLevel(level) ? level : 'read-only',
+        );
+      } else if (key?.startsWith(THREAD_ACCESS_STORAGE_PREFIX)) {
+        readThreadAccessStore(key.slice(THREAD_ACCESS_STORAGE_PREFIX.length));
+      }
+    }
+    // Reading fills the cache, which also holds choices that could not be saved.
+    for (const [workspaceId, store] of accessStores) {
+      if (!workspaceId) continue;
+      Object.assign(choices.threads, store.threads);
+      if (store.defaultSelected) limit(workspaceId, store.defaultLevel);
+    }
+  } catch {
+    return null;
+  }
+  return choices;
+}
+
+/** Tell the main process, so another surface cannot resume a thread with more access. */
+export function reportStoredAccess(): void {
+  if (typeof window === 'undefined') return;
+  const choices = storedAccessChoices();
+  if (choices) void window.mezair?.chat?.reportThreadAccess?.(choices)?.catch(console.error);
+}
+
 const accessStores = new Map<string, ThreadAccessStore>();
 const accessListeners = new Map<string, Set<() => void>>();
 const accessChanges = new Map<string, Promise<void>>();
@@ -598,6 +646,7 @@ export function writeThreadAccessStore(workspaceId: string, store: ThreadAccessS
   } catch {
     // Storage full/unavailable — the chip still works for the session.
   }
+  reportStoredAccess();
 }
 
 /** Workspace settings also update the live selection when chat is unmounted. */

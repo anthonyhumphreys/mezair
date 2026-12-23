@@ -41,7 +41,7 @@ import {
   listProviderConnections,
   removeProviderConnection,
 } from '../main/services/cloud-environment.service.js';
-import { isEnvironmentProviderId } from '../../cloud/contract/environment.js';
+import { isCustomerEnvironmentProvider } from '../../cloud/contract/environment.js';
 import { requiresDeviceProviderSignIn } from '../shared/sync-backend.js';
 import {
   listCompanionEnrollmentPolicies,
@@ -484,9 +484,9 @@ function cmdProvider(sub: string | undefined): void {
     }
     case 'add': {
       const provider = process.argv[4];
-      if (!isEnvironmentProviderId(provider)) {
+      if (!isCustomerEnvironmentProvider(provider)) {
         console.error(
-          'usage: provider add <aws-lambda-microvm|cloudflare-sandbox|vercel-sandbox|mezair-managed> [--name <name>] [--config <json>] [--secret <json>]',
+          'usage: provider add <aws-lambda-microvm|cloudflare-sandbox|vercel-sandbox> [--name <name>] [--config <json>] [--secret <json>]',
         );
         process.exit(1);
       }
@@ -545,11 +545,9 @@ function cmdProvider(sub: string | undefined): void {
 }
 
 /**
- * ENV-01/ENV-09: `env request` creates a `provision-environment` job —
- * `mezair-managed` provisions on Mezair capacity (an enrollment code staged via
- * environment.bootstrap), BYO providers wait for a provisioner-capable
- * device holding the connection. `env terminate` records durable reap
- * intent; teardown lands wherever the provider lives.
+ * Customer connections can request an environment from the daemon.
+ * Managed workers require interactive Chat review. Listing and teardown
+ * remain available for every provider.
  */
 async function cmdEnv(sub: string | undefined): Promise<void> {
   boot();
@@ -562,9 +560,13 @@ async function cmdEnv(sub: string | undefined): Promise<void> {
     case 'request': {
       const provider = process.argv[4];
       const ttlSeconds = Number(arg('--ttl'));
-      if (!isEnvironmentProviderId(provider) || !Number.isFinite(ttlSeconds) || ttlSeconds < 60) {
+      if (
+        !isCustomerEnvironmentProvider(provider) ||
+        !Number.isFinite(ttlSeconds) ||
+        ttlSeconds < 60
+      ) {
         console.error(
-          'usage: env request <aws-lambda-microvm|cloudflare-sandbox|vercel-sandbox|mezair-managed> --ttl <seconds> [--image <ref>] [--name <name>] [--connection <id>]',
+          'usage: env request <aws-lambda-microvm|cloudflare-sandbox|vercel-sandbox> --ttl <seconds> [--image <ref>] [--name <name>] [--connection <id>]',
         );
         process.exit(1);
       }

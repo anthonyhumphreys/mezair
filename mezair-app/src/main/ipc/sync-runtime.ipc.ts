@@ -1,8 +1,14 @@
+import { attachHandoffSignIn } from '../services/mesh-handoff.service.js';
+import { isCloudInput, type CloudOutput } from '../../shared/cloud-live.js';
+import type { PrivateChannel } from '../services/cloud-live.service.js';
 import { isAgentProvider } from '../../shared/agent-providers.js';
 import { sharesSourceCredential } from '../../shared/remote-chat.js';
 import { hasRemoteChatBinding } from '../services/remote-chat-binding.js';
 import {
   createRemoteChat,
+  attachCloudSession,
+  reviewCloudLaunch,
+  readRemoteCloudPatch,
   endRemoteChat,
   listRemoteChats,
   getRemoteChat,
@@ -12,7 +18,8 @@ import {
 import { isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { isReasoningEffort } from '../../shared/codex-models.js';
 import { setMeshMaximumPermissionMode } from '../services/mesh-worker.service.js';
-import { BrowserWindow, ipcMain } from 'electron';
+import { writeFile } from 'node:fs/promises';
+import { BrowserWindow, ipcMain, dialog } from 'electron';
 import {
   cancelHostedSyncSignIn,
   connectHostedSync,
@@ -124,6 +131,89 @@ function expectedChatScope(payload: Record<string, unknown>) {
 }
 
 export function registerSyncRuntimeHandlers(): void {
+  // Only the subscribing window sees live authentication or terminal IO.
+  // Detach on navigation, close or replacement. Nothing enters the event log.
+  const live = new Map<number, { id: string; close: () => void; channel?: PrivateChannel }>();
+  ipcMain.handle(
+    'sync-runtime:cloud-live-open',
+    async (event, id: unknown, chatId: unknown, attemptId: unknown) => {
+      if (
+        typeof id !== 'string' ||
+        !/^[a-f0-9-]{36}$/.test(id) ||
+        typeof chatId !== 'string' ||
+        typeof attemptId !== 'string'
+      )
+        return false;
+      const sender = event.sender;
+      const key = sender.id;
+      live.get(key)?.close();
+      const close = () => {
+        if (live.get(key) !== entry) return;
+        live.delete(key);
+        sender.off('destroyed', close);
+        sender.off('did-start-navigation', close);
+        entry.channel?.close();
+      };
+      const entry: { id: string; close: () => void; channel?: PrivateChannel } = { id, close };
+      live.set(key, entry);
+      sender.once('destroyed', close);
+      sender.once('did-start-navigation', close);
+      try {
+        const output = (msg: CloudOutput) => {
+          if (live.get(key) === entry && !sender.isDestroyed())
+            sender.send('sync-runtime:cloud-live-output', id, msg);
+        };
+        const channel = chatId.startsWith('handoff:')
+          ? attachHandoffSignIn(chatId.slice(8), attemptId, output)
+          : await attachCloudSession(chatId, attemptId, output);
+        if (!channel || live.get(key) !== entry) {
+          channel?.close();
+          close();
+          return false;
+        }
+        entry.channel = channel;
+        return true;
+      } catch {
+        close();
+        return false;
+      }
+    },
+  );
+  ipcMain.handle('sync-runtime:cloud-live-input', (event, id: unknown, msg: unknown) => {
+    const entry = live.get(event.sender.id);
+    return !!entry && entry.id === id && isCloudInput(msg) && entry.channel?.send(msg) === true;
+  });
+  ipcMain.handle('sync-runtime:cloud-live-close', (event, id: unknown) => {
+    const entry = live.get(event.sender.id);
+    if (entry && entry.id === id) entry.close();
+  });
+  ipcMain.handle(
+    'sync-runtime:remote-cloud-patch',
+    async (event, payload: unknown, save: unknown) => {
+      if (!isRecord(payload)) throw new Error('Choose a cloud patch.');
+      const request = {
+        chatId: requiredText(payload, 'chatId'),
+        turnId: requiredText(payload, 'turnId'),
+        repositoryId: requiredText(payload, 'repositoryId'),
+      };
+      if (save !== true) return readRemoteCloudPatch(request);
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (!parent) throw new Error('Choose a window to save the patch.');
+      const result = await dialog.showSaveDialog(parent, {
+        title: 'Save cloud changes',
+        defaultPath: 'mezair-changes.patch',
+        filters: [{ name: 'Git patch', extensions: ['patch'] }],
+      });
+      if (result.canceled || !result.filePath) return null;
+      const patch = await readRemoteCloudPatch(request);
+      await writeFile(result.filePath, patch, { flag: 'wx', mode: 0o600 });
+      return '';
+    },
+  );
+  ipcMain.handle('sync-runtime:review-cloud-launch', (_event, payload: unknown) => {
+    if (!isRecord(payload)) throw new Error('Choose a workspace.');
+    return reviewCloudLaunch(requiredText(payload, 'workspaceId'), expectedChatScope(payload));
+  });
   ipcMain.handle('sync-runtime:remote-chat-create', (_event, payload: unknown) => {
     if (
       !isRecord(payload) ||
@@ -157,17 +247,43 @@ export function registerSyncRuntimeHandlers(): void {
       credentialChoice !== 'codex-host-auth' &&
       credentialChoice !== 'codex-account' &&
       credentialChoice !== 'openai-api-key' &&
+      credentialChoice !== 'mezair-included' &&
+      credentialChoice !== 'claude-terminal' &&
       credentialChoice !== 'cloud-provider'
     ) {
       throw new Error('Unsupported remote credential choice');
     }
-    if (sharesSourceCredential(credentialChoice) && payload.grantApproved !== true)
+    if (credentialChoice === 'mezair-included' && target !== 'mezair-hosted-cloud')
+      throw new Error('This route requires a reviewed managed worker.');
+    if (target === 'mezair-hosted-cloud' && credentialChoice === 'codex-host-auth')
+      throw new Error('Sign in directly on a managed worker.');
+    const ttl = payload.reviewedTtlSeconds;
+    if (
+      target === 'mezair-hosted-cloud' &&
+      (typeof ttl !== 'number' || !Number.isSafeInteger(ttl) || ttl < 60 || ttl > 1800)
+    )
+      throw new Error('Review the available worker time before starting a hosted session.');
+    const cloud =
+      target === 'mezair-hosted-cloud' ||
+      credentialChoice === 'cloud-provider' ||
+      credentialChoice === 'claude-terminal' ||
+      payload.reviewedPin !== undefined;
+    if (
+      cloud &&
+      (typeof payload.reviewedPin !== 'string' || !/^[a-f0-9]{64}$/.test(payload.reviewedPin))
+    )
+      throw new Error('Review this checkout before starting the worker.');
+    if ((sharesSourceCredential(credentialChoice) || cloud) && payload.grantApproved !== true)
       throw new Error('Confirm credential access for this session before sending.');
     if (payload.reasoningEffort !== undefined && !isReasoningEffort(payload.reasoningEffort)) {
       throw new Error('Remote chat requires a supported reasoning effort');
     }
     return createRemoteChat({
       expectedScope: expectedChatScope(payload),
+      ...(cloud ? { reviewedPin: requiredText(payload, 'reviewedPin') } : {}),
+      ...(target === 'mezair-hosted-cloud' && typeof ttl === 'number'
+        ? { reviewedTtlSeconds: ttl }
+        : {}),
       workspaceId: requiredText(payload, 'workspaceId'),
       ...(target === undefined ? {} : { target }),
       ...(targetEnrollmentId === undefined ? {} : { targetEnrollmentId }),
@@ -667,6 +783,7 @@ export function registerSyncRuntimeHandlers(): void {
       payload['sessionId'],
       payload['targetEnrollmentId'],
       cloudAuthChoice,
+      payload.grantApproved === true,
     );
   });
 

@@ -450,6 +450,30 @@ CREATE TABLE IF NOT EXISTS environments (
 );
 CREATE INDEX IF NOT EXISTS idx_environments_account ON environments (account_id, state);
 CREATE INDEX IF NOT EXISTS idx_environments_enrollment ON environments (enrollment_id);
+-- Per-account ledger. Reserve BEFORE provider dispatch, including concurrent
+-- starts. Each new boot is a distinct reservation. Only a provider-confirmed
+-- stop can return unused seconds. No prompts, credentials or Stripe identifiers.
+CREATE TABLE IF NOT EXISTS cloud_compute (
+  id INTEGER PRIMARY KEY,
+  environment_id TEXT NOT NULL,
+  period_end INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  seconds INTEGER NOT NULL,
+  stopped_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_compute_period ON cloud_compute(period_end);
+CREATE TABLE IF NOT EXISTS cloud_inference (
+  request_id TEXT PRIMARY KEY,
+  attempt_id TEXT NOT NULL,
+  period_end INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  input_tokens INTEGER,
+  output_tokens INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_inference_period ON cloud_inference(period_end);
+CREATE INDEX IF NOT EXISTS idx_cloud_inference_time ON cloud_inference(created_at);
+CREATE INDEX IF NOT EXISTS idx_cloud_inference_active ON cloud_inference(created_at) WHERE state='reserved';
 -- ENV-06 per-attempt credential grants: sealed envelopes bound to
 -- (job, attempt, fence, target). The backend stores but cannot open them —
 -- they are never journaled and never sync entities. Rows drop at expiry or

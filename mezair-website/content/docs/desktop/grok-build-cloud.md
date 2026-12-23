@@ -17,7 +17,7 @@ These steps apply only to Desktop builds that include the **Grok Build Cloud** p
 ## Connect
 
 1. In a regular Desktop chat, open **Chat setup → Provider cloud sessions → Grok Build Cloud**. Earlier builds put **Grok Build Cloud** beside **Run on**. Your draft and chat history stay in the thread. You can also open **Settings → Sync & Mesh → Cloud agents → Grok Build Cloud**.
-2. If you already connected **Cursor SDK** in Desktop, try **Load Grok Build agents**. If that connection lacks permission, create a personal Grok Build API key with **Run agents** access and save it in **Grok Build Cloud key (Run agents)**. A separate Cloud key doesn't replace the legacy worker credential.
+2. Create a personal Grok Build API key with **Run agents** access and save it in **Grok Build Cloud key (Run agents)**. The Cloud panel uses its own key. Keep worker credentials separate.
 3. Select **Load Grok Build agents**, then choose an agent and check its latest run. To start a new one, follow the launch steps below.
 
 Use the settings field for the key, not Chat, a workflow or a repository file. Mezair saves the key encrypted on this device. **Remove saved Cloud key** removes the separate key from Mezair; revoke it in Grok Build if you also want to invalidate it there. Removing the key does not stop existing runs.

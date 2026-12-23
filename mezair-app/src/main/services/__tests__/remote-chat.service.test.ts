@@ -1,3 +1,7 @@
+vi.mock('../cloud-worker-access.service.js', () => ({
+  verifyCustomerWorker: vi.fn(async () => true),
+}));
+import { verifyCustomerWorker } from '../cloud-worker-access.service.js';
 import { BackendRpcError } from '../sync-backend-client.service.js';
 import { randomUUID } from 'node:crypto';
 import { sealMeshMachineFrame } from '../mesh-host-client.service';
@@ -44,10 +48,26 @@ let openedTaskResult: unknown = {
   resumeHandle: 'provider-thread-1',
 };
 let cloudProviderEnabled = true;
+function releaseReceipt(environmentId: string, confirmed = true) {
+  const now = new Date().toISOString();
+  return {
+    environment: {
+      environmentId,
+      provider: 'mezair-managed' as const,
+      createdBy: 'managed',
+      createdAt: now,
+      updatedAt: now,
+      ...(confirmed
+        ? { state: 'terminated' as const, reapedAt: now }
+        : { state: 'reap-requested' as const, reapRequestedAt: now }),
+    },
+  };
+}
 const environmentRequests: Array<{ environmentId: string; displayName: string }> = [];
 let hostedEnvironments: Array<{
   environmentId: string;
   provider: 'mezair-managed';
+  handle: { cloudAgentRoute: string };
   state: 'provisioning' | 'enrolled' | 'running' | 'suspended' | 'expired';
   enrollmentId?: string;
 }> = [];
@@ -192,6 +212,7 @@ beforeEach(() => {
     },
     reapHostedEnvironment: async (environmentId) => {
       hostedEnvironments = hostedEnvironments.filter((row) => row.environmentId !== environmentId);
+      return releaseReceipt(environmentId);
     },
   }));
 });
@@ -532,6 +553,7 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'expired',
       },
     ];
@@ -559,7 +581,7 @@ describe('remote chat controller', () => {
         started.resolve();
         return reply.promise;
       },
-      reapHostedEnvironment: async () => undefined,
+      reapHostedEnvironment: async (environmentId) => releaseReceipt(environmentId),
     }));
     const creating = createRemoteChat({
       ...input,
@@ -602,12 +624,22 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'running',
         enrollmentId: 'enr-hosted',
       },
     ];
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-hosted', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-hosted',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+      ],
     });
     await vi.advanceTimersByTimeAsync(3000);
     expect(getRemoteChat(created.id)).toMatchObject({
@@ -619,6 +651,37 @@ describe('remote chat controller', () => {
     expect(mismatch).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a session closed to new work until the provider confirms the right deletion', async () => {
+    db.prepare(
+      "INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a','A',datetime('now'),datetime('now'))",
+    ).run();
+    db.prepare(
+      "INSERT OR IGNORE INTO chat_threads (id,workspace_id,persona_id,title) VALUES ('thread-a','workspace-a','codex','Thread A')",
+    ).run();
+    const created = await createRemoteChat({
+      ...input,
+      provider: 'codex',
+      target: 'mezair-hosted-cloud',
+      sourceThreadId: 'thread-a',
+    });
+    let phase = 0;
+    configureRemoteChatContext(() => ({
+      ...context,
+      reapHostedEnvironment: async (id) => {
+        if (++phase === 1) return releaseReceipt(id, false);
+        if (phase === 2) return releaseReceipt('other-environment');
+        return releaseReceipt(id);
+      },
+    }));
+    expect((await endRemoteChat(created.id)).state).toBe('ending');
+    expect((await cancelRemoteChat(created.id)).state).toBe('ending');
+    await remoteChatTick();
+    expect(getRemoteChat(created.id)?.state).toBe('ending');
+    await remoteChatTick();
+    expect(getRemoteChat(created.id)).toMatchObject({ state: 'ended' });
+    expect(phase).toBe(3);
   });
 
   it('ends a hosted chat, reaps its environment, and rejects future turns', async () => {
@@ -642,6 +705,7 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'provisioning',
       },
     ];
@@ -742,7 +806,14 @@ describe('remote chat controller', () => {
     expect(hostedEnvironments).toEqual([]);
 
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-byovm', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-byovm',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'vercel-sandbox',
+        },
+      ],
     });
     const customerOwnedRun = await createRemoteChat({
       ...input,
@@ -801,12 +872,22 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'enrolled',
         enrollmentId: 'enr-hosted',
       },
     ];
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-hosted', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-hosted',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+      ],
     });
     await remoteChatTick();
     expect(getRemoteChat(created.id)).toMatchObject({
@@ -882,12 +963,22 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'enrolled',
         enrollmentId: 'enr-hosted',
       },
     ];
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-hosted', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-hosted',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+      ],
     });
     await remoteChatTick();
     await remoteChatTick();
@@ -916,8 +1007,22 @@ describe('remote chat controller', () => {
     hostedEnvironments[0]!.enrollmentId = 'enr-hosted-next';
     resolveDevice = () => ({
       devices: [
-        { enrollmentId: 'enr-hosted', revoked: false, enrollmentClass: 'ephemeral' },
-        { enrollmentId: 'enr-hosted-next', revoked: false, enrollmentClass: 'ephemeral' },
+        {
+          enrollmentId: 'enr-hosted',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+        {
+          enrollmentId: 'enr-hosted-next',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
       ],
     });
     await remoteChatTick();
@@ -980,12 +1085,22 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'enrolled',
         enrollmentId: 'enr-hosted',
       },
     ];
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-hosted', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-hosted',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+      ],
     });
     await remoteChatTick();
     await remoteChatTick();
@@ -1014,7 +1129,16 @@ describe('remote chat controller', () => {
     hostedEnvironments[0]!.state = 'enrolled';
     hostedEnvironments[0]!.enrollmentId = 'enr-hosted-fresh';
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-hosted-fresh', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-hosted-fresh',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+      ],
     });
     await remoteChatTick();
     expect(startInputs.at(-1)).toMatchObject({
@@ -1024,7 +1148,7 @@ describe('remote chat controller', () => {
     expect(startInputs.at(-1)).not.toHaveProperty('resumeThreadId');
   });
 
-  it('applies the idle suspension grace to cancelled hosted chats', async () => {
+  it('checkpoints immediately when cancelled during hosted sign-in', async () => {
     db.prepare(
       `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a', 'A', datetime('now'), datetime('now'))`,
     ).run();
@@ -1045,27 +1169,18 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'enrolled',
         enrollmentId: 'enr-hosted',
       },
     ];
     expect((await cancelRemoteChat(created.id)).state).toBe('cancelled');
-    const row = db.prepare('SELECT record_json FROM remote_chats WHERE id = ?').get(created.id) as {
-      record_json: string;
-    };
-    const record = JSON.parse(row.record_json) as Record<string, unknown>;
-    expect(record['hostedIdleSince']).toBeTypeOf('string');
-    record['hostedIdleSince'] = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    db.prepare('UPDATE remote_chats SET record_json = ? WHERE id = ?').run(
-      JSON.stringify(record),
-      created.id,
-    );
     await remoteChatTick();
     expect(getRemoteChat(created.id)?.state).toBe('paused');
     expect(hostedEnvironments[0]?.state).toBe('suspended');
   });
 
-  it('retries a failed first workspace preparation after idle suspension', async () => {
+  it('retries a failed first workspace preparation after immediate suspension', async () => {
     db.prepare(
       `INSERT OR IGNORE INTO workspaces (id, name, created_at, updated_at) VALUES ('workspace-a', 'A', datetime('now'), datetime('now'))`,
     ).run();
@@ -1122,26 +1237,27 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'enrolled',
         enrollmentId: 'enr-hosted',
       },
     ];
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-hosted', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-hosted',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+      ],
     });
     await remoteChatTick();
     await remoteChatTick();
     await remoteChatTick();
     expect(getRemoteChat(created.id)?.state).toBe('failed');
-    const row = db.prepare('SELECT record_json FROM remote_chats WHERE id = ?').get(created.id) as {
-      record_json: string;
-    };
-    const record = JSON.parse(row.record_json) as Record<string, unknown>;
-    record['hostedIdleSince'] = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    db.prepare('UPDATE remote_chats SET record_json = ? WHERE id = ?').run(
-      JSON.stringify(record),
-      created.id,
-    );
     await remoteChatTick();
     expect(getRemoteChat(created.id)?.state).toBe('paused');
 
@@ -1153,7 +1269,16 @@ describe('remote chat controller', () => {
     hostedEnvironments[0]!.state = 'enrolled';
     hostedEnvironments[0]!.enrollmentId = 'enr-hosted-fresh';
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-hosted-fresh', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-hosted-fresh',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+          issuedBySelf: true,
+          environmentId: hostedEnvironments[0]?.environmentId,
+        },
+      ],
     });
     await remoteChatTick();
     await remoteChatTick();
@@ -1215,6 +1340,7 @@ describe('remote chat controller', () => {
       {
         environmentId: created.environmentId!,
         provider: 'mezair-managed',
+        handle: { cloudAgentRoute: 'codex-account' },
         state: 'suspended',
       },
     ];
@@ -1241,11 +1367,41 @@ describe('remote chat controller', () => {
     });
   });
 
-  it.each(['cursor', 'devin', 'openai', 'azure', 'llmgateway'] as const)(
+  it('blocks the device shortcut to a managed worker before reading a reusable login', async () => {
+    resolveDevice = () => ({
+      devices: [
+        {
+          enrollmentId: 'enr-target',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'mezair-managed',
+        },
+      ],
+    });
+    await expect(
+      createRemoteChat({ ...input, provider: 'codex', credentialChoice: 'codex-host-auth' }),
+    ).rejects.toThrow(/verified customer/);
+    expect(calls).toEqual([]);
+  });
+  it('blocks a retired cloud launch before creating jobs', async () => {
+    resolveDevice = () => ({
+      devices: [{ enrollmentId: 'enr-target', revoked: false, enrollmentClass: 'ephemeral' }],
+    });
+    await expect(createRemoteChat({ ...input, provider: 'devin' })).rejects.toThrow(/retired/);
+    expect(calls).toEqual([]);
+  });
+  it.each(['cursor', 'openai', 'azure', 'llmgateway'] as const)(
     'uses configured cloud credentials for %s',
     async (provider) => {
       resolveDevice = () => ({
-        devices: [{ enrollmentId: 'enr-target', revoked: false, enrollmentClass: 'ephemeral' }],
+        devices: [
+          {
+            enrollmentId: 'enr-target',
+            revoked: false,
+            enrollmentClass: 'ephemeral',
+            provider: 'cloudflare-sandbox',
+          },
+        ],
       });
       const chat = await createRemoteChat({ ...input, provider });
       expect(chat.credentialChoice).toBe('cloud-provider');
@@ -1254,7 +1410,14 @@ describe('remote chat controller', () => {
 
   it('rejects disabled cloud providers before preparing any jobs', async () => {
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-target', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-target',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'cloudflare-sandbox',
+        },
+      ],
     });
     cloudProviderEnabled = false;
     await expect(createRemoteChat(input)).rejects.toThrow(/Enable this provider/);
@@ -1263,16 +1426,32 @@ describe('remote chat controller', () => {
 
   it('rejects missing configured cloud credentials before preparing any jobs', async () => {
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-target', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-target',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'cloudflare-sandbox',
+        },
+      ],
     });
     credentialAvailabilityError = new Error('Connect Cursor in Cloud agent settings.');
     await expect(createRemoteChat(input)).rejects.toThrow(/Connect Cursor/);
     expect(calls).toEqual([]);
   });
-  it('defaults cloud Codex chats to the launch host login and seals a stable auth session identity', async () => {
+  it('defaults cloud Codex chats to device sign-in and seals a stable auth session identity', async () => {
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-target', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-target',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'cloudflare-sandbox',
+        },
+      ],
     });
+    const prepareChat = vi.fn(prepare);
+    prepare = prepareChat;
     const startInputs: Array<Record<string, unknown>> = [];
     prepareStart = async (value) => {
       startInputs.push(value as Record<string, unknown>);
@@ -1288,20 +1467,35 @@ describe('remote chat controller', () => {
     };
     rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
     const chat = await createRemoteChat({ ...input, provider: 'codex' });
-    expect(chat.credentialChoice).toBe('codex-host-auth');
+    expect(chat.target).toBe('device');
+    expect(chat.credentialChoice).toBe('codex-account');
+    const identity = { authMode: 'codex-account', authSessionId: chat.id, checkoutId: chat.id };
+    expect(prepareChat.mock.calls[0]?.[0]).toMatchObject(identity);
     await remoteChatTick();
-    expect(startInputs[0]).toMatchObject({ authMode: 'codex-host-auth', authSessionId: chat.id });
+    expect(startInputs[0]).toMatchObject(identity);
     expect(JSON.stringify(calls)).not.toContain('access_token');
+    vi.mocked(verifyCustomerWorker).mockResolvedValueOnce(false);
+    await expect(
+      sendRemoteChat({ sessionId: chat.id, requestId: 'revoked-follow-up', prompt: 'Continue' }),
+    ).rejects.toThrow(/no longer authorized/);
+    expect(startInputs).toHaveLength(1);
   });
 
   it('rejects unavailable launch-host auth before creating a cloud job', async () => {
     resolveDevice = () => ({
-      devices: [{ enrollmentId: 'enr-target', revoked: false, enrollmentClass: 'ephemeral' }],
+      devices: [
+        {
+          enrollmentId: 'enr-target',
+          revoked: false,
+          enrollmentClass: 'ephemeral',
+          provider: 'cloudflare-sandbox',
+        },
+      ],
     });
     credentialAvailabilityError = new Error('Host Codex auth is unavailable');
-    await expect(createRemoteChat({ ...input, provider: 'codex' })).rejects.toThrow(
-      'Host Codex auth is unavailable',
-    );
+    await expect(
+      createRemoteChat({ ...input, provider: 'codex', credentialChoice: 'codex-host-auth' }),
+    ).rejects.toThrow('Host Codex auth is unavailable');
     expect(calls).toEqual([]);
     expect(listRemoteChats()).toEqual([]);
   });

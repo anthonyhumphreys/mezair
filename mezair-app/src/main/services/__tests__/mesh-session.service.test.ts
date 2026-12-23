@@ -84,6 +84,7 @@ interface FakeBehavior {
   holdTurn?: boolean;
   turnStatus?: 'completed' | 'failed';
   initiallyAuthenticated?: boolean;
+  accountId?: string;
 }
 
 function fakeAppServer(behavior: FakeBehavior = {}): FakeServer {
@@ -173,7 +174,9 @@ function fakeAppServer(behavior: FakeBehavior = {}): FakeServer {
           jsonrpc: '2.0',
           id,
           result: {
-            account: isAuthenticated ? { type: 'chatgpt', accountId: 'acct-fixture' } : null,
+            account: isAuthenticated
+              ? { type: 'chatgpt', accountId: behavior.accountId ?? 'acct-fixture' }
+              : null,
             requiresOpenaiAuth: true,
           },
         });
@@ -229,7 +232,14 @@ function spec(overrides: Partial<Parameters<typeof runRemoteSessionTurn>[0]> = {
   };
 }
 
+const testHomes: string[] = [];
+function privateAuthHome(): string {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-login-'));
+  testHomes.push(home);
+  return home;
+}
 afterEach(() => {
+  for (const home of testHomes.splice(0)) fs.rmSync(home, { force: true, recursive: true });
   vi.unstubAllEnvs();
   resetMeshSessionForTests();
   desktopSessionMocks.listener = null;
@@ -406,7 +416,10 @@ describe('mesh-session provider driver', () => {
       ...HOOKS_BASE,
       authenticate,
     };
-    const result = await runRemoteSessionTurn(spec({ authMode: 'codex-account' }), hooks);
+    const result = await runRemoteSessionTurn(
+      spec({ authMode: 'codex-account', codexAuthHome: privateAuthHome() }),
+      hooks,
+    );
 
     const methods = fake.received.map((message) => message['method']);
     expect(methods.indexOf('account/read')).toBeLessThan(methods.indexOf('account/login/start'));
@@ -415,6 +428,7 @@ describe('mesh-session provider driver', () => {
     expect(hooks.emitActivity.mock.calls.flat().join(' ')).not.toContain('ABCD-EFGH');
     expect(spawnedEnv?.OPENAI_API_KEY).toBeUndefined();
     expect(spawnedEnv?.CODEX_API_KEY).toBeUndefined();
+    expect(spawnedEnv?.CODEX_HOME).toBe(testHomes.at(-1));
     expect(spawnedArgs).toEqual(
       expect.arrayContaining([
         'cli_auth_credentials_store="file"',
@@ -422,6 +436,42 @@ describe('mesh-session provider driver', () => {
       ]),
     );
     expect(result.turnStatus).toBe('completed');
+  });
+
+  it('authenticates before checkout and refuses a different account on warm or cold restore', async () => {
+    const codexAuthHome = privateAuthHome();
+    const run = async (initiallyAuthenticated: boolean, accountId: string) => {
+      const fake = fakeAppServer({ initiallyAuthenticated, accountId });
+      configureMeshSessionForTests({ spawn: () => fake.proc, probeCli: async () => '0.44.0' });
+      const call = runRemoteSessionTurn(
+        spec({ authMode: 'codex-account', codexAuthHome, authenticateOnly: true }),
+        {
+          ...HOOKS_BASE,
+          authenticate: async () => {
+            fake.notify({
+              method: 'account/login/completed',
+              params: { loginId: 'login-1', success: true },
+            });
+            return true;
+          },
+        },
+      );
+      try {
+        return await call;
+      } finally {
+        expect(
+          fake.received.some((msg) => msg.method === 'thread/start' || msg.method === 'turn/start'),
+        ).toBe(false);
+      }
+    };
+    await expect(run(true, 'A')).rejects.toThrow(/unbound-login/);
+    await expect(run(false, 'A')).resolves.toMatchObject({ turnStatus: 'completed' });
+    await expect(run(true, 'A')).resolves.toMatchObject({ turnStatus: 'completed' });
+    await expect(run(true, 'B')).rejects.toThrow(/identity-mismatch/);
+    await expect(run(false, 'B')).rejects.toThrow(/identity-mismatch/);
+    expect(fs.readFileSync(path.join(codexAuthHome, '.mezair-identity'), 'utf8')).toMatch(
+      /^[0-9a-f]{64}$/,
+    );
   });
 
   it('does not treat auth UI approval as successful sign-in without the app-server completion', async () => {
@@ -436,7 +486,7 @@ describe('mesh-session provider driver', () => {
     });
 
     await expect(
-      runRemoteSessionTurn(spec({ authMode: 'codex-account' }), {
+      runRemoteSessionTurn(spec({ authMode: 'codex-account', codexAuthHome: privateAuthHome() }), {
         ...HOOKS_BASE,
         authenticate,
       }),
@@ -567,54 +617,13 @@ describe('mesh-session provider driver', () => {
     expect(hooks.onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'input_request' }));
   });
 
-  it('writes Devin cloud grant credentials only to its private session data home', async () => {
-    const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mezair-devin-data-'));
-    const credentialsToml = 'api_token = "private-devin-token-long"\n';
-    try {
-      desktopSessionMocks.startSession.mockResolvedValue({
-        id: 'session-devin',
-        providerThreadId: 'devin-session-1',
-      });
-      desktopSessionMocks.sendMessage.mockImplementation(async () => {
-        desktopSessionMocks.listener?.({
-          sessionId: 'session-devin',
-          event: { type: 'turn_outcome', turnOutcome: 'completed', protocolTurnId: 'turn-devin' },
-        });
-      });
-      configureMeshSessionForTests({ probeCli: async () => '1.2.3' });
-
-      await runRemoteSessionTurn(
-        spec({
-          provider: 'devin',
-          authMode: 'cloud-provider',
-          extraEnv: { XDG_DATA_HOME: dataHome },
-          devinCredentialsToml: credentialsToml,
-        }),
-        HOOKS_BASE,
-      );
-
-      const credentialsPath = path.join(dataHome, 'devin', 'credentials.toml');
-      expect(fs.readFileSync(credentialsPath, 'utf8')).toBe(credentialsToml);
-      expect(fs.statSync(path.join(dataHome, 'devin')).mode & 0o777).toBe(0o700);
-      expect(fs.statSync(credentialsPath).mode & 0o777).toBe(0o600);
-      const runtime = desktopSessionMocks.startSession.mock.calls[0]?.[4];
-      expect(runtime).toMatchObject({ extraEnv: { XDG_DATA_HOME: dataHome } });
-      fs.writeFileSync(credentialsPath, 'api_token = "different-devin-account-token"\n', 'utf8');
-      await expect(
-        runRemoteSessionTurn(
-          spec({
-            provider: 'devin',
-            authMode: 'cloud-provider',
-            extraEnv: { XDG_DATA_HOME: dataHome },
-            devinCredentialsToml: credentialsToml,
-          }),
-          HOOKS_BASE,
-        ),
-      ).rejects.toThrow('devin-provider-auth-conflict');
-      expect(desktopSessionMocks.startSession).toHaveBeenCalledTimes(1);
-    } finally {
-      fs.rmSync(dataHome, { recursive: true, force: true });
-    }
+  it('refuses retired cloud credentials before a provider process starts', async () => {
+    const probeCli = vi.fn();
+    configureMeshSessionForTests({ probeCli });
+    await expect(
+      runRemoteSessionTurn(spec({ provider: 'devin', authMode: 'cloud-provider' }), HOOKS_BASE),
+    ).rejects.toThrow(/retired/);
+    expect(probeCli).not.toHaveBeenCalled();
   });
 
   it('uses granted Azure endpoint and API version in the isolated Codex invocation', async () => {
@@ -646,6 +655,9 @@ describe('mesh-session provider driver', () => {
     expect(spawnedArgs).toEqual(
       expect.arrayContaining([
         'model_providers.mezair_remote_azure.base_url="https://example.azure.com/openai"',
+        'shell_environment_policy.inherit="core"',
+        'shell_environment_policy.ignore_default_excludes=false',
+        'features.shell_snapshot=false',
         'model_providers.mezair_remote_azure.query_params={ "api-version" = "2025-04-01-preview" }',
         'model="foundry-deployment"',
         'model_providers.mezair_remote_azure.requires_openai_auth=false',

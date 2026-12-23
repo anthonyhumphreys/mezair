@@ -43,6 +43,12 @@ export function isEnvironmentProviderId(value: unknown): value is EnvironmentPro
   );
 }
 
+export function isCustomerEnvironmentProvider(
+  value: unknown,
+): value is Exclude<EnvironmentProviderId, 'mezair-managed'> {
+  return isEnvironmentProviderId(value) && value !== 'mezair-managed';
+}
+
 /**
  * Environment lifecycle. `provisioning` covers provider create + bootstrap
  * (cold start is honest); `enrolled` means the ephemeral enrollment exists
@@ -130,12 +136,16 @@ export interface ProvisionEnvironmentInputs {
   displayName?: string;
   /** Backend idle-checkpoint policy for Mezair-managed hosted remote chats only. */
   hostedRemoteChat?: boolean;
+  cloudAgentRoute?: CloudAgentRoute;
 }
 
 // ---- Capability vocabulary -------------------------------------------------
 
 /** Worker capability marking an enrollment as an ephemeral environment. */
 export const EPHEMERAL_ENV_CAPABILITY = 'ephemeral-env';
+// Both halves of a cloud launch require isolated sign-in and SDK support.
+export const CLOUD_RUNTIME_CAPABILITY = 'cloud-agent-runtime/v1';
+export const CLAUDE_TERMINAL_CAPABILITY = 'cloud-claude-terminal/v1';
 
 /**
  * Capability prefix a worker advertises for each provider it can
@@ -206,12 +216,73 @@ export interface EnvironmentListResult {
   environments: CloudEnvironment[];
 }
 
+/** A route identifies both the runtime and the source of inference charges.
+ * Managed sessions must name a route before the worker is allocated. */
+export const CLOUD_AGENT_ROUTES = [
+  'codex-account',
+  'mezair-included',
+  'grok-sdk',
+  'claude-terminal',
+  'openai-api',
+  'azure-api',
+  'llmgateway-api',
+] as const;
+export type CloudAgentRoute = (typeof CLOUD_AGENT_ROUTES)[number];
+export function isCloudAgentRoute(value: unknown): value is CloudAgentRoute {
+  return typeof value === 'string' && (CLOUD_AGENT_ROUTES as readonly string[]).includes(value);
+}
+
+/** Minimum CLI connectivity for the built-in Claude Code login methods.
+ * See https://code.claude.com/docs/en/network-config. Browser-only SSO and
+ * challenges run on the user's device, outside the sandbox. */
+export function permitsWorkerLogin(route: CloudAgentRoute, hosts: readonly string[]): boolean {
+  return (
+    route !== 'claude-terminal' ||
+    ['api.anthropic.com', 'platform.claude.com', 'claude.ai', 'claude.com'].every((host) =>
+      hosts.includes(host),
+    )
+  );
+}
+
+/** One paid route per worker. A source login import is deliberately absent. */
+export function cloudAgentRoute(provider: string, choice: unknown): CloudAgentRoute | undefined {
+  if (provider === 'codex') {
+    if (choice === 'codex-account' || choice === 'mezair-included') return choice;
+    if (choice === 'openai-api-key') return 'openai-api';
+  }
+  if (provider === 'claude' && choice === 'claude-terminal') return 'claude-terminal';
+  if (choice === 'cloud-provider') {
+    if (provider === 'cursor') return 'grok-sdk';
+    if (provider === 'azure') return 'azure-api';
+    if (provider === 'openai') return 'openai-api';
+    if (provider === 'llmgateway') return 'llmgateway-api';
+  }
+  return undefined;
+}
+
+export function routeSupportsProvider(route: CloudAgentRoute, provider: string): boolean {
+  return (
+    route === cloudAgentRoute(provider, 'cloud-provider') ||
+    route === cloudAgentRoute(provider, 'openai-api-key') ||
+    route === cloudAgentRoute(provider, route)
+  );
+}
+
+export interface CloudAgentAllowance {
+  computeSecondsRemaining: number;
+  includedRequestsRemaining: number;
+  includedModel?: string;
+  resetsAt: string;
+}
+
 /** Account-authorized limits for Mezair-managed hosted environments. */
 export interface EnvironmentLimitsResult {
   maxTtlSeconds: number;
   maxConcurrent: number;
   /** Missing on older backends. Admission is checked again when allocating. */
   availableSlots?: number;
+  routes?: CloudAgentRoute[];
+  allowance?: CloudAgentAllowance;
 }
 
 /**

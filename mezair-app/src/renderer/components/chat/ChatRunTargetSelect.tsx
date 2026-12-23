@@ -16,10 +16,13 @@ export function ChatRunTargetSelect({
     | 'hostedAgentsEnabled'
     | 'devices'
     | 'meshHosts'
-  > & { localOnly: string | null };
+  > & { localOnly: string | null; terminalPilot?: boolean };
   disabled: boolean;
 }) {
-  const Icon = run.hosted ? Cloud : Monitor;
+  const worker = run.devices.some(
+    (device) => device.enrollmentId === run.target && device.enrollmentClass === 'ephemeral',
+  );
+  const Icon = run.hosted || worker ? Cloud : Monitor;
   return (
     <label className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs text-text-secondary hover:bg-bg-tertiary focus-within:ring-2 focus-within:ring-accent/70">
       <Icon size={14} aria-hidden="true" className="shrink-0" />
@@ -36,22 +39,31 @@ export function ChatRunTargetSelect({
             : undefined
         }
       >
-        <option value="local">{run.localOnly ? 'This device only' : 'This device'}</option>
+        <option value="local">
+          {run.localOnly && !run.terminalPilot ? 'This device only' : 'This device'}
+        </option>
         {(run.hostedAgentsEnabled || run.hosted) && (
-          <option value={HOSTED_CHAT_TARGET} disabled={!run.hostedAgentsEnabled || !!run.localOnly}>
+          <option
+            value={HOSTED_CHAT_TARGET}
+            disabled={!run.hostedAgentsEnabled || (!!run.localOnly && !run.terminalPilot)}
+          >
             {run.hostedAgentsEnabled ? 'Mezair Cloud Agents' : 'Mezair Cloud Agents (unavailable)'}
           </option>
         )}
         {run.devices.length > 0 && (
-          <optgroup label="Trusted Mesh devices">
+          <optgroup label="Your devices and workers">
             {run.devices.map((device) => {
               const host = run.meshHosts.find((row) => row.enrollmentId === device.enrollmentId);
               return (
                 <option
-                  disabled={!!run.localOnly}
+                  disabled={
+                    !!run.localOnly &&
+                    !(run.terminalPilot && device.enrollmentClass === 'ephemeral')
+                  }
                   key={device.enrollmentId}
                   value={device.enrollmentId}
                 >
+                  {device.enrollmentClass === 'ephemeral' && 'Your worker · '}
                   {device.displayName ?? 'Remote device'}
                   {host ? ` · ${host.state}` : ' · status unknown'}
                 </option>

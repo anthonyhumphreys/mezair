@@ -1,3 +1,5 @@
+import { verifyCustomerWorker } from './cloud-worker-access.service.js';
+import { isCustomerEnvironmentProvider } from '../../../cloud/contract/environment.js';
 import { localOnlyProvider } from '../../shared/remote-chat.js';
 import { captureThreadContinuation } from './chat-continuation.service.js';
 import { isCloudAgentProviderEnabled } from './cloud-agent-settings.service.js';
@@ -16,6 +18,8 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
 import { getDb } from '../db/database.js';
+import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
+import type { CloudOutput } from '../../shared/cloud-live.js';
 import { rpc } from './sync-backend-client.service.js';
 import { getFullStatus } from './git.service.js';
 import { detectUnsupportedCheckout } from './workspace-materialization.service.js';
@@ -38,6 +42,7 @@ import type {
 import type { SyncScope } from '../../shared/sync-mesh.js';
 import { deviceTrustState, sealScopedJson } from './sync-keyring.service.js';
 import {
+  ensureTaskKeyDelivery,
   preparePrepareWorkspaceJob,
   prepareStartSessionJob,
   submitPreparedJob,
@@ -81,6 +86,7 @@ function handoffContext(): MeshHandoffContext {
 export function resetMeshHandoffForTests(): void {
   contextProvider = null;
   activeHandoffIds.clear();
+  preparingLogins.clear();
 }
 
 // ---- ownership gate --------------------------------------------------------
@@ -260,10 +266,62 @@ function journalActivationMetadata(input: {
     );
 }
 
-async function waitForPreparation(jobId: string, expected: MeshHandoffContext): Promise<void> {
+// During preparation the source still owns the session. A channel must
+// be available before activation creates the durable remote-chat binding.
+const preparingLogins = new Map<
+  string,
+  { attempt: JobGetResult['attempts'][number]; context: MeshHandoffContext }
+>();
+export function handoffSignInAttempt(sessionId: string): string | undefined {
+  const entry = preparingLogins.get(sessionId);
+  if (!entry) return;
+  assertHandoffContext(entry.context);
+  return entry.attempt.id;
+}
+export function attachHandoffSignIn(
+  sessionId: string,
+  attemptId: string,
+  output: (msg: CloudOutput) => void,
+): PrivateChannel | null {
+  const entry = preparingLogins.get(sessionId);
+  if (!entry || entry.attempt.id !== attemptId) return null;
+  const channel = privateChannel({
+    side: 'source',
+    attempt: entry.attempt,
+    context: () => {
+      if (preparingLogins.get(sessionId) !== entry) return null;
+      assertHandoffContext(entry.context);
+      return handoffContext();
+    },
+    ready: (online) => output({ kind: online ? 'connected' : 'disconnected' }),
+    received: (msg) => {
+      if (msg.kind === 'device' || msg.kind === 'complete') output(msg);
+    },
+  });
+  return { send: (msg) => msg.kind === 'consent' && channel.send(msg), close: channel.close };
+}
+
+async function waitForPreparation(
+  jobId: string,
+  expected: MeshHandoffContext,
+  signIn?: { sessionId: string; target: string },
+): Promise<void> {
   for (;;) {
     const result = await handoffRpc<JobGetResult>('job.get', { jobId }, expected);
     if (result.job.state === 'completed') return;
+    if (result.job.keyDelivery === 'pending') await ensureTaskKeyDelivery(result.job);
+    if (
+      signIn &&
+      result.job.state === 'running' &&
+      result.job.targetEnrollmentId === signIn.target &&
+      result.job.sourceEnrollmentId === expected.enrollmentId
+    ) {
+      const attempt = result.attempts.find(
+        (a) => a.jobId === jobId && ['running', 'preparing', 'claimed'].includes(a.state),
+      );
+      if (attempt && preparingLogins.get(signIn.sessionId)?.attempt.id !== attempt.id)
+        preparingLogins.set(signIn.sessionId, { attempt, context: expected });
+    }
     if (
       result.job.state === 'failed' ||
       result.job.state === 'cancelled' ||
@@ -513,6 +571,8 @@ function assertHandoffContext(expected: MeshHandoffContext): void {
 
 async function prepareHandoffTarget(input: {
   handoffId: string;
+  sessionId: string;
+  authMode: 'target-local' | 'codex-host-auth' | 'codex-account' | 'cloud-provider';
   workspaceId: string;
   targetEnrollmentId: string;
   provider: AgentProvider;
@@ -522,6 +582,8 @@ async function prepareHandoffTarget(input: {
 }): Promise<JobCreateParams> {
   const requestId = `handoff-prepare:${input.handoffId}`;
   const params = await preparePrepareWorkspaceJob({
+    authMode: input.authMode,
+    authSessionId: input.sessionId,
     requestId,
     workspaceId: input.workspaceId,
     targetEnrollmentId: input.targetEnrollmentId,
@@ -534,7 +596,18 @@ async function prepareHandoffTarget(input: {
   const job = await submitPreparedJob(params);
   assertHandoffContext(input.context);
   journalJobId(input.handoffId, 'preparation', job.id);
-  await waitForPreparation(job.id, input.context);
+  try {
+    await waitForPreparation(
+      job.id,
+      input.context,
+      input.authMode === 'codex-account'
+        ? { sessionId: input.sessionId, target: input.targetEnrollmentId }
+        : undefined,
+    );
+  } finally {
+    if (preparingLogins.get(input.sessionId)?.attempt.jobId === job.id)
+      preparingLogins.delete(input.sessionId);
+  }
   return params;
 }
 
@@ -553,6 +626,7 @@ export function initiateHandoff(input: {
   targetEnrollmentId: string;
   handoffId?: string;
   cloudAuthChoice?: RemoteCodexAccountAuthChoice;
+  grantApproved?: boolean;
 }): Promise<InitiateHandoffResult> {
   const handoffId = input.handoffId ?? randomUUID();
   if (activeHandoffIds.has(handoffId)) throw new Error(`handoff already active: ${handoffId}`);
@@ -567,6 +641,7 @@ async function initiateHandoffWithId(input: {
   targetEnrollmentId: string;
   handoffId: string;
   cloudAuthChoice?: RemoteCodexAccountAuthChoice;
+  grantApproved?: boolean;
 }): Promise<InitiateHandoffResult> {
   const readiness = await evaluateHandoffReadiness(input.sessionId);
   if (!readiness.ok) {
@@ -600,19 +675,38 @@ async function initiateHandoffWithId(input: {
     throw new Error('handoff target is not an active enrolled device');
   if (
     ctx.scope !== undefined &&
+    target.enrollmentClass !== 'ephemeral' &&
     deviceTrustState(ctx.scope, input.targetEnrollmentId) !== 'trusted'
   )
     throw new Error('handoff target device must be trusted before activation');
+  if (target.enrollmentClass === 'ephemeral' && provider === 'devin')
+    throw new Error('Devin is retired from Cloud Agents.');
   if (target.enrollmentClass === 'ephemeral' && !isCloudAgentProviderEnabled(provider)) {
     throw new Error('Enable this provider in Cloud agent settings before handing off to it.');
   }
   const authMode =
     target.enrollmentClass === 'ephemeral'
       ? provider === 'codex'
-        ? (input.cloudAuthChoice ?? 'codex-host-auth')
+        ? (input.cloudAuthChoice ?? 'codex-account')
         : 'cloud-provider'
       : 'target-local';
 
+  if (target.enrollmentClass === 'ephemeral') {
+    if (permissionMode !== 'read-only' && permissionMode !== 'on-request')
+      throw new Error('Choose read-only or approval on request before moving to a cloud worker.');
+    if (
+      !ctx.scope ||
+      !isCustomerEnvironmentProvider(target.provider) ||
+      !(await verifyCustomerWorker(ctx.scope, target, ctx)) ||
+      deviceTrustState(ctx.scope, input.targetEnrollmentId) === 'revoked'
+    )
+      throw new Error(
+        'Move only to your own verified cloud worker. Start a new chat for a Mezair worker.',
+      );
+    assertHandoffContext(ctx);
+    if ((authMode === 'cloud-provider' || authMode === 'codex-host-auth') && !input.grantApproved)
+      throw new Error('Confirm the worker credential before transferring this session.');
+  }
   validateRemoteCredentialAvailability(authMode, provider);
 
   journalHandoff(handoffId, input.sessionId, 'source', ctx);
@@ -668,6 +762,8 @@ async function initiateHandoffWithId(input: {
     // materialised this workspace at its pinned commits.
     const preparationRequest = await prepareHandoffTarget({
       handoffId,
+      sessionId: input.sessionId,
+      authMode,
       workspaceId: sourceContext.workspaceId,
       targetEnrollmentId: input.targetEnrollmentId,
       provider,
@@ -700,6 +796,26 @@ async function initiateHandoffWithId(input: {
     journalHandoffState(handoffId, prepared.handoff.state);
     await assertSourceRepositoryPins(input.sessionId, sourcePins);
 
+    if (target.enrollmentClass === 'ephemeral') {
+      const fresh = (await handoffRpc<DeviceListResult>('device.list', {}, ctx)).devices.find(
+        (entry) => entry.enrollmentId === input.targetEnrollmentId,
+      );
+      assertHandoffContext(ctx);
+      if (
+        !fresh ||
+        fresh.revoked ||
+        fresh.enrollmentClass !== 'ephemeral' ||
+        fresh.provider !== target.provider ||
+        fresh.environmentId !== target.environmentId ||
+        !ctx.scope ||
+        !(await verifyCustomerWorker(ctx.scope, fresh, ctx)) ||
+        deviceTrustState(ctx.scope, input.targetEnrollmentId) === 'revoked' ||
+        !isCloudAgentProviderEnabled(provider)
+      )
+        throw new Error('The cloud worker or its authorization changed during preparation.');
+      assertHandoffContext(ctx);
+      validateRemoteCredentialAvailability(authMode, provider);
+    }
     // Durable reject-new-messages BEFORE interrupt/quiesce (spec ordering).
     writeSessionOwnership(input.sessionId, generation, ctx.enrollmentId, 'relinquished');
     const quiescing = await advance('target-prepared-without-execution', 'source-quiescing');

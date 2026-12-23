@@ -890,7 +890,15 @@ and restricted API keys. Use a restricted key for hosted billing when possible.
 Mezair-operated coding agents are a separate fixed monthly add-on, currently
 disabled, with their own recurring price and entitlement. The amount and included
 usage must be defined before enabling checkout or execution. This compute is not
-included in the hosted Sync subscription.
+included in the hosted Sync subscription. Keep the price, unit counts and
+checkout flag private. Require paid Sync and a separate paid personal add-on.
+Count worker seconds from reservation through verified release, including
+sign-in and preparation. Enforce a single concurrent worker per account and
+a fixed term limit without overage. A team seat cannot pool add-on funds.
+An optional included route spends one bounded request per dispatch against a
+separate Mezair OpenAI API project. Reserve before sending, retain ambiguous
+charges and never send the funding key into a worker. Provider sign-in and
+customer credentials do not contribute to this allowance.
 
 Mezair Compliance uses the same admitted WorkOS identity and Stripe customer.
 A confirmed standalone Compliance subscription grants only Compliance. Paid
@@ -991,6 +999,9 @@ remains distinct from provisioning.
 
 
 ### C14: Local Claude Code provider
+
+The optional Cloud Agents terminal in C19 is independent of this local SDK.
+Keep subscription sign-in inside the native CLI and out of SDK credentials.
 
 Status: active
 Owner projects: `mezair-app`, with public coverage in `mezair-website`
@@ -1104,7 +1115,9 @@ review remains strictly read-only. Saved workflows, factories and automations
 retain their existing app ceilings. A provider approval mode is not a substitute
 for strict read-only execution: Cursor/Devin print workers reject that contract;
 Claude print workers retain their read-only tool allowlist with MCP disabled.
-Use Grok Build as the display name for the stored `cursor` provider. Detect
+Use Grok Build as the display name for the stored `cursor` provider. On
+ordinary devices the CLI rules below apply. Cloud Agents use the official
+local SDK with their own connection and restricted tools under C19. Detect
 unified CLI 2.x by version because the installer can also expose it as
 `cursor-agent`. Prefer the legacy install when both are present pending
 authenticated Grok Build coverage, and record unified resume handles with a
@@ -1297,7 +1310,7 @@ focuses an editable setting; Escape closes it and returns focus to the trigger.
 
 ### Provider-hosted Grok Build Cloud
 
-The Chat dialog and Settings share the same provider controls. Opening the dialog must not send thread context, change the run destination or discard the draft. Grok Build Cloud v1 is a separate privileged Desktop integration, not a Mesh job or provisioned Mezair worker. Preserve the local/worker Cursor provider and its encrypted SDK credential. A separate encrypted Cloud key is preferred when present, never exposed to renderer reads, sync, or worker inputs; fallback to the old key requires a successful provider list. Pin API origin and bind subsequent controls to the credential that loaded the agent list. Keep agent and run identity distinct. Stream reads resume by opaque provider event ID; writes are explicit and never auto-retried. A new GitHub launch requires confirmation, stable agent ID for ambiguous outcomes, and requests neither automatic PR nor pushing to the current branch. Disconnecting or stopping a watch never cancels an agent. Don't imply native approval or Companion support until separately verified.
+The Chat dialog and Settings share the same provider controls. Opening the dialog must not send thread context, change the run destination or discard the draft. Grok Build Cloud v1 is a separate privileged Desktop integration, not a Mesh job or provisioned Mezair worker. Preserve local CLI use and keep the encrypted worker SDK credential separate. The Cloud API requires its own encrypted key, never exposed to renderer reads, sync or worker inputs. Never fall back to the worker key. Pin API origin and bind subsequent controls to the credential that loaded the agent list. Keep agent and run identity distinct. Stream reads resume by opaque provider event ID; writes are explicit and never auto-retried. A new GitHub launch requires confirmation, stable agent ID for ambiguous outcomes, and requests neither automatic PR nor pushing to the current branch. Disconnecting or stopping a watch never cancels an agent. Don't imply native approval or Companion support until separately verified.
 
 ### C18: Reviewed provider cloud sessions
 
@@ -1357,7 +1370,7 @@ from a worker authenticated through Sync.
   deployment uses its own saved endpoint and credential, with no dated query
   parameter for OpenAI v1. Changing resources requires entering a new key or
   clearing the old one. Worker consent identifies the credential actually used,
-  including legacy Cursor SDK and OpenAI-compatible providers.
+  including Grok Build SDK and OpenAI-compatible providers.
 - Both remote drivers drop ambient Git transports and unrelated providers'
   credential variables before spawning a worker session. Restrict target-local
   keys to the chosen adapter. A missing grant cannot use the worker's ambient
@@ -1412,11 +1425,42 @@ from a worker authenticated through Sync.
   accepting work under its time limit.
 - A new launch must progress without any push traffic. Keep fallback checks
   bounded, stop them on disconnect, and retain the five-minute idle deadline
-  for completed, failed and cancelled hosted turns. Late replies cannot revive
-  an ended allocation. Never allocate a replacement when waking a paused chat.
-- Hosted capacity is advisory. Keep compatibility with servers that omit
-  available slots, and enforce allocation limits atomically in the coordinator.
-  Never infer access from a connected provider or change the C13 rollout flags.
+  for hosted turns. Suspend immediately on failed or cancelled setup and
+  interactive sign-in failure. Late replies cannot revive an ended allocation.
+  Never allocate a replacement when waking a paused chat.
+- Keep Cloud Agents interactive. Show the worker owner, repository revisions,
+  permissions, credential source, payer and time limit before selecting a
+  billable route. Check the server's capacity again when reserving. Require
+  the selected route at provisioning, placement, claim and execution. Preserve
+  cleanup when disabled. Keep the C13 production gates closed.
+- Only a customer worker with matching issuer, local receipt and live backend
+  binding can receive an explicitly approved reusable Codex login. Default
+  to isolated device sign-in. Pin account identity across restores and clear
+  volatile credentials before a snapshot and on boot. Stop writers first.
+  Reject bootstrap commands that could race sign-in. Settle compute after
+  confirmed suspension. Block Devin in the Cloud Agents execution path.
+- Use one private, fenced and encrypted live channel per attempt for Codex
+  sign-in, Grok progress and the optional unmodified Claude CLI. Never journal
+  or replay this traffic. Keep Claude interactive with native approvals and
+  an isolated home. Use the Grok Build local SDK with checkout-scoped tools,
+  explicit write approvals and separate session storage. Do not use the
+  provider-cloud REST integration or a legacy CLI for worker sessions.
+  The separate Cloud Workbench may request worker-side Codex sign-in or
+  a control-plane credential. Reject legacy Cursor subscription starts there
+  before reading the repository. Preserve its independent execution contract.
+- Stream only the reviewed commits and their trees from the original device
+  to managed and customer Cloud Agent chats over a separate encrypted
+  preparation channel. Require the local request, recipient, active attempt
+  and fence. Never send Git history or Git credentials or persist this stream
+  in Mesh. Check size before allocation and verify the per-chat shallow
+  checkout before starting the runtime. Keep device jobs and handoffs separate.
+- Keep managed execution on the restricted Cloudflare provisioner. Limit
+  outbound hosts before boot. Customer Vercel deployments use an authenticated
+  customer-owned provisioner and project OIDC. Never request Vercel user
+  tokens. Keep customer handles local. Only the issuing provisioner confirms
+  deletion. Retry failed stops and reports on reconnect and worker heartbeats.
+  Make patch review explicit, bind encrypted patches to the job,
+  attempt and repository, and never apply changes automatically.
 
 Verify the remote chat, credential and launch suites and backend environment
 tests. Start the built daemon in a disposable profile and run
@@ -1424,9 +1468,9 @@ tests. Start the built daemon in a disposable profile and run
 Sync, explicit worker consent, a sealed credential, two read-only turns,
 provider failure and revocation. Inspect HTTP bodies and live frames for the
 fixture's private values. Exercise the image entrypoint and standalone daemon
-through a pinned clone, encrypted reply, suspension, new enrollment and vault,
-follow-up and teardown. The local provider, SSH transport and provisioning
-binding are test doubles. Verify network reachability, hosting and entitlement
+through an encrypted pinned checkout, encrypted reply, suspension, new enrollment
+and vault, follow-up, patch retrieval and teardown. Disable Git transports on
+managed workers. The local provider and provisioning binding are test doubles. Verify network reachability, hosting and entitlement
 separately.
 
 ### C20: Desktop native header downloads

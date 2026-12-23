@@ -1,3 +1,6 @@
+vi.mock('../cloud-worker-access.service.js', () => ({
+  verifyCustomerWorker: vi.fn(async () => true),
+}));
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,6 +42,7 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
 });
 
 let cloudProviderEnabled = true;
+let sessionMode = 'workspace-auto';
 vi.mock('../cloud-agent-settings.service.js', () => ({
   isCloudAgentProviderEnabled: () => cloudProviderEnabled,
 }));
@@ -68,7 +72,7 @@ const submitPreparedJobMock = vi.fn(async (params: { kind: string; requestId: st
   };
 });
 vi.mock('../codex-session.service.js', () => ({
-  getCodexSession: () => ({ mode: 'workspace-auto' }),
+  getCodexSession: () => ({ mode: sessionMode }),
   getCodexSessionModel: () => 'model-test',
   interruptTurn: (...args: unknown[]) => interruptTurnMock(...args),
   stopSessionAndWait: (...args: unknown[]) => stopSessionMock(...args),
@@ -295,6 +299,7 @@ beforeEach(() => {
   targetTrustState = 'trusted';
   credentialAvailabilityError = null;
   cloudProviderEnabled = true;
+  sessionMode = 'workspace-auto';
   resetMeshHandoffForTests();
   configureMeshHandoffContext(() => CTX);
   resetRemoteChatForTests();
@@ -367,15 +372,95 @@ describe('evaluateHandoffReadiness', () => {
 });
 
 describe('initiateHandoff', () => {
+  function useCloudHandoffScope() {
+    sessionMode = 'on-request';
+    configureMeshHandoffContext(() => ({
+      ...CTX,
+      scope: { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' },
+    }));
+  }
+
+  it('requires an interactive permission mode before any cloud handoff', async () => {
+    const { repoDir } = makeRepoWithRemote('unattended');
+    try {
+      const { sessionId } = seedSession('unattended', repoDir);
+      installHandoffFake();
+      useCloudHandoffScope();
+      sessionMode = 'workspace-auto';
+      const handler = rpcHandler;
+      rpcHandler = (op, params) =>
+        op === 'device.list'
+          ? {
+              devices: [
+                {
+                  enrollmentId: 'enr-2',
+                  revoked: false,
+                  enrollmentClass: 'ephemeral',
+                  provider: 'cloudflare-sandbox',
+                },
+              ],
+            }
+          : handler(op, params);
+      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
+        /approval on request/,
+      );
+      expect(stopSessionMock).not.toHaveBeenCalled();
+      expect(activationInputs).toEqual([]);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the source session running when the worker owner changes while preparing', async () => {
+    const { repoDir } = makeRepoWithRemote('changed-owner');
+    try {
+      const { sessionId } = seedSession('changed-owner', repoDir);
+      useCloudHandoffScope();
+      installHandoffFake();
+      const handler = rpcHandler;
+      let calls = 0;
+      rpcHandler = (op, params) =>
+        op === 'device.list'
+          ? {
+              devices: [
+                {
+                  enrollmentId: 'enr-2',
+                  revoked: false,
+                  enrollmentClass: 'ephemeral',
+                  provider: ++calls === 1 ? 'cloudflare-sandbox' : 'mezair-managed',
+                },
+              ],
+            }
+          : handler(op, params);
+      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
+        /authorization changed/,
+      );
+      expect(stopSessionMock).not.toHaveBeenCalled();
+      expect(activationInputs).toEqual([]);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
   it('allows explicit cloud device-code login when the host cache is unavailable', async () => {
     const { repoDir } = makeRepoWithRemote('cloud-auth-fallback');
     try {
       const { sessionId } = seedSession('cloud-auth-fallback', repoDir);
       installHandoffFake();
+      useCloudHandoffScope();
       const handler = rpcHandler;
       rpcHandler = (operation, params) =>
         operation === 'device.list'
-          ? { devices: [{ enrollmentId: 'enr-2', revoked: false, enrollmentClass: 'ephemeral' }] }
+          ? {
+              devices: [
+                {
+                  enrollmentId: 'enr-2',
+                  revoked: false,
+                  enrollmentClass: 'ephemeral',
+                  provider: 'cloudflare-sandbox',
+                },
+              ],
+            }
           : handler(operation, params);
       credentialAvailabilityError = new Error('Host Codex auth is unavailable');
       const result = await initiateHandoff({
@@ -397,12 +482,22 @@ describe('initiateHandoff', () => {
       const { sessionId } = seedSession('cloud-cursor', repoDir);
       db.prepare("UPDATE chat_sessions SET provider='cursor' WHERE id=?").run(sessionId);
       installHandoffFake();
+      useCloudHandoffScope();
       const handler = rpcHandler;
       rpcHandler = (operation, params) =>
         operation === 'device.list'
-          ? { devices: [{ enrollmentId: 'enr-2', revoked: false, enrollmentClass: 'ephemeral' }] }
+          ? {
+              devices: [
+                {
+                  enrollmentId: 'enr-2',
+                  revoked: false,
+                  enrollmentClass: 'ephemeral',
+                  provider: 'cloudflare-sandbox',
+                },
+              ],
+            }
           : handler(operation, params);
-      await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+      await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2', grantApproved: true });
       expect(activationInputs[0]).toMatchObject({
         provider: 'cursor',
         authMode: 'cloud-provider',
@@ -418,10 +513,20 @@ describe('initiateHandoff', () => {
     try {
       const { sessionId } = seedSession('cloud-disabled', repoDir);
       installHandoffFake();
+      useCloudHandoffScope();
       const handler = rpcHandler;
       rpcHandler = (operation, params) =>
         operation === 'device.list'
-          ? { devices: [{ enrollmentId: 'enr-2', revoked: false, enrollmentClass: 'ephemeral' }] }
+          ? {
+              devices: [
+                {
+                  enrollmentId: 'enr-2',
+                  revoked: false,
+                  enrollmentClass: 'ephemeral',
+                  provider: 'cloudflare-sandbox',
+                },
+              ],
+            }
           : handler(operation, params);
       cloudProviderEnabled = false;
       await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
@@ -434,22 +539,32 @@ describe('initiateHandoff', () => {
     }
   });
 
-  it('uses the launch host Codex login for cloud handoff', async () => {
+  it('defaults cloud handoffs to sign-in on the target worker', async () => {
     const { repoDir } = makeRepoWithRemote('cloud-auth');
     try {
       const { sessionId } = seedSession('cloud-auth', repoDir);
       installHandoffFake();
+      useCloudHandoffScope();
       const handler = rpcHandler;
       rpcHandler = (operation, params) =>
         operation === 'device.list'
-          ? { devices: [{ enrollmentId: 'enr-2', revoked: false, enrollmentClass: 'ephemeral' }] }
+          ? {
+              devices: [
+                {
+                  enrollmentId: 'enr-2',
+                  revoked: false,
+                  enrollmentClass: 'ephemeral',
+                  provider: 'cloudflare-sandbox',
+                },
+              ],
+            }
           : handler(operation, params);
       await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
       expect(activationInputs[0]).toMatchObject({
-        authMode: 'codex-host-auth',
+        authMode: 'codex-account',
         authSessionId: sessionId,
       });
-      expect(listRemoteChats('w-cloud-auth')[0]?.credentialChoice).toBe('codex-host-auth');
+      expect(listRemoteChats('w-cloud-auth')[0]?.credentialChoice).toBe('codex-account');
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
     }
@@ -460,15 +575,30 @@ describe('initiateHandoff', () => {
     try {
       const { sessionId } = seedSession('cloud-auth-missing', repoDir);
       installHandoffFake();
+      useCloudHandoffScope();
       const handler = rpcHandler;
       rpcHandler = (operation, params) =>
         operation === 'device.list'
-          ? { devices: [{ enrollmentId: 'enr-2', revoked: false, enrollmentClass: 'ephemeral' }] }
+          ? {
+              devices: [
+                {
+                  enrollmentId: 'enr-2',
+                  revoked: false,
+                  enrollmentClass: 'ephemeral',
+                  provider: 'cloudflare-sandbox',
+                },
+              ],
+            }
           : handler(operation, params);
       credentialAvailabilityError = new Error('Host Codex auth is unavailable');
-      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
-        'Host Codex auth is unavailable',
-      );
+      await expect(
+        initiateHandoff({
+          sessionId,
+          targetEnrollmentId: 'enr-2',
+          cloudAuthChoice: 'codex-host-auth',
+          grantApproved: true,
+        }),
+      ).rejects.toThrow('Host Codex auth is unavailable');
       expect(stopSessionMock).not.toHaveBeenCalled();
       expect(rpcCalls.some((call) => call.operation === 'handoff.create')).toBe(false);
     } finally {
@@ -638,16 +768,19 @@ describe('initiateHandoff', () => {
     const { repoDir } = makeRepoWithRemote('active-reconcile');
     const { sessionId } = seedSession('active-reconcile', repoDir);
     installHandoffFake();
+    const stopStarted = Promise.withResolvers<void>();
     let finishStop!: () => void;
     stopSessionMock.mockImplementation(
       () =>
         new Promise<void>((resolve) => {
           finishStop = resolve;
+          stopStarted.resolve();
         }),
     );
 
     const initiating = initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
-    await vi.waitFor(() => expect(stopSessionMock).toHaveBeenCalledTimes(1));
+    await Promise.race([stopStarted.promise, initiating]);
+    expect(stopSessionMock).toHaveBeenCalledTimes(1);
     const getsBefore = rpcCalls.filter((call) => call.operation === 'handoff.get').length;
     await reconcileHandoffsOnBoot();
     expect(rpcCalls.filter((call) => call.operation === 'handoff.get')).toHaveLength(getsBefore);

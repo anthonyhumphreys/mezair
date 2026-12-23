@@ -286,6 +286,8 @@ export interface DeviceSummary {
    * older backends — treat as `device`.
    */
   enrollmentClass?: EnrollmentClass;
+  /** Only true for the issuing device's own ephemeral enrollments. No account key rights. */
+  issuedBySelf?: true;
   /** Provider metadata recorded when an ephemeral code was issued. */
   provider?: string;
   /** ISO-8601 expiry for ephemeral enrollments. */

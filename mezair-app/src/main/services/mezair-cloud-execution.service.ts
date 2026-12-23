@@ -193,7 +193,7 @@ export async function startMezairCloudExecution(
         ? { kind: 'control-plane', credential: 'MODEL_API_KEY' }
         : {
             kind: 'provider-subscription',
-            provider: agentRuntime === 'codex-subscription' ? 'codex' : 'cursor',
+            provider: 'codex',
             persistence: 'sandbox-session',
           },
   };
@@ -412,12 +412,7 @@ async function gitArchive(repoPath: string, commit: string): Promise<Buffer> {
 function createReadOnlyDesktopAgentManifest(
   runtime: NonNullable<MezairCloudExecutionStartInput['agentRuntime']>,
 ): Record<string, unknown> {
-  const modelProvider =
-    runtime === 'codex-subscription'
-      ? 'codex'
-      : runtime === 'cursor-subscription'
-        ? 'cursor'
-        : 'control-plane';
+  const modelProvider = runtime === 'codex-subscription' ? 'codex' : 'control-plane';
   return {
     kind: 'mezair.agent',
     name: 'desktop-remote-inspector',
@@ -468,7 +463,6 @@ function validateStartInput(input: MezairCloudExecutionStartInput): void {
   if (
     input.agentRuntime !== undefined &&
     input.agentRuntime !== 'codex-subscription' &&
-    input.agentRuntime !== 'cursor-subscription' &&
     input.agentRuntime !== 'cloud-managed'
   ) {
     throw new Error('Remote execution agent runtime is invalid.');

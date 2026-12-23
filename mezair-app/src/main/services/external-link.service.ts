@@ -19,8 +19,9 @@ export function isExternalLink(url: string): boolean {
 
 function openExternalLink(url: string): void {
   if (!isExternalLink(url)) return;
-  void shell.openExternal(url).catch((error) => {
-    console.error(`Failed to open external link: ${url}`, error);
+  void shell.openExternal(url).catch(() => {
+    // Sign-in URLs and OS errors can contain single-use codes or state.
+    console.error('Failed to open external link.');
   });
 }
 

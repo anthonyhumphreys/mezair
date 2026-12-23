@@ -1045,20 +1045,12 @@ describe('credential grants (ENV-06)', () => {
     expect(unsealCredentialGrant(SCOPE, 'enr-stranger', grant)).toBeNull();
   });
 
-  it('round-trips a typed Devin credential cache without exposing it in the envelope', () => {
+  it('refuses legacy credential blobs even if disguised as another grant', () => {
     activateEnrollment();
     const devinCredentialsToml = 'api_token="fixture-devin-secret"';
-    const grant = sealGrant({
-      kind: 'remote-provider-auth',
-      provider: 'devin',
-      env: {},
-      devinCredentialsToml,
-    });
-    expect(unsealCredentialGrant(SCOPE, ENROLLMENT, grant)).toMatchObject({
-      provider: 'devin',
-      devinCredentialsToml,
-    });
-    expect(JSON.stringify(grant)).not.toContain('fixture-devin-secret');
+    expect(() =>
+      sealGrant({ kind: 'remote-provider-auth', provider: 'devin', env: {}, devinCredentialsToml }),
+    ).toThrow(/invalid/);
     expect(() => sealGrant({ kind: 'credential-name', devinCredentialsToml })).toThrow(/invalid/);
     expect(() =>
       sealGrant({

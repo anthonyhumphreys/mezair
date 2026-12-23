@@ -586,8 +586,9 @@ async function startManagedSession(
     provider === 'cursor' && options?.providerThreadId
       ? decodeCursorSessionId(options.providerThreadId)
       : undefined;
-  const cloudCursorCredential = provider === 'cursor' && !!runtime?.extraEnv?.CURSOR_API_KEY;
-  const requiredCursor = cloudCursorCredential ? 'legacy' : cursorBinding?.kind;
+  if (provider === 'cursor' && runtime?.authMode === 'cloud-provider')
+    throw new Error('Grok Build worker credentials are restricted to the SDK.');
+  const requiredCursor = cursorBinding?.kind;
   const allowLocalFallback = !runtime?.headless && requiredCursor === 'legacy';
   const cursorRuntime =
     provider === 'cursor'
@@ -595,9 +596,6 @@ async function startManagedSession(
         (allowLocalFallback ? await resolveCursorRuntime() : undefined))
       : undefined;
   if (provider === 'cursor') {
-    if (cloudCursorCredential && cursorRuntime?.kind !== 'legacy') {
-      throw new Error('This cloud credential requires the legacy Cursor CLI (cursor-agent).');
-    }
     if (runtime?.headless && cursorBinding && cursorBinding.kind !== cursorRuntime?.kind) {
       const runtimeName =
         cursorBinding.kind === 'legacy' ? 'legacy Cursor CLI (cursor-agent)' : 'Grok Build CLI 2.x';

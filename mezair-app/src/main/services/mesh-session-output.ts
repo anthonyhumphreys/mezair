@@ -4,9 +4,11 @@ export interface BoundedRemoteAssistantOutput {
 }
 
 /** Leave room for result metadata and base64 encryption in the 64 KiB report limit. */
-export function boundedRemoteAssistantOutput(text: string): BoundedRemoteAssistantOutput {
+export function boundedRemoteAssistantOutput(
+  text: string,
+  maximumJsonBytes = 36_000,
+): BoundedRemoteAssistantOutput {
   const maximumChars = 32_000;
-  const maximumJsonBytes = 36_000;
   const truncationMarker = '\n\n[Output truncated by Mezair]';
   const prefix = (length: number): string => {
     let result = text.slice(0, length);

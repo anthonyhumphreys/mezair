@@ -1,4 +1,12 @@
-import { localOnlyProvider } from '../../shared/remote-chat.js';
+import { requestPrivateSignIn, streamGrokProgress } from './cloud-live.service.js';
+import { startIncludedConnection } from './cloud-inference.service.js';
+import {
+  cloudAgentRoute,
+  CLOUD_RUNTIME_CAPABILITY,
+  CLAUDE_TERMINAL_CAPABILITY,
+} from '../../../cloud/contract/environment.js';
+import { runCloudTerminal } from './cloud-terminal.service.js';
+import { localOnlyProvider, OPEN_CLAUDE_TERMINAL } from '../../shared/remote-chat.js';
 import { bootstrapCommandArgv } from './bootstrap-runner.service.js';
 import { executeMeshCommand } from './mesh-command.service.js';
 // MESH-02: device-local worker runtime.
@@ -27,6 +35,7 @@ import {
   getMeshMaximumPermissionMode,
   requestedMeshPermissionMode,
 } from './mesh-permissions.service.js';
+import { cloudRepoPath, receiveCheckout, reviewCloudCheckout } from './cloud-checkout.service.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -34,7 +43,9 @@ import { platform, totalmem } from 'node:os';
 import { getDb } from '../db/database.js';
 import { join } from 'node:path';
 import { relative, sep } from 'node:path';
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { collectCloudPatches, observedCheck } from './cloud-patch.service.js';
+import type { CloudCheck } from '../../shared/remote-chat.js';
 import { uploadAttemptArtifact } from './mesh-artifact.service.js';
 import { startWorkspaceClone, transportRejection } from './workspace-materialization.service.js';
 import { boundedRemoteAssistantOutput } from './mesh-session-output.js';
@@ -65,6 +76,7 @@ import type {
   HandoffGetResult,
   SessionCheckpoint,
 } from '../../../cloud/contract/handoff.js';
+import { GROK_SDK_VERSION } from './cloud-grok.service.js';
 import { isSealedCheckpoint } from '../../../cloud/contract/handoff.js';
 import { resolveBackendPaths } from '../../../cloud/contract/discovery.js';
 import { authorizeTaskKeyDelivery, storeSourceTaskKey } from './mesh-task-delivery.js';
@@ -259,6 +271,7 @@ const WORKER_CAPABILITIES = [
   'code-task',
   'workflow-node',
   SEALED_RESULTS_CAPABILITY,
+  CLOUD_RUNTIME_CAPABILITY,
   REMOTE_REVIEW_CANDIDATE_CAPABILITY,
 ];
 
@@ -677,7 +690,9 @@ function buildCapabilities(): WorkerCapabilities {
   const provisionCaps = scope === null ? [] : provisionCapabilities(scope);
   // ENV-09: a cloud environment advertises itself so grants/env-targeted
   // placement can recognize ephemeral capacity.
-  const envCaps = environmentBinding() === null ? [] : [EPHEMERAL_ENV_CAPABILITY];
+  const envCaps: string[] = environmentBinding() === null ? [] : [EPHEMERAL_ENV_CAPABILITY];
+  if (envCaps.length && process.env.MEZAIR_CLAUDE_TERMINAL === 'true')
+    envCaps.push(CLAUDE_TERMINAL_CAPABILITY);
   return {
     os: platform(),
     arch: process.arch,
@@ -885,7 +900,10 @@ async function heartbeat(): Promise<void> {
   const registration = await connectWorker();
   if (registration === null) return;
   await renewActiveAttempts();
-  if (isCurrentRegistration(registration) && registration.replicasDirty) {
+  if (!isCurrentRegistration(registration)) return;
+  const scope = provisionerScope();
+  if (scope !== null) void reapExpiredEnvironments(scope).catch(() => undefined);
+  if (registration.replicasDirty) {
     await publishReplicas();
   }
 }
@@ -1043,7 +1061,6 @@ const attemptCodexHostAuthJson = new Map<string, string>();
 interface RemoteProviderAuth {
   provider: AgentProvider;
   env: Record<string, string>;
-  devinCredentialsToml?: string;
 }
 const attemptProviderAuth = new Map<string, RemoteProviderAuth>();
 
@@ -1057,7 +1074,6 @@ const PROVIDER_AUTH_ENV: Partial<Record<AgentProvider, readonly string[]>> = {
     'AZURE_OPENAI_API_VERSION',
     'AZURE_OPENAI_DEPLOYMENT',
   ],
-  devin: [],
 };
 const PROVIDER_AUTH_REQUIRED_ENV: Partial<Record<AgentProvider, readonly string[]>> = {
   cursor: ['CURSOR_API_KEY'],
@@ -1140,29 +1156,22 @@ async function pullCredentialGrants(attempt: ExecutionAttempt): Promise<void> {
           env.LLMGATEWAY_BILLING_MODE !== undefined &&
           env.LLMGATEWAY_BILLING_MODE !== 'devpass' &&
           env.LLMGATEWAY_BILLING_MODE !== 'payg';
-        const isDevin = inner.provider === 'devin';
-        const credentials = inner.devinCredentialsToml;
         if (
           !hasInvalidEnv &&
           !missingRequiredEnv &&
           !invalidGatewayBillingMode &&
-          ((isDevin &&
-            Object.keys(env).length === 0 &&
-            typeof credentials === 'string' &&
-            credentials.length > 0) ||
-            (!isDevin && credentials === undefined && Object.keys(env).length > 0))
+          Object.keys(env).length > 0 &&
+          !('devinCredentialsToml' in inner)
         ) {
           const previous = attemptProviderAuth.get(attempt.id);
           if (
             previous === undefined ||
             (previous.provider === inner.provider &&
-              JSON.stringify(previous.env) === JSON.stringify(env) &&
-              previous.devinCredentialsToml === credentials)
+              JSON.stringify(previous.env) === JSON.stringify(env))
           ) {
             attemptProviderAuth.set(attempt.id, {
               provider: inner.provider,
               env: { ...env },
-              ...(credentials === undefined ? {} : { devinCredentialsToml: credentials }),
             });
             applied += 1;
           } else {
@@ -1339,8 +1348,33 @@ async function runAttempt(attempt: ExecutionAttempt, job: MeshJob): Promise<void
       updateAttemptState(attemptId, 'unknown-outcome');
       return;
     }
-    // Pull credentials only once the claimed task can be opened.
-    await pullCredentialGrants(attempt);
+    const binding = environmentBinding();
+    const provider = job.inputManifest.provider;
+    const choice = inputs.authMode;
+    const route = cloudAgentRoute(provider, choice);
+    if (binding && provider === 'devin') throw new Error('Devin is retired from Cloud Agents.');
+    const sessionJob = ['prepare-workspace', 'start-session'].includes(job.kind);
+    const customerLogin =
+      provider === 'codex' &&
+      choice === 'codex-host-auth' &&
+      binding?.provider !== 'mezair-managed';
+    if (
+      (binding &&
+        sessionJob &&
+        ((!route && !customerLogin) || route !== job.inputManifest.inputs.cloudAgentRoute)) ||
+      (choice === 'mezair-included' && binding?.provider !== 'mezair-managed') ||
+      (choice === 'claude-terminal' &&
+        (!binding || process.env.MEZAIR_CLAUDE_TERMINAL !== 'true')) ||
+      (binding?.provider === 'mezair-managed' &&
+        (!sessionJob ||
+          !route ||
+          route !== process.env.MEZAIR_CLOUD_AGENT_ROUTE ||
+          route !== job.inputManifest.inputs.cloudAgentRoute))
+    )
+      throw new Error('cloud-agent-route-mismatch');
+    // A native login or included request must never consume an API grant.
+    if (choice !== 'mezair-included' && choice !== 'claude-terminal' && choice !== 'codex-account')
+      await pullCredentialGrants(attempt);
     const effectiveJob: MeshJob = {
       ...job,
       inputManifest: { ...job.inputManifest, inputs },
@@ -1879,6 +1913,59 @@ async function approveProviderAction(
   );
 }
 
+// Never initialize an unauthenticated Codex account in a checkout. This
+// also runs on a cold restore which skips the original preparation job.
+async function authenticateWorkerCodex(
+  home: string,
+  attempt: ExecutionAttempt,
+  model: string,
+): Promise<void> {
+  const cancelled = () => isCancelRequested(attempt.id);
+  const result = await runRemoteSessionTurn(
+    {
+      provider: 'codex',
+      authMode: 'codex-account',
+      codexAuthHome: home,
+      authenticateOnly: true,
+      cwd: home,
+      prompt: '',
+      sandbox: 'read-only',
+      permissionMode: 'read-only',
+      model,
+      turnTimeoutMs: 300000,
+    },
+    {
+      onThreadStarted: () => {
+        throw new Error('unexpected-thread');
+      },
+      emitActivity: () => {},
+      isCancelled: cancelled,
+      authenticate: (request, signal) =>
+        requestPrivateSignIn(workerContext, attempt, request, cancelled, signal),
+    },
+  );
+  if (result.turnStatus !== 'completed' || cancelled())
+    throw new Error('codex-account-login-not-approved');
+}
+
+// One checkout per reviewed chat, including on customer-provisioned
+// workers. Handoffs and device jobs retain their own materialisation rules.
+function chatCheckoutRoot(dataDir: string, workspaceId: string, job: MeshJob) {
+  const id = job.inputManifest.inputs.checkoutId;
+  const binding = environmentBinding();
+  const root = join(dataDir, 'mesh-checkouts', workspaceId);
+  if (id === undefined && binding?.provider !== 'mezair-managed') return root;
+  if (
+    !binding ||
+    !job.sealedInputs ||
+    typeof id !== 'string' ||
+    !/^[a-f0-9-]{36}$/.test(id) ||
+    !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(workspaceId)
+  )
+    throw new Error('checkout-request-invalid');
+  return join(root, 'chat-' + id);
+}
+
 /**
  * `prepare-workspace`: materialize the manifest's pinned repositories into
  * a worker-managed checkout root, then run the workspace bootstrap recipe
@@ -1917,7 +2004,19 @@ async function executePrepareWorkspace(
   if (userDataDir === undefined) {
     throw new Error('worker context has no userDataDir for managed checkouts');
   }
-  const checkoutRoot = join(userDataDir, 'mesh-checkouts', workspaceId);
+  // Device sign-in happens in a private directory, before cloning or
+  // starting any repository-controlled command. The actual turn rechecks
+  // the identity on the same home, including after a cold restore.
+  if (manifest.provider === 'codex' && manifest.inputs.authMode === 'codex-account') {
+    const ctx = workerContext();
+    const id = codexAuthSessionId(manifest.inputs, null, undefined, null);
+    if (!id) throw new Error('codex-account-session-required');
+    const home = codexAuthHomeForSession(userDataDir, ctx?.scope, 'device:' + id);
+    await authenticateWorkerCodex(home, attempt, manifest.model);
+    if (isCancelRequested(attemptId)) return { ok: false, cancelled: true };
+  }
+  const streamed = manifest.inputs.checkoutId !== undefined;
+  const checkoutRoot = chatCheckoutRoot(userDataDir, workspaceId, job);
   const manifestCommits = Object.fromEntries(
     manifest.repositories.map((repo) => [repo.repositoryId, repo.commit]),
   );
@@ -1961,7 +2060,19 @@ async function executePrepareWorkspace(
   }
   if (isCancelRequested(attemptId)) return { ok: false, cancelled: true };
 
-  if (toClone.length > 0) {
+  if (streamed) {
+    if (toClone.length !== manifest.repositories.length)
+      throw new Error('checkout-request-invalid');
+    emitActivity(attempt, 'prepare: receiving committed files from the source device');
+    await receiveCheckout({
+      context: workerContext,
+      attempt,
+      root: checkoutRoot,
+      pins: manifest.repositories,
+      cancelled: () => isCancelRequested(attemptId),
+    });
+    for (const repo of toClone) prepared.push({ ...repo, source: 'source-device' });
+  } else if (toClone.length > 0) {
     emitActivity(attempt, `prepare: cloning ${toClone.length} repositories`);
     const clone = await startWorkspaceClone(
       {
@@ -1987,6 +2098,10 @@ async function executePrepareWorkspace(
 
   // ---- Bootstrap under the approval gate.
   const recipe = getWorkspaceBootstrap(workspaceId);
+  if (recipe && environmentBinding() && manifest.inputs.authMode !== 'codex-account')
+    throw new Error(
+      'Cloud Agent workspace setup requires prior authentication. Run setup manually after signing in.',
+    );
   let bootstrap: 'none' | 'verified' = 'none';
   if (recipe !== null) {
     const digest = computeBootstrapDigest({
@@ -2028,7 +2143,9 @@ async function executePrepareWorkspace(
       executionPolicy: localPolicy,
       shellApproved: true,
     });
-    const root = workspaceCheckoutRoot(workspaceId) ?? checkoutRoot;
+    const root = streamed
+      ? cloudRepoPath(checkoutRoot, manifest.repositories[0].repositoryId)
+      : (workspaceCheckoutRoot(workspaceId) ?? checkoutRoot);
     emitActivity(attempt, 'bootstrap: running recipe');
     const run = startBootstrapRun({
       workspaceId,
@@ -2104,6 +2221,7 @@ async function resolveSessionCheckout(
   commit: string,
   defs: Map<string, { mapped_repo_id: string | null }>,
   managedRoot: string | null,
+  streamed = false,
 ): Promise<string> {
   const def = defs.get(repositoryId);
   if (def === undefined) {
@@ -2124,6 +2242,11 @@ async function resolveSessionCheckout(
   }
   if (managedRoot === null) {
     throw new Error(`workspace-not-prepared: no managed checkout root for ${repositoryId}`);
+  }
+  if (streamed) {
+    const candidate = cloudRepoPath(managedRoot, repositoryId);
+    if ((await gitHead(candidate)) !== commit) throw new Error('managed-checkout-pin-mismatch');
+    return candidate;
   }
   let entries: string[] = [];
   try {
@@ -2427,10 +2550,33 @@ async function executeStartSession(
     provider !== 'openai' &&
     provider !== 'cursor' &&
     provider !== 'devin' &&
+    provider !== 'claude' &&
     provider !== 'llmgateway'
   ) {
     throw new Error(`provider-unsupported-remote: ${provider}`);
   }
+  const binding = environmentBinding();
+  const terminal = provider === 'claude' && manifest.inputs.authMode === 'claude-terminal';
+  if (
+    (provider === 'claude' || manifest.inputs.authMode === 'claude-terminal') &&
+    (!terminal ||
+      !binding ||
+      process.env.MEZAIR_CLAUDE_TERMINAL !== 'true' ||
+      manifest.inputs.handoffId ||
+      manifest.inputs.resumeThreadId ||
+      prompt !== OPEN_CLAUDE_TERMINAL ||
+      manifest.inputs.permissionMode !== 'on-request' ||
+      effectiveMeshPermissionMode(manifest.inputs) !== 'on-request')
+  )
+    throw new Error('interactive-terminal-required');
+  if ((binding || manifest.inputs.authMode === 'cloud-provider') && provider === 'devin')
+    throw new Error('Devin is retired from Cloud Agents.');
+  if (binding && !['on-request', 'read-only'].includes(String(manifest.inputs.permissionMode)))
+    throw new Error('cloud-agent-permission-unsupported');
+  if (binding && (!manifest.inputs.authMode || manifest.inputs.authMode === 'target-local'))
+    throw new Error('cloud-agent-explicit-credentials-required');
+  if (binding?.provider === 'mezair-managed' && manifest.inputs.authMode === 'codex-host-auth')
+    throw new Error('managed-worker-login-copy-disabled');
   if (manifest.inputs['authMode'] === 'codex-host-auth' && provider !== 'codex') {
     throw new Error('provider-codex-host-auth-requires-codex');
   }
@@ -2456,8 +2602,9 @@ async function executeStartSession(
     ).map((d) => [d.portable_id, { mapped_repo_id: d.mapped_repo_id }]),
   );
   const userDataDir = workerContext()?.userDataDir;
+  const streamed = manifest.inputs.checkoutId !== undefined;
   const managedRoot =
-    userDataDir === undefined ? null : join(userDataDir, 'mesh-checkouts', workspaceId);
+    userDataDir === undefined ? null : chatCheckoutRoot(userDataDir, workspaceId, job);
   if (manifest.repositories.length === 0) {
     throw new Error('start-session requires at least one pinned repository');
   }
@@ -2487,7 +2634,9 @@ async function executeStartSession(
     const saved = savedCheckouts?.find((checkout) => checkout.repositoryId === repo.repositoryId);
     const path =
       saved?.path ??
-      (await resolveSessionCheckout(repo.repositoryId, repo.commit, defs, managedRoot));
+      (await resolveSessionCheckout(repo.repositoryId, repo.commit, defs, managedRoot, streamed));
+    if (streamed && (!managedRoot || path !== cloudRepoPath(managedRoot, repo.repositoryId)))
+      throw new Error('provider-session-checkout-mismatch');
     repoPaths.push(path);
     sessionCheckouts.push({
       repositoryId: repo.repositoryId,
@@ -2590,9 +2739,26 @@ async function executeStartSession(
   let codexAuthHome: string | undefined;
   let providerAuth: RemoteProviderAuth | undefined;
   let providerDataHome: string | undefined;
+  if (authMode === 'mezair-included') {
+    if (
+      provider !== 'codex' ||
+      binding?.provider !== 'mezair-managed' ||
+      process.env.MEZAIR_CLOUD_AGENT_ROUTE !== 'mezair-included'
+    )
+      throw new Error('included-worker-required');
+    const ctx = workerContext();
+    const id = codexAuthSessionId(
+      manifest.inputs,
+      handoffSessionId,
+      handoffId,
+      prior.resumeThreadId,
+    );
+    if (!id) throw new Error('included-session-required');
+    codexAuthHome = codexAuthHomeForSession(ctx?.userDataDir, ctx?.scope, 'included:' + id);
+  }
   if (authMode === 'openai-api-key') await awaitRemoteApiKey(attempt);
-  if (authMode === 'codex-host-auth') {
-    codexAuthJson = await awaitRemoteCodexHostAuth(attempt);
+  if (authMode === 'codex-host-auth' || authMode === 'codex-account') {
+    if (authMode === 'codex-host-auth') codexAuthJson = await awaitRemoteCodexHostAuth(attempt);
     const authSessionId = codexAuthSessionId(
       manifest.inputs,
       handoffSessionId,
@@ -2600,11 +2766,17 @@ async function executeStartSession(
       prior.resumeThreadId,
     );
     const ctx = workerContext();
-    codexAuthHome = codexAuthHomeForSession(ctx?.userDataDir, ctx?.scope, authSessionId);
+    codexAuthHome = codexAuthHomeForSession(
+      ctx?.userDataDir,
+      ctx?.scope,
+      authMode === 'codex-account' && authSessionId ? 'device:' + authSessionId : authSessionId,
+    );
+    if (binding && authMode === 'codex-account' && !existsSync(join(codexAuthHome, 'auth.json')))
+      await authenticateWorkerCodex(codexAuthHome, attempt, manifest.model);
   }
   if (authMode === 'cloud-provider') {
     providerAuth = await awaitRemoteProviderAuth(attempt, provider);
-    if (provider === 'devin') {
+    if (provider === 'cursor') {
       const authSessionId = codexAuthSessionId(
         manifest.inputs,
         handoffSessionId,
@@ -2621,7 +2793,11 @@ async function executeStartSession(
       ? providerAuth.env.AZURE_OPENAI_DEPLOYMENT
       : manifest.model;
 
-  const cliVersion = await probeSessionCli(provider);
+  const cliVersion = terminal
+    ? 'native-terminal'
+    : provider === 'cursor' && authMode === 'cloud-provider'
+      ? GROK_SDK_VERSION
+      : await probeSessionCli(provider);
   if (cliVersion === null) {
     throw new Error(`provider-cli-unavailable: ${provider} CLI not on PATH`);
   }
@@ -2677,82 +2853,98 @@ async function executeStartSession(
       ? prompt
       : renderHandoffContinuationPrompt(handoffCheckpoint, prompt);
 
-  const result = await runRemoteSessionTurn(
-    {
-      provider: provider as RemoteSessionProvider,
-      model: sessionModel,
-      cwd,
-      prompt: effectivePrompt,
-      ...(manifest.inputs['authMode'] === 'target-local' ||
-      manifest.inputs['authMode'] === 'codex-account' ||
-      manifest.inputs['authMode'] === 'codex-host-auth' ||
-      manifest.inputs['authMode'] === 'openai-api-key' ||
-      manifest.inputs['authMode'] === 'cloud-provider'
-        ? { authMode: manifest.inputs['authMode'] }
-        : {}),
-      ...(codexAuthJson === undefined ? {} : { codexAuthJson }),
-      ...(codexAuthHome === undefined ? {} : { codexAuthHome }),
-      ...(typeof rawEffort === 'string' ? { reasoningEffort: rawEffort as ReasoningEffort } : {}),
-      sandbox,
-      permissionMode,
-      ...(typeof manifest.inputs['resumeThreadId'] === 'string'
-        ? { resumeThreadId: manifest.inputs['resumeThreadId'] }
-        : prior.resumeThreadId !== null
-          ? { resumeThreadId: prior.resumeThreadId }
-          : {}),
-      // ENV-06: grants for this claim are in-memory only and win over
-      // ambient provider credentials for the duration of the turn.
-      ...(attemptGrantEnv.get(attempt.id) === undefined && providerAuth === undefined
-        ? {}
-        : {
-            extraEnv: {
-              ...(attemptGrantEnv.get(attempt.id) ?? {}),
-              ...(providerAuth?.env ?? {}),
-              ...(providerDataHome === undefined ? {} : { XDG_DATA_HOME: providerDataHome }),
-            },
-          }),
-      ...(providerAuth?.devinCredentialsToml === undefined
-        ? {}
-        : { devinCredentialsToml: providerAuth.devinCredentialsToml }),
-      turnTimeoutMs,
-    },
-    {
-      onThreadStarted: (threadId) => {
-        appendJournal(attemptId, 'provider-thread', { threadId });
-        persistRemoteSessionCheckouts({
-          workspaceId,
-          provider,
-          providerThreadId: threadId,
-          checkouts: sessionCheckouts,
-        });
-      },
-      emitActivity: (text) => emitActivity(attempt, text),
-      isCancelled: () => isCancelRequested(attemptId),
-      approve: (event) => approveProviderAction(job, attempt, permissionMode, event),
-      authenticate: async ({ verificationUrl, userCode }) => {
-        let url: URL;
-        try {
-          url = new URL(verificationUrl);
-        } catch {
-          return false;
-        }
-        if (url.origin !== 'https://auth.openai.com' || url.protocol !== 'https:') return false;
-        const actionDigest = createHash('sha256')
-          .update(canonicalJson({ jobId: job.id, attemptId, verificationUrl: url.href, userCode }))
-          .digest('hex');
-        return (
-          (await requestAndAwaitApproval(
-            job,
-            attempt,
-            actionDigest,
-            undefined,
-            undefined,
-            `Open ${url.href} in your browser, enter code ${userCode}, then approve after Codex confirms sign-in.`,
-          )) === 'approved'
-        );
-      },
-    },
-  );
+  const checks: CloudCheck[] = [];
+  const progress =
+    binding && provider === 'cursor' && authMode === 'cloud-provider'
+      ? streamGrokProgress(workerContext, attempt)
+      : undefined;
+  const includedConnection =
+    authMode === 'mezair-included'
+      ? await startIncludedConnection(workerContext, attempt, () => isCancelRequested(attemptId))
+      : undefined;
+  if (terminal && !userDataDir) throw new Error('Private terminal storage unavailable.');
+  const result = terminal
+    ? await runCloudTerminal({
+        context: workerContext,
+        attempt,
+        cwd,
+        dataDir: userDataDir!,
+        timeoutMs: turnTimeoutMs,
+        cancelled: () => isCancelRequested(attemptId),
+      })
+    : await runRemoteSessionTurn(
+        {
+          ...(includedConnection ? { includedConnection } : {}),
+          provider: provider as RemoteSessionProvider,
+          model: sessionModel,
+          cwd,
+          prompt: effectivePrompt,
+          ...(manifest.inputs['authMode'] === 'target-local' ||
+          manifest.inputs['authMode'] === 'codex-account' ||
+          manifest.inputs['authMode'] === 'mezair-included' ||
+          manifest.inputs['authMode'] === 'codex-host-auth' ||
+          manifest.inputs['authMode'] === 'openai-api-key' ||
+          manifest.inputs['authMode'] === 'cloud-provider'
+            ? { authMode: manifest.inputs['authMode'] }
+            : {}),
+          ...(codexAuthJson === undefined ? {} : { codexAuthJson }),
+          ...(codexAuthHome === undefined ? {} : { codexAuthHome }),
+          ...(typeof rawEffort === 'string'
+            ? { reasoningEffort: rawEffort as ReasoningEffort }
+            : {}),
+          sandbox,
+          permissionMode,
+          ...(typeof manifest.inputs['resumeThreadId'] === 'string'
+            ? { resumeThreadId: manifest.inputs['resumeThreadId'] }
+            : prior.resumeThreadId !== null
+              ? { resumeThreadId: prior.resumeThreadId }
+              : {}),
+          // ENV-06: grants for this claim are in-memory only and win over
+          // ambient provider credentials for the duration of the turn.
+          ...(attemptGrantEnv.get(attempt.id) === undefined && providerAuth === undefined
+            ? {}
+            : {
+                extraEnv: {
+                  ...(attemptGrantEnv.get(attempt.id) ?? {}),
+                  ...(providerAuth?.env ?? {}),
+                  ...(providerDataHome === undefined ? {} : { XDG_DATA_HOME: providerDataHome }),
+                },
+              }),
+          turnTimeoutMs,
+        },
+        {
+          onThreadStarted: (threadId) => {
+            appendJournal(attemptId, 'provider-thread', { threadId });
+            persistRemoteSessionCheckouts({
+              workspaceId,
+              provider,
+              providerThreadId: threadId,
+              checkouts: sessionCheckouts,
+            });
+          },
+          emitActivity: (text) => emitActivity(attempt, text),
+          isCancelled: () => isCancelRequested(attemptId),
+          approve: (event) => approveProviderAction(job, attempt, permissionMode, event),
+          onEvent: (event) => {
+            if (event.type === 'text' && event.text) progress?.append(event.text);
+            if (binding && checks.length < 20) {
+              const check = observedCheck(event);
+              if (check) checks.push(check);
+            }
+          },
+          authenticate: (request, signal) =>
+            requestPrivateSignIn(
+              workerContext,
+              attempt,
+              request,
+              () => isCancelRequested(attempt.id),
+              signal,
+            ),
+        },
+      ).finally(() => {
+        progress?.close();
+        includedConnection?.close();
+      });
 
   if (typeof result.resumeHandle === 'string' && result.resumeHandle.length > 0) {
     persistRemoteSessionCheckouts({
@@ -2793,12 +2985,31 @@ async function executeStartSession(
     });
   }
 
-  const boundedOutput = boundedRemoteAssistantOutput(result.assistantOutput);
+  const review =
+    binding && job.sealedInputs && !result.cancelled && result.turnStatus === 'completed'
+      ? {
+          ...(await collectCloudPatches(
+            job.id,
+            attemptId,
+            sessionCheckouts.map((checkout, index) => ({
+              ...checkout,
+              commit: manifest.repositories[index]!.commit,
+            })),
+            () => isCancelRequested(attemptId),
+          )),
+          checks,
+        }
+      : undefined;
+  const boundedOutput = boundedRemoteAssistantOutput(
+    result.assistantOutput,
+    review ? Math.max(8000, 36000 - Buffer.byteLength(JSON.stringify(review))) : undefined,
+  );
   return {
     ok: result.turnStatus === 'completed' && !result.cancelled,
     workspaceId,
     providerThreadId: result.providerThreadId,
     resumeHandle: result.resumeHandle,
+    ...(review ? { review } : {}),
     assistantOutput: boundedOutput.text,
     assistantOutputTruncated: boundedOutput.truncated,
     turnId: result.turnId,
@@ -3553,6 +3764,20 @@ export function prepareSealedJob(
   }
   if (needsSealedResults(request.kind)) assertPrivateJobSupport();
   const requestedTarget = requireSealedResults(request.kind, request.requestedTarget);
+  if (
+    ['prepare-workspace', 'start-session'].includes(request.kind) &&
+    privateInputs.authMode &&
+    privateInputs.authMode !== 'target-local'
+  ) {
+    const required = [CLOUD_RUNTIME_CAPABILITY];
+    if (privateInputs.authMode === 'claude-terminal') required.push(CLAUDE_TERMINAL_CAPABILITY);
+    requestedTarget.requirements = {
+      ...requestedTarget.requirements,
+      capabilities: [
+        ...new Set([...(requestedTarget.requirements?.capabilities ?? []), ...required]),
+      ],
+    };
+  }
   let sealedInputs: SealedTaskPayload | undefined;
   let taskKey: Buffer | undefined;
   if (Object.keys(privateInputs).length > 0) {
@@ -3732,6 +3957,9 @@ export async function createDiagnosticJob(input: DiagnosticJobInput): Promise<Jo
 }
 
 export interface PrepareWorkspaceJobInput {
+  authMode?: import('../../shared/remote-chat.js').RemoteCredentialChoice;
+  authSessionId?: string;
+  checkoutId?: string;
   requestId: string;
   permissionMode?: PermissionMode;
   workspaceId: string;
@@ -3750,10 +3978,10 @@ export type RemoteWorkspacePin = Pick<
 >;
 
 /** Resolve before binding a thread or allocating compute. Fresh environments
- * need clone sources. A mapped, trusted peer can use its own local checkout. */
+ * use a target-local clone or a private transfer from the original source. */
 export async function pinRemoteWorkspace(
   workspaceId: string,
-  destination: 'hosted' | 'device' | 'prepare',
+  destination: 'cloud' | 'device' | 'prepare',
 ): Promise<RemoteWorkspacePin> {
   const revision = workspaceDefinitionRevision(workspaceId);
   if (revision === null) throw new Error('Open a workspace before starting a remote session.');
@@ -3770,15 +3998,15 @@ export async function pinRemoteWorkspace(
     throw new Error('Add a repository to this workspace before starting a remote chat.');
   }
   if (
-    destination === 'hosted' &&
+    destination === 'cloud' &&
     defs.some(
       (def) =>
-        !def.remote_url?.trim() ||
+        def.remote_url != null &&
         transportRejection(def.remote_url, { fromSyncedDefinition: true }) !== null,
     )
   ) {
     throw new Error(
-      'Each repository needs a Git remote the worker can clone. Check repository setup before starting a cloud chat.',
+      'Remove local paths and embedded credentials from Git remote URLs before starting a cloud chat.',
     );
   }
   const commits = await resolveWorkspaceCommits(workspaceId);
@@ -3797,6 +4025,7 @@ export async function pinRemoteWorkspace(
     }
     return { repositoryId: def.portable_id, commit };
   });
+  if (destination === 'cloud') await reviewCloudCheckout(workspaceId, repositories);
   const recipe = getWorkspaceBootstrap(workspaceId);
   const bootstrapDigest =
     recipe === null
@@ -3826,7 +4055,12 @@ export async function preparePrepareWorkspaceJob(
     provider: input.provider ?? 'local',
     model: input.model ?? 'none',
     configVersions: {},
-    inputs: { workspaceId: input.workspaceId },
+    inputs: {
+      workspaceId: input.workspaceId,
+      ...(cloudAgentRoute(input.provider ?? 'local', input.authMode)
+        ? { cloudAgentRoute: cloudAgentRoute(input.provider ?? 'local', input.authMode) }
+        : {}),
+    },
   };
   const requestedTarget =
     input.targetEnrollmentId !== undefined
@@ -3843,6 +4077,8 @@ export async function preparePrepareWorkspaceJob(
     privateInputs: {
       permissionMode: input.permissionMode ?? getSettings().codexMode,
       workspaceDefinition: remoteWorkspaceDefinition(input.workspaceId),
+      ...(input.checkoutId ? { checkoutId: input.checkoutId } : {}),
+      ...(input.authMode ? { authMode: input.authMode, authSessionId: input.authSessionId } : {}),
     },
     retryPolicy: 'inspect-before-retry',
   });
@@ -3874,10 +4110,10 @@ export interface StartSessionJobInput {
   handoffId?: string;
   /** Controller-verified same-device provider session id for a follow-up. */
   resumeThreadId?: string;
-  authMode?:
-    'target-local' | 'codex-account' | 'codex-host-auth' | 'openai-api-key' | 'cloud-provider';
+  authMode?: import('../../shared/remote-chat.js').RemoteCredentialChoice;
   /** Stable source-session identity for private Codex host-auth homes. */
   authSessionId?: string;
+  checkoutId?: string;
   /** Reuse the controller's original pins for a provider-thread follow-up. */
   manifestPin?: Pick<
     ExecutionManifest,
@@ -3898,7 +4134,16 @@ export async function prepareStartSessionJob(
   input: StartSessionJobInput,
 ): Promise<JobCreateParams> {
   const provider: RemoteSessionProvider = input.provider ?? 'codex';
-  if (localOnlyProvider(provider)) throw new Error(`provider-unsupported-remote: ${provider}`);
+  const terminal =
+    provider === 'claude' &&
+    input.authMode === 'claude-terminal' &&
+    input.permissionMode === 'on-request' &&
+    input.prompt === OPEN_CLAUDE_TERMINAL &&
+    input.targetEnrollmentId &&
+    !input.handoffId &&
+    !input.resumeThreadId;
+  if (localOnlyProvider(provider) && !terminal)
+    throw new Error(`provider-unsupported-remote: ${provider}`);
   const revision =
     input.manifestPin?.workspaceDefinitionRevision ??
     workspaceDefinitionRevision(input.workspaceId);
@@ -3948,7 +4193,12 @@ export async function prepareStartSessionJob(
     provider,
     model,
     configVersions: {},
-    inputs: { workspaceId: input.workspaceId },
+    inputs: {
+      workspaceId: input.workspaceId,
+      ...(cloudAgentRoute(provider, input.authMode)
+        ? { cloudAgentRoute: cloudAgentRoute(provider, input.authMode) }
+        : {}),
+    },
   };
   const privateInputs: Record<string, unknown> = {
     prompt: input.prompt,
@@ -3966,6 +4216,7 @@ export async function prepareStartSessionJob(
     ...(input.resumeThreadId === undefined ? {} : { resumeThreadId: input.resumeThreadId }),
     ...(input.authMode === undefined ? {} : { authMode: input.authMode }),
     ...(input.authSessionId === undefined ? {} : { authSessionId: input.authSessionId }),
+    ...(input.checkoutId ? { checkoutId: input.checkoutId } : {}),
     ...(input.handoffCheckpoint === undefined
       ? {}
       : { handoffCheckpoint: input.handoffCheckpoint }),

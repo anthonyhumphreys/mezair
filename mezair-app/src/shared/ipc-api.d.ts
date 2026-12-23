@@ -1021,6 +1021,20 @@ export interface MezairAPI {
   };
 
   syncRuntime: {
+    remoteCloudPatch: (
+      input: import('./remote-chat').CloudPatchRequest,
+      save?: boolean,
+    ) => Promise<string | null>;
+    reviewCloudLaunch: (
+      input: import('./remote-chat').RemoteChatSelection & { workspaceId: string },
+    ) => Promise<import('./remote-chat').CloudLaunchReview>;
+    openCloudLive: (id: string, chatId: string, attemptId: string) => Promise<boolean>;
+    sendCloudLive: (id: string, input: import('./cloud-live').CloudInput) => Promise<boolean>;
+    closeCloudLive: (id: string) => Promise<void>;
+    onCloudLive: (
+      id: string,
+      listener: (msg: import('./cloud-live').CloudOutput) => void,
+    ) => () => void;
     createRemoteChat: (
       input: CreateRemoteChatInput & ReviewedRemoteChatSelection,
     ) => Promise<RemoteChatRecord>;
@@ -1049,12 +1063,9 @@ export interface MezairAPI {
     listCloudEnvironments: (
       includeTerminal?: boolean,
     ) => Promise<{ environments: CloudEnvironmentRecord[] }>;
-    getManagedEnvironmentLimits: () => Promise<{
-      maxTtlSeconds: number;
-      maxConcurrent: number;
-      /** Missing on older backends. Admission is checked again when allocating. */
-      availableSlots?: number;
-    }>;
+    getManagedEnvironmentLimits: () => Promise<
+      import('../../cloud/contract/environment.js').EnvironmentLimitsResult
+    >;
     requestCloudEnvironment: (input: {
       provider: EnvironmentProviderId;
       ttlSeconds: number;
@@ -1182,6 +1193,7 @@ export interface MezairAPI {
       sessionId: string,
       targetEnrollmentId: string,
       cloudAuthChoice?: RemoteCodexAccountAuthChoice,
+      grantApproved?: boolean,
     ) => Promise<SyncInitiateHandoffResult>;
     /**
      * Subscribe to an attempt's activity stream (live socket + durable

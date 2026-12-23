@@ -17,13 +17,13 @@
  * backend, so a container replacement just needs a fresh /boot call.
  */
 import { getSandbox, type Sandbox, type SandboxEnv } from '@cloudflare/sandbox';
-import { validBootstrap, validTtlSeconds } from './bootstrap';
+import { supportedPolicy, validBootstrap, validTtlSeconds } from './bootstrap';
 import type { MeshEnvironmentBootstrap } from './bootstrap';
 import type { ThreadSandbox } from './checkpointing-sandbox';
 import { bootWithSandbox, isBootProcess } from './lifecycle';
 
 export { Sandbox } from '@cloudflare/sandbox';
-export { ThreadSandbox } from './checkpointing-sandbox';
+export { ThreadSandbox, WorkerEgress } from './checkpointing-sandbox';
 
 interface Env extends SandboxEnv<Sandbox> {
   ThreadSandbox: DurableObjectNamespace<ThreadSandbox>;
@@ -97,7 +97,7 @@ export default {
       const id = typeof body.environmentId === 'string' ? sandboxId(body.environmentId) : null;
       if (id === null) return json({ error: 'invalid environmentId' }, 400);
       if (!validBootstrap(body.bootstrap)) return json({ error: 'invalid bootstrap' }, 400);
-      if (body.bootstrap.environmentId !== id) {
+      if (body.bootstrap.environmentId !== id && body.bootstrap.provider !== 'mezair-managed') {
         return json({ error: 'bootstrap environmentId mismatch' }, 400);
       }
       if (!validTtlSeconds(body.ttlSeconds) || body.ttlSeconds !== body.bootstrap.ttlSeconds) {
@@ -106,6 +106,8 @@ export default {
       if (cloudAgentsDisabled(env, body.bootstrap)) {
         return json({ error: 'mezair_cloud_agents_disabled' }, 503);
       }
+      if (!supportedPolicy(body.bootstrap, usesThreadSandbox(id)))
+        return json({ error: 'unsupported_network_or_worker_policy' }, 400);
       try {
         const { processId, reused } = usesThreadSandbox(id)
           ? await threadSandbox(env, id).boot(body.bootstrap as MeshEnvironmentBootstrap)
@@ -133,10 +135,9 @@ export default {
           if (useThread) {
             const sandbox = threadSandbox(env, id);
             const lifecycle = await sandbox.lifecycleStatus();
-            if (!lifecycle.running) {
-              if (lifecycle.hasSnapshot) return json({ status: 'suspended' });
-              await sandbox.start();
-            }
+            // A status check has neither a compute reservation nor an egress policy.
+            if (!lifecycle.running)
+              return json({ status: lifecycle.hasSnapshot ? 'suspended' : 'unknown' });
             running = await sandbox.listProcesses();
           } else {
             // Keep the established path for the immutable default-policy app.
@@ -168,12 +169,14 @@ export default {
           return json({ error: 'snapshot restore requires the thread environment' }, 409);
         const body = recordBody(await request.json().catch(() => ({}))) as BootBody;
         if (!validBootstrap(body.bootstrap)) return json({ error: 'invalid bootstrap' }, 400);
-        if (body.bootstrap.environmentId !== id) {
+        if (body.bootstrap.environmentId !== id && body.bootstrap.provider !== 'mezair-managed') {
           return json({ error: 'bootstrap environmentId mismatch' }, 400);
         }
         if (cloudAgentsDisabled(env, body.bootstrap)) {
           return json({ error: 'mezair_cloud_agents_disabled' }, 503);
         }
+        if (!supportedPolicy(body.bootstrap, true))
+          return json({ error: 'unsupported_network_or_worker_policy' }, 400);
         const sandbox = threadSandbox(env, id);
         if (!(await sandbox.hasSnapshot())) {
           return json({ error: 'environment_snapshot_missing' }, 409);

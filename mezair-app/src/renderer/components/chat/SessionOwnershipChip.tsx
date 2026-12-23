@@ -1,3 +1,4 @@
+import { CloudSessionLive } from './CloudSessionLive';
 import type { RemoteCodexAccountAuthChoice } from '../../../shared/remote-chat';
 import type { AgentProvider } from '../../../shared/types';
 import type { CloudAgentProviderStatus } from '../../../shared/cloud-agent';
@@ -40,8 +41,9 @@ export function SessionOwnershipChip({
   const [cloudProvidersLoaded, setCloudProvidersLoaded] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [cloudAuthChoice, setCloudAuthChoice] =
-    useState<RemoteCodexAccountAuthChoice>('codex-host-auth');
+    useState<RemoteCodexAccountAuthChoice>('codex-account');
   const [moving, setMoving] = useState(false);
+  const [reviewTarget, setReviewTarget] = useState<string | null>(null);
   const [blockers, setBlockers] = useState<SyncHandoffBlocker[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -65,6 +67,7 @@ export function SessionOwnershipChip({
 
   useEffect(() => {
     mounted.current = true;
+    setReviewTarget(null);
     void refresh();
     const timer = window.setInterval(() => void refresh(), POLL_MS);
     return () => {
@@ -141,17 +144,41 @@ export function SessionOwnershipChip({
   }
 
   const targets = (devices ?? []).filter(
-    (d) => d.self !== true && d.revoked !== true && d.trustState === 'trusted',
+    (d) =>
+      !d.self &&
+      !d.revoked &&
+      (d.enrollmentClass === 'ephemeral'
+        ? d.customerWorker === true && provider !== 'devin' && provider !== 'claude'
+        : d.trustState === 'trusted'),
   );
   const canMove = ownedHere && !inFlight && !moving && targets.length > 0;
   const cloudProviderStatus = cloudProviders.find((item) => item.provider === provider);
   const cloudProviderReady =
     cloudProviderStatus?.enabled === true &&
-    (provider === 'codex' || cloudProviderStatus.connected);
+    (provider === 'codex'
+      ? cloudAuthChoice !== 'codex-host-auth' || cloudProviderStatus.codexAuth?.hostLogin === true
+      : cloudProviderStatus.connected);
   const hasCloudTargets = targets.some((device) => device.enrollmentClass === 'ephemeral');
   const needsCloudConnection = hasCloudTargets && cloudProvidersLoaded && !cloudProviderReady;
 
+  const targetKey = (id: string) =>
+    JSON.stringify([sessionId, id, provider, cloudAuthChoice, selfEnrollmentId]);
+  const copiesLogin = provider === 'codex' && cloudAuthChoice === 'codex-host-auth';
+  const credentialName = copiesLogin
+    ? 'a reusable copy of your Codex login'
+    : provider === 'cursor'
+      ? 'your Grok Build SDK credential'
+      : 'your saved ' + provider + ' credential';
   const handleMove = async (targetEnrollmentId: string): Promise<void> => {
+    const device = targets.find((d) => d.enrollmentId === targetEnrollmentId);
+    if (!device || !canMove) return;
+    const cloud = device.enrollmentClass === 'ephemeral';
+    if (cloud && !cloudProviderReady) return;
+    if (cloud && reviewTarget !== targetKey(targetEnrollmentId)) {
+      setReviewTarget(targetKey(targetEnrollmentId));
+      return;
+    }
+    setReviewTarget(null);
     setMoving(true);
     setBlockers(null);
     setError(null);
@@ -159,10 +186,8 @@ export function SessionOwnershipChip({
       const result = await window.mezair.syncRuntime.initiateSessionHandoff(
         sessionId,
         targetEnrollmentId,
-        devices.find((device) => device.enrollmentId === targetEnrollmentId)?.enrollmentClass ===
-          'ephemeral' && provider === 'codex'
-          ? cloudAuthChoice
-          : undefined,
+        cloud && provider === 'codex' ? cloudAuthChoice : undefined,
+        cloud && (provider !== 'codex' || copiesLogin),
       );
       if (result.ok) {
         setMoveOpen(false);
@@ -179,6 +204,14 @@ export function SessionOwnershipChip({
 
   return (
     <div className="shrink-0 border-t border-border-subtle px-3 py-2">
+      {meshState.signInAttemptId && (
+        <CloudSessionLive
+          key={meshState.signInAttemptId}
+          chatId={'handoff:' + sessionId}
+          attemptId={meshState.signInAttemptId}
+          terminal={false}
+        />
+      )}
       <div className="flex items-center justify-between gap-2">
         <p className="flex min-w-0 items-center gap-1.5 text-xs text-text-tertiary">
           <Laptop size={11} className="shrink-0" />
@@ -198,6 +231,7 @@ export function SessionOwnershipChip({
             onClick={() => {
               setBlockers(null);
               setError(null);
+              setReviewTarget(null);
               setMoveOpen((open) => !open);
             }}
             aria-expanded={moveOpen}
@@ -220,7 +254,8 @@ export function SessionOwnershipChip({
         <div className="mt-1.5 space-y-1">
           {hasCloudTargets && provider !== 'codex' && (
             <p className="text-xs text-text-secondary">
-              Cloud uses your configured {provider} connection.{' '}
+              Cloud uses your configured {provider === 'cursor' ? 'Grok Build SDK' : provider}{' '}
+              connection.{' '}
               <SettingsLink to="sync#cloud-agents">Manage Cloud agent providers</SettingsLink>.
             </p>
           )}
@@ -230,20 +265,54 @@ export function SessionOwnershipChip({
                 Cloud Codex login
                 <select
                   value={cloudAuthChoice}
-                  onChange={(event) =>
-                    setCloudAuthChoice(event.target.value as RemoteCodexAccountAuthChoice)
-                  }
+                  onChange={(event) => {
+                    setReviewTarget(null);
+                    setCloudAuthChoice(event.target.value as RemoteCodexAccountAuthChoice);
+                  }}
                   disabled={moving}
                   className="rounded-md border border-border bg-bg-secondary px-2 py-1"
                 >
-                  <option value="codex-host-auth">Use my Codex login from this device</option>
                   <option value="codex-account">Sign in on the cloud worker</option>
+                  <option
+                    value="codex-host-auth"
+                    disabled={!cloudProviderStatus?.codexAuth?.hostLogin}
+                  >
+                    Copy a reusable login to my trusted worker
+                  </option>
                 </select>
               </label>
             )}
           <ul className="space-y-1">
             {targets.map((device) => (
               <li key={device.enrollmentId}>
+                {device.enrollmentClass === 'ephemeral' &&
+                  reviewTarget === targetKey(device.enrollmentId) && (
+                    <div
+                      role="group"
+                      aria-label="Review worker access"
+                      className="my-1 space-y-2 rounded-md border border-border bg-bg-secondary p-3 text-xs text-text-secondary"
+                    >
+                      <p>
+                        {provider === 'codex' && !copiesLogin
+                          ? 'Sign in to Codex on ' + deviceName(device.enrollmentId) + '.'
+                          : 'Allow ' +
+                            deviceName(device.enrollmentId) +
+                            ' to receive ' +
+                            credentialName +
+                            ' for this session?'}{' '}
+                        Your cloud account covers compute. Your provider account covers inference.
+                        {copiesLogin &&
+                          ' Use a dedicated login. Other copies can still access your account.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setReviewTarget(null)}
+                        className="underline"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 <button
                   type="button"
                   onClick={() => void handleMove(device.enrollmentId)}
@@ -252,6 +321,9 @@ export function SessionOwnershipChip({
                   }
                   className="w-full rounded-md border border-border px-2 py-1 text-left text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
                 >
+                  {device.enrollmentClass === 'ephemeral' &&
+                    reviewTarget === targetKey(device.enrollmentId) &&
+                    'Confirm move to '}
                   {device.displayName} · {device.enrollmentId.slice(0, 8)}…
                   {device.enrollmentClass === 'ephemeral' && !cloudProvidersLoaded
                     ? ' (checking access)'
@@ -269,8 +341,11 @@ export function SessionOwnershipChip({
       {needsCloudConnection && (
         <p className="mt-1 text-xs text-warning">
           {provider === 'codex'
-            ? 'Allow Codex for cloud agents in Cloud agent settings.'
-            : `${provider} needs to be enabled and connected for cloud handoff.`}{' '}
+            ? copiesLogin && cloudProviderStatus?.enabled
+              ? 'Choose worker sign-in. A reusable login is unavailable.'
+              : 'Allow Codex for cloud agents in Cloud agent settings.'
+            : (provider === 'cursor' ? 'Grok Build SDK' : provider) +
+              ' needs to be enabled and connected for cloud handoff.'}{' '}
           <SettingsLink to="sync#cloud-agents">Open Cloud agent settings</SettingsLink>.
         </p>
       )}

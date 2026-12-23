@@ -489,6 +489,11 @@ describe('mesh worker opt-in', () => {
     db.prepare(
       "INSERT INTO workspaces (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
     ).run(id, 'Metadata reconnect');
+    db.prepare(
+      `INSERT INTO cloud_environments
+         (environment_id,backend_id,account_id,provider,state,handle_json,created_at,updated_at)
+       VALUES (?,?,?,'vercel-sandbox','enrolled','{}',datetime('now'),datetime('now'))`,
+    ).run(id, SCOPE.backendId, SCOPE.accountId);
     rpcHandler = (op) => {
       if (op === 'worker.connect') {
         return {
@@ -521,7 +526,19 @@ describe('mesh worker opt-in', () => {
           'environment.list',
         ]),
       );
+      // An online provisioner must still see remote stop requests without
+      // requiring a socket reconnect. Other devices need no extra polling.
+      rpcCalls.length = 0;
+      await meshWorkerHeartbeatForTests();
+      expect(rpcCalls.map((c) => c.operation)).toEqual(['environment.list']);
+      db.prepare("UPDATE cloud_environments SET state = 'terminated' WHERE environment_id = ?").run(
+        id,
+      );
+      rpcCalls.length = 0;
+      await meshWorkerHeartbeatForTests();
+      expect(rpcCalls).toEqual([]);
     } finally {
+      db.prepare('DELETE FROM cloud_environments WHERE environment_id = ?').run(id);
       db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
     }
   });
@@ -992,20 +1009,20 @@ describe('attempt heartbeat', () => {
 });
 
 describe('createPrepareWorkspaceJob (SESSION-02)', () => {
-  it('requires repositories and credential-free remote sources before allocating a fresh worker', async () => {
+  it('requires repositories and rejects unsafe remote metadata before allocation', async () => {
     db.prepare(
       `INSERT INTO workspaces (id,name,created_at,updated_at) VALUES ('w-cloud','W',datetime('now'),'rev')`,
     ).run();
-    await expect(pinRemoteWorkspace('w-cloud', 'hosted')).rejects.toThrow('Add a repository');
+    await expect(pinRemoteWorkspace('w-cloud', 'cloud')).rejects.toThrow('Add a repository');
     await expect(pinRemoteWorkspace('w-cloud', 'device')).rejects.toThrow('Add a repository');
     db.prepare(
       `INSERT INTO workspace_repo_definitions (workspace_id, portable_id, name, created_at, updated_at) VALUES ('w-cloud','p1','test',datetime('now'),'now')`,
     ).run();
-    for (const url of [null, '/private/source', 'https://key@example.test/repo.git']) {
+    for (const url of ['/private/source', 'https://key@example.test/repo.git']) {
       db.prepare(
         `UPDATE workspace_repo_definitions SET remote_url=? WHERE workspace_id='w-cloud'`,
       ).run(url);
-      await expect(pinRemoteWorkspace('w-cloud', 'hosted')).rejects.toThrow('Git remote');
+      await expect(pinRemoteWorkspace('w-cloud', 'cloud')).rejects.toThrow('Git remote');
     }
     expect(rpcCalls).toHaveLength(0);
   });
@@ -1084,7 +1101,7 @@ describe('createPrepareWorkspaceJob (SESSION-02)', () => {
       db.prepare(
         "UPDATE workspace_repo_definitions SET remote_url = 'https://example.test/repo.git' WHERE workspace_id='w2'",
       ).run();
-      const pin = await pinRemoteWorkspace('w2', 'hosted');
+      const pin = await pinRemoteWorkspace('w2', 'cloud');
       execFileSync(
         'git',
         ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'next'],
@@ -1659,69 +1676,24 @@ describe('start-session executor (SESSION-02)', () => {
     }
   });
 
-  it('waits for and scopes a cloud provider grant to the provider and stable Devin session home', async () => {
-    const { workspaceId, portableId, repoDir, head } = seedSessionWorkspace('cloud-provider-devin');
-    const userDataDir = mkdtempSync(join(tmpdir(), 'mezair-provider-auth-home-'));
-    const credentialsToml = 'access_token = "private-devin-token"\n';
+  it('retires Devin cloud jobs before credential exchange or provider execution', async () => {
+    const { workspaceId, portableId, repoDir, head } =
+      seedSessionWorkspace('retired-cloud-provider');
     try {
-      configureMeshWorkerContext(() => ({ ...CTX, userDataDir }));
-      const job = makeSessionJob('job-cloud-provider-devin', workspaceId, portableId, head, {
+      const job = makeSessionJob('job-retired', workspaceId, portableId, head, {
         provider: 'devin',
         authMode: 'cloud-provider',
-        authSessionId: 'stable-devin-session',
+        authSessionId: 'retired-session',
       });
-      vi.mocked(unsealCredentialGrant).mockReturnValue({
-        v: 1,
-        kind: 'remote-provider-auth',
-        provider: 'devin',
-        env: {},
-        devinCredentialsToml: credentialsToml,
-      });
-      let pulls = 0;
-      claimWith(job, (operation) => {
-        if (operation !== 'credential.pull') return {};
-        pulls += 1;
-        return {
-          grants:
-            pulls >= 3
-              ? [
-                  {
-                    jobId: job.id,
-                    attemptId: `att-${job.id}`,
-                    fence: 1,
-                    targetEnrollmentId: 'enr-1',
-                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
-                  },
-                ]
-              : [],
-        };
-      });
-
+      claimWith(job, () => ({}));
       await handleJobAvailable(job.id);
-
-      expect(pulls).toBeGreaterThanOrEqual(3);
-      const spec = runTurnMock.mock.calls[0]?.[0];
-      expect(spec).toMatchObject({
-        provider: 'devin',
-        authMode: 'cloud-provider',
-        devinCredentialsToml: credentialsToml,
-        extraEnv: {
-          XDG_DATA_HOME: expect.stringMatching(/\/mesh-provider-data\/[a-f0-9]{64}$/),
-        },
-      });
-      expect(
-        spec?.extraEnv?.XDG_DATA_HOME?.startsWith(join(userDataDir, 'mesh-provider-data')),
-      ).toBe(true);
-      const journal = (
-        db.prepare('SELECT journal_json FROM mesh_attempts WHERE id = ?').get(`att-${job.id}`) as {
-          journal_json: string;
-        }
-      ).journal_json;
-      expect(journal).not.toContain('private-devin-token');
-      expect(journal).not.toContain(credentialsToml);
+      expect(runTurnMock).not.toHaveBeenCalled();
+      const row = db
+        .prepare('SELECT journal_json FROM mesh_attempts WHERE id=?')
+        .get('att-' + job.id) as { journal_json: string };
+      expect(row.journal_json).toContain('retired');
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
-      rmSync(userDataDir, { recursive: true, force: true });
     }
   });
 
@@ -1737,9 +1709,8 @@ describe('start-session executor (SESSION-02)', () => {
       vi.mocked(unsealCredentialGrant).mockReturnValue({
         v: 1,
         kind: 'remote-provider-auth',
-        provider: 'devin',
-        env: {},
-        devinCredentialsToml: 'private-token = "secret"',
+        provider: 'openai',
+        env: { OPENAI_API_KEY: 'secret' },
       });
       claimWith(job, (operation) =>
         operation === 'credential.pull'
@@ -2033,6 +2004,9 @@ describe('start-session executor (SESSION-02)', () => {
   it('fails before provider probing when a launch-host Codex auth grant is missing', async () => {
     const { workspaceId, portableId, repoDir, head } =
       seedSessionWorkspace('codex-host-auth-missing');
+    // Expire the lease at the second pull, independent of checkout latency.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const expires = Date.now() + 60_000;
     try {
       const job = makeSessionJob('job-codex-host-auth-missing', workspaceId, portableId, head, {
         authMode: 'codex-host-auth',
@@ -2050,11 +2024,12 @@ describe('start-session executor (SESSION-02)', () => {
         (operation) => {
           if (operation === 'credential.pull') {
             pulls += 1;
+            if (pulls === 2) vi.setSystemTime(expires + 1);
             return { grants: [] };
           }
           return {};
         },
-        { leaseExpiresAt: new Date(Date.now() + 100).toISOString() },
+        { leaseExpiresAt: new Date(expires).toISOString() },
       );
 
       await handleJobAvailable(job.id);
@@ -2068,6 +2043,7 @@ describe('start-session executor (SESSION-02)', () => {
       expect(row.state).toBe('failed');
       expect(row.journal_json).toContain('provider-codex-host-auth-grant-not-delivered');
     } finally {
+      vi.useRealTimers();
       rmSync(repoDir, { recursive: true, force: true });
     }
   });

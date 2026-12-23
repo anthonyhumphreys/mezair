@@ -4,13 +4,11 @@ import { activeGrokCloudRun } from '../../../shared/grok-cloud';
 import type { GrokCloudAgent, GrokCloudRun } from '../../../shared/grok-cloud';
 
 export function GrokCloudPanel({
-  legacyConnected,
   onBusyChange,
   draft,
   exchange,
   appendReply,
 }: {
-  legacyConnected: boolean;
   draft?: string;
   exchange?: import('../chat/cloud-exchange').CloudExchange;
   appendReply?: (source: string, text: string) => void;
@@ -199,16 +197,10 @@ export function GrokCloudPanel({
           </button>
         )}
       </form>
-      {legacyConnected && !hasKey && (
-        <p className="text-xs text-text-secondary">
-          You can try the existing Cursor SDK connection. If it lacks Run agents permission, save a
-          separate Cloud key above. This does not replace your worker credential.
-        </p>
-      )}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={busy || (!hasKey && !legacyConnected)}
+          disabled={busy || !hasKey}
           className="rounded border border-border px-2 py-1 text-xs disabled:opacity-50"
           onClick={() => refreshAgents()}
         >

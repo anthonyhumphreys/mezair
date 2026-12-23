@@ -3277,7 +3277,7 @@ export interface MezairCloudExecutionStartInput {
   repoId: string;
   task: string;
   provider: 'auto' | 'aws-lambda-microvm';
-  agentRuntime?: 'codex-subscription' | 'cursor-subscription' | 'cloud-managed';
+  agentRuntime?: 'codex-subscription' | 'cloud-managed';
   ttlSeconds?: number;
   maxCostUsd?: number;
 }

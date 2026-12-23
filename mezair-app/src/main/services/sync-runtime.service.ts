@@ -1,3 +1,4 @@
+import { customerWorkerReceipt } from './cloud-worker-access.service.js';
 import { historyResponse, snapshotResponse } from './mesh-companion-reads.js';
 import { retireDeferredSyncWork } from './sync-deferred-work.js';
 import type { RemoteCodexAccountAuthChoice } from '../../shared/remote-chat.js';
@@ -85,6 +86,7 @@ import type {
 } from '../../shared/types.js';
 import {
   requestEnvironment,
+  terminateEnvironment,
   addProviderConnection,
   listLocalEnvironments,
   listProviderConnections,
@@ -252,6 +254,7 @@ import type {
 import {
   configureMeshHandoffContext,
   initiateHandoff,
+  handoffSignInAttempt,
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
   type InitiateHandoffResult,
@@ -740,21 +743,31 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
         meshHostPool?.hasHealthyPush(targetEnrollmentId) === true,
       retainHost: (targetEnrollmentId) =>
         meshHostPool?.retain(targetEnrollmentId) ?? (() => undefined),
-      requestHostedEnvironment: async ({ environmentId, displayName, purpose }) => {
-        const limits = await getManagedEnvironmentLimits();
-        const result = await requestCloudEnvironment({
-          provider: 'mezair-managed',
-          ttlSeconds: limits.maxTtlSeconds,
-          environmentId,
-          displayName,
-          ...(purpose === 'remote-chat' ? { hostedRemoteChat: true } : {}),
-        });
+      requestHostedEnvironment: async ({
+        environmentId,
+        displayName,
+        route,
+        model,
+        reviewedTtlSeconds,
+      }) => {
+        const result = await requestCloudEnvironment(
+          {
+            provider: 'mezair-managed',
+            ttlSeconds: reviewedTtlSeconds,
+            cloudAgentRoute: route,
+            environmentId,
+            displayName,
+            hostedRemoteChat: true,
+          },
+          model,
+        );
         return { job: result.job };
       },
       listHostedEnvironments: () => listCloudEnvironments(true),
       reapHostedEnvironment: (environmentId) => reapCloudEnvironment(environmentId),
       suspendHostedEnvironment: (environmentId) => suspendCloudEnvironment(environmentId),
-      resumeHostedEnvironment: (environmentId) => resumeCloudEnvironment(environmentId),
+      resumeHostedEnvironment: (environmentId, limit) =>
+        resumeCloudEnvironment(environmentId, limit),
     };
   });
   // FLOW-02: node dispatches are source-side; same session context, and
@@ -3049,6 +3062,7 @@ export async function issueEnrollmentCode(options?: {
  */
 export async function requestCloudEnvironment(
   input: RequestEnvironmentInput,
+  reviewedModel?: string,
 ): Promise<RequestEnvironmentResult> {
   const backend = getActiveBackend() ?? pinnedBackend();
   const token = runtimeAccessToken();
@@ -3063,6 +3077,7 @@ export async function requestCloudEnvironment(
   ) {
     throw new Error('Sign in before requesting an environment.');
   }
+  const fence = { scope, enrollmentId: fields.enrollmentId, generation: runtimeGeneration };
   const provisionerScope: ProvisionerScope = {
     backendId: scope.backendId,
     accountId: scope.accountId,
@@ -3073,6 +3088,23 @@ export async function requestCloudEnvironment(
   };
   return requestEnvironment(provisionerScope, input, {
     mintEnvironmentCode: async (options) => {
+      // Idempotent job recovery runs before this callback. Its own reservation
+      // must never prevent reconnecting to a boot that already went through.
+      const limits = await getManagedEnvironmentLimits();
+      if (limits.maxTtlSeconds < options.ttlSeconds || limits.availableSlots === 0)
+        throw new Error('Worker time changed. Review the available compute before starting again.');
+      const route = input.cloudAgentRoute;
+      if (!route || !limits.routes?.includes(route))
+        throw new Error('This Cloud Agent route is unavailable. Check the worker and account.');
+      if (
+        route === 'mezair-included' &&
+        (limits.allowance?.includedModel !== reviewedModel ||
+          !limits.allowance?.includedRequestsRemaining)
+      )
+        throw new Error(
+          'Included inference is unavailable for this model or the allowance has run out.',
+        );
+      assertSecurityScope(fence);
       const issued = await issueEnrollmentCode({
         enrollmentClass: 'ephemeral',
         provider: options.provider,
@@ -3080,6 +3112,7 @@ export async function requestCloudEnvironment(
         displayName: options.displayName,
         environmentId: options.environmentId,
       });
+      assertSecurityScope(fence);
       // Ephemeral codes carry authentication only — never a pairing
       // payload: the coordinator must not hold equivalent account keying
       // material for a worker it merely coordinates.
@@ -3153,7 +3186,22 @@ export async function getManagedEnvironmentLimits(): Promise<EnvironmentLimitsRe
  * device's reap sweep. Provider-neutral by design.
  */
 export async function reapCloudEnvironment(environmentId: string): Promise<EnvironmentReapResult> {
-  return accountRpc<EnvironmentReapResult>('environment.reap', { environmentId });
+  const fence = securityScope();
+  const receipt = await accountRpc<EnvironmentReapResult>('environment.reap', { environmentId });
+  if (
+    receipt.environment.provider !== 'mezair-managed' &&
+    receipt.environment.environmentId === environmentId
+  ) {
+    // The issuer may hold the only usable provider handle. Act immediately
+    // after the backend records intent. Other devices rely on its heartbeat.
+    assertSecurityScope(fence);
+    const result = await terminateEnvironment(currentProvisionerScope(), environmentId);
+    if (result === 'verified') {
+      assertSecurityScope(fence);
+      return accountRpc<EnvironmentReapResult>('environment.get', { environmentId });
+    }
+  }
+  return receipt;
 }
 
 export async function suspendCloudEnvironment(environmentId: string): Promise<CloudEnvironment> {
@@ -3164,9 +3212,17 @@ export async function suspendCloudEnvironment(environmentId: string): Promise<Cl
 }
 
 /** Restart the same hosted environment from its private filesystem snapshot. */
-export async function resumeCloudEnvironment(environmentId: string): Promise<CloudEnvironment> {
+export async function resumeCloudEnvironment(
+  environmentId: string,
+  reviewedTtlSeconds = 1800,
+): Promise<CloudEnvironment> {
   assertMezairCloudAgentsEnabled();
-  const { maxTtlSeconds: ttlSeconds } = await getManagedEnvironmentLimits();
+  const fence = securityScope();
+  const { maxTtlSeconds, availableSlots } = await getManagedEnvironmentLimits();
+  assertSecurityScope(fence);
+  const ttlSeconds = Math.min(maxTtlSeconds, reviewedTtlSeconds);
+  if (ttlSeconds < 60 || availableSlots === 0)
+    throw new Error('No Cloud Agent capacity is available.');
   const issued = await issueEnrollmentCode({
     enrollmentClass: 'ephemeral',
     provider: 'mezair-managed',
@@ -3174,10 +3230,12 @@ export async function resumeCloudEnvironment(environmentId: string): Promise<Clo
     displayName: 'Mezair hosted chat',
     environmentId,
   });
+  assertSecurityScope(fence);
   await accountRpc<{ ok: true }>('environment.bootstrap', {
     environmentId,
     payload: issued.code,
   });
+  assertSecurityScope(fence);
   const result = await accountRpc<EnvironmentResumeResult>('environment.resume', {
     environmentId,
     ttlSeconds,
@@ -3700,6 +3758,13 @@ export async function listDevices(): Promise<{ devices: (DeviceSummary & SyncDev
         trustSource: undefined,
         trustedAt: undefined,
         hasSyncIdentity: identities.has(device.enrollmentId),
+        ...(scope &&
+        !revoked &&
+        local.get(device.enrollmentId) !== 'revoked' &&
+        identities.has(device.enrollmentId) &&
+        customerWorkerReceipt(scope, device)
+          ? { customerWorker: true }
+          : {}),
         accountTrustState,
         accountTrustSource:
           accountTrustState === 'trusted'
@@ -4524,6 +4589,7 @@ export async function getSessionMeshState(sessionId: string): Promise<SessionMes
             ownerEnrollmentId: ownership.owner_enrollment_id,
           },
     handoffs,
+    signInAttemptId: handoffSignInAttempt(sessionId),
   };
 }
 
@@ -4535,8 +4601,9 @@ export async function initiateSessionHandoff(
   sessionId: string,
   targetEnrollmentId: string,
   cloudAuthChoice?: RemoteCodexAccountAuthChoice,
+  grantApproved?: boolean,
 ): Promise<InitiateHandoffResult> {
-  return initiateHandoff({ sessionId, targetEnrollmentId, cloudAuthChoice });
+  return initiateHandoff({ sessionId, targetEnrollmentId, cloudAuthChoice, grantApproved });
 }
 
 export function onSessionExpiryChanged(listener: (expired: boolean) => void): () => void {

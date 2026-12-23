@@ -28,7 +28,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resetVolatileWorkerCredentials } from './snapshot-lifecycle.mjs';
+import { pruneSourceCredentials, resetVolatileWorkerCredentials } from './snapshot-lifecycle.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DAEMON = join(HERE, 'mezair-daemon.mjs');
@@ -165,7 +165,10 @@ async function main() {
   // it in this process's env for the worker's whole lifetime.
   delete process.env.MEZAIR_BOOTSTRAP_JSON;
   mkdirSync(DATA_DIR, { recursive: true });
-  if (boot.resumeFromSnapshot === true) resetVolatileWorkerCredentials(DATA_DIR);
+  if (boot.resumeFromSnapshot === true) {
+    resetVolatileWorkerCredentials(DATA_DIR);
+    pruneSourceCredentials(DATA_DIR, '/root');
+  }
   prepareWorkerStorage(DATA_DIR, process.env.MEZAIR_VAULT_KEY_FILE ?? '/run/mezair/vault/worker.key');
 
   // Ephemeral environment: worker on, companion off (no inbound devices will
@@ -183,6 +186,8 @@ async function main() {
     // 'enrolled' once worker.connect succeeds.
     MEZAIR_ENVIRONMENT_ID: boot.environmentId,
     MEZAIR_ENVIRONMENT_PROVIDER: boot.provider ?? 'unknown',
+    MEZAIR_CLOUD_AGENT_ROUTE: boot.cloudAgentRoute ?? '',
+    MEZAIR_CLAUDE_TERMINAL: existsSync('/opt/mezair/node_modules/.bin/claude') ? 'true' : 'false',
   };
 
   log(
@@ -210,6 +215,7 @@ async function main() {
 
   const code = await new Promise((resolve) => run.on('exit', resolve));
   clearTimeout(ttlTimer);
+  pruneSourceCredentials(DATA_DIR, '/root');
   log(`worker exited ${code}${expired ? ' (ttl)' : ''}`);
   process.exit(expired ? 0 : (code ?? 1));
 }

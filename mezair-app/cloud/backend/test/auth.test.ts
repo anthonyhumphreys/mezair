@@ -516,6 +516,33 @@ describe('device.* account lifecycle', () => {
     return { a, b };
   }
 
+  it('identifies the one-time worker code issuer without approving a Sync device', async () => {
+    const { a, b } = await twoDevices();
+    const { status, body } = await postAuthRoute(
+      '/v1/enrollment-codes',
+      {
+        enrollmentClass: 'ephemeral',
+        provider: 'cloudflare-sandbox',
+        environmentId: 'env-test',
+        sessionTtlSeconds: 300,
+      },
+      bearer(a),
+    );
+    expect(status).toBe(200);
+    const worker = await enrollWithCode(body.code as string, 'worker-install');
+    const find = async (session: DeviceSession) =>
+      expectSuccess<DeviceListResult>(
+        await postRpc('device.list', {}, bearer(session)),
+      ).devices.find((d) => d.enrollmentId === worker.enrollmentId);
+    expect(await find(a)).toMatchObject({
+      issuedBySelf: true,
+      provider: 'cloudflare-sandbox',
+      environmentId: 'env-test',
+      trustState: 'pending',
+    });
+    expect((await find(b))?.issuedBySelf).toBeUndefined();
+  });
+
   it('device.list shows both enrollments with self marked', async () => {
     const { a, b } = await twoDevices();
     const listed = await postRpc('device.list', {}, bearer(a));

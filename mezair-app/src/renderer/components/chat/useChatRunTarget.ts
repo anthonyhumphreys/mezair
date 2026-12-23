@@ -6,8 +6,12 @@ import {
   workerCredential,
   type HostedAvailability,
 } from './remote-launch';
-import type { RemoteChatSelection } from '../../../shared/remote-chat';
-import { remoteLaunchError, sharesSourceCredential } from '../../../shared/remote-chat';
+import type { CloudLaunchReview, RemoteChatSelection } from '../../../shared/remote-chat';
+import {
+  remoteLaunchError,
+  sharesSourceCredential,
+  OPEN_CLAUDE_TERMINAL,
+} from '../../../shared/remote-chat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentProvider,
@@ -48,6 +52,8 @@ const MESH_JOB_MAX_STALE_MS = 15_000;
 const MESH_STATUS_PUSH_MIN_INTERVAL_MS = 2_000;
 const SYNC_SCOPE_POLL_MS = 5_000;
 const SYNC_SCOPE_MAX_STALE_MS = 10_000;
+
+type ChatDestination = SyncDevice & { workerExpiresAt?: string };
 
 interface ChatTargetSyncScope {
   backendId: string | null;
@@ -119,7 +125,7 @@ export function useChatRunTarget(input: {
   const latestInput = useRef(input);
   latestInput.current = input;
   const [selectedTarget, updateTarget] = useState('local');
-  const [devices, setDevices] = useState<SyncDevice[]>([]);
+  const [devices, setDevices] = useState<ChatDestination[]>([]);
   const [meshHosts, setMeshHosts] = useState<SyncRuntimeStatus['meshHosts']>([]);
   const [providers, setProviders] = useState<CloudAgentProviderStatus[]>([]);
   const [records, setRecords] = useState<RemoteChatRecord[]>([]);
@@ -128,8 +134,7 @@ export function useChatRunTarget(input: {
   );
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [credentialChoice, setCredentialChoice] =
-    useState<RemoteCredentialChoice>('codex-host-auth');
+  const [credentialChoice, setCredentialChoice] = useState<RemoteCredentialChoice>('codex-account');
   const [activity, setActivity] = useState<SyncAttemptActivity[]>([]);
   const [legacyId, setLegacyId] = useState<string | null>(null);
   const [limits, setLimits] = useState<HostedAvailability | 'unavailable'>();
@@ -178,20 +183,76 @@ export function useChatRunTarget(input: {
   const remote = target !== 'local' || record !== undefined || sending;
   const busy = sending || (record !== undefined && !TERMINAL.has(record.state));
   const hosted = target === HOSTED_CHAT_TARGET || record?.environmentId !== undefined;
+  const selectedWorker = devices.find(
+    (device) => device.enrollmentId === target && device.enrollmentClass === 'ephemeral',
+  );
+  const customerWorker = !!selectedWorker;
+  const cloud = hosted || customerWorker;
+  const [review, setReview] = useState<CloudLaunchReview>();
+  const [reviewError, setReviewError] = useState<string>();
+  useEffect(() => {
+    setReview(undefined);
+    setReviewError(undefined);
+    setGrantConsent(undefined);
+    const workspaceId = input.workspaceId;
+    const expectedScope = expected.current;
+    if (!cloud || record || !cacheScopeKey || !workspaceId || !expectedScope) return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const result = await window.mezair.syncRuntime.reviewCloudLaunch({
+          workspaceId,
+          expectedScope,
+        });
+        if (active) {
+          setReview(result);
+          setReviewError(undefined);
+        }
+      } catch (error) {
+        if (active) {
+          setReview(undefined);
+          setReviewError(
+            error instanceof Error ? error.message : 'Check the repository remotes and commits.',
+          );
+        }
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 30000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [cloud, record?.id, cacheScopeKey, input.workspaceId, target]);
   const provider = providers.find((item) => item.provider === input.provider);
   const providerReady =
-    provider?.enabled === true && (input.provider === 'codex' || provider.connected);
+    provider?.enabled === true &&
+    (input.provider === 'codex' || input.provider === 'claude' || provider.connected);
   const codexAuth = providers.find((row) => row.provider === 'codex')?.codexAuth;
-  const credential = workerCredential(hosted, input.provider, credentialChoice);
+  const credential =
+    record?.credentialChoice ?? workerCredential(cloud, input.provider, credentialChoice);
+  const terminal = credential === 'claude-terminal';
   const requiresGrant =
-    remote && !record && target !== LOST_CHAT_TARGET && sharesSourceCredential(credential);
+    remote &&
+    !record &&
+    target !== LOST_CHAT_TARGET &&
+    (cloud || sharesSourceCredential(credential));
   const grantKey = JSON.stringify([
     cacheScopeKey,
     input.workspaceId,
     input.threadId,
     target,
     input.provider,
+    input.model,
+    input.permissionMode,
+    input.reasoningEffort,
     credential,
+    review?.digest,
+    selectedWorker?.workerExpiresAt,
+    typeof limits === 'object' ? limits.allowance?.resetsAt : null,
+    hosted && typeof limits === 'object' ? limits.maxTtlSeconds : null,
   ]);
   const grantApproved = grantConsent === grantKey;
   const approveGrant = (approved: boolean) => setGrantConsent(approved ? grantKey : undefined);
@@ -202,9 +263,12 @@ export function useChatRunTarget(input: {
       if (next === HOSTED_CHAT_TARGET && !hostedAgentsEnabled) return;
       setError(null);
       updateTarget(next);
-      setCredentialChoice(next === HOSTED_CHAT_TARGET ? 'codex-host-auth' : 'target-local');
+      const worker = devices.some(
+        (device) => device.enrollmentId === next && device.enrollmentClass === 'ephemeral',
+      );
+      setCredentialChoice(next === HOSTED_CHAT_TARGET || worker ? 'codex-account' : 'target-local');
     },
-    [hostedAgentsEnabled, missingRecord],
+    [hostedAgentsEnabled, missingRecord, devices],
   );
 
   useEffect(
@@ -279,7 +343,7 @@ export function useChatRunTarget(input: {
       (snapshot) => {
         if (activeCacheScopeKey.current !== cacheScopeKey) return;
         const value = snapshot.value;
-        if (value && value.maxTtlSeconds > 0 && value.maxConcurrent > 0) setLimits(value);
+        if (value && value.maxTtlSeconds >= 0 && value.maxConcurrent > 0) setLimits(value);
         else if (snapshot.error || value) setLimits('unavailable');
       },
       { pollIntervalMs: 15_000, maxAgeMs: 5_000, maxStaleMs: 20_000 },
@@ -318,7 +382,26 @@ export function useChatRunTarget(input: {
     );
     const stopDevices = sharedPollingCache.subscribe(
       `${cacheKeyPrefix}:trusted-devices`,
-      () => window.mezair.syncRuntime.listDevices(),
+      async () => {
+        const api = window.mezair.syncRuntime;
+        const devices = await api.listDevices();
+        if (!devices.some((d) => d.enrollmentClass === 'ephemeral')) return devices;
+        const list = await api.listCloudEnvironments(false).catch(() => ({ environments: [] }));
+        return devices.flatMap<ChatDestination>((d) => {
+          if (d.enrollmentClass !== 'ephemeral') return [d];
+          if (!d.customerWorker) return [];
+          const worker = list.environments.find(
+            (e) =>
+              e.enrollmentId === d.enrollmentId &&
+              e.provider === d.provider &&
+              !e.reapRequestedAt &&
+              !e.reapedAt &&
+              (e.state === 'enrolled' || e.state === 'running') &&
+              Date.parse(e.expiresAt ?? '') > Date.now(),
+          );
+          return worker ? [{ ...d, workerExpiresAt: worker.expiresAt }] : [];
+        });
+      },
       (snapshot) => {
         if (disposed || activeCacheScopeKey.current !== cacheScopeKey) return;
         if (snapshot.value === undefined) {
@@ -330,8 +413,9 @@ export function useChatRunTarget(input: {
             (device) =>
               !device.self &&
               !device.revoked &&
-              device.trustState === 'trusted' &&
-              device.enrollmentClass !== 'ephemeral',
+              (device.enrollmentClass === 'ephemeral'
+                ? device.customerWorker === true
+                : device.trustState === 'trusted'),
           ),
         );
       },
@@ -426,12 +510,20 @@ export function useChatRunTarget(input: {
           hostedEnabled: hostedAgentsEnabled,
           limits,
           provider: input.provider,
+          model: input.model,
+          customerWorker,
           codexAuth,
           credential,
           retry: !!pending.current,
-        }) ?? remoteLaunchError(input.provider, input.permissionMode))
+        }) ??
+        remoteLaunchError(input.provider, input.permissionMode, credential, cloud) ??
+        (cloud && !review
+          ? (reviewError ?? 'Checking workspace commits…')
+          : cloud && review?.hasBootstrap && credential !== 'codex-account'
+            ? 'This workspace has a bootstrap recipe. Choose worker sign-in or remove the recipe before launch.'
+            : null))
       : record
-        ? remoteLaunchError(record.provider, input.permissionMode)
+        ? remoteLaunchError(record.provider, input.permissionMode, record.credentialChoice, cloud)
         : null;
   const selection = useRef({
     target,
@@ -526,7 +618,8 @@ export function useChatRunTarget(input: {
         !prompt.trim()
       )
         return false;
-      if (launchError || (!record && hosted && !providerReady) || (requiresGrant && !grantApproved))
+      if (terminal && (prompt !== OPEN_CLAUDE_TERMINAL || record)) return false;
+      if (launchError || (!record && cloud && !providerReady) || (requiresGrant && !grantApproved))
         return false;
       if (
         !hostedAgentsEnabled &&
@@ -585,7 +678,7 @@ export function useChatRunTarget(input: {
           live.recordId !== record?.id ||
           live.launchError ||
           (requiresGrant && !live.grantApproved && current.threadId === input.threadId) ||
-          (hosted && !record && !live.providerReady)
+          (cloud && !record && !live.providerReady)
         )
           throw new Error(
             'The chat or destination changed. Review Chat setup before sending again.',
@@ -634,6 +727,10 @@ export function useChatRunTarget(input: {
               reasoningEffort: input.reasoningEffort,
               credentialChoice: credential,
               grantApproved,
+              ...(cloud && review ? { reviewedPin: review.digest } : {}),
+              ...(hosted && typeof limits === 'object'
+                ? { reviewedTtlSeconds: limits.maxTtlSeconds }
+                : {}),
               prompt,
               requestId,
             });
@@ -660,6 +757,10 @@ export function useChatRunTarget(input: {
       record,
       target,
       hosted,
+      cloud,
+      review,
+      terminal,
+      limits,
       hostedAgentsEnabled,
       credential,
       requiresGrant,
@@ -737,6 +838,15 @@ export function useChatRunTarget(input: {
     providerReady,
     launchError,
     hostedAgentsEnabled,
+    attemptId,
+    review,
+    cloud,
+    terminal,
+    customerWorker,
+    selectedWorker,
+    terminalEnabled: providers.some((row) => row.provider === 'claude' && row.enabled),
+    routes: typeof limits === 'object' ? limits.routes : undefined,
+    allowance: typeof limits === 'object' ? limits.allowance : undefined,
     sessionLimitSeconds: typeof limits === 'object' ? limits.maxTtlSeconds : null,
     availableSlots: typeof limits === 'object' ? limits.availableSlots : undefined,
     codexAuth,

@@ -46,7 +46,7 @@ const PROVIDERS: Array<{
   {
     id: 'vercel-sandbox',
     label: 'Vercel Sandbox',
-    detail: 'Use a Vercel Sandbox image and project.',
+    detail: 'Use your own provisioner with deployment OIDC.',
     requiresConnection: true,
   },
 ];
@@ -55,11 +55,8 @@ type ConnectionDraft = {
   provider: EnvironmentProviderId;
   displayName: string;
   region: string;
-  image: string;
   imageIdentifier: string;
   url: string;
-  teamId: string;
-  projectId: string;
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken: string;
@@ -81,11 +78,8 @@ const EMPTY_DRAFT: ConnectionDraft = {
   provider: 'aws-lambda-microvm',
   displayName: '',
   region: 'us-east-1',
-  image: '',
   imageIdentifier: '',
   url: '',
-  teamId: '',
-  projectId: '',
   accessKeyId: '',
   secretAccessKey: '',
   sessionToken: '',
@@ -161,11 +155,8 @@ function buildConnectionPayload(draft: ConnectionDraft): {
     putConfig('url', draft.url);
     putSecret('token', draft.token);
   } else if (draft.provider === 'vercel-sandbox') {
-    putConfig('image', draft.image);
-    putConfig('region', draft.region);
-    putConfig('teamId', draft.teamId);
-    putConfig('projectId', draft.projectId);
-    putSecret('token', draft.token);
+    putConfig('url', draft.url);
+    putSecret('provisionerKey', draft.token);
   }
 
   return {
@@ -310,11 +301,6 @@ export function CloudEnvironmentsPanel({
         if (cloudAgentSettingsResult.status === 'fulfilled') {
           const enabled = cloudAgentSettingsResult.value.mezairCloudAgentsEnabled;
           setMezairCloudAgentsEnabled(enabled);
-          if (!enabled) {
-            setRequestProvider((current) =>
-              current === 'mezair-managed' ? 'aws-lambda-microvm' : current,
-            );
-          }
         } else {
           setMezairCloudAgentsEnabled(false);
         }
@@ -505,8 +491,11 @@ export function CloudEnvironmentsPanel({
       reportError('Cloudflare needs the URL of your deployed provisioner Worker.');
       return;
     }
-    if (draft.provider === 'vercel-sandbox' && (!draft.image.trim() || !draft.token.trim())) {
-      reportError('Vercel needs an image reference and access token.');
+    if (
+      draft.provider === 'vercel-sandbox' &&
+      (!draft.url.trim() || !/^mezair-vp1-[a-f0-9]{64}$/.test(draft.token.trim()))
+    ) {
+      reportError('Use your provisioner URL and its dedicated mezair-vp1 key.');
       return;
     }
     setSavingConnection(true);
@@ -529,10 +518,6 @@ export function CloudEnvironmentsPanel({
   };
 
   const requestEnvironment = async (): Promise<void> => {
-    if (requestProvider === 'mezair-managed' && !mezairCloudAgentsEnabled) {
-      reportError('Mezair Cloud Agents are unavailable.');
-      return;
-    }
     const ttlSeconds = Number(requestTtl);
     if (!Number.isFinite(ttlSeconds) || ttlSeconds < 60) {
       reportError('Choose an environment lifetime of at least 1 minute.');
@@ -662,9 +647,7 @@ export function CloudEnvironmentsPanel({
   const remoteEnvironments = environments.filter(
     (environment) => environment.state !== 'terminated',
   );
-  const availableProviders = PROVIDERS.filter(
-    (provider) => provider.id !== 'mezair-managed' || mezairCloudAgentsEnabled,
-  );
+  const availableProviders = PROVIDERS.filter((provider) => provider.requiresConnection);
   const localOnlyCount = localEnvironments.filter(
     (local) =>
       !remoteEnvironments.some((environment) => environment.environmentId === local.environmentId),
@@ -679,7 +662,7 @@ export function CloudEnvironmentsPanel({
           <h4 className="text-base font-semibold text-text-primary">Cloud environments</h4>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-text-secondary">
             {mezairCloudAgentsEnabled
-              ? 'Choose Run on → Mezair Cloud Agents in a chat, or create an environment here for workflow jobs.'
+              ? 'Start a Mezair Cloud Agent from chat. For your own worker, create it here and select it in Run on from this desktop.'
               : 'Mezair Cloud Agents are unavailable. You can still create environments in your own AWS, Cloudflare, or Vercel account.'}
           </p>
         </div>
@@ -1060,35 +1043,24 @@ export function CloudEnvironmentsPanel({
                   {draft.provider === 'vercel-sandbox' && (
                     <>
                       <ConnectionField
-                        label="Worker image"
-                        value={draft.image}
-                        onChange={(value) => updateDraft({ image: value })}
-                        placeholder="vcr.vercel.com/…"
+                        label="Your provisioner URL"
+                        value={draft.url}
+                        onChange={(value) => updateDraft({ url: value })}
+                        placeholder="https://your-project.vercel.app"
                         required
                       />
                       <ConnectionField
-                        label="Vercel token"
+                        label="Provisioner key"
                         value={draft.token}
                         onChange={(value) => updateDraft({ token: value })}
                         type="password"
+                        placeholder="mezair-vp1-…"
                         required
                       />
-                      <ConnectionField
-                        label="Team ID"
-                        value={draft.teamId}
-                        onChange={(value) => updateDraft({ teamId: value })}
-                      />
-                      <ConnectionField
-                        label="Project ID"
-                        value={draft.projectId}
-                        onChange={(value) => updateDraft({ projectId: value })}
-                      />
-                      <ConnectionField
-                        label="Region"
-                        value={draft.region}
-                        onChange={(value) => updateDraft({ region: value })}
-                        placeholder="iad1"
-                      />
+                      <p className="text-xs text-text-secondary">
+                        Your project runs the sandbox using deployment OIDC. Never paste a Vercel
+                        credential here.
+                      </p>
                     </>
                   )}
                 </div>

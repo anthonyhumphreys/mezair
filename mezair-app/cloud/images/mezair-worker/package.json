@@ -3,7 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "description": "Runtime deps for the mezair-worker cloud environment image (daemon bundle externals)",
+  "engines": { "node": ">=22.13.0" },
   "dependencies": {
+    "@cursor/sdk": "1.0.40",
+    "ws": "8.23.0",
     "better-sqlite3": "^12.6.2",
     "node-pty": "^1.1.0"
   }

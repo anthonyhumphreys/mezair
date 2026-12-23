@@ -7,6 +7,7 @@
 // Stripe retry attempts can never restart the grace clock.
 
 import type { HostedEntitlement, HostedLimits } from '../../../contract/entitlements';
+import { cloudAgentPrice } from './cloud-agent-plan';
 import { isRecord } from '../rpc';
 import {
   DEFAULT_HOSTED_LIMITS,
@@ -358,6 +359,7 @@ export function compliancePrice(env: Env, interval: BillingInterval): string | u
     !price ||
     !/^price_[A-Za-z0-9_]+$/.test(price) ||
     [
+      env.STRIPE_PRICE_CLOUD_AGENTS_MONTHLY,
       env.STRIPE_PRICE_SYNC_MONTHLY,
       env.STRIPE_PRICE_SYNC_ANNUAL,
       env.STRIPE_PRICE_TEAM_MONTHLY,
@@ -374,8 +376,13 @@ export function hostedPlanForPrice(
   priceId: string,
   interval: string | null | undefined,
   quantity: number | null,
-): 'sync_personal' | 'sync_team' | 'compliance' | 'unsupported' {
+): 'sync_personal' | 'sync_team' | 'compliance' | 'cloud_agents' | 'unsupported' {
   if (interval !== 'month' && interval !== 'year') return 'unsupported';
+  if (priceId === env.STRIPE_PRICE_CLOUD_AGENTS_MONTHLY) {
+    return interval === 'month' && quantity === 1 && priceId === cloudAgentPrice(env)
+      ? 'cloud_agents'
+      : 'unsupported';
+  }
   // A misconfigured overlapping price must never turn standalone access into Sync.
   if (
     priceId === env.STRIPE_PRICE_COMPLIANCE_MONTHLY ||
@@ -513,6 +520,7 @@ export async function recordCheckoutSession(
        )
        AND (? IS NOT NULL OR NOT EXISTS (
          SELECT 1 FROM stripe_subscriptions WHERE billing_account_id = ? AND organization_id IS NULL
+          AND (plan_key = 'cloud_agents') = (? = 'cloud_agents')
           AND (status NOT IN ('canceled', 'incomplete_expired') OR paid_through > ?)
        ))
        ON CONFLICT(stripe_session_id) DO NOTHING`,
@@ -532,6 +540,7 @@ export async function recordCheckoutSession(
       organizationId,
       organizationId,
       billingAccountId,
+      planKey,
       now,
     )
     .run();
@@ -723,7 +732,7 @@ export async function setBillingMeta(db: D1Database, key: string, value: string)
 export async function latestSubscriptionForAccount(
   db: D1Database,
   billingAccountId: string,
-  plan: 'sync_personal' | 'compliance' = 'sync_personal',
+  plan: 'sync_personal' | 'compliance' | 'cloud_agents' = 'sync_personal',
 ): Promise<StripeSubscriptionRow | null> {
   return db
     .prepare(

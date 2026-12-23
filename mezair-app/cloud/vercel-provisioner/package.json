@@ -1,0 +1,9 @@
+{
+  "name": "mezair-customer-sandbox-provisioner",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "dependencies": { "@vercel/sandbox": "3.2.2" }
+}

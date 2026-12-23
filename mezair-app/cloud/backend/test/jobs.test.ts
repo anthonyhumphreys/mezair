@@ -158,6 +158,77 @@ async function openSocket(authorization: string): Promise<WebSocket> {
   return socket;
 }
 
+describe('attempt-only private worker relay', () => {
+  it('pairs only the job source and current worker, resets on reconnect and ends on cancellation', async () => {
+    const f = fixture('private-channel');
+    await publishPolicy(f.workerAuth);
+    await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth);
+    const { job } = await createJob(f.sourceAuth, {
+      kind: 'start-session',
+      requestedTarget: deviceTarget(f.workerEnrollmentId),
+      inputManifest: {
+        ...manifest(),
+        inputs: { workspaceId: 'w', cloudAgentRoute: 'codex-account' },
+      },
+    });
+    const { attempt, fence } = expectSuccess<JobClaimResult>(
+      await postRpc('job.claim', { jobId: job.id }, f.workerAuth),
+    );
+    const open = (auth: string, n = fence, suffix = '') =>
+      SELF.fetch('https://spike.test/v1/cloud-agents/live/' + job.id + '/' + attempt.id + '/' + n + suffix, {
+        headers: { Upgrade: 'websocket', Authorization: auth },
+      });
+    expect((await open(spikeBearer(f.accountId, 'other'))).status).toBe(403);
+    expect((await open(fixture('unrelated').sourceAuth)).status).toBe(403);
+    expect((await open(f.workerAuth, fence + 1)).status).toBe(403);
+    expect((await open(f.sourceAuth, fence, '/checkout')).status).toBe(403);
+    expect((await open(f.workerAuth, fence, '/checkout')).status).toBe(403);
+    const next = (ws: WebSocket) =>
+      new Promise<string>((resolve) =>
+        ws.addEventListener('message', (event) => resolve(String(event.data)), { once: true }),
+      );
+    const peers: WebSocket[] = [];
+    const join = async (auth: string) => {
+      const response = await open(auth);
+      expect(response.status).toBe(101);
+      const peer = response.webSocket!;
+      peers.push(peer);
+      const ready = next(peer);
+      peer.accept();
+      return { peer, ready };
+    };
+    try {
+      const a = await join(f.sourceAuth);
+      const b = await join(f.workerAuth);
+      const nonce = await a.ready;
+      expect(nonce).toMatch(/^ready:/);
+      expect(await b.ready).toEqual(nonce);
+      const payload = JSON.stringify(SEALED_INPUTS);
+      const received = next(b.peer);
+      a.peer.send(payload);
+      expect(await received).toEqual(payload);
+      const detached = next(a.peer);
+      b.peer.close(1000);
+      expect(await detached).toBe('detached');
+      a.peer.send(payload);
+      const renewed = next(a.peer);
+      const c = await join(f.workerAuth);
+      expect(await c.ready).not.toBe(nonce);
+      expect(await renewed).toBe(await c.ready);
+      expectSuccess(await postRpc('job.cancel', { jobId: job.id }, f.sourceAuth));
+      expect((await open(f.sourceAuth)).status).toBe(403);
+      const closed = new Promise<number>((resolve) =>
+        a.peer.addEventListener('close', (event) => resolve(event.code)),
+      );
+      a.peer.send(payload);
+      expect(await closed).toBe(1008);
+    } finally {
+      for (const peer of peers) peer.close();
+    }
+  });
+});
+
 describe('job lifecycle', () => {
   it.each(['start-session', 'prepare-workspace', 'code-task', 'workflow-node'] as const)(
     'keeps %s private when a legacy worker sends plaintext alongside ciphertext',

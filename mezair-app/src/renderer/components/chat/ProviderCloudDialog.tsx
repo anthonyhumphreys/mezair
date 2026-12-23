@@ -56,7 +56,6 @@ export function ProviderCloudDialog({
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
-  const [legacyConnected, setLegacyConnected] = useState(false);
   const [provider, setProvider] = useState<Destination>(
     modelProvider === 'cursor'
       ? 'grok'
@@ -71,15 +70,6 @@ export function ProviderCloudDialog({
     const element = dialog.current!;
     element.showModal();
     let disposed = false;
-    void window.mezair.cloudAgentSettings.get().then(
-      (snapshot) => {
-        if (!disposed)
-          setLegacyConnected(
-            snapshot.providers.some((p) => p.provider === 'cursor' && p.connected),
-          );
-      },
-      () => {}, // A separate Grok key remains usable.
-    );
     const api = window.mezair.providerCloud;
     let request = 0;
     const refresh = (id: string) => {
@@ -172,7 +162,6 @@ export function ProviderCloudDialog({
         <div key={provider} className="space-y-4 overflow-y-auto px-5 py-4 text-sm">
           {provider === 'grok' ? (
             <GrokCloudPanel
-              legacyConnected={legacyConnected}
               onBusyChange={setBusy}
               appendReply={appendReply}
               draft={draft}

@@ -140,7 +140,11 @@ export async function discoverDelegationCapabilities(
   );
   if (environments.status === 'fulfilled') {
     for (const environment of environments.value.environments) {
-      if (!['enrolled', 'running', 'suspended'].includes(environment.state)) continue;
+      if (
+        environment.provider === 'mezair-managed' ||
+        !['enrolled', 'running', 'suspended'].includes(environment.state)
+      )
+        continue;
       destinations.push({
         id: `environment:${environment.environmentId}`,
         label: `${environment.provider} · ${environment.environmentId}`,
@@ -166,15 +170,6 @@ export async function discoverDelegationCapabilities(
       state: 'provision-on-approval',
     });
   }
-  if (cloud.mezairCloudAgentsEnabled)
-    destinations.push({
-      id: 'cloud:managed',
-      label: 'Mezair Cloud Agents',
-      target: { kind: 'provisioned-environment', provider: 'mezair-managed', ttlSeconds: 1800 },
-      capabilities: ['isolated-checkout', 'temporary-environment'],
-      providers: cloudProviders,
-      state: 'provision-on-approval',
-    });
   notices.push(
     'Remote jobs use committed snapshots. Dependencies pass reports, not code changes. Remote workflow providers: Codex, OpenAI and Azure.',
   );

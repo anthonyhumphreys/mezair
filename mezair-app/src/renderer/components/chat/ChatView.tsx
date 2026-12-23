@@ -1,6 +1,8 @@
+import { CloudLaunchConsent } from './CloudLaunchConsent';
+import { CloudSessionLive } from './CloudSessionLive';
 import { LOST_CHAT_TARGET, grantDescription, workerProviderLabel } from './remote-launch';
 import { lastCloudExchange } from './cloud-exchange';
-import { localOnlyProvider } from '../../../shared/remote-chat';
+import { localOnlyProvider, OPEN_CLAUDE_TERMINAL } from '../../../shared/remote-chat';
 import {
   useChatModel,
   useChatArtifacts,
@@ -707,6 +709,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       devices: runTarget.devices,
       meshHosts: runTarget.meshHosts,
       localOnly: localOnlyProvider(modelProvider),
+      terminalPilot: modelProvider === 'claude' && runTarget.terminalEnabled,
     }),
     [
       runTarget.target,
@@ -718,6 +721,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       runTarget.hostedAgentsEnabled,
       runTarget.devices,
       runTarget.meshHosts,
+      runTarget.terminalEnabled,
       modelProvider,
     ],
   );
@@ -1493,13 +1497,15 @@ export function ChatView({ userRole }: ChatViewProps) {
         ? (runTarget.devices.find((device) => device.enrollmentId === runTarget.target)
             ?.displayName ?? 'Remote device')
         : 'This device';
-  const needsProvider = runTarget.hosted && !runTarget.record && !runTarget.providerReady;
+  const needsProvider = runTarget.cloud && !runTarget.record && !runTarget.providerReady;
   const workerLabel = workerProviderLabel(modelProvider, runTarget.credential);
   const grant = runTarget.requiresGrant
     ? grantDescription(runTarget.credential, workerLabel)
     : null;
   const destinationBlocked =
-    !!runTarget.launchError || needsProvider || (!!grant && !runTarget.grantApproved);
+    !!runTarget.launchError ||
+    needsProvider ||
+    (runTarget.requiresGrant && !runTarget.grantApproved);
   // Run-target details live with the run-target picker, not above the composer.
   const runTargetNotes =
     runTarget.legacyRecords.length > 0 ||
@@ -1533,10 +1539,16 @@ export function ChatView({ userRole }: ChatViewProps) {
                 available.{' '}
               </>
             )}
+            {runTarget.allowance && (
+              <>
+                {Math.floor(runTarget.allowance.computeSecondsRemaining / 60)} compute minutes
+                left.{' '}
+              </>
+            )}
             Pauses after 5 idle minutes. Up to{' '}
             {runTarget.sessionLimitSeconds >= 3600
               ? `${runTarget.sessionLimitSeconds / 3600} hours`
-              : `${runTarget.sessionLimitSeconds / 60} minutes`}{' '}
+              : `${Math.floor(runTarget.sessionLimitSeconds / 60)} minutes`}{' '}
             per active cloud session.
           </p>
         )}
@@ -1558,16 +1570,35 @@ export function ChatView({ userRole }: ChatViewProps) {
                   );
                 }}
               >
-                {!runTarget.hosted && (
+                {!runTarget.cloud && (
                   <option value="target-local">Use the destination's existing login</option>
                 )}
-                <option value="codex-host-auth" disabled={!runTarget.codexAuth?.hostLogin}>
-                  Use my Codex login{!runTarget.codexAuth?.hostLogin && ' (unavailable)'}
+                {!runTarget.hosted && (
+                  <option value="codex-host-auth" disabled={!runTarget.codexAuth?.hostLogin}>
+                    Copy my reusable Codex login
+                    {!runTarget.codexAuth?.hostLogin && ' (unavailable)'}
+                  </option>
+                )}
+                <option
+                  value="codex-account"
+                  disabled={runTarget.hosted && !runTarget.routes?.includes('codex-account')}
+                >
+                  Sign in on the worker
                 </option>
-                <option value="codex-account">Sign in on the destination</option>
-                <option value="openai-api-key" disabled={!runTarget.codexAuth?.savedApiKey}>
-                  Use my OpenAI API key{!runTarget.codexAuth?.savedApiKey && ' (unavailable)'}
-                </option>
+                {(!runTarget.hosted || runTarget.routes?.includes('openai-api')) && (
+                  <option value="openai-api-key" disabled={!runTarget.codexAuth?.savedApiKey}>
+                    Use my OpenAI API key{!runTarget.codexAuth?.savedApiKey && ' (unavailable)'}
+                  </option>
+                )}
+                {runTarget.hosted && runTarget.routes?.includes('mezair-included') && (
+                  <option
+                    value="mezair-included"
+                    disabled={!runTarget.allowance?.includedRequestsRemaining}
+                  >
+                    Included inference · {runTarget.allowance?.includedModel} ·{' '}
+                    {runTarget.allowance?.includedRequestsRemaining ?? 0} requests left
+                  </option>
+                )}
               </select>
             </label>
           )}
@@ -1677,25 +1708,18 @@ export function ChatView({ userRole }: ChatViewProps) {
         </p>
       ),
     });
-  } else if (grant) {
+  } else if (runTarget.requiresGrant) {
     attentionItems.push({
       id: 'remote-grant',
       label: 'Confirm remote access',
       node: (
-        <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs leading-5 text-text-secondary">
-          <input
-            type="checkbox"
-            checked={runTarget.grantApproved}
-            disabled={runTarget.sending}
-            className="mt-1 accent-accent"
-            onChange={(event) => runTarget.approveGrant(event.target.checked)}
-          />
-          <span>
-            Allow <strong className="text-text-primary">{destinationName}</strong> to use {grant}{' '}
-            for this session. The worker receives the credential through an encrypted grant and can
-            use it during the session.
-          </span>
-        </label>
+        <CloudLaunchConsent
+          run={runTarget}
+          agent={workerLabel}
+          destination={destinationName}
+          mode={runTargetInput.permissionMode}
+          grant={grant}
+        />
       ),
     });
   }
@@ -2064,6 +2088,33 @@ export function ChatView({ userRole }: ChatViewProps) {
           >
             {/* One attention area above the composer: the most urgent item, then quiet status. */}
             <ChatAttentionSlot items={attentionItems} status={composerStatus} />
+            {runTarget.busy &&
+              runTarget.record &&
+              runTarget.attemptId &&
+              (runTarget.record.credentialChoice === 'codex-account' ||
+                runTarget.record.credentialChoice === 'claude-terminal' ||
+                (runTarget.record.provider === 'cursor' &&
+                  runTarget.record.credentialChoice === 'cloud-provider' &&
+                  runTarget.record.state === 'running')) && (
+                <CloudSessionLive
+                  key={runTarget.attemptId}
+                  chatId={runTarget.record.id}
+                  attemptId={runTarget.attemptId}
+                  grok={runTarget.record.provider === 'cursor'}
+                  terminal={runTarget.record.credentialChoice === 'claude-terminal'}
+                  stop={stopRemote}
+                />
+              )}
+            {runTarget.terminal && !runTarget.record && (
+              <button
+                type="button"
+                className="mb-2 rounded-md bg-accent px-3 py-2 text-sm text-white disabled:opacity-50"
+                disabled={destinationBlocked || runTarget.busy || chatInputDisabled}
+                onClick={() => void runTarget.send(OPEN_CLAUDE_TERMINAL)}
+              >
+                Open private Claude Code terminal
+              </button>
+            )}
             {externalThreadId ? (
               <>
                 <ExternalAgentInterrupts
@@ -2091,6 +2142,9 @@ export function ChatView({ userRole }: ChatViewProps) {
               </>
             ) : (
               <ChatInput
+                messagePlaceholder={
+                  runTarget.terminal ? 'Enter prompts only in the private terminal' : undefined
+                }
                 onSend={handleChatInputSend}
                 followUpCapabilities={
                   runTarget.remote ? undefined : session?.capabilities?.followUp
@@ -2109,6 +2163,7 @@ export function ChatView({ userRole }: ChatViewProps) {
                 onStop={runTarget.remote ? stopRemote : interrupt}
                 disabled={
                   chatInputDisabled ||
+                  runTarget.terminal ||
                   pendingWorkflowAction !== null ||
                   runTarget.record?.state === 'ended'
                 }

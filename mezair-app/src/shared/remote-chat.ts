@@ -4,7 +4,13 @@ import type { PermissionMode } from '../../cloud/contract/permissions.js';
 import type { AgentProvider, ReasoningEffort } from './types.js';
 
 export type RemoteCredentialChoice =
-  'target-local' | 'codex-host-auth' | 'codex-account' | 'openai-api-key' | 'cloud-provider';
+  | 'target-local'
+  | 'codex-host-auth'
+  | 'codex-account'
+  | 'openai-api-key'
+  | 'cloud-provider'
+  | 'mezair-included'
+  | 'claude-terminal';
 
 export function sharesSourceCredential(choice: RemoteCredentialChoice): boolean {
   return choice === 'codex-host-auth' || choice === 'openai-api-key' || choice === 'cloud-provider';
@@ -15,6 +21,7 @@ export type RemoteChatState =
   | 'preparing'
   | 'checkpointing'
   | 'paused'
+  | 'ending'
   | 'ended'
   | 'starting'
   | 'running'
@@ -27,7 +34,30 @@ export type RemoteChatState =
 export type RemoteChatTurnState =
   'queued' | 'running' | 'awaiting-approval' | 'completed' | 'failed' | 'cancelled';
 
+export interface CloudCheck {
+  runner: string;
+  exitCode: number;
+}
+export interface CloudPatch {
+  repositoryId: string;
+  commit: string;
+  files: number;
+  partial: boolean;
+  artifactId?: string;
+}
+export interface CloudTurnReview {
+  patches: CloudPatch[];
+  omitted: number;
+  checks: CloudCheck[];
+}
+export interface CloudPatchRequest {
+  chatId: string;
+  turnId: string;
+  repositoryId: string;
+}
+
 export interface RemoteChatTurn {
+  review?: CloudTurnReview;
   id: string;
   prompt: string;
   state: RemoteChatTurnState;
@@ -44,6 +74,14 @@ export interface RemoteChatSelection {
   expectedScope: import('./sync-mesh').SyncScope & { enrollmentId: string };
 }
 
+export interface CloudLaunchReview {
+  digest: string;
+  repositories: Array<{ name: string; commit: string }>;
+  hasBootstrap: boolean;
+}
+
+export const OPEN_CLAUDE_TERMINAL = 'Open private Claude Code terminal';
+
 export interface ReviewedRemoteChatSelection extends RemoteChatSelection {
   credentialChoice: RemoteCredentialChoice;
   grantApproved: boolean;
@@ -51,6 +89,8 @@ export interface ReviewedRemoteChatSelection extends RemoteChatSelection {
 
 export interface CreateRemoteChatInput extends Partial<RemoteChatSelection> {
   workspaceId: string;
+  reviewedPin?: string;
+  reviewedTtlSeconds?: number;
   /** Omitted or `device` preserves the existing trusted-device flow. */
   target?: 'device' | 'mezair-hosted-cloud';
   targetEnrollmentId?: string;
@@ -105,7 +145,19 @@ export function localOnlyProvider(provider: string | null | undefined): string |
   return null;
 }
 
-export function remoteLaunchError(provider: AgentProvider, mode: PermissionMode): string | null {
+export function remoteLaunchError(
+  provider: AgentProvider,
+  mode: PermissionMode,
+  choice?: RemoteCredentialChoice,
+  cloud = false,
+): string | null {
+  if (cloud && mode !== 'read-only' && mode !== 'on-request')
+    return 'Choose read-only or approval on request for cloud work.';
+  if (provider === 'claude' && choice === 'claude-terminal')
+    return mode === 'on-request'
+      ? null
+      : 'Choose approval on request for the interactive Claude Code terminal. Claude Code controls approvals.';
+  if (provider === 'cursor' && choice === 'cloud-provider') return null;
   const local = localOnlyProvider(provider);
   if (local) return `Choose This device to run ${local}, or select another provider.`;
   if (mode === 'read-only' && (provider === 'cursor' || provider === 'devin')) {

@@ -12,6 +12,8 @@
 // write, so redelivery stays idempotent.
 
 import { isRecord, rpcErrorResponse } from '../rpc';
+import { enabledCloudAgentRoutes, managedPolicy } from './cloud-agent-usage';
+import { cloudAgentPlan } from './cloud-agent-plan';
 import { getOrCreateAdmittedBillingAccount } from './admission';
 import {
   audit,
@@ -966,6 +968,7 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
     (body['planKey'] !== undefined &&
       body['planKey'] !== 'sync_personal' &&
       body['planKey'] !== 'compliance' &&
+      body['planKey'] !== 'cloud_agents' &&
       body['planKey'] !== 'sync_team')
   ) {
     return rpcErrorResponse(undefined, 'malformed-request');
@@ -975,6 +978,23 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
   if (!stripeConfigured(env)) return rpcErrorResponse(undefined, 'unavailable');
   const planKey = body['planKey'] ?? 'sync_personal';
   const interval = body['interval'];
+  const agents = planKey === 'cloud_agents' ? cloudAgentPlan(env) : null;
+  const routes = agents
+    ? enabledCloudAgentRoutes(env, agents, managedPolicy(env)?.routes ?? [])
+    : [];
+  if (
+    planKey === 'cloud_agents' &&
+    (interval !== 'month' ||
+      !agents ||
+      env.CLOUD_AGENTS_CHECKOUT_ENABLED !== 'true' ||
+      env.MEZAIR_CLOUD_AGENTS_ENABLED !== 'true' ||
+      env.HOSTED_BILLING_ENFORCEMENT !== 'true' ||
+      !env.MANAGED_PROVISIONER ||
+      !routes.length ||
+      (agents.includedRequests > 0 && !routes.includes('mezair-included')))
+  ) {
+    return rpcErrorResponse(undefined, 'unavailable');
+  }
   const organizationId = planKey === 'sync_team' ? body['organizationId'] : null;
   const seats = planKey === 'sync_team' ? body['seats'] : 1;
   if (
@@ -1018,6 +1038,11 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
     if (snapshot.complianceAccess)
       return rpcErrorResponse(undefined, 'conflict', { reason: 'subscription-exists' });
   }
+  if (agents) {
+    const base = await getEntitlement(db, account, now, resolveHostedLimits(env), false);
+    if (base.state !== 'active' || base.source !== 'subscription')
+      return rpcErrorResponse(undefined, 'forbidden', { reason: 'paid-sync-required' });
+  }
   // Inspect all current personal terms. A recently reconciled cancelled row
   // must not hide a still-billable subscription on the other product.
   const personal =
@@ -1028,10 +1053,11 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
               `
       SELECT * FROM stripe_subscriptions
       WHERE billing_account_id = ? AND organization_id IS NULL
+        AND (plan_key = 'cloud_agents') = (? = 'cloud_agents')
         AND (status NOT IN ('canceled', 'incomplete_expired') OR paid_through > ?)
       LIMIT 2`,
             )
-            .bind(account.id, now)
+            .bind(account.id, planKey, now)
             .all<StripeSubscriptionRow>()
         ).results
       : [];
@@ -1079,8 +1105,9 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
       return rpcErrorResponse(undefined, 'conflict', { reason: 'checkout-in-progress' });
     await markCheckoutExpired(db, pending.stripe_session_id);
   }
-  const priceId =
-    planKey === 'compliance'
+  const priceId = agents
+    ? agents.price
+    : planKey === 'compliance'
       ? compliancePrice(env, interval)
       : planKey === 'sync_team'
         ? interval === 'year'
@@ -1094,9 +1121,10 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
   const price = parseStripePrice(
     await stripeRequest(env, `/v1/prices/${encodeURIComponent(priceId)}`),
   );
-  const expectedAmount =
-    (planKey === 'sync_team' ? 1200 : planKey === 'compliance' ? 599 : 899) *
-    (interval === 'year' ? 10 : 1);
+  const expectedAmount = agents
+    ? agents.monthlyPence
+    : (planKey === 'sync_team' ? 1200 : planKey === 'compliance' ? 599 : 899) *
+      (interval === 'year' ? 10 : 1);
   if (
     price === null ||
     price.id !== priceId ||
@@ -1133,7 +1161,7 @@ export async function handleCheckout(body: unknown, env: Env, db: D1Database): P
   const session = parseStripeCheckoutSession(
     await stripeRequest(env, '/v1/checkout/sessions', {
       method: 'POST',
-      idempotencyKey: `checkout:${ownerKey}:${Math.floor(now / 3_600_000)}`,
+      idempotencyKey: `checkout:${ownerKey}:${agents ? 'agents:' : ''}${Math.floor(now / 3_600_000)}`,
       params: {
         mode: 'subscription',
         allow_promotion_codes: true,

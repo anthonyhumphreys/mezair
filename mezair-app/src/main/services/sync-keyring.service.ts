@@ -1659,8 +1659,8 @@ export function sealCredentialGrant(input: {
   env: Record<string, string>;
   codexAuthJson?: string;
   provider?: CredentialGrantInner['provider'];
-  devinCredentialsToml?: string;
 }): CredentialGrantPayload {
+  if ('devinCredentialsToml' in input) throw new Error('Provider credential grant is invalid.');
   const aad = credentialGrantAssociatedData({
     jobId: input.jobId,
     attemptId: input.attemptId,
@@ -1684,9 +1684,6 @@ export function sealCredentialGrant(input: {
     env: input.env,
     ...(input.codexAuthJson === undefined ? {} : { codexAuthJson: input.codexAuthJson }),
     ...(input.provider === undefined ? {} : { provider: input.provider }),
-    ...(input.devinCredentialsToml === undefined
-      ? {}
-      : { devinCredentialsToml: input.devinCredentialsToml }),
   };
   if (!isValidProviderCredentialGrant(inner))
     throw new Error('Provider credential grant is invalid.');

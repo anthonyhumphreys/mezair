@@ -150,22 +150,14 @@ describe('Mesh provider credential boundaries', () => {
         'local-',
       );
     }
-    const devin = meshProviderEnv(
-      'devin',
-      { ...target, XDG_DATA_HOME: '/private' },
-      'cloud-provider',
-    );
-    expect(JSON.stringify(devin)).not.toContain('local-');
-    expect(devin.XDG_DATA_HOME).toBe('/private');
-    const cursor = meshProviderEnv('cursor', target, 'cloud-provider', {
-      CURSOR_API_KEY: 'worker',
-    });
-    expect(cursor.CURSOR_API_KEY).toBe('worker');
-    expect(cursor.XAI_API_KEY).toBeUndefined();
+    expect(() => meshProviderEnv('devin', target, 'cloud-provider')).toThrow(/retired/);
+    expect(() =>
+      meshProviderEnv('cursor', target, 'cloud-provider', { CURSOR_API_KEY: 'worker' }),
+    ).toThrow(/restricted to the SDK/);
   });
   it('never substitutes available local keys for missing or empty grants', () => {
     expect(() => meshProviderEnv('codex', target, 'openai-api-key')).toThrow(/missing/);
-    for (const provider of ['openai', 'azure', 'cursor', 'llmgateway'] as const) {
+    for (const provider of ['openai', 'azure', 'llmgateway'] as const) {
       expect(() =>
         meshProviderEnv(provider, target, 'cloud-provider', { OPENAI_API_KEY: ' ' }),
       ).toThrow(/missing/);

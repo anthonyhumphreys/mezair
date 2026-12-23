@@ -3,7 +3,7 @@
 // No shared profile, spike auth, paid provider, or real account is involved.
 import assert from 'node:assert/strict';
 import { execFileSync, fork, spawn } from 'node:child_process';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -23,10 +23,16 @@ const accountId = randomUUID();
 const shared = 'shared-' + randomUUID();
 const local = 'private-' + randomUUID();
 const canary = 'task-' + randomUUID();
+const privateSource = 'source-' + randomUUID();
 const key = 'synthetic-' + randomUUID();
 const prompts = ['first-' + randomUUID(), 'next-' + randomUUID()];
 const answers = prompts.map((prompt, i) =>
   createHmac('sha256', key)
+    .update((i ? 'thread/resume:' : 'thread/start:') + prompt)
+    .digest('hex'),
+);
+const deviceAnswers = prompts.map((prompt, i) =>
+  createHmac('sha256', 'synthetic-device-access')
     .update((i ? 'thread/resume:' : 'thread/start:') + prompt)
     .digest('hex'),
 );
@@ -37,7 +43,7 @@ const bundle = join(scratch, 'device.mjs');
 let worker;
 
 function git(...args) {
-  execFileSync('git', args, {
+  return execFileSync('git', args, {
     cwd: scratch,
     stdio: 'pipe',
     env: {
@@ -75,18 +81,13 @@ async function device(name, bootstrap) {
   await copyFile(join(root, 'scripts/fixtures/mesh-test-provider.mjs'), join(bin, 'codex.mjs'));
   await chmod(join(bin, 'codex.mjs'), 0o700);
   await symlink('codex.mjs', join(bin, 'codex'));
-  // Git itself negotiates a real clone of the pinned revision. Only the SSH
-  // transport is replaced. This program cannot contact a network endpoint.
-  await writeFile(join(bin, 'ssh'), '#!/bin/sh\nexec /usr/bin/git upload-pack "$HOME/../seed"\n', {
-    mode: 0o700,
-  });
+  // Both peers have a checkout. A managed worker has no Git transport at all.
   const env = {
     HOME: home,
     TMPDIR: home,
     PATH: bin + ':/usr/bin:/bin',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_ALLOW_PROTOCOL: 'ssh',
-    GIT_SSH_VARIANT: 'ssh',
+    GIT_ALLOW_PROTOCOL: '',
     MEZAIR_CLOUD_AGENTS_ENABLED: 'true',
     AZURE_OPENAI_API_KEY: 'synthetic-ambient-azure',
     OPENAI_API_KEY: 'synthetic-ambient-openai',
@@ -197,7 +198,8 @@ async function startTemporaryWorker(home, env, bootstrap) {
               'SELECT COUNT(*) AS n FROM workspace_repo_definitions WHERE mapped_repo_id IS NOT NULL',
             )
             .get().n,
-          1,
+          0,
+          'An isolated checkout must not be mapped into a desktop workspace',
         );
       } finally {
         db.close();
@@ -289,7 +291,14 @@ try {
         MACHINE_ENDPOINTS: { className: 'MachineEndpointCoordinator', useSQLite: true },
       },
       r2Buckets: ['ARTIFACTS'],
-      bindings: { ENROLLMENT_ADMIN_TOKEN: admin, MEZAIR_CLOUD_AGENTS_ENABLED: 'true' },
+      bindings: {
+        ENROLLMENT_ADMIN_TOKEN: admin,
+        MEZAIR_CLOUD_AGENTS_ENABLED: 'true',
+        MEZAIR_DEV_SPIKE: 'true',
+        HOSTED_BILLING_ENVIRONMENT: 'staging',
+        HOSTED_BILLING_ENFORCEMENT: 'false',
+        CLOUD_AGENTS_ROUTES: 'codex-account',
+      },
       outboundService() {
         throw new Error('Unexpected Worker egress');
       },
@@ -354,6 +363,24 @@ try {
     '-m',
     'Initial revision',
   );
+  const previous = git('-C', 'seed', 'rev-parse', 'HEAD').toString().trim();
+  await writeFile(join(scratch, 'seed', 'source-canary.txt'), privateSource);
+  await writeFile(join(scratch, 'seed', 'multi-window.bin'), randomBytes(480 * 1024));
+  git('-C', 'seed', 'add', '.');
+  const commit = (cwd) =>
+    git(
+      '-C',
+      cwd,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@invalid.test',
+      'commit',
+      '-m',
+      'Task revision',
+    );
+  commit('seed');
+  const reviewed = git('-C', 'seed', 'rev-parse', 'HEAD').toString().trim();
   const a = await device('sender');
   const recovery = await a.call('setup');
   assert.ok(recovery);
@@ -463,15 +490,21 @@ try {
   await eventually(() => staged.length === 1, 'managed environment request');
   const [bootstrap] = staged;
   assert.equal(bootstrap.environmentId, hosted.environmentId);
+  assert.equal(bootstrap.cloudAgentRoute, 'codex-account');
   assert.ok(bootstrap.enrollmentCode?.startsWith('mezair-ec-'));
   assert.ok(!JSON.stringify(bootstrap).includes('mezair-pair-'));
   assert.equal(await a.call('slots'), slots - 1);
+  // The pin has been reviewed. Later commits and a dirty checkout stay local.
+  await writeFile(join(scratch, 'sender', 'checkout', 'source-canary.txt'), 'later commit');
+  git('-C', 'sender/checkout', 'add', 'source-canary.txt');
+  commit('sender/checkout');
+  await writeFile(join(scratch, 'sender', 'checkout', 'untracked.txt'), 'uncommitted');
   const c = await device('temporary-worker', bootstrap);
-  async function waitForEnrollment(previous) {
+  async function waitForEnrollment(previous, environmentId = hosted.environmentId) {
     let enrollmentId;
     await eventually(async () => {
       enrollmentId = (await a.call('environments')).find(
-        (row) => row.environmentId === hosted.environmentId,
+        (row) => row.environmentId === environmentId,
       )?.enrollmentId;
       return enrollmentId && enrollmentId !== previous;
     }, 'fresh worker enrollment linked to the environment');
@@ -485,12 +518,31 @@ try {
       assert.fail('Hosted chat ' + chat.state + ' ' + (chat.error ?? ''));
     if (chat.state !== 'completed') return false;
     assert.equal(chat.target, current);
-    assert.deepEqual(chat.answers, [answers[0]]);
+    assert.ok(Array.isArray(chat.reviews[0]?.patches), 'missing sealed workspace review');
+    assert.equal(chat.confirmed, 1);
+    assert.deepEqual(chat.answers, [deviceAnswers[0]]);
     return true;
   }, 'managed worker turn');
+  const patch = await a.call('readPatch', { id: hosted.id, index: '0' });
+  assert.match(patch, /^diff --git a\/private-fixture.txt b\/private-fixture.txt$/m);
+  assert.match(patch, /^\+synthetic-patch-thread\/start$/m);
+  const { globSync, readFileSync, existsSync } = await import('node:fs');
+  const [source] = globSync('temporary-worker/mesh-checkouts/*/chat-*/*/source-canary.txt', {
+    cwd: scratch,
+  });
+  assert.ok(source);
+  const repo = dirname(source);
+  assert.equal(readFileSync(join(scratch, source), 'utf8'), privateSource);
+  assert.equal(existsSync(join(scratch, repo, 'untracked.txt')), false);
+  assert.equal(git('-C', repo, 'remote').length, 0);
+  assert.equal(git('-C', repo, 'rev-parse', 'HEAD').toString().trim(), reviewed);
+  assert.throws(() => git('-C', repo, 'cat-file', '-e', previous));
+  console.log(
+    'PASS Sealed pinned checkout without Git transport, parent history, new commits or dirty files',
+  );
   c.checkIsolation();
   console.log(
-    'PASS Worker image entrypoint, fresh daemon, pinned checkout and encrypted hosted turn',
+    'PASS Worker image entrypoint, private device sign-in, pinned checkout and encrypted hosted turn',
   );
   await a.call('idle', { id: hosted.id });
   await eventually(
@@ -517,27 +569,88 @@ try {
       assert.fail('Resumed chat ' + chat.state + ' ' + (chat.error ?? ''));
     if (chat.state !== 'completed') return false;
     assert.equal(chat.target, renewed);
-    assert.deepEqual(chat.answers, answers);
+    assert.equal(chat.confirmed, 2);
+    assert.deepEqual(chat.answers, deviceAnswers);
     return true;
   }, 'hosted follow-up after checkpoint');
+  const resumedPatch = await a.call('readPatch', { id: hosted.id, index: '1' });
+  assert.match(resumedPatch, /^\+synthetic-patch-thread\/start$/m);
+  assert.match(resumedPatch, /^\+synthetic-patch-thread\/resume$/m);
+  assert.equal(await a.call('readPatch', { id: hosted.id, index: '0' }), patch);
   restored.checkIsolation();
   assert.equal(resumed.length, 1);
   console.log(
-    'PASS Idle suspension, fresh worker identity and vault, encrypted follow-up in the same hosted session',
+    'PASS Idle suspension, fresh worker identity, vault, new private login and encrypted follow-up with verified patches',
   );
-  assert.equal(await a.call('end', { id: hosted.id }), 'ended');
+  assert.equal(await a.call('end', { id: hosted.id }), 'ending');
   await eventually(() => terminated.includes(hosted.environmentId), 'managed worker teardown');
+  await eventually(
+    async () => (await a.call('pollChat', { id: hosted.id })).state === 'ended',
+    'confirmed worker deletion',
+  );
   await eventually(async () => (await a.call('slots')) === slots, 'managed slot release');
   assert.equal(staged.length, 1);
   await stopTemporaryWorker();
   console.log(
-    'PASS Local managed provisioner, pinned clone, task-only worker, encrypted reply, teardown and slot release',
+    'PASS Local managed provisioner, pinned checkout, task-only worker, encrypted reply, teardown and slot release',
+  );
+  // A customer sandbox is available only to the issuer that holds the
+  // provider receipt. It has no Git login, trusted device key or paid slot.
+  const customer = await a.call('customerProvision');
+  let provisionAttempt;
+  await eventually(async () => {
+    const job = await a.call('job', { id: customer.id });
+    if (job.state === 'failed') assert.fail('Customer provisioning failed ' + job.reason);
+    provisionAttempt = job.attemptId;
+    return job.state === 'completed';
+  }, 'customer sandbox provisioning');
+  assert.ok(provisionAttempt);
+  const customerBootstrap = await a.call('customerBootstrap');
+  assert.equal(customerBootstrap.provider, 'vercel-sandbox');
+  assert.equal(customerBootstrap.environmentId, customer.environmentId);
+  await rm(join(scratch, 'worker-vault'), { recursive: true, force: true });
+  const customerWorker = await device('customer-worker', customerBootstrap);
+  const peer = await waitForEnrollment(undefined, customer.environmentId);
+  await a.call('sync');
+  await assert.rejects(
+    b.call('hosted', { peer, shared, key, prompt: prompts[0] }),
+    /worker provisioned on this desktop/,
+  );
+  const customerChat = await a.call('hosted', { peer, shared, key, prompt: prompts[0] });
+  await eventually(async () => {
+    await a.call('sync');
+    const chat = await a.call('pollChat', { id: customerChat.id });
+    if (chat.error || ['failed', 'ended', 'cancelled'].includes(chat.state))
+      assert.fail('Customer chat ' + chat.state + ' ' + (chat.error ?? ''));
+    if (chat.state !== 'completed') return false;
+    assert.equal(chat.target, peer);
+    assert.deepEqual(chat.answers, [deviceAnswers[0]]);
+    return true;
+  }, 'customer sandbox turn');
+  customerWorker.checkIsolation();
+  assert.equal(await a.call('readPatch', { id: customerChat.id, index: '0' }), patch);
+  assert.equal(await a.call('slots'), slots);
+  await a.call('customerReap', { id: customer.environmentId });
+  assert.ok(await a.call('customerTerminated'), 'issuer did not stop its sandbox');
+  assert.equal(
+    (await a.call('environments')).find((row) => row.environmentId === customer.environmentId)
+      ?.state,
+    'terminated',
+  );
+  await stopTemporaryWorker();
+  await assert.rejects(
+    a.call('followUp', { id: customerChat.id, prompt: prompts[1] }),
+    /no longer authorized/,
+  );
+  await a.call('optOut');
+  console.log(
+    'PASS Customer provisioner, private sign-in, encrypted checkout and patch, revocation after teardown',
   );
   const operations = observed.map((body) => JSON.parse(body));
   const published = operations
     .filter((entry) => entry.operation === 'sync.push')
     .flatMap((entry) => entry.params.changes);
-  for (const enrollment of [current, renewed]) {
+  for (const enrollment of [current, renewed, peer]) {
     assert.ok(
       published.some((change) => change.entityId === enrollment && change.operation === 'create'),
       'missing temporary task recipient identity',
@@ -550,7 +663,17 @@ try {
     'no failure report observed',
   );
   for (const { params } of reports) {
-    assert.ok(params.sealedResult, 'missing encrypted result');
+    if (params.attemptId === provisionAttempt) {
+      // The provisioner has no user task or task key. Its only result is a
+      // status with its lease identifiers. The provider handle stays local.
+      assert.deepEqual(Object.keys(params).sort(), [
+        'attemptId',
+        'fence',
+        'incarnation',
+        'outcome',
+      ]);
+      assert.equal(params.outcome, 'completed');
+    } else assert.ok(params.sealedResult, 'missing encrypted result');
     assert.ok(!('result' in params) && !('error' in params), 'plaintext report field');
   }
   assert.ok(
@@ -571,6 +694,11 @@ try {
     shared,
     local,
     canary,
+    privateSource,
+    sourceFile: 'source-canary.txt',
+    provisionerSecret: 'mezair-vp1-',
+    provisionerHandle: 'mezair-' + 'b'.repeat(32),
+    provisionerHost: 'provisioner.example.test',
     recovery,
     key,
     failure,
@@ -580,6 +708,14 @@ try {
     reply: answers[0],
     continuation: answers[1],
     thread: 'synthetic-th',
+    patch: 'synthetic-patch-',
+    filename: 'private-fixture.txt',
+    deviceReply: deviceAnswers[0],
+    deviceContinuation: deviceAnswers[1],
+    deviceCode: 'TEST-9JQ7',
+    deviceAccess: 'synthetic-device-access',
+    deviceRefresh: 'synthetic-device-refresh',
+    loginId: 'simulated-device-id',
     path: scratch,
   })) {
     assert.ok(

@@ -20,6 +20,20 @@ async function hostedProviderStubOutbound(request: Request): Promise<Response> {
       status,
       headers: { 'content-type': 'application/json' },
     });
+  if (url.hostname === 'api.openai.com' && url.pathname === '/v1/responses') {
+    if (request.headers.get('authorization') !== 'Bearer test-only') return json({}, 401);
+    const input = (await request.json()) as {
+      model: string;
+      store: boolean;
+      max_output_tokens: number;
+    };
+    if (input.model !== 'model-test' || input.store !== false || input.max_output_tokens !== 4096)
+      return json({}, 400);
+    return new Response(
+      'data: {"type":"response.completed","response":{"usage":{"input_tokens":8,"output_tokens":3}}}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  }
   if (url.hostname === 'api.workos.com') {
     if (url.pathname === '/__workos-stub/enqueue' && request.method === 'POST') {
       const rule = (await request.json()) as {
@@ -166,7 +180,11 @@ async function provisionerStubBinding(request: Request): Promise<Response> {
     return json(rule.body, rule.status);
   }
   if (request.method === 'POST' && url.pathname === '/v1/environments') {
-    const body = (requestBody ?? {}) as { environmentId?: string };
+    const body = (requestBody ?? {}) as {
+      environmentId?: string;
+      bootstrap?: { cloudAgentRoute?: string };
+    };
+    if (body.bootstrap?.cloudAgentRoute) return json({ providerRef: body.environmentId }, 201);
     return json({ providerRef: `sb-${body.environmentId ?? 'unknown'}` }, 201);
   }
   if (request.method === 'DELETE') {

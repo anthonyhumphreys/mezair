@@ -119,6 +119,20 @@ describe('mesh provisioner HTTP contract', () => {
     expect(await (await call('/v1/environments/env_1')).json()).toEqual({ status: 'unknown' });
   });
 
+  it('does not allocate a container when inspecting a cold worker without a snapshot', async () => {
+    const sandbox = {
+      lifecycleStatus: vi.fn().mockResolvedValue({ running: false, hasSnapshot: false }),
+      listProcesses: vi.fn(),
+      start: vi.fn(),
+    };
+    threadGet.mockReturnValue(sandbox);
+    expect(await (await call(`/v1/environments/${THREAD_ID}`)).json()).toEqual({
+      status: 'unknown',
+    });
+    expect(sandbox.start).not.toHaveBeenCalled();
+    expect(sandbox.listProcesses).not.toHaveBeenCalled();
+  });
+
   it('reports paused thread snapshots without querying processes or waking the container', async () => {
     const sandbox = {
       lifecycleStatus: vi.fn().mockResolvedValue({ running: false, hasSnapshot: true }),
@@ -189,8 +203,34 @@ describe('mesh provisioner HTTP contract', () => {
     expect(sandbox.discardSnapshot).toHaveBeenCalledOnce();
   });
 
+  it('rejects a Claude worker missing built-in authentication hosts before allocation', async () => {
+    const bootstrap = {
+      ...BOOTSTRAP,
+      environmentId: THREAD_ID,
+      provider: 'mezair-managed',
+      cloudAgentRoute: 'claude-terminal',
+      networkPolicy: ['sync.example.test', 'api.anthropic.com'],
+    };
+    const response = await call(
+      '/v1/environments',
+      {
+        method: 'POST',
+        body: JSON.stringify({ environmentId: THREAD_ID, ttlSeconds: 900, bootstrap }),
+      },
+      'true',
+    );
+    expect(response.status).toBe(400);
+    expect(threadGet).not.toHaveBeenCalled();
+  });
+
   it('allows Mezair-managed creation only when explicitly enabled', async () => {
-    const bootstrap = { ...BOOTSTRAP, environmentId: THREAD_ID, provider: 'mezair-managed' };
+    const bootstrap = {
+      ...BOOTSTRAP,
+      environmentId: THREAD_ID,
+      provider: 'mezair-managed',
+      cloudAgentRoute: 'codex-account',
+      networkPolicy: ['sync.example.test'],
+    };
     const sandbox = { boot: vi.fn().mockResolvedValue({ processId: '42', reused: false }) };
     threadGet.mockReturnValue(sandbox);
 

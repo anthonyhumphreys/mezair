@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/v1/environments", "destination": "/api/provision" },
+    { "source": "/v1/environments/:name", "destination": "/api/provision?name=:name" }
+  ]
+}

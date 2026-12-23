@@ -1,3 +1,9 @@
+import { verifyCustomerWorker } from './cloud-worker-access.service.js';
+import type { DeviceListResult } from '../../../cloud/contract/auth.js';
+import {
+  cloudAgentRoute,
+  isCustomerEnvironmentProvider,
+} from '../../../cloud/contract/environment.js';
 import { usableOpenAiKey } from './remote-api-key.js';
 import {
   readCloudAgentCredential,
@@ -53,24 +59,33 @@ export function validateRemoteCredentialChoice(
   targetEnrollmentId: string,
   sourceScope: SyncScope,
   choice: RemoteCredentialChoice | undefined,
+  customerWorker = false,
 ): asserts choice is RemoteCredentialChoice {
   if (
     choice !== 'target-local' &&
     choice !== 'codex-account' &&
+    choice !== 'claude-terminal' &&
     choice !== 'openai-api-key' &&
     choice !== 'codex-host-auth' &&
     choice !== 'cloud-provider'
   ) {
     throw new Error('Choose how the remote Codex session authenticates.');
   }
-  if (choice === 'cloud-provider' ? provider === 'codex' : provider !== 'codex') {
+  if (
+    choice === 'cloud-provider'
+      ? provider === 'codex' || provider === 'claude'
+      : choice === 'claude-terminal'
+        ? provider !== 'claude'
+        : provider !== 'codex'
+  ) {
     throw new Error('Choose credentials appropriate for the remote provider.');
   }
 
   const identity = listDeviceIdentities(sourceScope).find(
     (device) => device.enrollmentId === targetEnrollmentId,
   );
-  if (identity === undefined || deviceTrustState(sourceScope, targetEnrollmentId) !== 'trusted') {
+  const trust = deviceTrustState(sourceScope, targetEnrollmentId);
+  if (identity === undefined || (customerWorker ? trust === 'revoked' : trust !== 'trusted')) {
     throw new Error('Remote credentials can only be sent to the selected trusted device.');
   }
 }
@@ -83,7 +98,11 @@ export function validateRemoteCredentialAvailability(
   if (
     choice !== 'target-local' &&
     provider !== undefined &&
-    (choice === 'cloud-provider' ? provider === 'codex' : provider !== 'codex')
+    (choice === 'cloud-provider'
+      ? provider === 'codex' || provider === 'claude'
+      : choice === 'claude-terminal'
+        ? provider !== 'claude'
+        : provider !== 'codex')
   ) {
     throw new Error('Choose credentials appropriate for the remote provider.');
   }
@@ -107,6 +126,12 @@ export function validateRemoteCredentialAvailability(
 export async function ensureRemoteCredentialGrant(
   input: EnsureRemoteCredentialGrantInput,
 ): Promise<EnsureRemoteCredentialGrantResult> {
+  if (input.provider === 'devin' && (input.cloudTarget || input.choice === 'cloud-provider'))
+    throw new Error('Devin is retired from Cloud Agents.');
+  if (input.hostedEnvironmentId !== undefined && !cloudAgentRoute(input.provider, input.choice))
+    throw new Error('This sign-in method is not available on a Mezair-managed worker.');
+  if (input.choice === 'mezair-included' && input.hostedEnvironmentId === undefined)
+    throw new Error('Included inference requires a paid Mezair worker.');
   const hostedAuthorized =
     input.hostedEnvironmentId !== undefined && (await isHostedEnvironmentTarget(input));
   if (input.hostedEnvironmentId !== undefined && !hostedAuthorized)
@@ -117,6 +142,7 @@ export async function ensureRemoteCredentialGrant(
       input.targetEnrollmentId,
       input.scope,
       input.choice,
+      input.cloudTarget,
     );
   } else if (
     !listDeviceIdentities(input.scope).some(
@@ -174,12 +200,61 @@ async function deliverGrant(
   marker: string,
   hostedAuthorized: boolean,
 ): Promise<EnsureRemoteCredentialGrantResult> {
+  let customerAuthorized = false;
+  if (hostedAuthorized) {
+    const roster = await rpc<DeviceListResult>(
+      { apiUrl: input.context.apiUrl },
+      'device.list',
+      {},
+      input.context.accessToken,
+    );
+    if (
+      !roster.result.devices.some(
+        (d) =>
+          d.enrollmentId === input.targetEnrollmentId &&
+          !d.revoked &&
+          d.enrollmentClass === 'ephemeral' &&
+          d.issuedBySelf &&
+          d.provider === 'mezair-managed' &&
+          d.environmentId === input.hostedEnvironmentId &&
+          Date.parse(d.enrollmentExpiresAt ?? '') > Date.now(),
+      )
+    )
+      throw new Error(
+        'This worker was not enrolled by this desktop or its authorization has expired.',
+      );
+  } else if (input.cloudTarget || input.choice === 'codex-host-auth') {
+    const roster = await rpc<DeviceListResult>(
+      { apiUrl: input.context.apiUrl },
+      'device.list',
+      {},
+      input.context.accessToken,
+    );
+    const target = roster.result.devices.find(
+      (device) => device.enrollmentId === input.targetEnrollmentId,
+    );
+    customerAuthorized = !!(
+      target?.enrollmentClass === 'ephemeral' &&
+      isCustomerEnvironmentProvider(target.provider) &&
+      (await verifyCustomerWorker(input.scope, target, input.context))
+    );
+    if (
+      !target ||
+      target.revoked ||
+      target.provider === 'mezair-managed' ||
+      ((target.enrollmentClass === 'ephemeral' || input.cloudTarget) && !customerAuthorized)
+    ) {
+      throw new Error('Choose an active, verified customer-controlled worker.');
+    }
+  }
   const recipient = listDeviceIdentities(input.scope).find(
     (device) => device.enrollmentId === input.targetEnrollmentId,
   );
   if (
     recipient === undefined ||
-    (!hostedAuthorized && deviceTrustState(input.scope, input.targetEnrollmentId) !== 'trusted')
+    (hostedAuthorized || customerAuthorized
+      ? deviceTrustState(input.scope, input.targetEnrollmentId) === 'revoked'
+      : deviceTrustState(input.scope, input.targetEnrollmentId) !== 'trusted')
   ) {
     throw new Error('The selected remote device is no longer trusted.');
   }
@@ -187,9 +262,9 @@ async function deliverGrant(
   let kind: string;
   let env: Record<string, string>;
   let codexAuthJson: string | undefined;
-  let devinCredentialsToml: string | undefined;
-  let provider: Exclude<AgentProvider, 'codex' | 'claude' | 'agy'> | undefined;
+  let provider: Exclude<AgentProvider, 'codex' | 'claude' | 'agy' | 'devin'> | undefined;
   if (input.choice === 'cloud-provider') {
+    if (input.provider === 'devin') throw new Error('Devin is retired from Cloud Agents.');
     if (input.provider === 'claude')
       throw new Error('Claude Code login stays on the local device.');
     if (input.provider === 'codex') throw new Error('Choose Codex account authentication.');
@@ -198,7 +273,6 @@ async function deliverGrant(
     kind = 'remote-provider-auth';
     provider = input.provider;
     env = credential.env;
-    devinCredentialsToml = credential.devinCredentialsToml;
   } else if (input.choice === 'openai-api-key') {
     const apiKey = getSettings().openaiApiKey?.trim();
     if (!usableOpenAiKey(apiKey)) {
@@ -230,7 +304,6 @@ async function deliverGrant(
     env,
     ...(codexAuthJson === undefined ? {} : { codexAuthJson }),
     ...(provider === undefined ? {} : { provider }),
-    ...(devinCredentialsToml === undefined ? {} : { devinCredentialsToml }),
   });
   const response = await rpc<CredentialDeliverResult>(
     { apiUrl: input.context.apiUrl },
@@ -253,6 +326,7 @@ async function isHostedEnvironmentTarget(
       provider: string;
       state: string;
       enrollmentId?: string;
+      handle?: Record<string, unknown>;
     }>;
   }>(
     { apiUrl: input.context.apiUrl },
@@ -265,6 +339,7 @@ async function isHostedEnvironmentTarget(
       (environment) =>
         environment.environmentId === input.hostedEnvironmentId &&
         environment.provider === 'mezair-managed' &&
+        environment.handle?.cloudAgentRoute === cloudAgentRoute(input.provider, input.choice) &&
         ['enrolled', 'running'].includes(environment.state) &&
         environment.enrollmentId === input.targetEnrollmentId,
     ) === true

@@ -1006,6 +1006,24 @@ const api: MezairAPI = {
   },
 
   syncRuntime: {
+    remoteCloudPatch: (input, save) =>
+      ipcRenderer.invoke('sync-runtime:remote-cloud-patch', input, save),
+    reviewCloudLaunch: (input) => ipcRenderer.invoke('sync-runtime:review-cloud-launch', input),
+    openCloudLive: (id, chatId, attemptId) =>
+      ipcRenderer.invoke('sync-runtime:cloud-live-open', id, chatId, attemptId),
+    sendCloudLive: (id, value) => ipcRenderer.invoke('sync-runtime:cloud-live-input', id, value),
+    closeCloudLive: (id) => ipcRenderer.invoke('sync-runtime:cloud-live-close', id),
+    onCloudLive: (id, callback) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        key: string,
+        msg: import('../shared/cloud-live').CloudOutput,
+      ) => {
+        if (id === key) callback(msg);
+      };
+      ipcRenderer.on('sync-runtime:cloud-live-output', listener);
+      return () => ipcRenderer.removeListener('sync-runtime:cloud-live-output', listener);
+    },
     createRemoteChat: (input) => ipcRenderer.invoke('sync-runtime:remote-chat-create', input),
     hasRemoteChatBinding: (workspaceId, threadId, sessionId) =>
       ipcRenderer.invoke('sync-runtime:remote-chat-bound', { workspaceId, threadId, sessionId }),
@@ -1156,11 +1174,13 @@ const api: MezairAPI = {
       sessionId: string,
       targetEnrollmentId: string,
       cloudAuthChoice?: RemoteCodexAccountAuthChoice,
+      grantApproved?: boolean,
     ): Promise<SyncInitiateHandoffResult> =>
       ipcRenderer.invoke('sync-runtime:session-handoff', {
         sessionId,
         targetEnrollmentId,
         cloudAuthChoice,
+        grantApproved,
       }),
     observeAttemptActivity: (
       attemptId: string,

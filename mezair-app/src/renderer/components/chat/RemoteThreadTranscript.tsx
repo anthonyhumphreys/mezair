@@ -1,3 +1,4 @@
+import { CloudTurnChanges } from './CloudTurnChanges';
 import { useEffect, useRef } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { AssistantMessage, TurnWorkMessage, UserMessage } from './ChatMessage';
@@ -19,6 +20,7 @@ const STATE_LABELS: Record<string, string> = {
   failed: 'Could not complete this turn',
   cancelled: 'Stopped',
   paused: 'Session paused. Send a message to resume.',
+  ending: 'Waiting for the provider to confirm worker deletion…',
   ended: 'Session ended. Start a new chat to continue.',
   suspending: 'Saving work',
   checkpointing: 'Saving work',
@@ -133,6 +135,9 @@ export function RemoteThreadTranscript({
                   </p>
                 )}
               </div>
+            )}
+            {turn.review && (
+              <CloudTurnChanges chatId={record.id} turnId={turn.id} review={turn.review} />
             )}
             {turn.state === 'completed' && !turn.response?.trim() && (
               <p className="text-sm text-text-secondary">

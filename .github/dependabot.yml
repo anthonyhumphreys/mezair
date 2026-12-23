@@ -16,6 +16,7 @@ updates:
       - /mezair-website
       - /mezair-app/cloud/backend
       - /mezair-app/cloud/provisioner
+      - /mezair-app/cloud/vercel-provisioner
       - /mezair-app/raycast/mezair
       - /mezair-app/video
     target-branch: develop

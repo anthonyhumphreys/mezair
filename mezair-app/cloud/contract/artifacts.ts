@@ -28,11 +28,11 @@ export interface ArtifactManifest {
   state: ArtifactState;
   /**
    * E2E marker: when true the stored bytes are AES-256-GCM ciphertext
-   * sealed client-side under the account data key. Absent/false on
+   * sealed client-side under the account key or a task key for a task patch. Absent/false on
    * pre-sealing manifests.
    */
   sealed?: boolean;
-  /** ADK version the ciphertext was sealed under; present when sealed. */
+  /** ADK version for account artifacts. Task patches use their per-job key at version one. */
   keyVersion?: number;
   /** Pre-encryption byte length for quota/display; present when sealed. */
   plaintextBytes?: number;

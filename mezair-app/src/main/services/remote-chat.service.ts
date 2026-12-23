@@ -1,5 +1,16 @@
+import { downloadCloudPatch } from './mesh-artifact.service.js';
+import type { CloudPatchRequest, CloudTurnReview } from '../../shared/remote-chat.js';
+import { verifyCustomerWorker } from './cloud-worker-access.service.js';
+import { serveCheckout } from './cloud-checkout.service.js';
+import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
+import type { CloudOutput } from '../../shared/cloud-live.js';
 import { hasRemoteChatBinding } from './remote-chat-binding.js';
-import { localOnlyProvider, remoteLaunchError } from '../../shared/remote-chat.js';
+import {
+  localOnlyProvider,
+  remoteLaunchError,
+  OPEN_CLAUDE_TERMINAL,
+  type CloudLaunchReview,
+} from '../../shared/remote-chat.js';
 import {
   captureThreadContinuation,
   prependThreadContinuation,
@@ -23,7 +34,15 @@ import type { PermissionMode } from '../../../cloud/contract/permissions.js';
 import type { JobCreateParams, JobGetResult, JobSummary } from '../../../cloud/contract/jobs.js';
 import type { SessionCheckpoint } from '../../../cloud/contract/handoff.js';
 import type { DeviceListResult } from '../../../cloud/contract/auth.js';
-import type { CloudEnvironment } from '../../../cloud/contract/environment.js';
+import {
+  cloudAgentRoute,
+  isCustomerEnvironmentProvider,
+  type CloudAgentRoute,
+} from '../../../cloud/contract/environment.js';
+import type {
+  CloudEnvironment,
+  EnvironmentReapResult,
+} from '../../../cloud/contract/environment.js';
 import type { SyncScope } from '../../shared/sync-mesh.js';
 import type { RemoteCredentialChoice } from '../../shared/remote-chat.js';
 import { getDb } from '../db/database.js';
@@ -62,11 +81,17 @@ interface RemoteChatContext {
     environmentId: string;
     displayName: string;
     purpose: 'remote-chat';
+    route: CloudAgentRoute;
+    reviewedTtlSeconds: number;
+    model: string;
   }) => Promise<{ job: JobSummary }>;
   listHostedEnvironments?: () => Promise<{ environments: CloudEnvironment[] }>;
-  reapHostedEnvironment?: (environmentId: string) => Promise<unknown>;
+  reapHostedEnvironment?: (environmentId: string) => Promise<EnvironmentReapResult>;
   suspendHostedEnvironment?: (environmentId: string) => Promise<CloudEnvironment>;
-  resumeHostedEnvironment?: (environmentId: string) => Promise<CloudEnvironment>;
+  resumeHostedEnvironment?: (
+    environmentId: string,
+    reviewedTtlSeconds: number,
+  ) => Promise<CloudEnvironment>;
   /** Direct host-session read; account RPC remains the route when push is not healthy. */
   readHostJob?: (targetEnrollmentId: string, jobId: string) => Promise<JobGetResult | null>;
   hasHealthyHostPush?: (targetEnrollmentId: string) => boolean;
@@ -81,6 +106,7 @@ interface StoredTurn extends RemoteChatTurn {
   requestJson?: string;
   /** Provider-native handle remains main-process data. */
   resumeHandle?: string;
+  reviewAttemptId?: string;
   credentialMarker?: string;
   /** Existing local thread history supplied only on the first remote turn. */
   providerPrompt?: string;
@@ -99,6 +125,7 @@ interface StoredChat extends RemoteChatRecord {
   cancelRequested?: boolean;
   /** Launch policy applies to managed cloud targets, separately from desktop auth choices. */
   cloudTarget?: boolean;
+  reviewedTtlSeconds?: number;
   cloudProvisionJobId?: string;
   hostedResumePending?: boolean;
   hostedPreviousEnrollmentId?: string;
@@ -195,6 +222,82 @@ function readStored(id: string): StoredChat | null {
   return record;
 }
 
+const checkoutTransfers = new Map<string, { attempt: string; close: () => void }>();
+function closeCheckout(id: string) {
+  checkoutTransfers.get(id)?.close();
+  checkoutTransfers.delete(id);
+}
+
+// Authorize the stream from the exact request verified by readChatJob.
+// A worker can only pull bytes from the reviewed pins, never select a path.
+async function syncCheckout(chat: StoredChat, preparation: JobGetResult) {
+  if (!chat.cloudTarget || chat.handoffId) return;
+  const { job, attempts } = preparation;
+  const current = readStored(chat.id);
+  const attempt = attempts.find(
+    (a) =>
+      a.jobId === job.id &&
+      ['running', 'preparing', 'claimed'].includes(a.state) &&
+      Date.parse(a.leaseExpiresAt) > Date.now(),
+  );
+  if (
+    !current ||
+    current.cancelRequested ||
+    current.state !== 'preparing' ||
+    !attempt ||
+    job.state !== 'running' ||
+    current.prepareJobId !== job.id ||
+    !current.prepareRequestJson
+  )
+    return closeCheckout(chat.id);
+  const request = JSON.parse(current.prepareRequestJson) as JobCreateParams;
+  const source = assertScope(current);
+  if (
+    !request.sealedInputs ||
+    !request.inputManifest?.repositories.length ||
+    request.kind !== 'prepare-workspace' ||
+    !request.payloadHash ||
+    job.payloadHash !== request.payloadHash ||
+    job.sourceEnrollmentId !== source.enrollmentId ||
+    job.targetEnrollmentId !== current.targetEnrollmentId ||
+    !taskKeyFor(source.scope!, job.id)
+  )
+    return closeCheckout(chat.id);
+  const key = attempt.id + '/' + attempt.fence;
+  if (checkoutTransfers.get(chat.id)?.attempt === key) return;
+  await assertCustomerWorkerAccess(current);
+  const latest = readStored(chat.id);
+  if (
+    !latest ||
+    latest.cancelRequested ||
+    latest.state !== 'preparing' ||
+    latest.prepareJobId !== job.id
+  )
+    return closeCheckout(chat.id);
+  closeCheckout(chat.id);
+  const stop = serveCheckout({
+    context: () => {
+      const ctx = assertScope(current);
+      return ctx.enrollmentId === source.enrollmentId &&
+        deviceTrustState(ctx.scope!, current.targetEnrollmentId) !== 'revoked'
+        ? ctx
+        : null;
+    },
+    attempt,
+    workspaceId: current.workspaceId,
+    pins: request.inputManifest.repositories,
+  });
+  const expire = setTimeout(() => closeCheckout(chat.id), 11 * 60_000);
+  expire.unref?.();
+  checkoutTransfers.set(chat.id, {
+    attempt: key,
+    close: () => {
+      clearTimeout(expire);
+      stop();
+    },
+  });
+}
+
 function save(record: StoredChat): void {
   assertScope(record);
   const priorRow = getDb()
@@ -202,7 +305,11 @@ function save(record: StoredChat): void {
     .get(record.id) as { record_json: string } | undefined;
   if (priorRow !== undefined) {
     const prior = JSON.parse(priorRow.record_json) as StoredChat;
-    if (prior.state === 'ended') return;
+    if (
+      prior.state === 'ended' ||
+      (prior.state === 'ending' && !['ending', 'ended'].includes(record.state))
+    )
+      return;
     // A poll started for an older turn may finish after a follow-up has
     // advanced activeTurnId. Do not let that stale snapshot roll the
     // conversation back to a turn already present in the durable row.
@@ -214,7 +321,7 @@ function save(record: StoredChat): void {
     if (
       prior.cancelRequested &&
       prior.activeTurnId === record.activeTurnId &&
-      !['completed', 'failed', 'cancelled', 'checkpointing', 'paused', 'ended'].includes(
+      !['completed', 'failed', 'cancelled', 'checkpointing', 'paused', 'ending', 'ended'].includes(
         record.state,
       )
     ) {
@@ -232,6 +339,7 @@ function save(record: StoredChat): void {
     }
   }
   const now = new Date().toISOString();
+  if (record.cancelRequested || record.state !== 'preparing') closeCheckout(record.id);
   if (record.target === 'mezair-hosted-cloud' && turnFinished(record)) {
     record.hostedIdleSince ??= now;
   }
@@ -320,7 +428,8 @@ function publicRecord(record: StoredChat): RemoteChatRecord {
     ...(record.handoffId === undefined ? {} : { handoffId: record.handoffId }),
     state: record.state,
     turns: record.turns.map(
-      ({ id, prompt, state, response, responseTruncated, jobId, error, createdAt }) => ({
+      ({ id, prompt, state, response, responseTruncated, review, jobId, error, createdAt }) => ({
+        ...(review ? { review } : {}),
         id,
         prompt,
         state,
@@ -389,6 +498,7 @@ async function hostedEnvironment(chat: StoredChat): Promise<CloudEnvironment | u
 function hostedTargetMatches(chat: StoredChat, environment?: CloudEnvironment): boolean {
   return (
     environment?.provider === 'mezair-managed' &&
+    environment.handle?.cloudAgentRoute === cloudAgentRoute(chat.provider, chat.credentialChoice) &&
     (environment.state === 'enrolled' || environment.state === 'running') &&
     environment.enrollmentId === chat.targetEnrollmentId
   );
@@ -419,6 +529,67 @@ export function listRemoteChats(workspaceId?: string): RemoteChatRecord[] {
 export function getRemoteChat(id: string): RemoteChatRecord | null {
   const record = readStored(id);
   return record === null ? null : publicRecord(record);
+}
+
+export async function attachCloudSession(
+  id: string,
+  attemptId: string,
+  output: (msg: CloudOutput) => void,
+): Promise<PrivateChannel | null> {
+  const chat = readStored(id);
+  if (!chat || chat.cancelRequested) return null;
+  const grok = chat.provider === 'cursor' && chat.credentialChoice === 'cloud-provider';
+  if (!grok && !['codex-account', 'claude-terminal'].includes(chat.credentialChoice ?? ''))
+    return null;
+  const terminal = chat.credentialChoice === 'claude-terminal';
+  const turn = chat.turns.find((t) => t.id === chat.activeTurnId);
+  const jobId = turn?.jobId ?? chat.prepareJobId;
+  if (!jobId || !turn || ((terminal || grok) && !turn.jobId)) return null;
+  const ctx = assertScope(chat);
+  const { job, attempts } = await readChatJob(
+    chat,
+    jobId,
+    turn.requestJson ?? chat.prepareRequestJson,
+  );
+  const attempt = attempts.find(
+    (a) =>
+      a.jobId === jobId &&
+      a.id === attemptId &&
+      ['claimed', 'running', 'preparing'].includes(a.state),
+  );
+  if (
+    !attempt ||
+    job.state !== 'running' ||
+    job.sourceEnrollmentId !== ctx.enrollmentId ||
+    job.targetEnrollmentId !== chat.targetEnrollmentId ||
+    !taskKeyFor(ctx.scope!, job.id)
+  )
+    return null;
+  const channel = privateChannel({
+    attempt,
+    side: 'source',
+    context: () => {
+      const current = assertScope(chat);
+      return current.enrollmentId === ctx.enrollmentId ? current : null;
+    },
+    ready: (connected) => output({ kind: connected ? 'connected' : 'disconnected' }),
+    received: (msg) => {
+      if (
+        msg.kind === 'complete' ||
+        (msg.kind === 'device' && !terminal && !grok) ||
+        (msg.kind === 'output' && terminal) ||
+        (msg.kind === 'progress' && grok)
+      )
+        output(msg);
+    },
+  });
+  return {
+    close: channel.close,
+    send: (msg) =>
+      !grok &&
+      (terminal ? msg.kind === 'input' || msg.kind === 'resize' : msg.kind === 'consent') &&
+      channel.send(msg),
+  };
 }
 
 export function adoptHandoffRemoteChat(input: {
@@ -576,9 +747,45 @@ async function replayLaunch(existing: StoredChat): Promise<RemoteChatRecord> {
   return publicRecord(readStored(existing.id) ?? existing);
 }
 
+function pinDigest(pin: RemoteWorkspacePin): string {
+  return createHash('sha256').update(JSON.stringify(pin)).digest('hex');
+}
+
+export async function reviewCloudLaunch(
+  workspaceId: string,
+  scope: CreateRemoteChatInput['expectedScope'],
+): Promise<CloudLaunchReview> {
+  context(scope);
+  const pin = await pinRemoteWorkspace(workspaceId, 'cloud');
+  context(scope);
+  const names = getDb()
+    .prepare('SELECT portable_id,name FROM workspace_repo_definitions WHERE workspace_id=?')
+    .all(workspaceId) as Array<{ portable_id: string; name: string }>;
+  return {
+    digest: pinDigest(pin),
+    hasBootstrap: pin.bootstrapDigest !== 'none',
+    repositories: pin.repositories.map((repo) => ({
+      name: names.find((row) => row.portable_id === repo.repositoryId)?.name || repo.repositoryId,
+      commit: repo.commit,
+    })),
+  };
+}
+
+function checkReviewedPin(input: CreateRemoteChatInput, pin: RemoteWorkspacePin): void {
+  if (input.reviewedPin !== undefined && input.reviewedPin !== pinDigest(pin))
+    throw new Error('The checkout changed. Review the current commits before starting a worker.');
+}
+
 export async function createRemoteChat(input: CreateRemoteChatInput): Promise<RemoteChatRecord> {
   const localOnly = localOnlyProvider(input.provider);
-  if (localOnly) throw new Error(`${localOnly} supports local Desktop chat only.`);
+  if (input.credentialChoice === 'claude-terminal') {
+    if (
+      input.provider !== 'claude' ||
+      input.permissionMode !== 'on-request' ||
+      input.prompt !== OPEN_CLAUDE_TERMINAL
+    )
+      throw new Error('Open the interactive Claude Code terminal and enter your prompt there.');
+  } else if (localOnly) throw new Error(`${localOnly} supports local Desktop chat only.`);
   const ctx = context(input.expectedScope);
   assertPrivateJobSupport();
   if (input.target === 'mezair-hosted-cloud') {
@@ -591,12 +798,6 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
   if (!targetEnrollmentId) throw new Error('Choose an active destination device.');
   if (input.sourceThreadId !== undefined)
     assertSourceThreadWorkspace(input.sourceThreadId, input.workspaceId);
-  if (
-    (input.provider === 'cursor' || input.provider === 'devin') &&
-    input.permissionMode === 'read-only'
-  ) {
-    throw new Error(`${input.provider} does not support read-only remote sessions yet.`);
-  }
   const deviceList = await jobRpc<DeviceListResult>(
     'device.list',
     {},
@@ -612,9 +813,46 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
   );
   if (targetDevice === undefined || targetDevice.revoked)
     throw new Error('Choose an active destination device.');
-  if (deviceTrustState(ctx.scope!, targetEnrollmentId) !== 'trusted')
-    throw new Error('Remote chats can only run on a trusted destination device.');
   const cloudTarget = targetDevice.enrollmentClass === 'ephemeral';
+  const authorized = async () => {
+    const verified = !cloudTarget || (await verifyCustomerWorker(ctx.scope!, targetDevice, ctx));
+    context({ ...ctx.scope!, enrollmentId: ctx.enrollmentId });
+    const trust = deviceTrustState(ctx.scope!, targetEnrollmentId);
+    if (!verified || (cloudTarget ? trust === 'revoked' : trust !== 'trusted'))
+      throw new Error(
+        'Remote chats require a trusted destination device or a worker provisioned on this desktop.',
+      );
+  };
+  if (
+    !cloudTarget &&
+    (input.provider === 'cursor' || input.provider === 'devin') &&
+    input.permissionMode === 'read-only'
+  )
+    throw new Error(input.provider + ' does not support read-only remote sessions yet.');
+  if (
+    input.credentialChoice === 'mezair-included' ||
+    (input.credentialChoice === 'claude-terminal' && !cloudTarget)
+  )
+    throw new Error('Select a supported cloud agent.');
+  if (cloudTarget && input.provider === 'devin')
+    throw new Error('Devin is retired from Cloud Agents.');
+  if (
+    targetDevice.provider === 'mezair-managed' ||
+    (cloudTarget && !isCustomerEnvironmentProvider(targetDevice.provider))
+  )
+    throw new Error('Choose a verified customer worker or start a new Mezair Cloud Agent.');
+  const issue = cloudTarget
+    ? remoteLaunchError(
+        input.provider,
+        input.permissionMode,
+        input.credentialChoice ?? (input.provider === 'cursor' ? 'cloud-provider' : undefined),
+        true,
+      )
+    : null;
+  if (issue) throw new Error(issue);
+  await authorized();
+  if (cloudTarget && input.expectedScope && !input.reviewedPin)
+    throw new Error('Review this cloud worker and the pinned repositories before launching.');
   if (cloudTarget && !isCloudAgentProviderEnabled(input.provider)) {
     throw new Error('Enable this provider in Cloud agent settings before launching it.');
   }
@@ -624,7 +862,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
       input.credentialChoice ??
       (cloudTarget
         ? input.provider === 'codex'
-          ? 'codex-host-auth'
+          ? 'codex-account'
           : 'cloud-provider'
         : 'target-local'),
   };
@@ -634,6 +872,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
       targetEnrollmentId,
       ctx.scope!,
       input.credentialChoice,
+      cloudTarget,
     );
     validateRemoteCredentialAvailability(input.credentialChoice!, input.provider);
   }
@@ -643,12 +882,12 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
   const requestId = input.requestId ?? randomUUID();
   const existing = existingLaunch(ctx, input, requestId);
   if (existing) return replayLaunch(existing);
-  const pin = await pinRemoteWorkspace(input.workspaceId, cloudTarget ? 'hosted' : 'device');
+  const pin = await pinRemoteWorkspace(input.workspaceId, cloudTarget ? 'cloud' : 'device');
+  checkReviewedPin(input, pin);
   context({ ...ctx.scope!, enrollmentId: ctx.enrollmentId });
   const raced = existingLaunch(ctx, input, requestId);
   if (raced) return publicRecord(raced);
-  if (deviceTrustState(ctx.scope!, targetEnrollmentId) !== 'trusted')
-    throw new Error('This destination is no longer trusted. Check Sync before sending.');
+  await authorized();
   if (cloudTarget && !isCloudAgentProviderEnabled(input.provider))
     throw new Error('The provider was disabled during setup. Check Cloud agents.');
   if (input.credentialChoice)
@@ -665,6 +904,7 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
     scopeEpoch: ctx.scope!.datasetEpoch,
     workspaceId: input.workspaceId,
     targetEnrollmentId,
+    ...(cloudTarget ? { target: 'device' as const } : {}),
     ...(input.sourceThreadId === undefined ? {} : { sourceThreadId: input.sourceThreadId }),
     provider: input.provider,
     model: input.model,
@@ -680,7 +920,10 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
         prompt: input.prompt,
         permissionMode: input.permissionMode,
         ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
-        providerPrompt: providerPromptForSourceThread(input.sourceThreadId, input.prompt),
+        providerPrompt:
+          input.credentialChoice === 'claude-terminal'
+            ? OPEN_CLAUDE_TERMINAL
+            : providerPromptForSourceThread(input.sourceThreadId, input.prompt),
         state: 'queued',
         createdAt: now,
       },
@@ -696,6 +939,9 @@ export async function createRemoteChat(input: CreateRemoteChatInput): Promise<Re
     const params = await preparePrepareWorkspaceJob(
       {
         requestId: preparationRequestId,
+        authMode: input.credentialChoice,
+        authSessionId: chat.id,
+        ...(cloudTarget ? { checkoutId: chat.id } : {}),
         workspaceId: input.workspaceId,
         targetEnrollmentId: input.targetEnrollmentId,
         permissionMode: input.permissionMode,
@@ -749,14 +995,15 @@ async function createHostedRemoteChat(
   if (input.sourceThreadId === undefined || input.sourceThreadId.trim() === '')
     throw new Error('Hosted cloud chats must be linked to a source chat thread.');
   assertSourceThreadWorkspace(input.sourceThreadId, input.workspaceId);
-  if (input.provider === 'cursor' || input.provider === 'devin') {
-    if (input.permissionMode === 'read-only')
-      throw new Error(`${input.provider} does not support read-only remote sessions yet.`);
-  }
+  if (input.provider === 'devin') throw new Error('Devin is retired from Cloud Agents.');
   if (!isCloudAgentProviderEnabled(input.provider))
     throw new Error('Enable this provider in Cloud agent settings before launching it.');
   const choice =
-    input.credentialChoice ?? (input.provider === 'codex' ? 'codex-host-auth' : 'cloud-provider');
+    input.credentialChoice ?? (input.provider === 'codex' ? 'codex-account' : 'cloud-provider');
+  const issue = remoteLaunchError(input.provider, input.permissionMode, choice, true);
+  if (issue) throw new Error(issue);
+  if (!cloudAgentRoute(input.provider, choice))
+    throw new Error('Choose worker sign-in or an approved API connection for a Mezair worker.');
   if (choice === 'target-local')
     throw new Error('Hosted cloud chats need a source or cloud-managed credential choice.');
   validateRemoteCredentialAvailability(choice, input.provider);
@@ -769,7 +1016,8 @@ async function createHostedRemoteChat(
   };
   const existing = existingLaunch(ctx, normalized, requestId);
   if (existing) return replayLaunch(existing);
-  const launchWorkspacePin = await pinRemoteWorkspace(input.workspaceId, 'hosted');
+  const launchWorkspacePin = await pinRemoteWorkspace(input.workspaceId, 'cloud');
+  checkReviewedPin(input, launchWorkspacePin);
   context({ ...ctx.scope!, enrollmentId: ctx.enrollmentId });
   const raced = existingLaunch(ctx, normalized, requestId);
   if (raced) return publicRecord(raced);
@@ -790,6 +1038,7 @@ async function createHostedRemoteChat(
     scopeEpoch: ctx.scope!.datasetEpoch,
     workspaceId: input.workspaceId,
     launchWorkspacePin,
+    reviewedTtlSeconds: input.reviewedTtlSeconds,
     targetEnrollmentId: `pending:${environmentId}`,
     target: 'mezair-hosted-cloud',
     sourceThreadId: input.sourceThreadId,
@@ -808,7 +1057,10 @@ async function createHostedRemoteChat(
         prompt: input.prompt,
         permissionMode: input.permissionMode,
         ...(input.reasoningEffort === undefined ? {} : { reasoningEffort: input.reasoningEffort }),
-        providerPrompt: providerPromptForSourceThread(input.sourceThreadId, input.prompt),
+        providerPrompt:
+          input.credentialChoice === 'claude-terminal'
+            ? OPEN_CLAUDE_TERMINAL
+            : providerPromptForSourceThread(input.sourceThreadId, input.prompt),
         state: 'queued',
         createdAt: now,
       },
@@ -852,7 +1104,13 @@ async function provisionHostedChat(chat: StoredChat): Promise<void> {
     return;
   const callback = assertScope(chat).requestHostedEnvironment;
   if (callback === undefined) throw new Error('Hosted cloud provisioning is unavailable.');
+  const route = cloudAgentRoute(chat.provider, chat.credentialChoice);
+  if (!route)
+    throw new Error('This cloud provider or login method has been retired. Start a new session.');
   const result = await callback({
+    route,
+    model: chat.model,
+    reviewedTtlSeconds: chat.reviewedTtlSeconds ?? 1800,
     environmentId: chat.environmentId,
     displayName: `Chat ${chat.sourceThreadId ?? chat.id}`,
     purpose: 'remote-chat',
@@ -868,6 +1126,21 @@ async function provisionHostedChat(chat: StoredChat): Promise<void> {
   latest.cloudProvisionJobId = result.job.id;
   latest.error = undefined;
   save(latest);
+}
+
+async function assertCustomerWorkerAccess(chat: StoredChat) {
+  if (chat.cloudTarget && chat.target === 'device') {
+    const active = assertScope(chat);
+    const roster = await jobRpc<DeviceListResult>('device.list', {}, chat);
+    const target = roster.devices.find((device) => device.enrollmentId === chat.targetEnrollmentId);
+    if (
+      !target ||
+      !(await verifyCustomerWorker(active.scope!, target, active)) ||
+      deviceTrustState(active.scope!, target.enrollmentId) === 'revoked'
+    )
+      throw new Error('This cloud worker is no longer authorized. Start a new session.');
+    assertScope(chat);
+  }
 }
 
 export async function sendRemoteChat(input: SendRemoteChatInput): Promise<RemoteChatRecord> {
@@ -886,12 +1159,26 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
     await remoteChatTick();
     return publicRecord(readStored(input.sessionId) ?? chat);
   }
+  if (
+    (chat.cloudTarget && chat.provider === 'devin') ||
+    (chat.target === 'mezair-hosted-cloud' &&
+      !cloudAgentRoute(chat.provider, chat.credentialChoice))
+  )
+    throw new Error('This cloud provider or login method has been retired. Start a new session.');
   if (chat.cloudTarget && !isCloudAgentProviderEnabled(chat.provider))
     throw new Error('Enable this provider in Cloud agent settings before continuing it.');
   if (chat.credentialChoice === 'cloud-provider')
     validateRemoteCredentialAvailability(chat.credentialChoice, chat.provider);
+  await assertCustomerWorkerAccess(chat);
   const nextPermissionMode = input.permissionMode ?? chat.permissionMode;
-  const accessIssue = remoteLaunchError(chat.provider, nextPermissionMode);
+  if (chat.credentialChoice === 'claude-terminal')
+    throw new Error('Open a new Claude Code terminal to continue.');
+  const accessIssue = remoteLaunchError(
+    chat.provider,
+    nextPermissionMode,
+    chat.credentialChoice,
+    chat.cloudTarget,
+  );
   if (accessIssue) throw new Error(accessIssue);
   const nextReasoningEffort = input.reasoningEffort ?? chat.reasoningEffort;
   const retryHandoffFromCheckpoint = chat.state === 'failed' && chat.handoffId !== undefined;
@@ -1039,6 +1326,7 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
     permissionMode: nextPermissionMode,
     ...(chat.credentialChoice === undefined ? {} : { authMode: chat.credentialChoice }),
     authSessionId: chat.sourceSessionId ?? chat.id,
+    ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
     prompt: turn.providerPrompt ?? turn.prompt,
     manifestPin,
     ...(retryHandoffFromCheckpoint && chat.handoffId !== undefined
@@ -1093,6 +1381,8 @@ function createPayloadHash(input: CreateRemoteChatInput): string {
         reasoningEffort: input.reasoningEffort ?? null,
         permissionMode: input.permissionMode,
         credentialChoice: input.credentialChoice ?? null,
+        reviewedPin: input.reviewedPin,
+        reviewedTtlSeconds: input.reviewedTtlSeconds,
         prompt: input.prompt,
       }),
     )
@@ -1103,7 +1393,12 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   context();
   const chat = readStored(id);
   if (chat === null) throw new Error(`remote chat not found: ${id}`);
-  if (turnFinished(chat) || chat.state === 'ended' || chat.state === 'paused')
+  if (
+    turnFinished(chat) ||
+    chat.state === 'ending' ||
+    chat.state === 'ended' ||
+    chat.state === 'paused'
+  )
     return publicRecord(chat);
   chat.cancelRequested = true;
   save(chat);
@@ -1157,8 +1452,7 @@ export async function endRemoteChat(id: string): Promise<RemoteChatRecord> {
   if (chat === null) throw new Error(`remote chat not found: ${id}`);
   if (chat.target !== 'mezair-hosted-cloud' || chat.environmentId === undefined)
     throw new Error('Only Mezair hosted cloud chats can be ended from here.');
-  const environmentId = chat.environmentId;
-  if (!['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(chat.state)) {
+  if (!['completed', 'failed', 'cancelled', 'paused', 'ending', 'ended'].includes(chat.state)) {
     await cancelRemoteChat(id);
     chat = readStored(id);
     if (chat === null) throw new Error(`remote chat not found: ${id}`);
@@ -1166,17 +1460,31 @@ export async function endRemoteChat(id: string): Promise<RemoteChatRecord> {
       throw new Error('Wait for the active hosted turn to stop before ending this chat.');
   }
   if (chat.state === 'ended') return publicRecord(chat);
-  const reap = context().reapHostedEnvironment;
-  if (reap === undefined) throw new Error('Hosted environment termination is unavailable.');
-  await reap(environmentId);
-  const latest = readStored(id);
-  if (latest === null) throw new Error(`remote chat not found: ${id}`);
-  latest.state = 'ended';
-  latest.cancelRequested = false;
-  latest.hostedResumePending = false;
-  latest.hostedIdleSince = undefined;
-  latest.error = undefined;
-  save(latest);
+  return releaseHostedWorker(chat);
+}
+
+/** Durable intent survives a lost reply, restart, or a late provisioning response.
+ * Only a receipt for this managed environment can release the local binding. */
+async function releaseHostedWorker(chat: StoredChat): Promise<RemoteChatRecord> {
+  const reap = assertScope(chat).reapHostedEnvironment;
+  const environmentId = chat.environmentId;
+  if (!reap || !environmentId) throw new Error('Hosted environment termination is unavailable.');
+  chat.state = 'ending';
+  chat.cancelRequested = false;
+  chat.hostedResumePending = false;
+  chat.hostedIdleSince = undefined;
+  save(chat);
+  const { environment } = await reap(environmentId);
+  const latest = readStored(chat.id);
+  if (!latest) throw new Error('The hosted chat is unavailable.');
+  if (latest.state !== 'ending') return publicRecord(latest);
+  if (environment.environmentId !== environmentId || environment.provider !== 'mezair-managed')
+    throw new Error('The provider response did not match this worker.');
+  if (environment.state === 'terminated' && environment.reapedAt) {
+    latest.state = 'ended';
+    latest.error = undefined;
+    save(latest);
+  }
   return publicRecord(latest);
 }
 
@@ -1256,6 +1564,11 @@ function remoteFailure(scope: SyncScope, result: JobGetResult, preparing = false
       reason.startsWith('provider-session-checkout-')
     )
       return 'The worker checkout changed. Check its mapping and commit before starting a new chat.';
+    if (
+      reason.startsWith('Could not transfer the reviewed checkout') ||
+      reason.startsWith('managed-checkout-pin-mismatch')
+    )
+      return 'The worker could not verify the selected commits. Keep the original desktop online through setup and start a new chat.';
     if (reason.startsWith('clone failed for ') || reason.startsWith('workspace-not-prepared'))
       return 'The worker could not open the repository. Check its Git access and push the selected commit.';
     if (
@@ -1361,6 +1674,15 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
       return;
     }
     turn.response = record['assistantOutput'];
+    if (chat.cloudTarget) {
+      const attempt = result.attempts.findLast(
+        (item) => item.state === 'completed' && item.jobId === job.id,
+      );
+      if (attempt && validReview(record.review, job.inputManifest)) {
+        turn.review = record.review;
+        turn.reviewAttemptId = attempt.id;
+      }
+    }
     if (record['assistantOutputTruncated'] === true) turn.responseTruncated = true;
     const resumeHandle = record['resumeHandle'];
     if (typeof resumeHandle === 'string' && resumeHandle.length > 0)
@@ -1370,6 +1692,62 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
     turn.error = remoteFailure(assertScope(chat).scope!, result);
     chat.error = turn.error;
   }
+}
+
+function validReview(
+  review: unknown,
+  manifest: JobCreateParams['inputManifest'],
+): review is CloudTurnReview {
+  if (!review || typeof review !== 'object' || !manifest?.repositories) return false;
+  const { patches, omitted, checks } = review as CloudTurnReview;
+  return (
+    Array.isArray(patches) &&
+    patches.length <= 12 &&
+    Number.isSafeInteger(omitted) &&
+    omitted === manifest.repositories.length - patches.length &&
+    omitted >= 0 &&
+    patches.every(
+      (p, i) =>
+        p &&
+        typeof p.repositoryId === 'string' &&
+        p.repositoryId === manifest.repositories[i]?.repositoryId &&
+        p.commit === manifest.repositories[i]?.commit &&
+        Number.isSafeInteger(p.files) &&
+        p.files >= 0 &&
+        p.files <= 256 &&
+        typeof p.partial === 'boolean' &&
+        (p.files === 0
+          ? p.artifactId === undefined
+          : typeof p.artifactId === 'string' && /^[a-f0-9-]{36}$/i.test(p.artifactId)),
+    ) &&
+    Array.isArray(checks) &&
+    checks.length <= 20 &&
+    checks.every(
+      (check) =>
+        check &&
+        typeof check.runner === 'string' &&
+        /^[a-z0-9 :.\-]{1,72}$/i.test(check.runner) &&
+        Number.isSafeInteger(check.exitCode),
+    )
+  );
+}
+
+/** The caller selects a turn, never an arbitrary backend artifact or filesystem path. */
+export async function readRemoteCloudPatch(request: CloudPatchRequest) {
+  const chat = readStored(request.chatId);
+  const turn = chat?.turns.find((item) => item.id === request.turnId);
+  const repo = turn?.review?.patches.find((item) => item.repositoryId === request.repositoryId);
+  if (!chat?.cloudTarget || !turn?.jobId || !repo?.artifactId || !turn.reviewAttemptId)
+    throw new Error('This turn has no saved patch for the selected repository.');
+  assertScope(chat);
+  const patch = await downloadCloudPatch(
+    repo.artifactId,
+    turn.jobId,
+    turn.reviewAttemptId,
+    repo.repositoryId,
+  );
+  assertScope(chat);
+  return patch;
 }
 
 function failActiveTurn(
@@ -1438,6 +1816,16 @@ function turnFinished(chat: StoredChat): boolean {
   return ['completed', 'failed', 'cancelled'].includes(chat.state);
 }
 
+function checkpointImmediately(chat: StoredChat): boolean {
+  if (chat.state !== 'cancelled' && chat.state !== 'failed') return false;
+  const turn = chat.turns.find((candidate) => candidate.id === chat.activeTurnId);
+  return (
+    !turn?.jobId ||
+    chat.credentialChoice === 'claude-terminal' ||
+    chat.credentialChoice === 'codex-account'
+  );
+}
+
 function isCurrentTurn(chat: StoredChat): boolean {
   const current = readStored(chat.id);
   return (
@@ -1450,7 +1838,11 @@ function isCurrentTurn(chat: StoredChat): boolean {
 
 async function advanceHostedChat(chat: StoredChat): Promise<boolean> {
   if (!chat.environmentId) throw new Error('Hosted remote chat lost its environment id.');
-  if (turnFinished(chat)) {
+  if (chat.state === 'ending') {
+    await releaseHostedWorker(chat);
+    return false;
+  }
+  if (turnFinished(chat) && !checkpointImmediately(chat)) {
     const idleSince = Date.parse(chat.hostedIdleSince ?? '');
     if (!Number.isFinite(idleSince) || idleSince > Date.now()) {
       chat.hostedIdleSince = new Date().toISOString();
@@ -1473,11 +1865,22 @@ async function advanceHostedChat(chat: StoredChat): Promise<boolean> {
     );
     return false;
   }
+  if (
+    environment &&
+    environment.handle?.cloudAgentRoute !== cloudAgentRoute(chat.provider, chat.credentialChoice)
+  ) {
+    failActiveTurn(chat, 'The cloud worker billing route changed. Start a new chat.', 'ended');
+    return false;
+  }
   if (environment?.state === 'suspended' && !chat.hostedResumePending) {
     await reconcileSuspendedHostedChat(chat);
     return false;
   }
   if (turnFinished(chat) || chat.state === 'checkpointing') {
+    if (checkpointImmediately(chat) && (!environment || environment.state === 'provisioning')) {
+      if (chat.state === 'cancelled' && environment) await releaseHostedWorker(chat);
+      return false;
+    }
     await checkpointHostedChat(chat);
     return false;
   }
@@ -1492,7 +1895,7 @@ async function advanceHostedChat(chat: StoredChat): Promise<boolean> {
       if (!isMezairCloudAgentsEnabled()) return false;
       const resume = context().resumeHostedEnvironment;
       if (resume === undefined) throw new Error('Hosted environment resume is unavailable.');
-      await resume(chat.environmentId);
+      await resume(chat.environmentId, chat.reviewedTtlSeconds ?? 1800);
       return false;
     }
     if (
@@ -1510,7 +1913,14 @@ async function advanceHostedChat(chat: StoredChat): Promise<boolean> {
     const target = devices.devices.find(
       (device) => device.enrollmentId === environment.enrollmentId,
     );
-    if (target === undefined || target.revoked || target.enrollmentClass !== 'ephemeral') {
+    if (
+      target === undefined ||
+      target.revoked ||
+      target.enrollmentClass !== 'ephemeral' ||
+      target.provider !== 'mezair-managed' ||
+      !target.issuedBySelf ||
+      target.environmentId !== environment.environmentId
+    ) {
       chat.state = 'provisioning';
       save(chat);
       return false;
@@ -1596,6 +2006,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
       permissionMode: chat.permissionMode,
       ...(chat.credentialChoice === undefined ? {} : { authMode: chat.credentialChoice }),
       authSessionId: chat.sourceSessionId ?? chat.id,
+      ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
       prompt: active.providerPrompt ?? active.prompt,
       manifestPin: chat.hostedResumeManifest,
       ...(active.resumeHandle === undefined ? {} : { resumeThreadId: active.resumeHandle }),
@@ -1631,6 +2042,9 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     ) {
       const params = await preparePrepareWorkspaceJob(
         {
+          authMode: chat.credentialChoice,
+          authSessionId: chat.sourceSessionId ?? chat.id,
+          ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
           requestId: chat.hostedPrepareRequestId ?? `remote-chat-prepare:${chat.createRequestId}`,
           workspaceId: chat.workspaceId,
           targetEnrollmentId: chat.targetEnrollmentId,
@@ -1667,6 +2081,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     const preparation = await readChatJob(chat, chat.prepareJobId, chat.prepareRequestJson);
     const { job } = preparation;
     if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
+    await syncCheckout(chat, preparation);
     if (job.state === 'completed') {
       if (active.requestJson === undefined) {
         const prepared = JSON.parse(chat.prepareRequestJson ?? '') as JobCreateParams;
@@ -1682,6 +2097,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
           permissionMode: chat.permissionMode,
           ...(chat.credentialChoice === undefined ? {} : { authMode: chat.credentialChoice }),
           authSessionId: chat.sourceSessionId ?? chat.id,
+          ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
           prompt: active.providerPrompt ?? active.prompt,
           manifestPin: chat.hostedRetryManifestPin ?? {
             workspaceDefinitionRevision: prepared.inputManifest.workspaceDefinitionRevision,
@@ -1755,7 +2171,11 @@ async function checkpointHostedChat(chat: StoredChat): Promise<void> {
       return;
     const idleSince =
       current.hostedIdleSince === undefined ? Number.NaN : Date.parse(current.hostedIdleSince);
-    if (!Number.isFinite(idleSince) || Date.now() - idleSince < HOSTED_IDLE_GRACE_MS) return;
+    if (
+      !checkpointImmediately(current) &&
+      (!Number.isFinite(idleSince) || Date.now() - idleSince < HOSTED_IDLE_GRACE_MS)
+    )
+      return;
     current.state = 'checkpointing';
     current.cancelRequested = false;
     save(current);
@@ -1785,6 +2205,7 @@ export function remoteChatOnGone(): void {
   tickTimer = null;
   for (const release of remoteChatHostReleases.values()) release();
   remoteChatHostReleases.clear();
+  for (const id of checkoutTransfers.keys()) closeCheckout(id);
 }
 
 /** Only lifecycle changes need a durable job refresh; activity frames are already the live view. */
@@ -1831,7 +2252,9 @@ function nextFallbackDelay(): number | null {
       if (hosted) {
         // A finished hosted turn still owes a checkpoint. Do not require a
         // push event, and back off on a failed overdue suspension request.
-        const left = Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
+        const left = checkpointImmediately(chat)
+          ? 0
+          : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
         delay = Math.min(delay, left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback);
       }
       continue;

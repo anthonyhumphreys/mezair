@@ -15,9 +15,9 @@ const base = {
   hostedEnabled: true,
   provider: 'codex',
   codexAuth: { hostLogin: true, savedApiKey: false },
-  credential: 'codex-host-auth',
+  credential: 'codex-account',
   retry: false,
-  limits: { maxTtlSeconds: 1800, maxConcurrent: 1 },
+  limits: { maxTtlSeconds: 1800, maxConcurrent: 1, routes: ['codex-account', 'openai-api'] },
 } as const;
 describe('chat destination checks', () => {
   it('never silently redirects a disconnected device or cloud thread to a local run', () => {
@@ -28,7 +28,7 @@ describe('chat destination checks', () => {
       expect(remoteDestinationError({ ...base, target })).toMatch(/connection changed/);
     }
   });
-  it('blocks new allocations when unavailable and supports older backends', () => {
+  it('blocks new allocations without an eligible route or available slots', () => {
     expect(remoteDestinationError({ ...base, hostedEnabled: false })).toMatch(/unavailable/);
     expect(remoteDestinationError({ ...base, limits: undefined })).toMatch(/Checking/);
     expect(remoteDestinationError({ ...base, limits: 'unavailable' })).toMatch(/verify/);
@@ -38,9 +38,21 @@ describe('chat destination checks', () => {
     expect(remoteDestinationError(base)).toBeNull();
   });
   it('checks the selected login method with no fallback', () => {
-    expect(remoteDestinationError({ ...base, codexAuth: undefined })).toMatch(
-      /cannot be transferred/,
+    expect(
+      remoteDestinationError({ ...base, limits: { maxConcurrent: 1, maxTtlSeconds: 1800 } }),
+    ).toMatch(/unavailable/);
+    expect(remoteDestinationError({ ...base, credential: 'codex-host-auth' })).toMatch(
+      /unavailable/,
     );
+    expect(
+      remoteDestinationError({
+        ...base,
+        target: 'my-device',
+        trusted: true,
+        credential: 'codex-host-auth',
+        codexAuth: undefined,
+      }),
+    ).toMatch(/cannot be transferred/);
     expect(remoteDestinationError({ ...base, credential: 'openai-api-key' })).toMatch(
       /Save an OpenAI API key/,
     );
@@ -58,6 +70,35 @@ describe('chat destination checks', () => {
       }),
     ).toBeNull();
   });
+  it('only offers included inference on the explicitly configured managed route and model', () => {
+    const allowance = {
+      includedModel: 'selected',
+      includedRequestsRemaining: 2,
+      computeSecondsRemaining: 300,
+      resetsAt: '2027-01-01',
+    };
+    const input = {
+      ...base,
+      model: 'selected',
+      credential: 'mezair-included',
+      limits: { ...base.limits, allowance, routes: ['mezair-included'] },
+    } as const;
+    expect(remoteDestinationError(input)).toBeNull();
+    expect(remoteDestinationError({ ...input, model: 'other' })).toMatch(/Choose selected/);
+    expect(remoteDestinationError({ ...input, target: 'my-device', trusted: true })).toMatch(
+      /requires/,
+    );
+    expect(
+      remoteDestinationError({ ...input, limits: { ...input.limits, maxTtlSeconds: 0 } }),
+    ).toMatch(/minute/);
+    expect(
+      remoteDestinationError({
+        ...input,
+        limits: { ...input.limits, allowance: { ...allowance, includedRequestsRemaining: 0 } },
+      }),
+    ).toMatch(/No included/);
+    expect(workerCredential(true, 'claude', 'target-local')).toBe('claude-terminal');
+  });
   it('distinguishes interactive sign-in from sending a provider credential', () => {
     expect(grantDescription('codex-account', 'Codex')).toBeNull();
     expect(grantDescription('target-local', 'Codex')).toBeNull();
@@ -74,7 +115,7 @@ describe('chat destination checks', () => {
 it('names the actual saved credential even when the provider shares a CLI driver', () => {
   expect(workerProviderLabel('cursor', 'target-local')).toBe('Grok Build');
   for (const [id, label] of [
-    ['cursor', 'Legacy Cursor SDK'],
+    ['cursor', 'Grok Build SDK'],
     ['openai', 'OpenAI'],
     ['llmgateway', 'LLMGateway'],
     ['azure', 'Azure Foundry'],

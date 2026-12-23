@@ -22,12 +22,12 @@ import {
   TerminateMicrovmCommand,
   type RunMicrovmCommandInput,
 } from '@aws-sdk/client-lambda-microvms';
-import { Sandbox } from '@vercel/sandbox';
 import { getDb } from '../db/database.js';
 import { encryptSecret, decryptSecret } from './auth.service.js';
 import { rpc as backendRpc } from './sync-backend-client.service.js';
 import {
   isEnvironmentProviderId,
+  isCloudAgentRoute,
   provisionCapability,
   type CloudEnvironmentCreateInput,
   type CloudEnvironmentHandle,
@@ -95,6 +95,7 @@ const SECRET_CONFIG_KEYS = new Set([
   'secret',
   'apiKey',
   'privateKey',
+  'provisionerKey',
 ]);
 
 const PROVIDER_CONFIG_KEYS: Record<EnvironmentProviderId, ReadonlySet<string>> = {
@@ -115,14 +116,14 @@ const PROVIDER_CONFIG_KEYS: Record<EnvironmentProviderId, ReadonlySet<string>> =
     'securityGroups',
   ]),
   'cloudflare-sandbox': new Set(['url']),
-  'vercel-sandbox': new Set(['image', 'region', 'teamId', 'projectId']),
+  'vercel-sandbox': new Set(['url']),
   'mezair-managed': new Set(),
 };
 
 const PROVIDER_SECRET_KEYS: Record<EnvironmentProviderId, ReadonlySet<string>> = {
   'aws-lambda-microvm': new Set(['accessKeyId', 'secretAccessKey', 'sessionToken']),
   'cloudflare-sandbox': new Set(['token']),
-  'vercel-sandbox': new Set(['token']),
+  'vercel-sandbox': new Set(['provisionerKey']),
   'mezair-managed': new Set(),
 };
 
@@ -230,15 +231,13 @@ function parseProviderSecret(
   let parsed: unknown;
   try {
     parsed = JSON.parse(secretText) as unknown;
-  } catch (error) {
-    throw new Error(
-      `Provider secret must be valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
+  } catch {
+    throw new Error('Provider secret must be valid JSON.');
   }
   if (!isRecord(parsed)) throw new Error('Provider secret must be a JSON object.');
   const allowed = PROVIDER_SECRET_KEYS[provider];
   for (const [key, value] of Object.entries(parsed)) {
-    if (!allowed.has(key)) throw new Error(`Unknown ${provider} provider secret field '${key}'.`);
+    if (!allowed.has(key)) throw new Error('Unknown provider secret field.');
     if (typeof value !== 'string' || value.length === 0 || value.length > 16_384) {
       throw new Error(`Provider secret ${key} must be a non-empty string.`);
     }
@@ -287,6 +286,16 @@ function validateEnvironmentRequest(input: RequestEnvironmentInput): void {
     throw new Error(`Unknown environment provider: ${String(input.provider)}`);
   }
   validateEnvironmentTtl(input.ttlSeconds);
+  if (
+    input.provider === 'vercel-sandbox' &&
+    (input.imageRef !== undefined ||
+      input.resources !== undefined ||
+      input.networkPolicy !== undefined ||
+      input.ttlSeconds > 3600)
+  )
+    throw new Error(
+      'Your provisioner owns the Vercel worker image and network policy. Choose a lifetime up to one hour.',
+    );
   validateEnvironmentResources(input.resources);
   if (
     input.hostedRemoteChat === true &&
@@ -332,6 +341,31 @@ function validateCloudflareProvisionerUrl(value: string): string {
   return url.href;
 }
 
+function vercelProvisionerOrigin(value: unknown): string {
+  const message = 'Enter the HTTPS origin of your own sandbox provisioner.';
+  if (typeof value !== 'string') throw new Error(message);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(message);
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.origin + '/' !== url.href ||
+    url.port ||
+    /(^|\.)vercel\.com$/i.test(url.hostname) ||
+    !url.hostname.includes('.')
+  )
+    throw new Error(message);
+  return url.origin;
+}
+function vercelProvisionerKey(value: unknown): string {
+  if (typeof value !== 'string' || !/^mezair-vp1-[a-f0-9]{64}$/.test(value))
+    throw new Error('Use the dedicated mezair-vp1 key from your provisioner.');
+  return value;
+}
+
 function validateProviderConnectionInput(input: {
   provider: EnvironmentProviderId;
   config: Record<string, unknown>;
@@ -341,7 +375,12 @@ function validateProviderConnectionInput(input: {
     throw new Error('mezair-managed environments do not use provider connections.');
   }
   validateProviderConfig(input.provider, input.config);
-  if (input.secret !== undefined) parseProviderSecret(input.provider, input.secret);
+  const secret =
+    input.secret === undefined ? undefined : parseProviderSecret(input.provider, input.secret);
+  if (input.provider === 'vercel-sandbox') {
+    vercelProvisionerOrigin(input.config.url);
+    vercelProvisionerKey(secret?.provisionerKey);
+  }
   if (input.provider === 'cloudflare-sandbox') {
     const url = stringConfig(input.config, 'url');
     if (url !== undefined) validateCloudflareProvisionerUrl(url);
@@ -744,20 +783,22 @@ export function meshEnvironmentBootstrap(
 const PROVIDER_CALL_TIMEOUT_MS = 30_000;
 
 /**
- * ENV-04: Cloudflare Sandbox environments are created by a provisioner
- * Worker in the customer's own Cloudflare account — sandboxes are bound
- * to Workers, not a public REST API. The connection's `url` points at the
- * deployed `mezair-mesh-provisioner` worker (cloud/provisioner/) and its
- * `token` is the worker's shared bearer. The wire contract is deliberately
- * tiny: create/inspect/delete around a providerRef that is the sandbox id.
+ * The customer owns the provisioner. Only it authenticates to the sandbox
+ * API. Vercel project, image, egress and deployment identity stay there.
  */
-function cloudflareSandboxProvider(connection: ResolvedConnection): CloudEnvironmentProvider {
+function customerSandboxProvider(
+  connection: ResolvedConnection,
+  id: 'cloudflare-sandbox' | 'vercel-sandbox',
+): CloudEnvironmentProvider {
+  const vercel = id === 'vercel-sandbox';
   const baseUrl = stringConfig(connection.config, 'url');
-  if (baseUrl === undefined) {
-    throw new Error('Cloudflare provider connection has no provisioner `url` configured.');
-  }
-  const base = validateCloudflareProvisionerUrl(baseUrl).replace(/\/+$/, '');
-  const token = connection.secret?.['token'];
+  if (!baseUrl) throw new Error('Missing provisioner URL.');
+  const base = vercel
+    ? vercelProvisionerOrigin(baseUrl)
+    : validateCloudflareProvisionerUrl(baseUrl).replace(/\/+$/, '');
+  const token = vercel
+    ? vercelProvisionerKey(connection.secret?.provisionerKey)
+    : connection.secret?.token;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (typeof token === 'string' && token.length > 0) {
     headers['authorization'] = `Bearer ${token}`;
@@ -773,16 +814,16 @@ function cloudflareSandboxProvider(connection: ResolvedConnection): CloudEnviron
       | (Record<string, unknown> & { error?: string })
       | null;
     if (!response.ok) {
-      const detail = body?.['error'];
+      const detail = vercel ? undefined : body?.['error'];
       throw new Error(
-        `Cloudflare provisioner ${init.method ?? 'GET'} ${path} failed (${response.status})` +
+        `${vercel ? 'Vercel' : 'Cloudflare'} provisioner ${init.method ?? 'GET'} ${path} failed (${response.status})` +
           (typeof detail === 'string' ? `: ${detail}` : ''),
       );
     }
     return body as T;
   };
   return {
-    id: 'cloudflare-sandbox',
+    id,
     async create(input) {
       const created = await call<{ providerRef?: string; environmentId?: string }>(
         '/v1/environments',
@@ -792,12 +833,16 @@ function cloudflareSandboxProvider(connection: ResolvedConnection): CloudEnviron
             environmentId: input.environmentId,
             ttlSeconds: input.ttlSeconds,
             ...(input.imageRef === undefined ? {} : { imageRef: input.imageRef }),
-            bootstrap: meshEnvironmentBootstrap(input, 'cloudflare-sandbox'),
+            bootstrap: meshEnvironmentBootstrap(input, id),
           }),
         },
       );
-      if (typeof created.providerRef !== 'string' || created.providerRef.length === 0) {
-        throw new Error('Cloudflare provisioner returned no providerRef.');
+      if (
+        typeof created?.providerRef !== 'string' ||
+        created.providerRef.length === 0 ||
+        (vercel && !/^mezair-[0-9a-f]{32}$/.test(created.providerRef))
+      ) {
+        throw new Error('Sandbox provisioner returned no providerRef.');
       }
       return {
         environmentId: input.environmentId,
@@ -810,7 +855,7 @@ function cloudflareSandboxProvider(connection: ResolvedConnection): CloudEnviron
         `/v1/environments/${encodeURIComponent(handle.providerRef)}`,
         { method: 'GET' },
       ).catch((error: unknown) => {
-        if (providerResourceMissing(error)) return { status: 'terminated' };
+        if (!vercel && providerResourceMissing(error)) return { status: 'terminated' };
         throw error;
       });
       if (got === null) return 'unknown';
@@ -828,111 +873,9 @@ function cloudflareSandboxProvider(connection: ResolvedConnection): CloudEnviron
       await call(`/v1/environments/${encodeURIComponent(handle.providerRef)}`, {
         method: 'DELETE',
       }).catch((error: unknown) => {
-        if (providerResourceMissing(error)) return null;
+        if (!vercel && providerResourceMissing(error)) return null;
         throw error;
       });
-      return 'requested';
-    },
-  };
-}
-
-/**
- * ENV-05: Vercel Sandbox via the `@vercel/sandbox` SDK. The sandbox boots
- * the mezair-worker image (a VCR image reference on the connection or the
- * job's `imageRef`); since Vercel sandboxes have no auto-run entrypoint,
- * create launches the boot script detached with the bootstrap payload in
- * `MEZAIR_BOOTSTRAP_JSON`. `persistent: false` — environments are ephemeral
- * and must never restore a prior filesystem snapshot.
- */
-function vercelSandboxProvider(connection: ResolvedConnection): CloudEnvironmentProvider {
-  const config = connection.config;
-  const secret = connection.secret ?? {};
-  const credentials = {
-    ...(typeof secret['token'] === 'string' ? { token: secret['token'] } : {}),
-    ...(typeof config['teamId'] === 'string' ? { teamId: config['teamId'] } : {}),
-    ...(typeof config['projectId'] === 'string' ? { projectId: config['projectId'] } : {}),
-  };
-  const sandboxName = (environmentId: string): string =>
-    `mezair-${environmentId.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`.slice(0, 63);
-  return {
-    id: 'vercel-sandbox',
-    async create(input) {
-      const image = input.imageRef ?? stringConfig(config, 'image');
-      if (image === undefined) {
-        throw new Error(
-          'Vercel provider connection has no `image` configured and no imageRef was given.',
-        );
-      }
-      const region = stringConfig(config, 'region');
-      const sandbox = await Sandbox.create({
-        name: sandboxName(input.environmentId),
-        image,
-        timeout: Math.max(input.ttlSeconds, 60) * 1000,
-        persistent: false,
-        env: {
-          MEZAIR_BOOTSTRAP_JSON: JSON.stringify(meshEnvironmentBootstrap(input, 'vercel-sandbox')),
-        },
-        ...(input.networkPolicy === undefined
-          ? {}
-          : { networkPolicy: { allow: input.networkPolicy } }),
-        ...(input.resources?.vcpus === undefined
-          ? {}
-          : { resources: { vcpus: input.resources.vcpus } }),
-        ...(region === undefined ? {} : { region }),
-        ...credentials,
-      });
-      // No auto-run entrypoint on Vercel: launch the image's boot script
-      // detached. It redeems the enrollment code and `exec`s the daemon.
-      await sandbox.runCommand({
-        cmd: '/opt/mezair/bin/mezair-worker-boot',
-        detached: true,
-      });
-      return {
-        environmentId: input.environmentId,
-        providerRef: sandbox.name,
-        meta: { image },
-      };
-    },
-    async inspect(handle) {
-      const sandbox = await Sandbox.get({
-        name: handle.providerRef,
-        ...credentials,
-      }).catch((error: unknown) => {
-        if (error instanceof Error && /not.?found/i.test(error.message)) return null;
-        throw error;
-      });
-      if (sandbox === null) return 'terminated';
-      switch (sandbox.status) {
-        case 'pending':
-          return 'pending';
-        case 'running':
-          return 'running';
-        case 'snapshotting':
-          return 'suspended';
-        case 'stopping':
-          return 'pending';
-        case 'stopped':
-        case 'failed':
-        case 'aborted':
-          return 'terminated';
-        default:
-          return 'unknown';
-      }
-    },
-    async terminate(handle) {
-      // Not-found is idempotent — the sandbox may already be gone after TTL.
-      const sandbox = await Sandbox.get({
-        name: handle.providerRef,
-        ...credentials,
-      }).catch((error: unknown) => {
-        if (error instanceof Error && /not.?found/i.test(error.message)) return null;
-        throw error;
-      });
-      if (sandbox === null) return 'verified';
-      await sandbox.stop();
-      // Vercel acknowledges stop before the sandbox disappears. Let the
-      // service inspect immediately and keep `terminating` until it reports
-      // `stopped` (or a later sweep verifies it is gone).
       return 'requested';
     },
   };
@@ -946,9 +889,8 @@ function providerFor(
     case 'aws-lambda-microvm':
       return awsLambdaMicrovmProvider(connection);
     case 'cloudflare-sandbox':
-      return cloudflareSandboxProvider(connection);
     case 'vercel-sandbox':
-      return vercelSandboxProvider(connection);
+      return customerSandboxProvider(connection, provider);
     // ENV-09: `mezair-managed` environments are provisioned by the hosted
     // backend itself — no device-side provider exists. Environments are
     // requested via `requestEnvironment` (bootstrap payload + job.create).
@@ -1004,6 +946,7 @@ function writeLocalEnvironment(
          handle_json = COALESCE(excluded.handle_json, handle_json),
          enrollment_id = COALESCE(excluded.enrollment_id, enrollment_id),
          job_id = COALESCE(excluded.job_id, job_id),
+         connection_id = COALESCE(excluded.connection_id, connection_id),
          expires_at = COALESCE(excluded.expires_at, expires_at),
          updated_at = excluded.updated_at`,
   ).run(
@@ -1066,6 +1009,7 @@ export interface RequestEnvironmentInput {
   connectionId?: string;
   /** Internal hosted chat marker; validated against provider and stable remote ID. */
   hostedRemoteChat?: boolean;
+  cloudAgentRoute?: ProvisionEnvironmentInputs['cloudAgentRoute'];
 }
 
 export interface RequestEnvironmentResult {
@@ -1085,14 +1029,10 @@ async function findManagedRequestJob(
   scope: ProvisionerScope,
   requestId: string,
 ): Promise<JobSummary | null> {
-  // `requestId` is an additive filter on the existing job.list operation.
-  // Current backends enforce the exact source-scoped lookup. Older compatible
-  // backends may ignore the optional field, so search a bounded recent page
-  // locally before deciding that this is a new request.
   const listed = await backendRpc<{ jobs: JobSummary[] }>(
     { apiUrl: scope.apiUrl },
     'job.list',
-    { requestId, limit: 100 },
+    { requestId, limit: 1 },
     scope.accessToken,
   );
   return (
@@ -1125,7 +1065,19 @@ export async function requestEnvironment(
   } = {},
 ): Promise<RequestEnvironmentResult> {
   validateEnvironmentRequest(input);
-  if (input.provider === 'mezair-managed') assertMezairCloudAgentsEnabled();
+  if (input.provider === 'mezair-managed') {
+    assertMezairCloudAgentsEnabled();
+    if (
+      !input.hostedRemoteChat ||
+      !isCloudAgentRoute(input.cloudAgentRoute) ||
+      input.connectionId ||
+      input.imageRef ||
+      input.networkPolicy ||
+      input.resources ||
+      input.ttlSeconds > 1800
+    )
+      throw new Error('Start a Mezair worker from a reviewed interactive chat.');
+  }
   const environmentId = input.environmentId ?? `env_${randomUUID()}`;
   const normalizedInput = { ...input, environmentId };
   if (input.provider !== 'mezair-managed') {
@@ -1168,6 +1120,7 @@ async function requestEnvironmentOnce(
     ...(input.connectionId === undefined ? {} : { connectionId: input.connectionId }),
     ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
     ...(input.hostedRemoteChat === true ? { hostedRemoteChat: true } : {}),
+    ...(input.cloudAgentRoute ? { cloudAgentRoute: input.cloudAgentRoute } : {}),
   };
   const manifest: ExecutionManifest = {
     workspaceDefinitionRevision: 'environment',
@@ -1195,10 +1148,7 @@ async function requestEnvironmentOnce(
     .digest('hex');
 
   if (input.provider === 'mezair-managed') {
-    // Recover the existing idempotent job before issuing another ephemeral
-    // code. Current backends apply the requestId filter source-scoped; older
-    // compatible backends may ignore it, so the helper searches a bounded
-    // recent page before minting.
+    // Recover this source's exact job before issuing a new code.
     const existingJob = await findManagedRequestJob(scope, requestId);
     if (existingJob !== null) {
       if (existingJob.payloadHash !== payloadHash) {
@@ -1319,7 +1269,6 @@ export async function provisionEnvironment(
   try {
     handle = await provider.create(createInput);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
     writeLocalEnvironment(scope, {
       environmentId: inputs.environmentId,
       provider: inputs.provider,
@@ -1330,7 +1279,7 @@ export async function provisionEnvironment(
       provider: inputs.provider,
       state: 'failed',
       ...(jobId === undefined ? {} : { jobId }),
-      error: message,
+      error: 'Provider creation failed.',
     }).catch(() => undefined);
     throw error;
   }
@@ -1343,14 +1292,9 @@ export async function provisionEnvironment(
     connectionId: connection.row.id,
     expiresAt,
   });
-  await reportEnvironment(scope, {
-    environmentId: inputs.environmentId,
-    provider: inputs.provider,
-    state: 'provisioning',
-    handle: handle.meta ?? {},
-    ...(jobId === undefined ? {} : { jobId }),
-    expiresAt,
-  });
+  // The enrollment may already have reported ready. Keep the provider
+  // handle local and never overwrite enrollment or cleanup with a late
+  // provisioning report.
   return {
     environmentId: inputs.environmentId,
     provider: inputs.provider,
@@ -1358,6 +1302,9 @@ export async function provisionEnvironment(
     expiresAt,
   };
 }
+
+type TerminationResult = 'requested' | 'verified' | 'untracked';
+const activeTerminations = new Map<string, Promise<TerminationResult>>();
 
 /**
  * Terminate an environment this device provisioned (or can reach through a
@@ -1367,7 +1314,19 @@ export async function provisionEnvironment(
 export async function terminateEnvironment(
   scope: ProvisionerScope,
   environmentId: string,
-): Promise<'requested' | 'verified' | 'untracked'> {
+): Promise<TerminationResult> {
+  const key = JSON.stringify([scope.backendId, scope.accountId, environmentId]);
+  const active = activeTerminations.get(key);
+  if (active) return active;
+  const task = terminateOnce(scope, environmentId).finally(() => activeTerminations.delete(key));
+  activeTerminations.set(key, task);
+  return task;
+}
+
+async function terminateOnce(
+  scope: ProvisionerScope,
+  environmentId: string,
+): Promise<TerminationResult> {
   const rows = getDb()
     .prepare('SELECT * FROM cloud_environments WHERE environment_id = ?')
     .all(environmentId) as LocalEnvironmentRow[];
@@ -1378,6 +1337,11 @@ export async function terminateEnvironment(
   if (row === undefined || row.handle_json === null) {
     return 'untracked';
   }
+  if (row.state === 'terminated') return 'verified';
+  // Persist intent before provider I/O. Neither a dropped DELETE nor a
+  // missing final report may leave a worker eligible for new work.
+  const identity = { environmentId, provider: row.provider as EnvironmentProviderId };
+  writeLocalEnvironment(scope, { ...identity, state: 'terminating' });
   const provider = providerFor(
     row.provider as EnvironmentProviderId,
     resolveConnection(scope, row.provider as EnvironmentProviderId, row.connection_id ?? undefined),
@@ -1396,40 +1360,46 @@ export async function terminateEnvironment(
       verified = false;
     }
   }
-  writeLocalEnvironment(scope, {
-    environmentId,
-    provider: row.provider as EnvironmentProviderId,
-    state: verified ? 'terminated' : 'terminating',
-  });
-  await reportEnvironment(scope, {
-    environmentId,
-    provider: row.provider as EnvironmentProviderId,
-    state: verified ? 'terminated' : 'terminating',
-    reaped: verified,
-  }).catch(() => undefined);
+  try {
+    await reportEnvironment(scope, {
+      ...identity,
+      state: verified ? 'terminated' : 'terminating',
+      reaped: verified,
+    });
+  } catch {
+    // Retry the idempotent provider check and receipt on the next sweep.
+    return 'requested';
+  }
+  if (verified) writeLocalEnvironment(scope, { ...identity, state: 'terminated' });
   return verified ? 'verified' : 'requested';
 }
 
 /**
  * Orphan sweep: environments this device provisioned whose TTL elapsed, or
  * whose backend record shows reap intent (`reap-requested`/`expired`), get
- * terminated. Called on worker connect — the durable reap intent survives
- * the creator going offline, so any provisioner-capable device holding the
- * handle can finish cleanup.
+ * terminated. Check on connect and during heartbeats for provisioners
+ * holding a live handle. Skip the backend read on other devices.
  */
 export async function reapExpiredEnvironments(scope: ProvisionerScope): Promise<number> {
   const now = nowIso();
-  const local = listLocalEnvironments(scope);
+  const local = getDb()
+    .prepare(
+      "SELECT environment_id, state, expires_at FROM cloud_environments WHERE backend_id=? AND account_id=? AND handle_json IS NOT NULL AND state <> 'terminated'",
+    )
+    .all(scope.backendId, scope.accountId) as Pick<
+    LocalEnvironmentRow,
+    'environment_id' | 'state' | 'expires_at'
+  >[];
+  if (local.length === 0) return 0;
   const stale = new Set(
     local
       .filter(
         (env) =>
-          env.state !== 'terminated' &&
-          (env.state === 'terminating' ||
-            (env.state === 'failed' && env.handle !== null) ||
-            (env.expiresAt !== null && env.expiresAt <= now)),
+          env.state === 'terminating' ||
+          env.state === 'failed' ||
+          (env.expires_at !== null && env.expires_at <= now),
       )
-      .map((env) => env.environmentId),
+      .map((env) => env.environment_id),
   );
   // Backend reap intent: any environment in a cleanup state that this
   // device tracks locally (it holds the provider handle) gets terminated.
@@ -1437,13 +1407,13 @@ export async function reapExpiredEnvironments(scope: ProvisionerScope): Promise<
     const { result } = await backendRpc<{
       environments: { environmentId: string; state: string }[];
     }>({ apiUrl: scope.apiUrl }, 'environment.list', { includeTerminal: false }, scope.accessToken);
-    const tracked = new Map(local.map((env) => [env.environmentId, env] as const));
+    const tracked = new Set(local.map((env) => env.environment_id));
     for (const remote of result.environments) {
-      if (remote.state !== 'reap-requested' && remote.state !== 'expired') continue;
-      const env = tracked.get(remote.environmentId);
-      if (env !== undefined && env.handle !== null) {
-        stale.add(env.environmentId);
-      }
+      if (
+        tracked.has(remote.environmentId) &&
+        ['reap-requested', 'terminating', 'expired'].includes(remote.state)
+      )
+        stale.add(remote.environmentId);
     }
   } catch {
     // Backend unreachable — the local TTL pass still runs.

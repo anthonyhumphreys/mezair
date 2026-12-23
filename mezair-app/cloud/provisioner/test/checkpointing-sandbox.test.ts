@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('cloudflare:workers', () => ({
+  WorkerEntrypoint: class {
+    protected ctx: unknown;
+    constructor(ctx: unknown) {
+      this.ctx = ctx;
+    }
+  },
   DurableObject: class {
     protected ctx: unknown;
     constructor(ctx: unknown) {
@@ -9,7 +15,7 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-import { ThreadSandbox } from '../src/checkpointing-sandbox';
+import { ThreadSandbox, WorkerEgress } from '../src/checkpointing-sandbox';
 
 const BOOTSTRAP = {
   kind: 'mezair.mesh-environment' as const,
@@ -50,6 +56,7 @@ function harness(initial = new Map<string, unknown>()) {
     get running() {
       return running;
     },
+    interceptOutboundHttps: vi.fn(async () => {}),
     images: { base: 'base-image-ref' },
     start: vi.fn((options: unknown) => {
       starts.push(options);
@@ -83,6 +90,7 @@ function harness(initial = new Map<string, unknown>()) {
     }),
   };
   const ctx = {
+    exports: { WorkerEgress: ({ props }: { props: unknown }) => props },
     container,
     storage,
     blockConcurrencyWhile: vi.fn(async <T>(callback: () => Promise<T>) => callback()),
@@ -126,6 +134,39 @@ describe('ThreadSandbox native container runner', () => {
       command: ['/opt/mezair/bin/mezair-worker-boot'],
       options: { env: { MEZAIR_BOOTSTRAP_JSON: JSON.stringify(BOOTSTRAP) } },
     });
+  });
+
+  it('requires restricted egress before managed boot and enforces the absolute TTL on expiry', async () => {
+    const h = harness();
+    const managed = {
+      ...BOOTSTRAP,
+      provider: 'mezair-managed',
+      cloudAgentRoute: 'codex-account' as const,
+    };
+    await expect(h.sandbox.boot(managed)).rejects.toThrow(/policy/);
+    await expect(h.sandbox.boot({ ...managed, networkPolicy: ['*'] })).rejects.toThrow(/policy/);
+    expect(h.container.start).not.toHaveBeenCalled();
+    const hosts = ['sync.example.test', 'auth.openai.com'];
+    await h.sandbox.boot({ ...managed, networkPolicy: hosts });
+    expect(h.container.interceptOutboundHttps).toHaveBeenCalledTimes(2);
+    expect(h.container.interceptOutboundHttps).toHaveBeenCalledWith(hosts[0], { host: hosts[0] });
+    expect(h.starts[0]).toMatchObject({ enableInternet: false });
+    expect(h.alarmSchedules[0]).toBeLessThanOrEqual(Date.now() + 900000);
+    h.values.set('mezair:expires-at', Date.now() - 1);
+    await h.sandbox.alarm();
+    expect(h.container.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('refuses an unapproved host, port or scheme before fetching', async () => {
+    const Egress = WorkerEgress as unknown as new (ctx: unknown) => WorkerEgress;
+    const egress = new Egress({ props: { host: 'approved.example' } });
+    for (const url of [
+      'https://unrelated.example',
+      'http://approved.example',
+      'https://approved.example:8443',
+    ]) {
+      expect((await egress.fetch(new Request(url))).status).toBe(403);
+    }
   });
 
   it('reuses a live worker process without restarting the container', async () => {
@@ -199,11 +240,14 @@ describe('ThreadSandbox native container runner', () => {
   it('serializes lifecycle calls and releases the queue after completion', async () => {
     const h = harness();
 
-    await Promise.all([h.sandbox.start(), h.sandbox.start()]);
+    h.setPsOutput('  314 S node /opt/mezair/boot.mjs\n');
+    const result = await Promise.all([h.sandbox.boot(BOOTSTRAP), h.sandbox.boot(BOOTSTRAP)]);
 
+    expect(result.map((r) => r.reused)).toEqual([false, true]);
     expect(h.container.start).toHaveBeenCalledOnce();
-    expect(h.inactivityTimeouts).toEqual([6 * 60 * 60 * 1000, 6 * 60 * 60 * 1000]);
-    expect(h.alarmSchedules).toHaveLength(2);
+    expect(h.alarmSchedules).toHaveLength(1);
+    await h.sandbox.discardSnapshot();
+    expect(h.container.destroy).toHaveBeenCalledOnce();
   });
 
   it('prunes before checkpointing, stores the handle, and stops compute', async () => {

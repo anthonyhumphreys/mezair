@@ -332,6 +332,37 @@ describe('environment lifecycle', () => {
     expect(isRpcError(denied.body)).toBe(true);
   });
 
+  it('only accepts customer deletion receipts from the provisioner, even after worker opt-out', async () => {
+    const fx = fixture('customer-cleanup');
+    await publishPolicy(fx.provisionerAuth);
+    await connectWorker(fx.provisionerAuth);
+    await envConnect(fx);
+    const identity = { environmentId: fx.environmentId, provider: 'vercel-sandbox' };
+    const self = { ...identity, state: 'enrolled', enrollmentId: fx.envEnrollmentId };
+    const reportSelf = (fields: Record<string, unknown>) =>
+      stubRpc(fx.accountId, fx.envAuth, 'environment.report', fields);
+    expect(isRpcError((await reportSelf(self)).body)).toBe(true);
+    await reportEnvironment(fx.provisionerAuth, { ...identity, state: 'provisioning' });
+    for (const changes of [
+      { provider: 'cloudflare-sandbox' },
+      { handle: { providerRef: 'other' } },
+      { expiresAt: new Date(Date.now() + 60_000).toISOString() },
+    ]) {
+      expect(isRpcError((await reportSelf({ ...self, ...changes })).body)).toBe(true);
+    }
+    expectSuccess(await reportSelf(self));
+    const done = { ...identity, state: 'terminated', reaped: true };
+    expect(isRpcError((await reportSelf(done)).body)).toBe(true);
+    const policy = allowJobsPolicy();
+    policy.worker.allowJobs = false;
+    await publishPolicy(fx.provisionerAuth, policy);
+    expectSuccess(await postRpc('environment.reap', { environmentId: fx.environmentId }, fx.provisionerAuth));
+    expect(isRpcError((await reportSelf(self)).body)).toBe(true);
+    const closed = await reportEnvironment(fx.provisionerAuth, done);
+    expect(closed.environment.reapedAt).toBeDefined();
+    expect(closed.environment.state).toBe('terminated');
+  });
+
   it('reap intent is durable and idempotent; terminate closes the record', async () => {
     const fx = fixture('reap');
     await publishPolicy(fx.provisionerAuth);
@@ -1065,6 +1096,40 @@ describe('managed environments (ENV-09)', () => {
     expect(record.environment.state).toBe('provisioning');
     expect(record.environment.handle?.['providerRef']).toBe(`sb-${fx.environmentId}`);
     expect(record.environment.jobId).toBe(created.job.id);
+  });
+
+  it('stops charging for abandoned setup without waiting for a desktop idle timer', async () => {
+    const base = fixture('abandoned-setup');
+    const environmentId = 'remote-' + crypto.randomUUID();
+    const fx = { ...base, environmentId, envAuth: { ...base.envAuth, environmentId } };
+    await provisionManagedEnvironment(fx, true);
+    await publishEnvCapabilities(fx, ['sealed-results-only/v1', 'cloud-agent-runtime/v1']);
+    const { job } = await createJob(fx.provisionerAuth, {
+      kind: 'prepare-workspace',
+      requestedTarget: { kind: 'device', enrollmentId: fx.envEnrollmentId },
+      inputManifest: {
+        ...manifest(),
+        inputs: { workspaceId: 'ws-1', cloudAgentRoute: 'codex-account' },
+      },
+      sealedInputs: {
+        enc: 'aes-256-gcm',
+        nonce: btoa('0123456789ab'),
+        ct: btoa('sealed-task-inputs-payload'),
+      },
+    });
+    await provisionerReset();
+    await provisionerEnqueue({
+      method: 'POST',
+      path: '/v1/environments/sb-' + environmentId + '/suspend',
+      body: { ok: true },
+    });
+    expectSuccess(await postRpc('job.cancel', { jobId: job.id }, fx.provisionerAuth));
+    await sweepAccount(fx.accountId);
+    const result = expectSuccess<EnvironmentGetResult>(
+      await postRpc('environment.get', { environmentId }, fx.provisionerAuth),
+    );
+    expect(result.environment.state).toBe('suspended');
+    expect(result.environment.enrollmentId).toBeUndefined();
   });
 
   it('server-side idle sweep suspends only marked hosted chats without a desktop tick', async () => {

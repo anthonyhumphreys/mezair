@@ -20,7 +20,15 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
 });
 
 const ciphertext = Buffer.from('test-ciphertext');
-vi.mock('../sync-keyring.service.js', () => ({
+vi.mock('electron', () => ({ safeStorage: {} }));
+vi.mock('../../db/database.js', () => ({
+  getDb: () => {
+    throw new Error('No key store expected');
+  },
+}));
+vi.mock('../sync-keyring.service.js', async (original) => ({
+  ...(await original<typeof import('../sync-keyring.service.js')>()),
+  taskKeyFor: () => Buffer.alloc(32, 3),
   sealAccountBytes: () => ({ keyVersion: 3, bytes: ciphertext }),
 }));
 
@@ -34,6 +42,8 @@ import {
   listMeshArtifacts,
   resetMeshArtifactForTests,
   uploadAttemptArtifact,
+  uploadCloudPatch,
+  downloadCloudPatch,
 } from '../mesh-artifact.service';
 import { BackendRpcError } from '../sync-backend-client.service';
 
@@ -56,6 +66,43 @@ afterEach(() => {
 });
 
 describe('artifact upload', () => {
+  it('binds task-encrypted patches to job, attempt and repository and rejects ambiguous downloads', async () => {
+    const patch = 'diff --git a/one b/one\n+private patch content\n';
+    let stored = new Uint8Array();
+    let manifest: Record<string, unknown> = {};
+    rpcHandler = (op, params) => {
+      if (op === 'artifact.reserve') {
+        manifest = { ...(params as object), id: 'p1', jobId: 'job', state: 'published' };
+        return { artifactId: 'p1', uploadPath: 'v1/artifacts/p1' };
+      }
+      if (op === 'artifact.finalize') return { manifest };
+      if (op === 'artifact.get') return { artifact: manifest, downloadPath: 'v1/artifacts/p1' };
+      throw Error('Unexpected RPC');
+    };
+    fetchMock.mockImplementation(async (_url, init) => {
+      if (init.method === 'PUT') {
+        stored = new Uint8Array(await init.body.arrayBuffer());
+        return new Response(null, { status: 200 });
+      }
+      return new Response(stored);
+    });
+    expect(await uploadCloudPatch('job', 'attempt', 'one', patch)).toBe('p1');
+    expect(manifest).toMatchObject({ retentionDays: 7, sealed: true, keyVersion: 1 });
+    expect(new TextDecoder().decode(stored)).not.toContain('private patch content');
+    expect(JSON.stringify(rpcCalls)).not.toContain('private patch content');
+    expect(await downloadCloudPatch('p1', 'job', 'attempt', 'one')).toBe(patch);
+    await expect(downloadCloudPatch('p1', 'job', 'attempt', 'two')).rejects.toThrow();
+    await expect(downloadCloudPatch('p1', 'job', 'different', 'one')).rejects.toThrow();
+    await expect(downloadCloudPatch('p1', 'different', 'attempt', 'one')).rejects.toThrow();
+    await expect(downloadMeshArtifact('p1')).rejects.toThrow();
+    stored[0] ^= 1;
+    await expect(downloadCloudPatch('p1', 'job', 'attempt', 'one')).rejects.toThrow(/checksum/);
+  });
+  it('never forwards a bearer to a cross-origin artifact path', async () => {
+    rpcHandler = () => ({ artifactId: 'p', uploadPath: 'https://foreign.example/upload' });
+    await expect(uploadCloudPatch('job', 'attempt', 'repo', 'changes')).rejects.toThrow(/outside/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it('refuses to upload when there is no key scope', async () => {
     configureMeshArtifactContext(() => ({ apiUrl: CTX.apiUrl, accessToken: CTX.accessToken }));
     await expect(

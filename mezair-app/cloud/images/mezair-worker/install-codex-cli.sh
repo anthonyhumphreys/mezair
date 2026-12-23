@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-CODEX_CLI_VERSION="${CODEX_CLI_VERSION:-0.154.0}"
+CODEX_CLI_VERSION="${CODEX_CLI_VERSION:-0.177.1}"
 npm install --global "@openai/codex@${CODEX_CLI_VERSION}" --no-audit --no-fund
 
 CODEX_INSTALLED_VERSION="$(codex --version)"

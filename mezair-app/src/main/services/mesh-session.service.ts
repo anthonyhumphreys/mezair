@@ -12,11 +12,10 @@ import type { PermissionMode } from '../../../cloud/contract/permissions.js';
 
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { parse as parseToml } from 'smol-toml';
 
 import {
   handleCodexServerLine,
@@ -43,6 +42,12 @@ import {
   type RemoteSessionRuntimeOptions,
 } from './codex-session.service.js';
 import { resolveCodexRuntime } from './codex-runtime.service.js';
+import {
+  includedCodexOptions,
+  workerShellOptions,
+  type IncludedConnection,
+} from './cloud-inference.service.js';
+import { runCloudGrok } from './cloud-grok.service.js';
 import { decodeCursorSessionId, resolveCursorRuntime } from './cursor-runtime.js';
 
 export type RemoteSessionProvider = AgentProvider;
@@ -50,11 +55,19 @@ export type RemoteSessionProvider = AgentProvider;
 export interface RemoteSessionSpec {
   provider: RemoteSessionProvider;
   authMode?:
-    'target-local' | 'codex-account' | 'codex-host-auth' | 'openai-api-key' | 'cloud-provider';
+    | 'target-local'
+    | 'codex-account'
+    | 'codex-host-auth'
+    | 'openai-api-key'
+    | 'cloud-provider'
+    | 'mezair-included';
+  includedConnection?: IncludedConnection;
   /** Encrypted source-host auth cache for the `codex-host-auth` grant. Never logged. */
   codexAuthJson?: string;
   /** Stable private Codex home owned by the worker, outside the checkout. */
   codexAuthHome?: string;
+  /** Device sign-in before a checkout or bootstrap. Never starts a thread. */
+  authenticateOnly?: boolean;
   model: string;
   /** Verified checkout path — mapped or managed; prepared upstream. */
   cwd: string;
@@ -70,8 +83,6 @@ export interface RemoteSessionSpec {
    * Never journaled.
    */
   extraEnv?: Record<string, string>;
-  /** Session-scoped Devin credentials material; written only below XDG_DATA_HOME. */
-  devinCredentialsToml?: string;
   /** Bounds `turn/start` → `turn/completed`; the child dies on expiry. */
   turnTimeoutMs: number;
   /** Bounds spawn → thread/started; defaults to THREAD_READY_TIMEOUT_MS. */
@@ -102,7 +113,10 @@ export interface RemoteSessionHooks {
   /** Encrypted activity/progress event stream; transport remains the caller's job. */
   onEvent?: (event: CodexEvent) => void;
   /** Obtain consent to start target-side ChatGPT device-code sign-in. */
-  authenticate?: (request: { verificationUrl: string; userCode: string }) => Promise<boolean>;
+  authenticate?: (
+    request: { verificationUrl: string; userCode: string },
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
 }
 
 /** codex app-server gives ~20s to produce thread/started. */
@@ -111,7 +125,7 @@ const THREAD_READY_TIMEOUT_MS = 20_000;
 const STOP_GRACE_MS = 3_000;
 /** Cancellation poll cadence while a turn is running. */
 const CANCEL_POLL_MS = 500;
-const AUTH_COMPLETION_TIMEOUT_MS = 10 * 60_000;
+const AUTH_COMPLETION_TIMEOUT_MS = 5 * 60_000;
 
 function waitForExit(proc: ChildProcess, timeoutMs: number): Promise<boolean> {
   if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve(true);
@@ -153,11 +167,9 @@ async function probeCodexCli(
   try {
     let version: string;
     if (provider === 'cursor') {
-      const required = spec?.extraEnv?.CURSOR_API_KEY
-        ? 'legacy'
-        : spec?.resumeThreadId
-          ? decodeCursorSessionId(spec.resumeThreadId).kind
-          : undefined;
+      const required = spec?.resumeThreadId
+        ? decodeCursorSessionId(spec.resumeThreadId).kind
+        : undefined;
       version = (await resolveCursorRuntime(required))?.version ?? '';
     } else {
       const command =
@@ -193,6 +205,58 @@ export function satisfiesCliMin(observed: string, min: string): boolean {
     if (d !== 0) return d > 0;
   }
   return true;
+}
+
+function deviceLoginHome(value: string | undefined): string {
+  if (!value || !path.isAbsolute(value) || path.resolve(value) === path.parse(value).root)
+    throw new Error('codex-account-private-home-required');
+  fs.mkdirSync(value, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(value).isDirectory()) throw new Error('codex-account-home-invalid');
+  fs.chmodSync(value, 0o700);
+  for (const name of ['auth.json', '.mezair-identity']) {
+    try {
+      const stat = fs.lstatSync(path.join(value, name));
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error('codex-account-home-invalid');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return value;
+}
+
+/** The non-secret identity pin survives a cold workspace restore. No user
+ * name, login code, or token belongs in the journal or the pin. */
+function pinLogin(home: string, identity: string, mayCreate: boolean): void {
+  const hash = createHash('sha256').update(identity).digest('hex');
+  const file = path.join(home, '.mezair-identity');
+  try {
+    if (!fs.lstatSync(file).isFile() || fs.readFileSync(file, 'utf8') !== hash)
+      throw new Error('codex-account-identity-mismatch');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (!mayCreate) throw new Error('codex-account-unbound-login');
+    fs.writeFileSync(file, hash, { mode: 0o600, flag: 'wx' });
+  }
+}
+
+function deviceLoginIdentity(home: string, account: Record<string, unknown>): string {
+  const id = account.accountId ?? account.account_id;
+  const email = typeof account.email === 'string' ? account.email.trim().toLowerCase() : '';
+  // account/read may return only email + plan. Prefer the stable user and
+  // workspace from the CLI's own file when present, even after a token refresh.
+  const cache = path.join(home, 'auth.json');
+  if (fs.existsSync(cache)) {
+    const file = fs.lstatSync(cache);
+    if (!file.isFile() || file.nlink !== 1 || file.size > 65536)
+      throw new Error('codex-account-home-invalid');
+    const identity = codexHostAuthIdentity(fs.readFileSync(cache, 'utf8'));
+    if (typeof id === 'string' && identity.accountId && id !== identity.accountId)
+      throw new Error('codex-account-identity-mismatch');
+    return identity.identity;
+  }
+  if (!email && !(typeof id === 'string' && id))
+    throw new Error('codex-account-identity-unavailable');
+  return JSON.stringify({ id: id ?? null, email });
 }
 
 interface ProvisionedCodexHostAuth {
@@ -441,53 +505,8 @@ async function runDesktopAdapterTurn(
   hooks: RemoteSessionHooks,
   cliVersion: string | null,
 ): Promise<RemoteSessionResult> {
-  if (spec.authMode === 'cloud-provider' && spec.provider === 'devin') {
-    const dataHome = spec.extraEnv?.XDG_DATA_HOME;
-    const credentialsToml = spec.devinCredentialsToml;
-    if (!dataHome || !credentialsToml || Buffer.byteLength(credentialsToml, 'utf8') > 64 * 1024) {
-      throw new Error('devin-provider-auth-invalid');
-    }
-    const devinDir = path.join(dataHome, 'devin');
-    const credentialsPath = path.join(devinDir, 'credentials.toml');
-    const tokenFromToml = (toml: string): string | null => {
-      try {
-        const parsed = parseToml(toml) as Record<string, unknown>;
-        const token = parsed.api_token;
-        return typeof token === 'string' && token.trim().length >= 16 && token.length <= 16_384
-          ? token
-          : null;
-      } catch {
-        return null;
-      }
-    };
-    const grantedToken = tokenFromToml(credentialsToml);
-    if (grantedToken === null) throw new Error('devin-provider-auth-invalid');
-    fs.mkdirSync(dataHome, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(devinDir, { recursive: true, mode: 0o700 });
-    if (fs.lstatSync(dataHome).isSymbolicLink() || fs.lstatSync(devinDir).isSymbolicLink()) {
-      throw new Error('devin-provider-auth-home-invalid');
-    }
-    fs.chmodSync(dataHome, 0o700);
-    fs.chmodSync(devinDir, 0o700);
-    try {
-      fs.writeFileSync(credentialsPath, credentialsToml, {
-        encoding: 'utf8',
-        mode: 0o600,
-        flag: 'wx',
-      });
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) {
-        throw new Error('devin-provider-auth-unavailable');
-      }
-      const existingStat = fs.lstatSync(credentialsPath);
-      if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-        throw new Error('devin-provider-auth-home-invalid');
-      }
-      const existing = fs.readFileSync(credentialsPath, 'utf8');
-      if (tokenFromToml(existing) !== grantedToken) throw new Error('devin-provider-auth-conflict');
-      fs.chmodSync(credentialsPath, 0o600);
-    }
-  }
+  if (spec.authMode === 'cloud-provider' && spec.provider === 'devin')
+    throw new Error('Devin is retired from Cloud Agents.');
   const codexMode =
     spec.sandbox === 'read-only' || spec.permissionMode === 'read-only'
       ? 'read-only'
@@ -632,6 +651,12 @@ export async function runRemoteSessionTurn(
 ): Promise<RemoteSessionResult> {
   if (localOnlyProvider(spec.provider))
     throw new Error(`provider-unsupported-remote: ${spec.provider}`);
+  if (spec.authenticateOnly && spec.authMode !== 'codex-account')
+    throw new Error('provider-auth-mode-invalid');
+  if (spec.provider === 'devin' && spec.authMode === 'cloud-provider')
+    throw new Error('Devin is retired from Cloud Agents.');
+  if (spec.provider === 'cursor' && spec.authMode === 'cloud-provider')
+    return runCloudGrok(spec, hooks);
   const cliVersion = await cliProbeImpl(spec.provider, spec);
   if (spec.authMode === 'codex-account' && spec.provider !== 'codex') {
     throw new Error('codex-account-auth-requires-codex-provider');
@@ -665,13 +690,26 @@ export async function runRemoteSessionTurn(
     ...(spec.extraEnv ?? {}),
   });
   const env = meshProviderEnv(spec.provider, prepared, spec.authMode, spec.extraEnv);
-  if (hostAuth) env.CODEX_HOME = hostAuth.home;
+  if (hostAuth) {
+    env.CODEX_HOME = hostAuth.home;
+    pinLogin(hostAuth.home, hostAuth.identity, true);
+  }
+  if (spec.authMode === 'codex-account') env.CODEX_HOME = deviceLoginHome(spec.codexAuthHome);
   const args = argsForProvider(
     spec.provider,
     spec.authMode === 'cloud-provider' ? (spec.extraEnv ?? {}) : undefined,
   );
+  if (spec.authMode && spec.authMode !== 'target-local' && spec.authMode !== 'mezair-included')
+    args.push(...workerShellOptions());
   if (hostAuth !== undefined || spec.authMode === 'codex-account') {
     args.push('-c', 'cli_auth_credentials_store="file"', '-c', 'forced_login_method="chatgpt"');
+  }
+  if (spec.authMode === 'mezair-included') {
+    if (spec.provider !== 'codex' || !spec.includedConnection || spec.extraEnv)
+      throw new Error('Missing dedicated included inference connection.');
+    env.CODEX_HOME = deviceLoginHome(spec.codexAuthHome);
+    env.MEZAIR_INCLUDED_TOKEN = spec.includedConnection.token;
+    args.push(...includedCodexOptions(spec.includedConnection));
   }
   if (spec.authMode === 'openai-api-key') {
     args.push('-c', 'model_provider="mezair_api"');
@@ -769,14 +807,16 @@ export async function runRemoteSessionTurn(
   }): Promise<boolean> =>
     new Promise((resolve) => {
       let finished = false;
+      const abort = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = (approved: boolean): void => {
         if (finished) return;
         finished = true;
+        abort.abort();
         if (timer !== undefined) clearTimeout(timer);
         resolve(approved);
       };
-      void Promise.resolve(hooks.authenticate?.(request)).then(
+      void Promise.resolve(hooks.authenticate?.(request, abort.signal)).then(
         (approved) => finish(approved === true),
         () => finish(false),
       );
@@ -975,6 +1015,7 @@ export async function runRemoteSessionTurn(
           : {};
       };
       let account = await readAccount();
+      const needsLogin = account.type !== 'chatgpt';
       if (account.type !== 'chatgpt') {
         const login = (await request('account/login/start', {
           type: 'chatgptDeviceCode',
@@ -1009,9 +1050,21 @@ export async function runRemoteSessionTurn(
         account = await readAccount();
         if (account.type !== 'chatgpt') throw new Error('codex-account-login-unverified');
       }
+      pinLogin(env.CODEX_HOME, deviceLoginIdentity(env.CODEX_HOME, account), needsLogin);
+      if (spec.authenticateOnly)
+        return {
+          providerThreadId: null,
+          resumeHandle: null,
+          turnId: null,
+          turnStatus: 'completed',
+          cliVersion,
+          cancelled: false,
+          assistantOutput: '',
+        };
     }
     const threadParams = {
       model: spec.model,
+      ...(spec.authMode === 'mezair-included' ? { modelProvider: 'mezair_included' } : {}),
       cwd: spec.cwd,
       approvalPolicy: spec.permissionMode === 'on-request' ? 'on-request' : 'never',
       sandbox: spec.sandbox,

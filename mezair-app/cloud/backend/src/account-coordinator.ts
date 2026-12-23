@@ -94,6 +94,23 @@ import {
   type DevicePresenceEntry,
   type DevicePresenceResult,
 } from '../../contract/companion';
+import { AttemptRelay, LIVE_PATH } from './cloud-live';
+import { readBoundedBody } from './request-body';
+import {
+  INCLUDED_PATH,
+  MAX_INCLUDED_BYTES,
+  dispatchIncluded,
+  includedBody,
+  recordInference,
+} from './hosted/cloud-inference';
+import {
+  assertManagedRoute,
+  managedCapacity,
+  reserveCompute,
+  reserveInference,
+  settleCompute,
+  type ManagedCapacity,
+} from './hosted/cloud-agent-usage';
 import { checkHostedAccess, hostedEnforcementEnabled } from './hosted/enforcement';
 import {
   fairUseStatus,
@@ -184,6 +201,10 @@ import {
 } from '../../contract/workers';
 import {
   ENVIRONMENT_STATES,
+  isCloudAgentRoute,
+  routeSupportsProvider,
+  CLOUD_RUNTIME_CAPABILITY,
+  CLAUDE_TERMINAL_CAPABILITY,
   isEnvironmentProviderId,
   type CloudEnvironment,
   type EnvironmentGetResult,
@@ -806,6 +827,8 @@ const ACCOUNT_PURGE_TABLES = [
   'environments',
   'credential_grants',
   'environment_bootstrap',
+  'cloud_compute',
+  'cloud_inference',
   'dashboard_commands',
   'dashboard_requests',
   'dashboard_trusted_browsers',
@@ -908,7 +931,6 @@ const MANAGED_PROVISION_BATCH = 4;
 const MANAGED_REAP_BATCH = 8;
 const MANAGED_SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const HOSTED_REMOTE_CHAT_IDLE_GRACE_MS = 5 * 60 * 1000;
-const MANAGED_FREE_CAPS = { maxTtlSeconds: 30 * 60, maxConcurrent: 1 } as const;
 
 function mezairCloudAgentsEnabled(env: Env): boolean {
   return env.MEZAIR_CLOUD_AGENTS_ENABLED === 'true';
@@ -1152,6 +1174,7 @@ function parseRemoteContent(payload: string | null): unknown {
  * and all durable state lives in SQL.
  */
 export class AccountCoordinator extends DurableObject<Env> {
+  private readonly live = new AttemptRelay();
   /**
    * MESH-03: socket frames queued by the currently-running `commit()`
    * transaction for post-commit subscriber delivery. Sliced out after a
@@ -1530,6 +1553,74 @@ export class AccountCoordinator extends DurableObject<Env> {
         (body) => this.handleHostedDashboardCommandStatus(body),
         await request.json().catch(() => null),
       );
+    }
+    const live = LIVE_PATH.exec(url.pathname);
+    if (
+      live &&
+      request.method === 'GET' &&
+      request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+    ) {
+      const auth = this.identityOf(request);
+      if (!auth) return rpcErrorResponse(undefined, 'unauthenticated');
+      const [, jobId, attemptId, fence, checkout] = live;
+      const source = this.readJob(jobId)?.source_enrollment_id === auth.enrollmentId;
+      const room = checkout ? attemptId + '/checkout' : attemptId;
+      return this.live.connect(room, source ? 'source' : 'worker', () => {
+        try {
+          this.assertNotRevoked(auth);
+          if (this.readMetaOrNull('deletion_state') !== null) return false;
+          const job = this.readJob(jobId);
+          const attempt = this.readAttempt(attemptId);
+          if (
+            !job ||
+            !attempt ||
+            job.account_id !== auth.accountId ||
+            !['start-session', 'prepare-workspace'].includes(job.kind) ||
+            job.active_attempt_id !== attemptId ||
+            job.state !== 'running' ||
+            attempt.job_id !== jobId ||
+            attempt.fence !== Number(fence) ||
+            attempt.lease_expires_at <= Date.now() ||
+            !['preparing', 'claimed', 'running'].includes(attempt.state) ||
+            job.target_enrollment_id !== attempt.worker_enrollment_id ||
+            job.source_enrollment_id === job.target_enrollment_id
+          )
+            return false;
+          const manifest = JSON.parse(job.input_manifest) as ExecutionManifest;
+          if (checkout) {
+            if (
+              job.kind !== 'prepare-workspace' ||
+              !(isCloudAgentRoute(manifest.inputs.cloudAgentRoute) ||
+                (manifest.provider === 'codex' && manifest.inputs.cloudAgentRoute === undefined)) ||
+              (!job.sealed_inputs && !job.sealed_inputs_r2_key) ||
+              (!source && auth.enrollmentClass !== 'ephemeral')
+            )
+              return false;
+          } else if (
+            !['codex', 'claude'].includes(manifest.provider) &&
+            !(
+              manifest.provider === 'cursor' &&
+              manifest.inputs.cloudAgentRoute === 'grok-sdk' &&
+              job.kind === 'start-session'
+            )
+          )
+            return false;
+          return source
+            ? auth.enrollmentClass !== 'ephemeral' && job.source_enrollment_id === auth.enrollmentId
+            : attempt.worker_enrollment_id === auth.enrollmentId;
+        } catch {
+          return false;
+        }
+      });
+    }
+    if (url.pathname === INCLUDED_PATH && request.method === 'POST') {
+      try {
+        return await this.handleIncludedInference(request);
+      } catch (error) {
+        return isRpcFailure(error)
+          ? rpcErrorResponse(undefined, error.code, error.details)
+          : rpcErrorResponse(undefined, 'unavailable');
+      }
     }
     // MESH-03 artifact byte routes: PUT uploads into a reservation, GET
     // downloads a published artifact. Bytes stream to/from R2 — never
@@ -4934,6 +5025,11 @@ export class AccountCoordinator extends DurableObject<Env> {
           targetEnrollmentId: enrollmentId,
         });
       }
+      if (
+        create.inputManifest.provider === 'devin' &&
+        this.effectiveEnrollmentClass({ accountId: auth.accountId, enrollmentId }) === 'ephemeral'
+      )
+        throw new RpcFailure('forbidden', { reason: 'cloud-provider-retired' });
       const policy = parseStoredDevicePolicy(row.policy);
       if (
         policy.worker.allowJobs !== true ||
@@ -4980,6 +5076,8 @@ export class AccountCoordinator extends DurableObject<Env> {
       if (environment === null) {
         throw new RpcFailure('not-found', { reason: 'environment' });
       }
+      if (create.inputManifest.provider === 'devin')
+        throw new RpcFailure('forbidden', { reason: 'cloud-provider-retired' });
       if (environment.reaped_at !== null) {
         throw new RpcFailure('conflict', { reason: 'environment-terminal' });
       }
@@ -5222,12 +5320,86 @@ export class AccountCoordinator extends DurableObject<Env> {
    * Then it allocates the next fence, creates the `claimed` attempt, and
    * moves the job to `running`.
    */
+  private assertCloudJob(
+    job: JobRow,
+    auth: SpikeAuth,
+    worker: WorkerRow,
+    managed: ManagedCapacity | null,
+    now: number,
+  ): void {
+    const manifest = JSON.parse(job.input_manifest) as ExecutionManifest;
+    if (manifest.provider === 'devin')
+      throw new RpcFailure('forbidden', { reason: 'cloud-provider-retired' });
+    const id = this.effectiveEnvironmentId(auth);
+    const env = id ? this.readEnvironment(id) : null;
+    if (['start-session', 'prepare-workspace'].includes(job.kind)) {
+      const route = manifest.inputs.cloudAgentRoute;
+      const required = [CLOUD_RUNTIME_CAPABILITY];
+      if (route === 'claude-terminal') required.push(CLAUDE_TERMINAL_CAPABILITY);
+      if (
+        !capabilitiesSatisfy(
+          parseStoredCapabilities(worker.capabilities),
+          { capabilities: required },
+          worker.incarnation,
+        )
+      )
+        throw new RpcFailure('forbidden', { reason: 'cloud-agent-runtime-required' });
+      if (
+        !env ||
+        env.enrollment_id !== auth.enrollmentId ||
+        !env.expires_at ||
+        env.expires_at <= now ||
+        !['enrolled', 'running'].includes(env.state) ||
+        env.reaped_at ||
+        env.reap_requested_at
+      )
+        throw new RpcFailure('forbidden', { reason: 'inactive-environment' });
+      if (
+        (route === 'mezair-included' && env.provider !== 'mezair-managed') ||
+        !(isCloudAgentRoute(route)
+          ? routeSupportsProvider(route, manifest.provider)
+          : route === undefined &&
+            manifest.provider === 'codex' &&
+            env.provider !== 'mezair-managed')
+      )
+        throw new RpcFailure('forbidden', { reason: 'cloud-agent-route-mismatch' });
+    }
+    if (env?.provider !== 'mezair-managed') return;
+    if (
+      !managed ||
+      env.enrollment_id !== auth.enrollmentId ||
+      !env.expires_at ||
+      env.expires_at <= now ||
+      !['enrolled', 'running'].includes(env.state)
+    )
+      throw new RpcFailure('forbidden', { reason: 'inactive-environment' });
+    if (!managed.term) return;
+    const handle = env.handle && JSON.parse(env.handle);
+    if (handle?.sourceEnrollmentId !== job.source_enrollment_id)
+      throw new RpcFailure('forbidden', { reason: 'cloud-agent-source-mismatch' });
+    const route = handle.cloudAgentRoute;
+    assertManagedRoute(managed, route);
+    if (
+      !['start-session', 'prepare-workspace'].includes(job.kind) ||
+      manifest.inputs.cloudAgentRoute !== route ||
+      (route === 'mezair-included' &&
+        (manifest.provider !== 'codex' || manifest.model !== managed.term.plan.model))
+    )
+      throw new RpcFailure('forbidden', { reason: 'cloud-agent-route-mismatch' });
+  }
+
   private async handleJobClaim(
     auth: SpikeAuth,
     requestId: string,
     params: unknown,
   ): Promise<Response> {
     const { jobId } = parseJobIdParams(params);
+    const ephemeral = this.effectiveEnrollmentClass(auth) === 'ephemeral';
+    const envId = ephemeral ? this.effectiveEnvironmentId(auth) : null;
+    const managed =
+      envId && this.readEnvironment(envId)?.provider === 'mezair-managed'
+        ? await managedCapacity(this.env, this.ctx.storage.sql, auth.accountId, Date.now())
+        : null;
     const { row: worker, policy } = this.requireWorker(auth);
     const now = Date.now();
     this.requireLiveIncarnation(worker, now);
@@ -5235,6 +5407,9 @@ export class AccountCoordinator extends DurableObject<Env> {
       const job = this.readJob(jobId);
       if (job === null || job.account_id !== auth.accountId) {
         throw new RpcFailure('not-found', { reason: 'job' });
+      }
+      if (ephemeral) {
+        this.assertCloudJob(job, auth, worker, managed, now);
       }
       if (job.state === 'queued' && job.queue_deadline <= now) {
         this.setJobState(job, 'failed', now, {
@@ -8157,21 +8332,56 @@ export class AccountCoordinator extends DurableObject<Env> {
    * satisfy reap intent.
    */
   private handleEnvironmentReport(auth: SpikeAuth, requestId: string, params: unknown): Response {
-    this.requireWorker(auth);
     const report = parseEnvironmentReportParams(params);
     const result = this.commit((): EnvironmentReportResult => {
       this.assertNotRevoked(auth);
       this.provisionEnrollment(auth);
       const now = Date.now();
       const existing = this.readEnvironment(report.environmentId);
+      const ephemeral = this.effectiveEnrollmentClass(auth) === 'ephemeral';
+      const managed = existing?.provider === 'mezair-managed' || report.provider === 'mezair-managed';
+      // Opting out of new jobs must not prevent the issuing device from
+      // reporting a customer sandbox deletion it has already requested.
+      const cleanup =
+        !ephemeral &&
+        !managed &&
+        existing?.created_by === auth.enrollmentId &&
+        existing.provider === report.provider &&
+        (report.state === 'terminating' || report.state === 'terminated') &&
+        !report.jobId &&
+        !report.handle &&
+        !report.enrollmentId &&
+        report.expiresAt === undefined &&
+        !report.error &&
+        (!report.reaped || report.state === 'terminated');
+      if (!cleanup) this.requireWorker(auth);
+      // Only the provisioner may create or close an environment. A worker
+      // can link itself to a live record, never attest its own deletion.
+      if (ephemeral || managed) {
+        if (
+          !ephemeral ||
+          !existing ||
+          existing.provider !== report.provider ||
+          (managed && existing.created_by !== MANAGED_PROVISIONER_ENROLLMENT) ||
+          !['provisioning', 'enrolled', 'running'].includes(existing.state) ||
+          existing.reap_requested_at !== null ||
+          existing.reaped_at !== null ||
+          this.effectiveEnvironmentId(auth) !== report.environmentId ||
+          report.enrollmentId !== auth.enrollmentId ||
+          (existing.enrollment_id && existing.enrollment_id !== auth.enrollmentId) ||
+          report.state !== 'enrolled' ||
+          report.handle ||
+          report.jobId ||
+          report.expiresAt !== undefined ||
+          report.error ||
+          report.reaped
+        )
+          throw new RpcFailure('forbidden', {
+            reason: managed ? 'managed-environment-read-only' : 'worker-enrollment-only',
+          });
+      }
       let row: EnvironmentRow;
       if (existing === null) {
-        // A bound ephemeral enrollment may only report its own environment
-        // — it cannot mint records other envs' jobs could target.
-        const boundEnvironment = this.effectiveEnvironmentId(auth);
-        if (boundEnvironment !== null && boundEnvironment !== report.environmentId) {
-          throw new RpcFailure('forbidden', { reason: 'environment-not-bound' });
-        }
         const count = this.ctx.storage.sql
           .exec<{
             n: number;
@@ -8216,15 +8426,9 @@ export class AccountCoordinator extends DurableObject<Env> {
           row.updated_at,
         );
       } else {
-        // The record's creator and the environment's linked enrollment may
-        // report — and so may an ephemeral enrollment bound to this
-        // environment at code issuance (that's how the env makes its first
-        // `enrolled` report before the link exists).
-        const boundEnvironment = this.effectiveEnvironmentId(auth);
         if (
-          existing.created_by !== auth.enrollmentId &&
-          existing.enrollment_id !== auth.enrollmentId &&
-          boundEnvironment !== existing.environment_id
+          existing.provider !== report.provider ||
+          (!ephemeral && existing.created_by !== auth.enrollmentId)
         ) {
           throw new RpcFailure('forbidden', { reason: 'environment-not-owned' });
         }
@@ -8367,6 +8571,81 @@ export class AccountCoordinator extends DurableObject<Env> {
     return rpcSuccessResponse(requestId, result);
   }
 
+  /** Private, opt-in exception to sealed jobs. Only the live worker, on
+   * the active approved Codex attempt, can spend a paid account's allowance. */
+  private async handleIncludedInference(request: Request): Promise<Response> {
+    const auth = this.identityOf(request);
+    const key = this.env.CLOUD_AGENTS_OPENAI_KEY?.trim();
+    if (!auth || auth.enrollmentClass !== 'ephemeral' || !auth.environmentId || !key)
+      throw new RpcFailure('forbidden');
+    this.assertNotRevoked(auth);
+    const raw = await readBoundedBody(request, MAX_INCLUDED_BYTES);
+    if (!raw) throw new RpcFailure('malformed-request');
+    let input: unknown;
+    try {
+      input = JSON.parse(raw);
+    } catch {
+      throw new RpcFailure('malformed-request');
+    }
+    if (
+      !isRecord(input) ||
+      typeof input.attemptId !== 'string' ||
+      typeof input.requestId !== 'string' ||
+      !/^[0-9a-f-]{36}$/.test(input.requestId) ||
+      !Number.isSafeInteger(input.fence)
+    )
+      throw new RpcFailure('malformed-request');
+    const { attemptId, requestId, fence } = input;
+    const caps = await managedCapacity(this.env, this.ctx.storage.sql, auth.accountId, Date.now());
+    const model = caps.allowance?.includedModel;
+    if (!model) throw new RpcFailure('forbidden');
+    const body = includedBody(input.body, model);
+    this.commit(() => {
+      const now = Date.now();
+      this.assertNotRevoked(auth);
+      this.assertFairUseWritesAllowed();
+      const env = this.readEnvironment(auth.environmentId!);
+      const attempt = this.readAttempt(attemptId);
+      const job = attempt ? this.readJob(attempt.job_id) : null;
+      if (
+        !env ||
+        env.account_id !== auth.accountId ||
+        env.provider !== 'mezair-managed' ||
+        env.created_by !== MANAGED_PROVISIONER_ENROLLMENT ||
+        env.enrollment_id !== auth.enrollmentId ||
+        !['enrolled', 'running'].includes(env.state) ||
+        !env.expires_at ||
+        env.expires_at <= now ||
+        !env.handle ||
+        JSON.parse(env.handle).cloudAgentRoute !== 'mezair-included' ||
+        !attempt ||
+        attempt.worker_enrollment_id !== auth.enrollmentId ||
+        attempt.fence !== fence ||
+        !['claimed', 'running', 'preparing'].includes(attempt.state) ||
+        attempt.lease_expires_at <= now ||
+        !job ||
+        job.kind !== 'start-session' ||
+        job.account_id !== auth.accountId ||
+        job.target_enrollment_id !== auth.enrollmentId ||
+        job.state !== 'running' ||
+        job.active_attempt_id !== attemptId
+      )
+        throw new RpcFailure('forbidden', { reason: 'inactive-included-attempt' });
+      const manifest = JSON.parse(job.input_manifest) as ExecutionManifest;
+      if (
+        JSON.parse(env.handle).sourceEnrollmentId !== job.source_enrollment_id ||
+        manifest.inputs.cloudAgentRoute !== 'mezair-included' ||
+        manifest.provider !== 'codex' ||
+        manifest.model !== model
+      )
+        throw new RpcFailure('forbidden');
+      reserveInference(this.ctx.storage.sql, caps, attemptId, requestId, now);
+    });
+    return dispatchIncluded(body, key, (result) =>
+      this.commit(() => recordInference(this.ctx.storage.sql, requestId, result)),
+    );
+  }
+
   private async handleEnvironmentLimits(auth: SpikeAuth, requestId: string): Promise<Response> {
     this.assertNotRevoked(auth);
     this.provisionEnrollment(auth);
@@ -8379,11 +8658,15 @@ export class AccountCoordinator extends DurableObject<Env> {
     if (this.env.MANAGED_PROVISIONER === undefined) {
       throw new RpcFailure('forbidden', { reason: 'provider-unavailable' });
     }
-    const caps = this.managedCaps();
+    const caps = await managedCapacity(this.env, this.ctx.storage.sql, auth.accountId, Date.now());
     return rpcSuccessResponse(requestId, {
       maxTtlSeconds: caps.maxTtlSeconds,
       maxConcurrent: caps.maxConcurrent,
-      availableSlots: this.availableManagedSlots(auth.accountId, caps.maxConcurrent),
+      availableSlots:
+        caps.maxTtlSeconds < 60
+          ? 0
+          : this.availableManagedSlots(auth.accountId, caps.maxConcurrent),
+      ...(caps.routes ? { routes: caps.routes, allowance: caps.allowance } : {}),
     } satisfies EnvironmentLimitsResult);
   }
 
@@ -8433,6 +8716,8 @@ export class AccountCoordinator extends DurableObject<Env> {
       }
       return { environment: this.environmentView(row) };
     });
+    if (result.environment.provider === 'mezair-managed' && !result.environment.reapedAt)
+      this.ctx.waitUntil(this.scheduleSweepCheckpoint(Date.now() + SWEEP_CONTINUE_MS));
     return rpcSuccessResponse(requestId, result);
   }
 
@@ -8472,7 +8757,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       const active = this.ctx.storage.sql
         .exec<{ n: number }>(
           `SELECT COUNT(*) AS n FROM jobs
-           WHERE account_id = ? AND state IN ('queued', 'running', 'awaiting-approval')
+           WHERE account_id = ? AND state IN ('queued', 'running', 'awaiting-approval','cancel-requested')
              AND (target_enrollment_id = ? OR
                json_extract(requested_target, '$.environmentId') = ?)`,
           auth.accountId,
@@ -8527,12 +8812,12 @@ export class AccountCoordinator extends DurableObject<Env> {
               : {},
         },
       );
-      if (!response.ok) throw new Error('suspend-failed');
+      if (![200, 204].includes(response.status)) throw new Error('suspend-failed');
     } catch {
       throw new RpcFailure('unavailable', { reason: 'environment-suspend-failed' });
     }
     this.commit(() => {
-      this.ctx.storage.sql.exec(
+      const updated = this.ctx.storage.sql.exec(
         `UPDATE environments SET state = 'suspended', expires_at = ?, updated_at = ?
          WHERE environment_id = ? AND account_id = ? AND state = 'suspending'`,
         Date.now() + MANAGED_SNAPSHOT_RETENTION_MS,
@@ -8540,6 +8825,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         environmentId,
         auth.accountId,
       );
+      if (updated.rowsWritten) settleCompute(this.ctx.storage.sql, environmentId, Date.now());
     });
     const row = this.readEnvironment(environmentId);
     if (row === null) throw new RpcFailure('not-found', { reason: 'environment' });
@@ -8564,7 +8850,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       throw new RpcFailure('forbidden', { reason: 'cloud-agents-disabled' });
     }
     const now = Date.now();
-    const caps = this.managedCaps();
+    const caps = await managedCapacity(this.env, this.ctx.storage.sql, auth.accountId, Date.now());
     if (input.ttlSeconds < 60 || input.ttlSeconds > caps.maxTtlSeconds) {
       throw new RpcFailure('forbidden', {
         reason: 'managed-ttl-exceeds-cap',
@@ -8605,6 +8891,12 @@ export class AccountCoordinator extends DurableObject<Env> {
         typeof handle?.['providerRef'] === 'string' ? handle['providerRef'] : null;
       if (providerRef === null)
         throw new RpcFailure('conflict', { reason: 'environment-provider-handle-missing' });
+      this.assertNotRevoked(auth);
+      this.assertFairUseWritesAllowed();
+      if (caps.term && handle?.['sourceEnrollmentId'] !== auth.enrollmentId)
+        throw new RpcFailure('forbidden', { reason: 'cloud-agent-source-mismatch' });
+      assertManagedRoute(caps, handle?.['cloudAgentRoute']);
+      reserveCompute(this.ctx.storage.sql, caps, input.environmentId, input.ttlSeconds, Date.now());
       const ttlMs = input.ttlSeconds * 1000;
       this.ctx.storage.sql.exec(
         `UPDATE environments SET state = 'provisioning', enrollment_id = NULL,
@@ -8645,13 +8937,28 @@ export class AccountCoordinator extends DurableObject<Env> {
               enrollmentCode: prepared.payload,
               ttlSeconds: input.ttlSeconds,
               resumeFromSnapshot: true,
+              networkPolicy: caps.networkPolicy,
+              cloudAgentRoute: (JSON.parse(prepared.row.handle!) as Record<string, unknown>)[
+                'cloudAgentRoute'
+              ],
             },
           }),
         },
       );
-      if (!response.ok) throw new Error('resume-failed');
+      if (
+        !response.ok ||
+        (caps.term &&
+          (await response.json<{ providerRef?: string }>()).providerRef !== prepared.providerRef)
+      )
+        throw new Error('resume-failed');
+      this.assertNotRevoked(auth);
+      this.assertFairUseWritesAllowed();
     } catch {
       this.commit(() => {
+        if (caps.term) {
+          this.requestFailedBootCleanup(input.environmentId);
+          return;
+        }
         this.ctx.storage.sql.exec(
           `UPDATE environments SET state = 'suspended', expires_at = ?, updated_at = ?
            WHERE environment_id = ? AND account_id = ? AND state = 'provisioning'`,
@@ -8754,19 +9061,10 @@ export class AccountCoordinator extends DurableObject<Env> {
   // MANAGED_PROVISIONER service, and records the environment + outcome
   // through the same rows/events an external provisioner would write.
 
-  /** Fixed fair-use caps for Mezair-operated compute while that product is enabled. */
-  private managedCaps(): {
-    maxTtlSeconds: number;
-    maxConcurrent: number;
-  } {
-    return { ...MANAGED_FREE_CAPS };
-  }
-
   /**
    * `job.create` gate for `provision-environment` + `mezair-managed`.
    * BYO providers skip this path entirely — their limits are the user's own
-   * cloud's. The Mezair-owned path is explicitly opt-in and uses fixed caps
-   * independent of legacy Sync subscription records.
+   * cloud's. Hosted capacity requires a separate paid term and approved route.
    */
   private async assertManagedProvisionAllowed(
     auth: SpikeAuth,
@@ -8782,9 +9080,20 @@ export class AccountCoordinator extends DurableObject<Env> {
         provider: 'mezair-managed',
       });
     }
-    const caps = this.managedCaps();
+    const caps = await managedCapacity(this.env, this.ctx.storage.sql, auth.accountId, Date.now());
+    assertManagedRoute(caps, manifest.inputs['cloudAgentRoute']);
+    if (
+      caps.term &&
+      (manifest.inputs.hostedRemoteChat !== true ||
+        !/^remote-[0-9a-f-]{36}$/i.test(String(manifest.inputs.environmentId)) ||
+        ['imageRef', 'networkPolicy', 'resources', 'connectionId'].some(
+          (key) => key in manifest.inputs,
+        ))
+    ) {
+      throw new RpcFailure('forbidden', { reason: 'unsupported-managed-worker' });
+    }
     const ttlSeconds = manifest.inputs['ttlSeconds'];
-    if (typeof ttlSeconds !== 'number' || !Number.isFinite(ttlSeconds) || ttlSeconds < 60) {
+    if (typeof ttlSeconds !== 'number' || !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60) {
       throw new RpcFailure('malformed-request', { reason: 'manifest.inputs.ttlSeconds' });
     }
     if (ttlSeconds > caps.maxTtlSeconds) {
@@ -8985,12 +9294,20 @@ export class AccountCoordinator extends DurableObject<Env> {
       const attempt = this.readAttempt(item.attemptId);
       const job = this.readJob(item.jobId);
       if (attempt === null || job === null) continue;
+      // The provisioner shares a namespace across accounts. A client must
+      // never be able to name another account's physical container.
+      let physicalId: string | undefined;
       const finish = (
         ok: boolean,
         result: Record<string, unknown> | null,
         error: string | null,
       ): void => {
         this.commit((): void => {
+          const current = this.readJob(item.jobId);
+          const stale =
+            current?.state !== 'running' || current.active_attempt_id !== item.attemptId;
+          if (physicalId && (!ok || stale)) this.requestFailedBootCleanup(item.environmentId);
+          if (stale) return;
           this.ctx.storage.sql.exec(
             'UPDATE attempts SET outcome = ?, result = ?, error = ?, updated_at = ? WHERE attempt_id = ?',
             ok ? 'completed' : 'failed',
@@ -9032,6 +9349,60 @@ export class AccountCoordinator extends DurableObject<Env> {
         finish(false, null, 'fair-use-restricted');
         continue;
       }
+      const route = (JSON.parse(job.input_manifest) as ExecutionManifest).inputs['cloudAgentRoute'];
+      let networkPolicy: string[] | undefined;
+      try {
+        const caps = await managedCapacity(
+          this.env,
+          this.ctx.storage.sql,
+          job.account_id,
+          Date.now(),
+        );
+        assertManagedRoute(caps, route);
+        networkPolicy = caps.networkPolicy;
+        this.commit(() => {
+          this.assertFairUseWritesAllowed();
+          const current = this.readJob(item.jobId);
+          if (
+            current?.state !== 'running' ||
+            current.active_attempt_id !== item.attemptId ||
+            this.readEnvironment(item.environmentId) !== null
+          )
+            throw new RpcFailure('conflict', { reason: 'stale-provision' });
+          if (
+            this.readWorker(job.source_enrollment_id)?.revoked_at != null ||
+            (caps.term && !item.hostedRemoteChat)
+          )
+            throw new RpcFailure('forbidden');
+          const started = Date.now();
+          reserveCompute(this.ctx.storage.sql, caps, item.environmentId, item.ttlSeconds, started);
+          if (caps.term) {
+            physicalId = 'remote-' + crypto.randomUUID();
+            // Commit the handle *before* dispatch. A fast enrollment must
+            // not lose its link, and a lost response still needs cleanup.
+            this.upsertEnvironmentRecord({
+              environmentId: item.environmentId,
+              accountId: job.account_id,
+              provider: 'mezair-managed',
+              state: 'provisioning',
+              handle: {
+                providerRef: physicalId,
+                hostedRemoteChat: true,
+                cloudAgentRoute: route,
+                sourceEnrollmentId: job.source_enrollment_id,
+              },
+              jobId: item.jobId,
+              createdBy: MANAGED_PROVISIONER_ENROLLMENT,
+              expiresAt: started + item.ttlSeconds * 1000,
+              now: started,
+            });
+          }
+        });
+      } catch {
+        if (this.readJob(item.jobId)?.state === 'running')
+          finish(false, null, 'managed-admission-denied');
+        continue;
+      }
       try {
         const response = await provisioner.fetch('https://provisioner.internal/v1/environments', {
           method: 'POST',
@@ -9042,7 +9413,7 @@ export class AccountCoordinator extends DurableObject<Env> {
               : {}),
           },
           body: JSON.stringify({
-            environmentId: item.environmentId,
+            environmentId: physicalId ?? item.environmentId,
             ttlSeconds: item.ttlSeconds,
             bootstrap: {
               kind: 'mezair.mesh-environment',
@@ -9051,6 +9422,8 @@ export class AccountCoordinator extends DurableObject<Env> {
               provider: 'mezair-managed',
               backendUrl: this.env.MEZAIR_PUBLIC_API_URL ?? '',
               enrollmentCode: item.payload,
+              networkPolicy,
+              cloudAgentRoute: route,
               ttlSeconds: item.ttlSeconds,
             },
           }),
@@ -9062,7 +9435,8 @@ export class AccountCoordinator extends DurableObject<Env> {
         if (
           !response.ok ||
           typeof body?.providerRef !== 'string' ||
-          body.providerRef.length === 0
+          body.providerRef.length === 0 ||
+          (physicalId && body.providerRef !== physicalId)
         ) {
           finish(
             false,
@@ -9072,20 +9446,33 @@ export class AccountCoordinator extends DurableObject<Env> {
           continue;
         }
         this.commit((): void => {
-          this.upsertEnvironmentRecord({
-            environmentId: item.environmentId,
-            accountId: job.account_id,
-            provider: 'mezair-managed',
-            state: 'provisioning',
-            handle: {
-              providerRef: body.providerRef,
-              ...(item.hostedRemoteChat ? { hostedRemoteChat: true } : {}),
-            },
-            jobId: item.jobId,
-            createdBy: MANAGED_PROVISIONER_ENROLLMENT,
-            expiresAt: Date.now() + item.ttlSeconds * 1000,
-            now: Date.now(),
-          });
+          if (physicalId) {
+            const row = this.readEnvironment(item.environmentId);
+            if (
+              !row ||
+              row.reap_requested_at !== null ||
+              row.reaped_at !== null ||
+              !['provisioning', 'enrolled', 'running'].includes(row.state) ||
+              this.readWorker(job.source_enrollment_id)?.revoked_at != null ||
+              this.activeFairUseRestriction(Date.now()) !== null
+            )
+              throw new Error('inactive-managed-worker');
+          } else
+            this.upsertEnvironmentRecord({
+              environmentId: item.environmentId,
+              accountId: job.account_id,
+              provider: 'mezair-managed',
+              state: 'provisioning',
+              handle: {
+                providerRef: body.providerRef,
+                ...(item.hostedRemoteChat ? { hostedRemoteChat: true } : {}),
+                ...(route ? { cloudAgentRoute: route } : {}),
+              },
+              jobId: item.jobId,
+              createdBy: MANAGED_PROVISIONER_ENROLLMENT,
+              expiresAt: Date.now() + item.ttlSeconds * 1000,
+              now: Date.now(),
+            });
           this.journalDurableEvent({
             jobId: item.jobId,
             attemptId: item.attemptId,
@@ -9113,7 +9500,15 @@ export class AccountCoordinator extends DurableObject<Env> {
           null,
         );
       } catch (error) {
-        finish(false, null, error instanceof Error ? error.message : String(error));
+        finish(
+          false,
+          null,
+          physicalId
+            ? 'managed-boot-failed'
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        );
       }
     }
     // Retry suspended checkpoints that committed intent but whose provider
@@ -9142,16 +9537,17 @@ export class AccountCoordinator extends DurableObject<Env> {
                 : {},
           },
         );
-        if (!response.ok) continue;
+        if (![200, 204].includes(response.status)) continue;
         this.commit(() => {
           const now = Date.now();
-          this.ctx.storage.sql.exec(
+          const updated = this.ctx.storage.sql.exec(
             `UPDATE environments SET state = 'suspended', expires_at = ?, updated_at = ?
              WHERE environment_id = ? AND state = 'suspending'`,
             now + MANAGED_SNAPSHOT_RETENTION_MS,
             now,
             env.environment_id,
           );
+          if (updated.rowsWritten) settleCompute(this.ctx.storage.sql, env.environment_id, now);
         });
       } catch {
         // Retry on the next managed-work sweep.
@@ -9193,7 +9589,7 @@ export class AccountCoordinator extends DurableObject<Env> {
                 : {},
           },
         );
-        if (!response.ok && response.status !== 404) continue; // next sweep retries
+        if (![200, 204, 404].includes(response.status)) continue; // next sweep retries
         this.commit((): void => {
           this.markEnvironmentReaped(env.environment_id, Date.now());
         });
@@ -9244,8 +9640,20 @@ export class AccountCoordinator extends DurableObject<Env> {
     );
   }
 
-  /** Managed reaper: provider teardown accepted — close the record. */
+  private requestFailedBootCleanup(environmentId: string): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE environments SET state='reap-requested',reap_requested_at=?,updated_at=?
+       WHERE environment_id=? AND provider='mezair-managed' AND reaped_at IS NULL`,
+      now,
+      now,
+      environmentId,
+    );
+  }
+
+  /** Managed reaper: provider teardown confirmed — close the record. */
   private markEnvironmentReaped(environmentId: string, now: number): void {
+    settleCompute(this.ctx.storage.sql, environmentId, now);
     this.ctx.storage.sql.exec(
       `UPDATE environments SET state = 'terminated', reaped_at = ?, updated_at = ?
        WHERE environment_id = ? AND reaped_at IS NULL`,
@@ -11144,11 +11552,29 @@ export class AccountCoordinator extends DurableObject<Env> {
         )
         .one().updated_at;
       const idleSince = Math.max(row.updated_at, activity ?? 0);
-      const dueAt = idleSince + HOSTED_REMOTE_CHAT_IDLE_GRACE_MS;
+      // An interrupted setup or interactive login has no reason to keep
+      // compute warm. Preserve the checkout so the owner can retry on a
+      // fresh enrollment. Never depend on the original desktop being online.
+      const last = this.ctx.storage.sql
+        .exec<{ kind: string; state: string; route: string | null }>(
+          `SELECT kind,state,json_extract(input_manifest,'$.inputs.cloudAgentRoute') AS route
+           FROM jobs WHERE account_id=? AND target_enrollment_id=? AND kind IN ('prepare-workspace','start-session')
+           ORDER BY updated_at DESC,created_at DESC LIMIT 1`,
+          row.account_id,
+          row.enrollment_id ?? '',
+        )
+        .toArray()[0];
+      const abandoned =
+        last &&
+        ['cancelled', 'failed', 'unknown-outcome'].includes(last.state) &&
+        (last.kind === 'prepare-workspace' ||
+          last.route === 'claude-terminal' ||
+          last.route === 'codex-account');
+      const dueAt = abandoned ? now : idleSince + HOSTED_REMOTE_CHAT_IDLE_GRACE_MS;
       const active = this.ctx.storage.sql
         .exec<{ n: number }>(
           `SELECT COUNT(*) AS n FROM jobs WHERE account_id = ?
-           AND state IN ('queued', 'running', 'awaiting-approval')
+           AND state IN ('queued', 'running', 'awaiting-approval','cancel-requested')
            AND (target_enrollment_id = ? OR
              json_extract(requested_target, '$.environmentId') = ?)`,
           row.account_id,
@@ -11193,7 +11619,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       const active = this.ctx.storage.sql
         .exec<{ n: number }>(
           `SELECT COUNT(*) AS n FROM jobs WHERE account_id = ?
-           AND state IN ('queued', 'running', 'awaiting-approval')
+           AND state IN ('queued', 'running', 'awaiting-approval','cancel-requested')
            AND (target_enrollment_id = ? OR
              json_extract(requested_target, '$.environmentId') = ?)`,
           accountId,
@@ -11245,12 +11671,12 @@ export class AccountCoordinator extends DurableObject<Env> {
               : {},
         },
       );
-      if (!response.ok) return false;
+      if (![200, 204].includes(response.status)) return false;
     } catch {
       return false;
     }
     this.commit(() => {
-      this.ctx.storage.sql.exec(
+      const updated = this.ctx.storage.sql.exec(
         `UPDATE environments SET state = 'suspended', expires_at = ?, updated_at = ?
          WHERE environment_id = ? AND account_id = ? AND state = 'suspending'`,
         Date.now() + MANAGED_SNAPSHOT_RETENTION_MS,
@@ -11258,6 +11684,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         environmentId,
         accountId,
       );
+      if (updated.rowsWritten) settleCompute(this.ctx.storage.sql, environmentId, Date.now());
     });
     return true;
   }

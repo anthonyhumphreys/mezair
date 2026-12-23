@@ -47,7 +47,6 @@ import {
   isCloudAgentProviderEnabled,
   readCloudAgentCredential,
   setCloudAgentProviderEnabled,
-  validateDevinCredentialsToml,
   validateCloudAgentProvider,
 } from '../cloud-agent-settings.service.js';
 
@@ -168,12 +167,12 @@ describe('cloud agent provider settings', () => {
     });
   });
 
-  it('accepts only bounded Devin TOML containing the documented api_token field', () => {
-    expect(validateDevinCredentialsToml('api_token = "synthetic-devin-api-token"')).toBe(true);
-    expect(validateDevinCredentialsToml('access_token = "synthetic-devin-api-token"')).toBe(false);
-    expect(validateDevinCredentialsToml('api_token = "short"')).toBe(false);
-    expect(validateDevinCredentialsToml('api_token = [invalid')).toBe(false);
-    expect(validateDevinCredentialsToml(`api_token = "${'x'.repeat(65 * 1024)}"`)).toBe(false);
+  it('omits Devin and refuses worker credential access', () => {
+    expect(getCloudAgentSettings().providers.some((entry) => entry.provider === 'devin')).toBe(
+      false,
+    );
+    expect(() => setCloudAgentProviderEnabled('devin', true)).toThrow('Invalid');
+    expect(() => readCloudAgentCredential('devin')).toThrow('Invalid');
   });
   it('keeps selected gateway billing mode and its key together for the worker', () => {
     settings.llmGatewayApiKey = 'fixture-gateway-key';

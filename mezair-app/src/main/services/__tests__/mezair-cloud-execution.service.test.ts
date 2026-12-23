@@ -54,6 +54,21 @@ beforeEach(() => {
 });
 
 describe('Mezair Cloud remote execution service', () => {
+  it('rejects legacy worker logins before reading or uploading any source', async () => {
+    const request = vi.fn();
+    vi.stubGlobal('fetch', request);
+    await expect(
+      startMezairCloudExecution({
+        workspaceId: 'workspace-1',
+        repoId: 'repo-1',
+        task: 'Inspect this repository.',
+        provider: 'auto',
+        agentRuntime: 'cursor-subscription' as never,
+      }),
+    ).rejects.toThrow('agent runtime is invalid');
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('stores encrypted connection state and never returns its bearer token', () => {
     const connection = saveMezairCloudExecutionConnection({
       endpoint: 'https://cloud.example.test/',

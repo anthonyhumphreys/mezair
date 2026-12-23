@@ -1,3 +1,6 @@
+vi.mock('../cloud-worker-access.service.js', () => ({
+  verifyCustomerWorker: vi.fn(async () => true),
+}));
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -224,6 +227,18 @@ describe('remote-credentials.service', () => {
   });
 
   it('delivers host auth only inside the sealed, attempt-bound grant', async () => {
+    mockRpc.mockResolvedValueOnce({
+      result: {
+        devices: [
+          {
+            enrollmentId: TARGET,
+            enrollmentClass: 'ephemeral',
+            provider: 'vercel-sandbox',
+            revoked: false,
+          },
+        ],
+      },
+    });
     const result = await ensureRemoteCredentialGrant({
       ...INPUT_BASE,
       choice: 'codex-host-auth',
@@ -244,24 +259,62 @@ describe('remote-credentials.service', () => {
     expect(result.marker).not.toContain(CODEX_AUTH_JSON);
   });
 
+  it.each(['mezair-managed', 'unknown', undefined])(
+    'never reads a reusable login for %s',
+    async (provider) => {
+      mockRpc.mockResolvedValueOnce({
+        result: {
+          devices: [
+            { enrollmentId: TARGET, enrollmentClass: 'ephemeral', provider, revoked: false },
+          ],
+        },
+      });
+      await expect(
+        ensureRemoteCredentialGrant({
+          ...INPUT_BASE,
+          choice: 'codex-host-auth',
+          result: jobResult(),
+        }),
+      ).rejects.toThrow(/customer-controlled/);
+      expect(mockReadCodexHostAuthJson).not.toHaveBeenCalled();
+      expect(mockSeal).not.toHaveBeenCalled();
+    },
+  );
+
   it('allows task-scoped credentials to an environment-bound ephemeral enrollment without ADK trust', async () => {
     mockTrustState.mockReturnValue('pending');
     mockRpc.mockImplementation(async (_connection, operation) =>
-      operation === 'environment.list'
+      operation === 'device.list'
         ? {
             result: {
-              environments: [
+              devices: [
                 {
-                  environmentId: 'remote-chat-env',
-                  provider: 'mezair-managed',
-                  state: 'running',
                   enrollmentId: TARGET,
+                  enrollmentClass: 'ephemeral',
+                  issuedBySelf: true,
+                  enrollmentExpiresAt: new Date(Date.now() + 60000).toISOString(),
+                  provider: 'mezair-managed',
+                  environmentId: 'remote-chat-env',
                 },
               ],
             },
-            serverTime: new Date().toISOString(),
           }
-        : { result: { delivered: true }, serverTime: new Date().toISOString() },
+        : operation === 'environment.list'
+          ? {
+              result: {
+                environments: [
+                  {
+                    environmentId: 'remote-chat-env',
+                    handle: { cloudAgentRoute: 'openai-api' },
+                    provider: 'mezair-managed',
+                    state: 'running',
+                    enrollmentId: TARGET,
+                  },
+                ],
+              },
+              serverTime: new Date().toISOString(),
+            }
+          : { result: { delivered: true }, serverTime: new Date().toISOString() },
     );
     const result = await ensureRemoteCredentialGrant({
       ...INPUT_BASE,
@@ -302,26 +355,17 @@ describe('remote-credentials.service', () => {
     expect(JSON.stringify(mockRpc.mock.calls)).not.toContain('cursor-fixture-secret');
   });
 
-  it('sends Devin cache only inside the typed encrypted grant', async () => {
-    mockReadCloudCredential.mockReturnValue({
-      env: {},
-      devinCredentialsToml: 'api_token="devin-fixture-secret"',
-    });
-    await ensureRemoteCredentialGrant({
-      ...INPUT_BASE,
-      provider: 'devin',
-      choice: 'cloud-provider',
-      result: jobResult(),
-    });
-    expect(mockSeal).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: 'remote-provider-auth',
+  it('refuses to read or send a retired provider grant', async () => {
+    await expect(
+      ensureRemoteCredentialGrant({
+        ...INPUT_BASE,
         provider: 'devin',
-        env: {},
-        devinCredentialsToml: 'api_token="devin-fixture-secret"',
+        choice: 'cloud-provider',
+        result: jobResult(),
       }),
-    );
-    expect(JSON.stringify(mockRpc.mock.calls)).not.toContain('devin-fixture-secret');
+    ).rejects.toThrow(/retired/);
+    expect(mockReadCloudCredential).not.toHaveBeenCalled();
+    expect(mockSeal).not.toHaveBeenCalled();
   });
 
   it('rejects a disabled or disconnected cloud provider without depositing a grant', async () => {

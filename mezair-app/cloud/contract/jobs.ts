@@ -231,6 +231,7 @@ export const PUBLIC_MANIFEST_INPUT_KEYS: ReadonlySet<string> = new Set([
   // Reserved coordinator lifecycle hint; honored only for Mezair-managed
   // environments whose ID is in the remote-chat namespace.
   'hostedRemoteChat',
+  'cloudAgentRoute',
 ]);
 
 /**

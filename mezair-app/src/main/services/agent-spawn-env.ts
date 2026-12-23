@@ -45,6 +45,17 @@ const AMBIENT_ALLOWLIST = [
 ] as const;
 
 const NETWORK_ALLOWLIST = [
+  // A managed worker trusts only its runtime-generated intercept CA.
+  ...(process.env.MEZAIR_ENVIRONMENT_ID &&
+  process.env.SSL_CERT_FILE === '/etc/cloudflare/certs/cloudflare-containers-ca.crt'
+    ? [
+        'SSL_CERT_FILE',
+        'NODE_EXTRA_CA_CERTS',
+        'GIT_SSL_CAINFO',
+        'CODEX_CA_CERTIFICATE',
+        'CURL_CA_BUNDLE',
+      ]
+    : []),
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
@@ -205,9 +216,10 @@ export function meshProviderEnv(
   } else if (authMode === 'openai-api-key') {
     if (!grants?.OPENAI_API_KEY?.trim()) throw new Error('openai-api-key-missing');
     env.OPENAI_API_KEY = grants.OPENAI_API_KEY;
-  } else if (authMode === 'cloud-provider' && provider !== 'devin') {
-    // Devin uses a private, account-bound credentials file, never an API
-    // key inherited from the worker. Cursor SDK grants always use legacy.
+  } else if (authMode === 'cloud-provider') {
+    if (provider === 'devin') throw new Error('Devin is retired from Cloud Agents.');
+    if (provider === 'cursor')
+      throw new Error('Grok Build worker credentials are restricted to the SDK.');
     const key = MESH_LOGIN_KEYS[provider]?.[0];
     if (!key || !grants?.[key]?.trim()) throw new Error('worker-provider-key-missing');
     env[key] = grants[key];

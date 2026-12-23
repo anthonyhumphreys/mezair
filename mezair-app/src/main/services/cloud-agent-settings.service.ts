@@ -1,10 +1,6 @@
 import { azureEndpoint, azureGrantReady } from '../../shared/azure-endpoint.js';
 import { usableOpenAiKey } from './remote-api-key.js';
 import { readCodexHostAuthJson } from './codex-host-auth.js';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-import os from 'node:os';
-import path from 'node:path';
 import { getDb } from '../db/database.js';
 import type { AgentProvider, AppSettings } from '../../shared/types.js';
 import type {
@@ -17,7 +13,6 @@ import { decryptSecret, encryptSecret, getSecretStorageStatus } from './auth.ser
 import { isMezairCloudAgentsEnabled } from './mezair-cloud-agents-availability.service.js';
 import { getSettings } from './settings.service.js';
 import { LLM_GATEWAY_KEY_ENV } from '../../shared/llm-gateway.js';
-import { parse as parseToml } from 'smol-toml';
 import { shell } from 'electron';
 
 const PROVIDERS = [
@@ -26,12 +21,11 @@ const PROVIDERS = [
   'azure',
   'llmgateway',
   'cursor',
-  'devin',
+  'claude',
 ] as const satisfies readonly AgentProvider[];
 type CloudAgentProvider = (typeof PROVIDERS)[number];
-const CONNECTABLE: readonly CloudAgentConnectionProvider[] = ['cursor', 'devin'];
-const MAX_DEVIN_CREDENTIAL_BYTES = 64 * 1024;
-const DEVIN_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+const CONNECTABLE: readonly CloudAgentConnectionProvider[] = ['cursor'];
+const SDK_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_ENABLED: readonly AgentProvider[] = ['codex'];
 const CURSOR_KEY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const connectingProviders = new Set<CloudAgentConnectionProvider>();
@@ -75,13 +69,7 @@ export function getDirectGrokCloudKey(): string {
     if (key) return key;
     throw new Error('Unlock saved credentials or replace the Grok Build Cloud key.');
   }
-  const expiry = cursorExpiration();
-  if (expiry !== undefined && expiry <= Date.now()) {
-    throw new Error('The saved Cursor SDK key expired. Reconnect or save a Cloud key.');
-  }
-  const legacy = decryptCredential('cursor')?.secret;
-  if (!legacy) throw new Error('Connect Cursor SDK or save a Grok Build Cloud API key.');
-  return legacy;
+  throw new Error('Save a separate Grok Build Cloud API key for provider-hosted sessions.');
 }
 
 interface ProviderRow {
@@ -97,6 +85,7 @@ interface CredentialRecord {
 }
 
 function validProvider(provider: string): provider is CloudAgentProvider {
+  if (provider === 'claude' && process.env.MEZAIR_CLAUDE_TERMINAL_ENABLED !== 'true') return false;
   return PROVIDERS.some((candidate) => candidate === provider);
 }
 
@@ -149,119 +138,6 @@ function cursorExpiration(): number | undefined {
   return row('cursor')?.expires_at_ms ?? decryptCredential('cursor')?.expiresAtMs;
 }
 
-function devinCredentialPath(): string {
-  const dataHome = process.env.XDG_DATA_HOME?.trim();
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'devin', 'credentials.toml');
-  }
-  return path.join(
-    dataHome || path.join(os.homedir(), '.local', 'share'),
-    'devin',
-    'credentials.toml',
-  );
-}
-
-function readDevinCredentials(): string | undefined {
-  const candidates = [
-    devinCredentialPath(),
-    path.join(os.homedir(), '.config', 'devin', 'credentials.toml'),
-  ];
-  for (const filePath of candidates) {
-    try {
-      if (!existsSync(filePath)) continue;
-      const stat = lstatSync(filePath);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_DEVIN_CREDENTIAL_BYTES)
-        continue;
-      const content = readFileSync(filePath, 'utf8');
-      if (validateDevinCredentialsToml(content)) return content;
-    } catch {
-      // Try the alternate CLI data directory.
-    }
-  }
-  return undefined;
-}
-
-export function validateDevinCredentialsToml(toml: string): boolean {
-  if (Buffer.byteLength(toml, 'utf8') > MAX_DEVIN_CREDENTIAL_BYTES) return false;
-  try {
-    const parsed = parseToml(toml) as Record<string, unknown>;
-    const token = parsed.api_token;
-    return typeof token === 'string' && token.trim().length >= 16 && token.length <= 16_384;
-  } catch {
-    return false;
-  }
-}
-
-function runDevinLogin(signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error('Devin connection cancelled.'));
-    let settled = false;
-    let outputBytes = 0;
-    let captured = '';
-    const child = spawn('devin', ['auth', 'login'], {
-      cwd: os.homedir(),
-      env: process.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    const finish = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      signal?.removeEventListener('abort', onAbort);
-      if (error) reject(error);
-      else resolve();
-    };
-    const onAbort = () => {
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 2_000).unref();
-      finish(new Error('Devin connection cancelled.'));
-    };
-    const timeout = setTimeout(() => {
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 2_000).unref();
-      finish(
-        new Error(
-          'Devin login timed out. Try `devin auth login --force-manual-token-flow` in a terminal.',
-        ),
-      );
-    }, DEVIN_LOGIN_TIMEOUT_MS);
-    timeout.unref();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const collect = (chunk: Buffer) => {
-      if (outputBytes >= 8_192) return;
-      const bounded = chunk.subarray(0, 8_192 - outputBytes);
-      captured += bounded.toString('utf8');
-      outputBytes += bounded.length;
-    };
-    child.stdout?.on('data', collect);
-    child.stderr?.on('data', collect);
-    child.once('error', (error) => {
-      const detail =
-        (error as NodeJS.ErrnoException).code === 'ENOENT'
-          ? 'Devin CLI is not installed. Install it, then connect again.'
-          : 'Could not start Devin CLI login.';
-      finish(new Error(detail));
-    });
-    child.once('close', (code) => {
-      if (signal?.aborted) return finish(new Error('Devin connection cancelled.'));
-      if (code !== 0)
-        return finish(
-          new Error(
-            'Devin login did not complete. Try `devin auth login --force-manual-token-flow` in a terminal.',
-          ),
-        );
-      if (!readDevinCredentials()) {
-        // Do not surface CLI output here; it can contain authentication material.
-        void captured;
-        return finish(new Error('Devin login finished, but no usable credentials file was found.'));
-      }
-      finish();
-    });
-  });
-}
-
 function settingsHaveKey(settings: AppSettings, provider: AgentProvider): boolean {
   switch (provider) {
     case 'openai':
@@ -292,7 +168,7 @@ function localReadiness(
       connected: hostLogin || savedApiKey,
       codexAuth: { hostLogin, savedApiKey },
       detail: hostLogin
-        ? 'Your Codex login is available for a session grant.'
+        ? 'Sign in on the worker. A reusable login copy is available only for your trusted targets.'
         : savedApiKey
           ? 'Choose the saved OpenAI API key or sign in on the worker.'
           : 'Sign in on the worker when starting a session.',
@@ -314,6 +190,14 @@ function localReadiness(
 
 function providerStatus(provider: AgentProvider, settings: AppSettings): CloudAgentProviderStatus {
   const isEnabled = enabled(provider);
+  if (provider === 'claude')
+    return {
+      provider,
+      enabled: isEnabled,
+      connected: false,
+      connectionState: 'disconnected',
+      detail: 'Interactive terminal only. Sign in inside Claude Code on each new worker.',
+    };
   if (validConnectable(provider) && connectingProviders.has(provider)) {
     return { provider, enabled: isEnabled, connected: false, connectionState: 'connecting' };
   }
@@ -326,7 +210,7 @@ function providerStatus(provider: AgentProvider, settings: AppSettings): CloudAg
         enabled: isEnabled,
         connected: false,
         connectionState: 'expired',
-        detail: 'Cursor SDK key expired. Connect again.',
+        detail: 'Grok Build SDK key expired. Connect again.',
       };
     }
     const key = decryptCredential('cursor');
@@ -337,35 +221,10 @@ function providerStatus(provider: AgentProvider, settings: AppSettings): CloudAg
         enabled: isEnabled,
         connected: false,
         connectionState: 'locked',
-        detail: 'Unlock credential storage to use Cursor.',
+        detail: 'Unlock credential storage to use Grok Build.',
       };
     }
     return { provider, enabled: isEnabled, connected: false, connectionState: 'disconnected' };
-  }
-  if (provider === 'devin') {
-    const stored = decryptCredential('devin');
-    if (stored && validateDevinCredentialsToml(stored.secret)) {
-      return { provider, enabled: isEnabled, connected: true, connectionState: 'connected' };
-    }
-    if (row('devin')?.credential_blob && secretStatus.state !== 'ready') {
-      return {
-        provider,
-        enabled: isEnabled,
-        connected: false,
-        connectionState: 'locked',
-        detail: 'Unlock credential storage to use Devin.',
-      };
-    }
-    const localAvailable = row('devin') === undefined && Boolean(readDevinCredentials());
-    return {
-      provider,
-      enabled: isEnabled,
-      connected: false,
-      connectionState: 'disconnected',
-      detail: localAvailable
-        ? 'Devin CLI credentials are available on this device. Connect to reuse them.'
-        : 'Connect to sign in to Devin.',
-    };
   }
   if (provider !== 'codex' && secretStatus.state !== 'ready') {
     return {
@@ -389,7 +248,9 @@ export function getCloudAgentSettings(): CloudAgentSettingsSnapshot {
   const settings = getSettings();
   return {
     mezairCloudAgentsEnabled: isMezairCloudAgentsEnabled(),
-    providers: PROVIDERS.map((provider) => providerStatus(provider, settings)),
+    providers: PROVIDERS.filter(validProvider).map((provider) =>
+      providerStatus(provider, settings),
+    ),
   };
 }
 
@@ -442,50 +303,42 @@ export async function connectCloudAgentProvider(
   const timeout = setTimeout(() => {
     timedOut = true;
     abortController.abort();
-  }, DEVIN_LOGIN_TIMEOUT_MS);
+  }, SDK_LOGIN_TIMEOUT_MS);
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    if (provider === 'cursor') {
-      const { Cursor } = await import('@cursor/sdk');
-      const result = await Cursor.auth.login({
-        store: null,
-        apiKeyTtlMs: CURSOR_KEY_TTL_MS,
-        apiKeyName: 'Mezair Cloud Agents',
-        signal: abortController.signal,
-        openBrowser: async (loginUrl: string) => {
-          const url = new URL(loginUrl);
-          if (url.protocol !== 'https:' || !['cursor.com', 'www.cursor.com'].includes(url.hostname))
-            throw new Error('Grok Build returned an unexpected sign-in URL.');
-          await shell.openExternal(url.toString());
-        },
-      });
-      if (abortController.signal.aborted) throw new Error('Grok Build connection cancelled.');
-      if (!result.apiKey?.trim() || result.apiKey.length > 16_384)
-        throw new Error('Grok Build login returned an invalid API key.');
-      if (!Number.isFinite(result.apiKeyExpiresAtMs) || result.apiKeyExpiresAtMs <= Date.now())
-        throw new Error('Grok Build login returned an expired API key.');
-      saveCredential(provider, result.apiKey, result.apiKeyExpiresAtMs);
-    } else {
-      let content = decryptCredential('devin')?.secret ?? readDevinCredentials();
-      if (!content) {
-        await runDevinLogin(abortController.signal);
-        if (abortController.signal.aborted) throw new Error('Devin connection cancelled.');
-        content = readDevinCredentials();
-      }
-      if (!content) throw new Error('Devin credentials could not be read after login.');
-      if (abortController.signal.aborted) throw new Error('Devin connection cancelled.');
-      saveCredential(provider, content);
-    }
+    const { Cursor } = await import('@cursor/sdk');
+    const result = await Cursor.auth.login({
+      store: null,
+      apiKeyTtlMs: CURSOR_KEY_TTL_MS,
+      apiKeyName: 'Mezair Cloud Agents',
+      signal: abortController.signal,
+      openBrowser: async (loginUrl: string) => {
+        const url = new URL(loginUrl);
+        if (
+          url.protocol !== 'https:' ||
+          url.username ||
+          url.password ||
+          url.port ||
+          !['cursor.com', 'www.cursor.com'].includes(url.hostname)
+        )
+          throw new Error('Grok Build returned an unexpected sign-in URL.');
+        await shell.openExternal(url.toString());
+      },
+    });
+    if (abortController.signal.aborted) throw new Error('Grok Build connection cancelled.');
+    if (!result.apiKey?.trim() || result.apiKey.length > 16_384)
+      throw new Error('Grok Build login returned an invalid API key.');
+    if (!Number.isFinite(result.apiKeyExpiresAtMs) || result.apiKeyExpiresAtMs <= Date.now())
+      throw new Error('Grok Build login returned an expired API key.');
+    saveCredential(provider, result.apiKey, result.apiKeyExpiresAtMs);
     setCloudAgentProviderConnecting(provider, false);
     return { snapshot: getCloudAgentSettings() };
-  } catch (error) {
+  } catch {
     const message = abortController.signal.aborted
-      ? `${provider === 'cursor' ? 'Cursor SDK' : 'Devin'} connection ${timedOut ? 'timed out.' : 'cancelled.'}`
-      : provider === 'cursor'
-        ? 'Cursor sign-in could not be completed. Check the browser flow and try again.'
-        : error instanceof Error
-          ? error.message
-          : 'Devin login could not be completed.';
+      ? timedOut
+        ? 'Grok Build connection timed out.'
+        : 'Grok Build connection cancelled.'
+      : 'Grok Build sign-in could not be completed. Check the browser flow and try again.';
     setCloudAgentProviderConnecting(provider, false);
     return { snapshot: getCloudAgentSettings(), error: message };
   } finally {
@@ -511,11 +364,12 @@ export function disconnectCloudAgentProvider(
 
 export function readCloudAgentCredential(provider: AgentProvider): {
   env: Record<string, string>;
-  devinCredentialsToml?: string;
 } {
   validateCloudAgentProvider(provider);
   const settings = getSettings();
   switch (provider) {
+    case 'claude':
+      throw new Error('Claude Code uses native terminal sign-in only.');
     case 'codex': {
       const token = settings.openaiApiKey?.trim();
       return { env: usableOpenAiKey(token) ? { OPENAI_API_KEY: token } : {} };
@@ -544,8 +398,6 @@ export function readCloudAgentCredential(provider: AgentProvider): {
       };
     case 'cursor':
       return { env: { CURSOR_API_KEY: decryptCredential('cursor')!.secret } };
-    case 'devin':
-      return { env: {}, devinCredentialsToml: decryptCredential('devin')!.secret };
   }
 }
 

@@ -101,6 +101,9 @@ export interface SyncDevice {
   revoked: boolean;
   createdAt: string;
   self: boolean;
+  provider?: string;
+  /** Local provisioning receipt. Permits a reviewed task, never account key delivery. */
+  customerWorker?: boolean;
   /** Ephemeral cloud environments do not consume a person-device slot. */
   enrollmentClass?: 'device' | 'ephemeral';
   /** Local keyring trust used by existing target pickers. Never infer this from account trust. */
@@ -283,6 +286,7 @@ export type SyncInitiateHandoffResult =
 
 /** Local ownership mirror + live handoff rows for one chat session. */
 export interface SessionMeshState {
+  signInAttemptId?: string;
   ownership: {
     state: 'owned' | 'relinquished';
     generation: number;

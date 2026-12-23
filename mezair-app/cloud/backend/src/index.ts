@@ -16,6 +16,8 @@ import { OPERATIONS, type OperationName } from '../../contract/operations';
 import type { ErrorCode } from '../../contract/envelope';
 import { validateSessionAttestParams } from '../../contract/companion';
 import { selfHostAccountPage } from './account-page';
+import { LIVE_PATH } from './cloud-live';
+import { INCLUDED_PATH, MAX_INCLUDED_BYTES } from './hosted/cloud-inference';
 import { readBoundedBody } from './request-body';
 import { handleMeshMcp } from './mcp/transport';
 import { handleMcpOAuth, MCP_RESOURCE_PATH } from './mcp/oauth';
@@ -103,7 +105,7 @@ async function authenticate(request: Request, env: Env): Promise<VerifiedAuth | 
 function forwardToAccount(
   env: Env,
   auth: VerifiedAuth,
-  init: { method: string; headers: Headers; body?: string },
+  init: { method: string; headers: Headers; body?: string; path?: string },
 ): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('x-mezair-account', auth.accountId);
@@ -117,7 +119,7 @@ function forwardToAccount(
   const id = env.ACCOUNT.idFromName(auth.accountId);
   const stub = env.ACCOUNT.get(id);
   return stub.fetch(
-    new Request('https://internal.mezair/v1/rpc', {
+    new Request('https://internal.mezair' + (init.path ?? '/v1/rpc'), {
       method: init.method,
       headers,
       ...(init.body === undefined ? {} : { body: init.body }),
@@ -233,6 +235,33 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       }
       return forwardAuthRoute(env, authRoute, request, bodyText);
     }
+  }
+
+  if (
+    LIVE_PATH.test(path) &&
+    request.method === 'GET' &&
+    request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+  ) {
+    const auth = await authenticate(request, env);
+    if (!auth) return rpcErrorResponse(undefined, 'unauthenticated');
+    return forwardToAccount(env, auth, {
+      path,
+      method: 'GET',
+      headers: new Headers({ Upgrade: 'websocket' }),
+    });
+  }
+  if (path === INCLUDED_PATH && request.method === 'POST') {
+    const auth = await authenticate(request, env);
+    if (!auth || auth.enrollmentClass !== 'ephemeral' || !auth.environmentId)
+      return rpcErrorResponse(undefined, 'forbidden');
+    const body = await readBoundedBody(request, MAX_INCLUDED_BYTES);
+    if (body === null) return rpcErrorResponse(undefined, 'payload-too-large');
+    return forwardToAccount(env, auth, {
+      path,
+      method: 'POST',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      body,
+    });
   }
 
   if (path === '/v1/rpc') {

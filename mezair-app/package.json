@@ -1,6 +1,6 @@
 {
   "name": "mezair",
-  "version": "0.8.9",
+  "version": "0.8.10",
   "description": "Mezair developer mission control",
   "main": "out/main/index.js",
   "type": "module",
@@ -19,6 +19,7 @@
     "prebuild": "pnpm run rebuild:native:electron",
     "build": "electron-vite build",
     "build:daemon": "node scripts/build-daemon.mjs",
+    "verify:cloud-inference": "node scripts/verify-cloud-inference.mjs",
     "verify:mesh-devices": "node scripts/verify-mesh-devices.mjs",
     "verify:daemon-device-auth": "node scripts/verify-daemon-device-auth.mjs",
     "staging:status": "node --experimental-strip-types scripts/staging-status.mjs",
@@ -59,7 +60,6 @@
     "@mezair/registry-cli": "file:../mezair-registry/apps/cli",
     "@noble/post-quantum": "0.7.1",
     "@sentry/electron": "^7.20.0",
-    "@vercel/sandbox": "3.2.2",
     "abort-controller": "^3.0.0",
     "ansi-regex": "^6.4.0",
     "balanced-match": "^1.0.2",

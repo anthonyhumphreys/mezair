@@ -13,26 +13,19 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 
-ARG CODEX_CLI_VERSION=0.154.0
+ARG CODEX_CLI_VERSION=0.177.1
 COPY install-codex-cli.sh ./install-codex-cli.sh
 RUN CODEX_CLI_VERSION="$CODEX_CLI_VERSION" sh ./install-codex-cli.sh
 
-# Cursor publishes pinned, architecture-specific tarballs. Devin publishes
-# versioned Linux installers which validate downloaded bundles against the
-# vendor manifest.
-ARG TARGETARCH
-ARG CURSOR_CLI_VERSION=2026.09.10-fd3934a
-ARG DEVIN_CLI_VERSION=3000.11.3
-COPY install-cursor-cli.sh ./
-RUN TARGETARCH="$TARGETARCH" CURSOR_CLI_VERSION="$CURSOR_CLI_VERSION" sh ./install-cursor-cli.sh
-
-COPY install-devin-cli.sh ./
-RUN DEVIN_CLI_VERSION="$DEVIN_CLI_VERSION" bash ./install-devin-cli.sh
-
-ENV PATH="/root/.local/bin:${PATH}"
-
 COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+RUN npm install --omit=dev --include=optional --no-audit --no-fund \
+  && node --input-type=module -e 'import {Agent} from "@cursor/sdk"; import {createRequire} from "node:module"; const require=createRequire(import.meta.url); require.resolve("@cursor/sdk-linux-"+process.arch+"/package.json"); if (!Agent.create) process.exit(1)'
+
+# Only build the interactive pilot into an image after vendor review.
+ARG ENABLE_CLAUDE_TERMINAL=false
+RUN if [ "$ENABLE_CLAUDE_TERMINAL" = true ]; then \
+  npm install --no-save --include=optional --no-audit --no-fund @anthropic-ai/claude-code@2.1.353 \
+  && ./node_modules/.bin/claude --version | grep -F 2.1.353; fi
 
 COPY mezair-daemon.mjs boot.mjs snapshot-lifecycle.mjs ./
 COPY mezair-worker-boot ./bin/mezair-worker-boot

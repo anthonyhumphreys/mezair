@@ -1,3 +1,14 @@
 #!/bin/sh
 # Stable entrypoint provisioners invoke. All logic lives in boot.mjs.
+set -eu
+# Cloudflare generates this CA at container start for restricted HTTPS egress.
+# Keep it process scoped. A snapshot must never trust an earlier instance's CA.
+cert=/etc/cloudflare/certs/cloudflare-containers-ca.crt
+if [ -s "$cert" ]; then
+  export NODE_EXTRA_CA_CERTS="$cert"
+  export SSL_CERT_FILE="$cert"
+  export GIT_SSL_CAINFO="$cert"
+  export CODEX_CA_CERTIFICATE="$cert"
+  export CURL_CA_BUNDLE="$cert"
+fi
 exec node /opt/mezair/boot.mjs "$@"

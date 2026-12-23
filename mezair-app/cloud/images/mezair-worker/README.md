@@ -1,25 +1,8 @@
 # mezair-worker image
 
-The generic OCI and Cloudflare Sandbox images run the headless Mezair daemon as
-an ephemeral Mesh worker and install the runtimes needed by all six managed
-cloud providers: Codex, Grok Build, Devin, OpenAI, Azure, and LLMGateway. Codex,
-OpenAI, Azure, and LLMGateway use the pinned Codex CLI. Grok Build and Devin use
-their own ACP-capable CLIs. The image build installs no provider credentials
-or interactive login state.
-
-## Layout
-
-| File                    | Purpose                                                                                                                |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `boot.mjs`              | Validates bootstrap, prepares unattended vault storage, enrolls with a single-use code, then runs under a TTL watchdog |
-| `mezair-worker-boot`     | `/bin/sh` entrypoint provisioners invoke (`/opt/mezair/bin/mezair-worker-boot`)                                          |
-| `Dockerfile`            | Generic OCI image (Vercel VCR, AWS microVM rootfs base, local dev)                                                     |
-| `Dockerfile.cloudflare` | `cloudflare/sandbox:next` variant for the Cloudflare provisioner                                                       |
-| `install-codex-cli.sh`  | Installs the pinned Codex CLI version and checks its reported version                                                  |
-| `install-cursor-cli.sh` | Installs pinned Cursor Agent CLI for the image architecture and checks its version and ACP help                        |
-| `install-devin-cli.sh`  | Installs pinned Devin CLI through its versioned installer and checks its version and ACP help                          |
-| `package.json`          | Daemon externals (`better-sqlite3`, `node-pty`) — keep versions in step with `mezair-app/package.json`                  |
-| `prepare.sh`            | Copies `dist-daemon/mezair-daemon.mjs` into the build context                                                           |
+The generic OCI and Cloudflare Sandbox images run the headless Mezair daemon
+as a temporary Mesh worker. No account login, provider credential or key for
+included inference belongs in either image.
 
 ## Build
 
@@ -31,24 +14,10 @@ cd cloud/images/mezair-worker
 docker build -f Dockerfile -t mezair-worker .
 ```
 
-The image pins Codex CLI `0.154.0` to the version managed by
-`src/main/services/codex-runtime.service.ts`, Cursor CLI
-`2026.09.10-fd3934a`, and Devin CLI `3000.11.3`. Builds check installed
-versions and Cursor/Devin ACP command help without authenticating. Cursor
-artifacts are pinned by release ID (the vendor installer exposes no checksum
-for that package); Devin's versioned installer verifies download checksums
-against Cognition's release manifest. The generic image
-supports arm64 and the Cloudflare image amd64; both vendors publish Linux
-packages for those architectures. Override a pin only when updating
-compatibility evidence:
-
-```sh
-docker build -f Dockerfile \
-  --build-arg CODEX_CLI_VERSION=0.154.0 \
-  --build-arg CURSOR_CLI_VERSION=2026.09.10-fd3934a \
-  --build-arg DEVIN_CLI_VERSION=3000.11.3 \
-  -t mezair-worker .
-```
+Build and test both Linux amd64 and arm64 for generic OCI. Exercise the
+Cloudflare variant on the architecture configured for Sandbox. The build
+checks the pinned Codex CLI and imports the matching Grok Build SDK package.
+Keep the Node runtime at 22.13 or later for the SDK and SQLite.
 
 For Cloudflare, the wrangler `containers[].image` in `cloud/provisioner`
 points at `Dockerfile.cloudflare`. Run `./prepare.sh` before
@@ -61,24 +30,32 @@ availability from its base image. Curl and CA certificates support CLI
 downloads. See the [deployment runbook](../../../docs/runbooks/hosted-sync/deploy.md)
 for hosted and self-hosted branch-testing commands.
 
-## Agent CLI installation
+Interactive Cloud Agent chats receive a pinned checkout over a separate
+encrypted task channel, including on customer-owned workers. Each chat gets
+a separate directory. Do not provision Git credentials for this transfer.
+See the [operator guide](../../CLOUD_AGENTS.md) for limits and exclusions.
 
-Codex is installed from the official npm package at the app's managed runtime
-pin and handles Codex, OpenAI, Azure, and LLMGateway provider selections. It
-uses an encrypted account-auth cache copied from the launching host by default,
-or an optional explicitly granted API key. The image contains no login state.
-A host-cache grant is written to a private, session-scoped Codex home; subsequent
-turns preserve the worker's refreshed credentials and native session files.
-The source cache is never overwritten. A missing host cache fails launch early;
-Codex device-code sign-in on the worker remains an explicit fallback. Cursor
-Agent and Devin CLI are installed at their own pins and provide the
-`cursor-agent` and `devin` ACP executables used by the desktop runtime. Their
-CLI presence does not include login state or API keys; the worker must receive
-credentials through the existing provider-specific credential flow. Cursor
-and Devin ACP help is checked during image build, without starting an ACP
-session that may require account access. All vendor package downloads require
-build-time network access. The image still needs a successful build in the
-target environment before a release can claim image-execution validation.
+## Agent runtimes
+
+- Codex, OpenAI, Azure and LLM Gateway use the pinned Codex CLI (0.177.1).
+  Sign in to Codex in a private worker home. A trusted customer worker can
+  also accept an explicitly approved reusable login. Managed workers cannot.
+  The optional included route uses the local Responses bridge and a separate
+  home, with no access to the operator's OpenAI API key.
+- Grok Build uses `@cursor/sdk` 1.0.40 in local mode. Install optional native
+  dependencies for the target platform. Keep the SDK connection separate from
+  the provider-operated Grok Build Cloud API key. The image includes neither
+  the legacy Cursor CLI nor Devin.
+- Claude Code is an optional interactive pilot. Only after commercial and
+  transport review, supply `--build-arg ENABLE_CLAUDE_TERMINAL=true` to install
+  the unmodified CLI. Desktop requires `MEZAIR_CLAUDE_TERMINAL_ENABLED=true`
+  and managed workers require the separate `claude-terminal` route. Use the
+  CLI for both authentication and approvals. No automated prompts or OAuth
+  callback pass through Chat. Check [Anthropic’s network guidance](https://code.claude.com/docs/en/network-config)
+  before enabling this image. The managed route requires `api.anthropic.com`,
+  `platform.claude.com`, `claude.ai` and `claude.com`. Test every native
+  authentication method, including browser-based SSO from the user's device.
+  If network restrictions block an authentication method, keep the route off.
 
 ## Bootstrap contract
 
@@ -93,12 +70,13 @@ Provisioners deliver a JSON document to the boot script, first channel wins:
 {
   "kind": "mezair.mesh-environment",
   "schemaVersion": "0.2",
-  "environmentId": "env_…",
-  "provider": "cloudflare-sandbox",
+  "environmentId": "remote-b823cbba-19a4-4cec-9a23-e4d8a8979674",
+  "provider": "mezair-managed",
+  "cloudAgentRoute": "mezair-included",
   "backendUrl": "https://sync.mezair.dev",
   "enrollmentCode": "mezair-ec-…",
   "ttlSeconds": 1800,
-  "networkPolicy": { "allowOutbound": ["*"] }
+  "networkPolicy": ["sync.mezair.dev", "github.com"]
 }
 ```
 
@@ -135,17 +113,25 @@ credentials are not automatically transferred.
   environment enrollment on connect.
 - Stops at `ttlSeconds`: SIGTERM first, then SIGKILL after 60 seconds; expiry
   exits 0.
-- On Cloudflare container replacement, the provisioner obtains a fresh
-  single-use enrollment code for the replacement attempt.
+- Before a managed snapshot, the supervisor stops writers, clears worker
+  authentication state, prunes private login directories and checks for unsafe
+  links. Any failure stops checkpoint creation. A resume gets a fresh vault
+  and enrollment. Codex can require another sign-in to the same account.
+  The managed Cloudflare provisioner installs an HTTPS host policy before
+  boot. Validate each destination and TLS trust chain on an actual deployment.
 
 ## Local acceptance
 
 From `mezair-app` with Node-native dependencies, run `pnpm verify:mesh-devices`.
 This exercises `boot.mjs` and the standalone daemon against a disposable
-backend. It checks a pinned clone, sealed replies, idle suspension, resume
-with a fresh identity and vault, and slot release. The provisioning binding,
-SSH transport and provider are local test doubles. Test the built image and
-network access on the target platform separately.
+backend. It checks encrypted checkout with Git transport disabled, sealed
+replies, idle suspension, resume with a fresh identity and vault, patch
+retrieval and slot release. The provisioning binding and provider are local
+test doubles. Run `pnpm verify:cloud-inference` from `mezair-app` with the
+pinned Codex CLI before updating either image. It exercises a real local
+shell command with a synthetic model tool call, checks token isolation and
+counts both model requests. Test the built image and network access on the
+target platform separately.
 
 ## Per-provider notes
 
@@ -156,11 +142,11 @@ network access on the target platform separately.
   `Dockerfile.cloudflare`; the provisioner worker `exec`s the entrypoint with
   `MEZAIR_BOOTSTRAP_JSON` in env. Keep the base tag aligned with the
   `@cloudflare/sandbox@next` package line.
-- **Vercel (`vercel-sandbox`)** — `imageRef` points at this image in a registry
-  Vercel can pull; the adapter runs the entrypoint with bootstrap JSON in env.
+- **Vercel (`vercel-sandbox`)** uses a digest pinned in the customer's
+  [project provisioner](../../vercel-provisioner/README.md). The customer
+  configures egress there. Only the bootstrap is passed into the command.
 - **Mezair-managed (`mezair-managed`)** — uses the Cloudflare image through the
   hosted provisioner behind the backend's `MANAGED_PROVISIONER` binding.
 
-The Grok Build provider in these images uses the pinned legacy Cursor CLI.
-It authenticates with the Cursor SDK credential. Unified Grok Build CLI
-sign-in uses a separate credential flow.
+See the [operator guide](../../CLOUD_AGENTS.md) for private route configuration
+and release gates.

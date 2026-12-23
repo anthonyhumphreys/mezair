@@ -3090,7 +3090,7 @@ export class SessionCoordinator extends DurableObject<Env> {
       .exec(
         `SELECT enrollment_id, installation_id, display_name,
                 credential_generation, revoked_at, created_at,
-                enrollment_class, provider, enrollment_expires_at, environment_id, trust_state,
+                enrollment_class, provider, created_by, enrollment_expires_at, environment_id, trust_state,
                 proof_method, trust_source, identity_pub, identity_bound_at
          FROM device_sessions WHERE account_id = ? ORDER BY created_at ASC`,
         accountId,
@@ -3120,6 +3120,11 @@ export class SessionCoordinator extends DurableObject<Env> {
         ...(row.enrollment_class === null || row.enrollment_class === 'device'
           ? {}
           : { enrollmentClass: row.enrollment_class as EnrollmentClass }),
+        ...(row.enrollment_class === 'ephemeral' &&
+        selfEnrollmentId !== null &&
+        row.created_by === selfEnrollmentId
+          ? { issuedBySelf: true as const }
+          : {}),
         ...(typeof row.provider === 'string' ? { provider: row.provider } : {}),
         ...(row.enrollment_expires_at === null
           ? {}

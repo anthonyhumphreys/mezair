@@ -169,6 +169,7 @@ try {
       ['index.html', 'checkReview'],
       ['chat-view.html', 'checkChatView'],
       ['recovery.html', 'checkRecovery'],
+      ['cloud-agent.html', 'checkCloudAgent'],
     ]) {
       console.log(`Checking ${page} at ${width}px`);
       const { targetId } = await cdp.command('Target.createTarget', { url: 'about:blank' });

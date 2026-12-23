@@ -1,4 +1,17 @@
-import { env, SELF } from 'cloudflare:test';
+import { PROTOCOL } from '../../contract/version';
+import type { RpcResponse } from '../../contract/envelope';
+import type { JobCreateResult, JobClaimResult } from '../../contract/jobs';
+import type { EnvironmentLimitsResult, EnvironmentGetResult } from '../../contract/environment';
+import { expectSuccess } from './helpers';
+import {
+  managedCapacity,
+  reserveCompute,
+  settleCompute,
+  reserveInference,
+} from '../src/hosted/cloud-agent-usage';
+import { recordInference } from '../src/hosted/cloud-inference';
+import { setSyncAccountLink } from '../src/hosted/store';
+import { env, SELF, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostedEntitlement } from '../../contract/entitlements';
@@ -38,6 +51,17 @@ const ANNUAL_PRICE = 'price_test_annual';
 const POST_PREVIEW = PREVIEW_END_MS + 30 * DAY;
 
 const ENV_DEFAULTS: Record<string, string> = {
+  HOSTED_BILLING_ENFORCEMENT: 'false',
+  STRIPE_PRICE_CLOUD_AGENTS_MONTHLY: '',
+  CLOUD_AGENTS_COMPUTE_SECONDS: '',
+  CLOUD_AGENTS_INCLUDED_REQUESTS: '',
+  CLOUD_AGENTS_INCLUDED_MODEL: '',
+  CLOUD_AGENTS_MONTHLY_PENCE: '',
+  CLOUD_AGENTS_CHECKOUT_ENABLED: '',
+  CLOUD_AGENTS_ROUTES: '',
+  CLOUD_AGENTS_OPENAI_KEY: '',
+  CLOUD_AGENTS_ALLOWED_HOSTS: '',
+  MEZAIR_PUBLIC_API_URL: 'https://backend.example.com/v1/',
   STRIPE_SECRET_KEY: 'sk_test_fake',
   STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
   WORKOS_API_KEY,
@@ -656,6 +680,344 @@ describe('invoice webhooks', () => {
       .run();
     return { account, subscriptionId, customerId };
   }
+
+  it('requires both a paid base and a separately paid add-on, fences retries and reconciles term usage', async () => {
+    const { account, customerId, subscriptionId } = await seedSubscription({ hasPaidInvoice: 1 });
+    const accountId = 'test-' + crypto.randomUUID();
+    await setSyncAccountLink(hostedDb(), account.id, accountId);
+    const addOnId = 'sub_' + crypto.randomUUID().replaceAll('-', '');
+    const price = 'price_private_agents';
+    const checkout = () =>
+      signedHostedPost('/internal/hosted/checkout', {
+        workosUserId: account.workos_user_id,
+        workosClientId: account.workos_client_id,
+        interval: 'month',
+        planKey: 'cloud_agents',
+      });
+    expect((await checkout()).status).toBe(503);
+    Object.assign(env, {
+      HOSTED_BILLING_ENFORCEMENT: 'true',
+      STRIPE_PRICE_CLOUD_AGENTS_MONTHLY: price,
+      CLOUD_AGENTS_COMPUTE_SECONDS: '600',
+      CLOUD_AGENTS_INCLUDED_REQUESTS: '2',
+      CLOUD_AGENTS_INCLUDED_MODEL: 'model-test',
+      CLOUD_AGENTS_MONTHLY_PENCE: '123',
+      CLOUD_AGENTS_CHECKOUT_ENABLED: 'true',
+      CLOUD_AGENTS_ROUTES: 'mezair-included',
+      CLOUD_AGENTS_OPENAI_KEY: 'test-only',
+      CLOUD_AGENTS_ALLOWED_HOSTS: 'backend.example.com',
+    });
+    // No Stripe requests are stubbed yet. A compute-only plan requires
+    // a customer-funded route. A sold bundle requires its own funded route.
+    Object.assign(env, { CLOUD_AGENTS_INCLUDED_REQUESTS: '0' });
+    expect((await checkout()).status).toBe(503);
+    Object.assign(env, {
+      CLOUD_AGENTS_INCLUDED_REQUESTS: '2',
+      CLOUD_AGENTS_ROUTES: 'codex-account',
+    });
+    expect((await checkout()).status).toBe(503);
+    Object.assign(env, {
+      CLOUD_AGENTS_ROUTES: 'mezair-included,codex-account',
+      CLOUD_AGENTS_OPENAI_KEY: '  ',
+    });
+    expect((await checkout()).status).toBe(503);
+    Object.assign(env, {
+      CLOUD_AGENTS_ROUTES: 'mezair-included',
+      CLOUD_AGENTS_OPENAI_KEY: 'test-only',
+    });
+    expect(hostedPlanForPrice(env, price, 'year', 1)).toBe('unsupported');
+    expect(hostedPlanForPrice(env, price, 'month', 2)).toBe('unsupported');
+    expect(
+      hostedPlanForPrice({ ...env, STRIPE_PRICE_SYNC_MONTHLY: price }, price, 'month', 1),
+    ).toBe('unsupported');
+    await stubStripe('GET', '/v1/prices/' + price, {
+      id: price,
+      active: true,
+      livemode: false,
+      currency: 'gbp',
+      unit_amount: 123,
+      recurring: { interval: 'month', interval_count: 1 },
+    });
+    await stubStripe('POST', '/v1/checkout/sessions', {
+      id: 'cs_addon',
+      status: 'open',
+      customer: customerId,
+      url: 'https://checkout.stripe.com/test',
+    });
+    expect((await checkout()).status).toBe(200);
+    const stub = env.ACCOUNT.get(env.ACCOUNT.idFromName(accountId));
+    const capacity = () =>
+      runInDurableObject(stub, async (_, state) =>
+        managedCapacity(env, state.storage.sql, accountId, Date.now()),
+      );
+    await expect(capacity()).rejects.toThrow('forbidden');
+    const invoice = modernInvoice(addOnId, { id: 'in_agents' });
+    const sub = stripeSubscription(customerId, {
+      id: addOnId,
+      latest_invoice: { id: invoice.id, status: 'paid' },
+    });
+    (sub.items as { data: { price: { id: string } }[] }).data[0].price.id = price;
+    // First delivery may precede the subscription event. Resolve the owner,
+    // then re-read latest_invoice before crediting the paid term.
+    await stubStripe('GET', '/v1/subscriptions/' + addOnId, sub);
+    await stubStripe('GET', '/v1/subscriptions/' + addOnId, sub);
+    const event = stripeEvent('evt_' + crypto.randomUUID(), 'invoice.paid', invoice);
+    expect((await postWebhook(event)).status).toBe(200);
+    expect(await subscriptionRow(addOnId)).toMatchObject({
+      plan_key: 'cloud_agents',
+      has_paid_invoice: 1,
+    });
+    const caps = await capacity();
+    expect(caps).toMatchObject({
+      maxTtlSeconds: 600,
+      maxConcurrent: 1,
+      allowance: {
+        computeSecondsRemaining: 600,
+        includedRequestsRemaining: 2,
+        includedModel: 'model-test',
+      },
+    });
+    const now = Date.now();
+    await runInDurableObject(stub, (_, state) => {
+      const sql = state.storage.sql;
+      reserveCompute(sql, caps, 'boot1', 500, now);
+      expect(() => reserveCompute(sql, caps, 'boot2', 101, now)).toThrow('quota-exceeded');
+      settleCompute(sql, 'boot1', now + 20501);
+      settleCompute(sql, 'boot1', now + 23000);
+      reserveCompute(sql, caps, 'boot1', 579, now + 21000);
+      reserveInference(sql, caps, 'attempt', 'a', now);
+      expect(() => reserveInference(sql, caps, 'attempt', 'a', now)).toThrow('conflict');
+      expect(() => reserveInference(sql, caps, 'attempt', 'b', now)).toThrow('conflict');
+      recordInference(sql, 'a', { state: 'unknown' });
+      reserveInference(sql, caps, 'attempt', 'b', now);
+      expect(() => reserveInference(sql, caps, 'attempt', 'c', now)).toThrow('quota-exceeded');
+      recordInference(sql, 'b', { state: 'rejected' });
+      reserveInference(sql, caps, 'attempt', 'c', now);
+      recordInference(sql, 'c', { state: 'completed', input: 77, output: 9 });
+    });
+    expect((await postWebhook(event)).status).toBe(200);
+    expect(await capacity()).toMatchObject({
+      maxTtlSeconds: 0,
+      allowance: { includedRequestsRemaining: 0 },
+    });
+    await hostedDb()
+      .prepare('UPDATE stripe_subscriptions SET paid_through=? WHERE stripe_subscription_id=?')
+      .bind(now + 31 * DAY, addOnId)
+      .run();
+    expect((await capacity()).allowance?.includedRequestsRemaining).toBe(2);
+    await hostedDb()
+      .prepare('UPDATE stripe_subscriptions SET paid_through=? WHERE stripe_subscription_id=?')
+      .bind(now - 1, subscriptionId)
+      .run();
+    await expect(capacity()).rejects.toThrow('forbidden');
+  });
+
+  it('ties paid worker admission and included inference to the approved runtime, enrollment and attempt', async () => {
+    const { account, customerId } = await seedSubscription({ hasPaidInvoice: 1 });
+    const accountId = 'test-' + crypto.randomUUID();
+    await setSyncAccountLink(hostedDb(), account.id, accountId);
+    const now = Date.now(),
+      end = now + DAY;
+    await hostedDb()
+      .prepare(
+        `INSERT INTO stripe_subscriptions
+      (stripe_subscription_id,stripe_customer_id,billing_account_id,status,plan_key,interval,
+       current_period_end,paid_through,paid_seat_quantity,cancel_at_period_end,has_paid_invoice,
+       verified_at,created_at,updated_at)
+      VALUES (?,?,?,'active','cloud_agents','month',?,?,1,0,1,?,?,?)`,
+      )
+      .bind('sub_' + crypto.randomUUID(), customerId, account.id, end, end, now, now, now)
+      .run();
+    const bindings = {
+      HOSTED_BILLING_ENFORCEMENT: 'true',
+      STRIPE_PRICE_CLOUD_AGENTS_MONTHLY: 'price_private_agents',
+      CLOUD_AGENTS_COMPUTE_SECONDS: '600',
+      CLOUD_AGENTS_INCLUDED_REQUESTS: '2',
+      CLOUD_AGENTS_INCLUDED_MODEL: 'model-test',
+      CLOUD_AGENTS_MONTHLY_PENCE: '123',
+      CLOUD_AGENTS_ROUTES: 'mezair-included',
+      CLOUD_AGENTS_OPENAI_KEY: 'test-only',
+      CLOUD_AGENTS_ALLOWED_HOSTS: 'backend.example.com',
+      MEZAIR_PUBLIC_API_URL: 'https://backend.example.com',
+    };
+    const stub = env.ACCOUNT.get(env.ACCOUNT.idFromName(accountId));
+    await runInDurableObject(stub, (instance) => {
+      Object.assign((instance as unknown as { env: Env }).env, bindings);
+    });
+    const environmentId = 'remote-' + crypto.randomUUID();
+    const workerId = 'enr-worker';
+    function headers(worker: boolean) {
+      const headers = new Headers({
+        'content-type': 'application/json',
+        'x-mezair-account': accountId,
+        'x-mezair-enrollment': worker ? workerId : 'enr-source',
+        'x-mezair-enrollment-class': worker ? 'ephemeral' : 'device',
+      });
+      if (worker) headers.set('x-mezair-environment-id', environmentId);
+      return headers;
+    }
+    async function call(operation: string, params: unknown, worker = false) {
+      const response = await stub.fetch('https://internal.mezair/v1/rpc', {
+        method: 'POST',
+        headers: headers(worker),
+        body: JSON.stringify({
+          protocol: PROTOCOL,
+          requestId: crypto.randomUUID(),
+          operation,
+          params,
+        }),
+      });
+      return { status: response.status, body: (await response.json()) as RpcResponse };
+    }
+    async function ok<T = unknown>(operation: string, params: unknown, worker = false) {
+      return expectSuccess<T>(await call(operation, params, worker));
+    }
+    const limits = () => ok<EnvironmentLimitsResult>('environment.limits', {});
+    expect(await limits()).toMatchObject({
+      availableSlots: 1,
+      maxTtlSeconds: 600,
+      routes: ['mezair-included'],
+    });
+    const base = {
+      workspaceDefinitionRevision: 'ws',
+      repositories: [],
+      bootstrapDigest: 'none',
+      configVersions: {},
+    };
+    const provision = {
+      requestId: crypto.randomUUID(),
+      payloadHash: 'a'.repeat(64),
+      kind: 'provision-environment',
+      requestedTarget: {
+        kind: 'auto',
+        requirements: { capabilities: ['provision:mezair-managed'] },
+      },
+      inputManifest: {
+        ...base,
+        provider: 'mezair',
+        model: 'none',
+        inputs: {
+          provider: 'mezair-managed',
+          ttlSeconds: 300,
+          environmentId,
+          hostedRemoteChat: true,
+          cloudAgentRoute: 'mezair-included',
+        },
+      },
+    };
+    expect(
+      (
+        await call('job.create', {
+          ...provision,
+          inputManifest: {
+            ...provision.inputManifest,
+            inputs: { ...provision.inputManifest.inputs, cloudAgentRoute: 'openai-api' },
+          },
+        })
+      ).body,
+    ).toMatchObject({ error: { details: { reason: 'cloud-agent-route-disabled' } } });
+    await ok('environment.bootstrap', {
+      environmentId,
+      payload: 'mezair-ec-AAAAA-BBBBB-CCCCC-DDDDD',
+    });
+    const created = await ok<JobCreateResult>('job.create', provision);
+    const sweep = () =>
+      stub
+        .fetch('https://internal.mezair/internal/sweep', { method: 'POST' })
+        .then((r) => r.text());
+    await sweep();
+    expect((await ok<JobCreateResult>('job.create', provision)).job.id).toBe(created.job.id);
+    const { environment } = await ok<EnvironmentGetResult>('environment.get', { environmentId });
+    expect(environment.handle?.providerRef).toMatch(/^remote-/);
+    expect(environment.handle?.providerRef).not.toBe(environmentId);
+    expect(environment.handle?.cloudAgentRoute).toBe('mezair-included');
+    expect(await limits()).toMatchObject({ availableSlots: 0, maxTtlSeconds: 300 });
+    await ok(
+      'device.policy.publish',
+      { worker: { allowJobs: true, allowedSources: ['same-account'], maxConcurrentJobs: 1 } },
+      true,
+    );
+    await ok('worker.connect', {}, true);
+    const report = {
+      environmentId,
+      provider: 'mezair-managed',
+      state: 'enrolled',
+      enrollmentId: workerId,
+    };
+    expect(
+      (await call('environment.report', { ...report, handle: { providerRef: 'other' } }, true))
+        .body,
+    ).toMatchObject({ error: { details: { reason: 'managed-environment-read-only' } } });
+    await ok('environment.report', report, true);
+    const publish = (...caps: string[]) =>
+      ok(
+        'worker.capabilities.publish',
+        { os: 'linux', arch: 'x64', capabilities: ['sealed-results-only/v1', ...caps] },
+        true,
+      );
+    await publish();
+    const start = (provider = 'codex', model = 'model-test') => ({
+      requestId: crypto.randomUUID(),
+      payloadHash: 'b'.repeat(64),
+      kind: 'start-session',
+      requestedTarget: { kind: 'device', enrollmentId: workerId },
+      inputManifest: {
+        ...base,
+        provider,
+        model,
+        inputs: { workspaceId: 'ws', cloudAgentRoute: 'mezair-included' },
+      },
+      sealedInputs: {
+        enc: 'aes-256-gcm',
+        nonce: btoa('0123456789ab'),
+        ct: btoa('sealed-task-inputs-payload'),
+      },
+    });
+    expect((await call('job.create', start('devin'))).body).toMatchObject({
+      error: { details: { reason: 'cloud-provider-retired' } },
+    });
+    const { job } = await ok<JobCreateResult>('job.create', start());
+    expect((await call('job.claim', { jobId: job.id }, true)).body).toMatchObject({
+      error: { details: { reason: 'cloud-agent-runtime-required' } },
+    });
+    await publish('cloud-agent-runtime/v1');
+    const bad = await ok<JobCreateResult>('job.create', start('codex', 'wrong-model'));
+    expect((await call('job.claim', { jobId: bad.job.id }, true)).body).toMatchObject({
+      error: { details: { reason: 'cloud-agent-route-mismatch' } },
+    });
+    const { attempt } = await ok<JobClaimResult>('job.claim', { jobId: job.id }, true);
+    const requestId = crypto.randomUUID();
+    const infer = (id: string, worker = true, fence = attempt.fence) =>
+      stub.fetch('https://internal.mezair/v1/cloud-agents/responses', {
+        method: 'POST',
+        headers: headers(worker),
+        body: JSON.stringify({
+          requestId: id,
+          attemptId: attempt.id,
+          fence,
+          body: { model: 'model-test', stream: true, input: 'simulated input' },
+        }),
+      });
+    expect((await infer(requestId, false)).ok).toBe(false);
+    expect((await infer(requestId, true, attempt.fence + 1)).ok).toBe(false);
+    expect((await limits()).allowance?.includedRequestsRemaining).toBe(2);
+    const first = await infer(requestId);
+    expect(await first.text()).toContain('response.completed');
+    expect(first.headers.get('authorization')).toBeNull();
+    expect((await infer(requestId)).status).toBe(409);
+    expect((await limits()).allowance?.includedRequestsRemaining).toBe(1);
+    await runInDurableObject(stub, (_, state) => {
+      const ledger = state.storage.sql.exec('SELECT * FROM cloud_inference').one();
+      expect(ledger).toMatchObject({ state: 'completed', input_tokens: 8, output_tokens: 3 });
+      expect(JSON.stringify(ledger)).not.toContain('simulated input');
+    });
+    await ok('job.cancel', { jobId: job.id });
+    expect((await infer(crypto.randomUUID())).ok).toBe(false);
+    expect((await limits()).allowance?.includedRequestsRemaining).toBe(1);
+    await ok('environment.reap', { environmentId });
+    await sweep();
+    expect((await limits()).maxTtlSeconds).toBeGreaterThan(300);
+  });
 
   it('separates paid Compliance from Sync, including expired and unpaid records', async () => {
     const { account, subscriptionId } = await seedSubscription({ hasPaidInvoice: 1 });

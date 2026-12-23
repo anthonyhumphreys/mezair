@@ -1,6 +1,6 @@
 import type { AgentProvider } from './types.js';
 
-export type CloudAgentConnectionProvider = 'cursor' | 'devin';
+export type CloudAgentConnectionProvider = 'cursor';
 export type CloudAgentConnectionState =
   'connected' | 'disconnected' | 'locked' | 'expired' | 'connecting';
 

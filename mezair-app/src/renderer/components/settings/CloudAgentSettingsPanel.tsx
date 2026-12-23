@@ -13,8 +13,8 @@ import { GrokCloudPanel } from './GrokCloudPanel';
 
 const PROVIDERS = [
   { id: 'codex', label: 'Codex' },
-  { id: 'cursor', label: 'Legacy Cursor SDK' },
-  { id: 'devin', label: 'Devin' },
+  { id: 'cursor', label: 'Grok Build SDK' },
+  { id: 'claude', label: 'Claude Code terminal' },
   { id: 'openai', label: 'OpenAI API' },
   { id: 'azure', label: 'Azure Foundry' },
   { id: 'llmgateway', label: 'LLMGateway' },
@@ -22,6 +22,7 @@ const PROVIDERS = [
 
 function providerGuidance(status: CloudAgentProviderStatus): ReactNode {
   if (!status.enabled) return null;
+  if (status.provider === 'claude') return status.detail;
   if (status.connectionState === 'locked') {
     return <SettingsLink to="privacy#credential-storage">Unlock credential storage</SettingsLink>;
   }
@@ -37,10 +38,7 @@ function providerGuidance(status: CloudAgentProviderStatus): ReactNode {
       </>
     );
   }
-  if (status.connected)
-    return status.provider === 'cursor' || status.provider === 'devin'
-      ? 'Connected'
-      : 'Credentials saved';
+  if (status.connected) return status.provider === 'cursor' ? 'Connected' : 'Credentials saved';
   if (status.provider === 'azure')
     return <SettingsLink to="providers#azure-worker">Set up Azure for workers</SettingsLink>;
   if (status.provider === 'openai')
@@ -147,8 +145,9 @@ export function CloudAgentSettingsPanel(): ReactNode {
       <div className="divide-y divide-border-subtle">
         {PROVIDERS.map(({ id, label }) => {
           const status = snapshot?.providers.find((item) => item.provider === id);
+          if (id === 'claude' && !status) return null;
           const connecting = signingIn === id || status?.connectionState === 'connecting';
-          const connectionProvider = id === 'cursor' || id === 'devin';
+          const connectionProvider = id === 'cursor';
           return (
             <div key={id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
               <div className="min-w-0 flex-1 basis-40">
@@ -245,13 +244,7 @@ export function CloudAgentSettingsPanel(): ReactNode {
             worker permissions.
           </p>
         </div>
-        <GrokCloudPanel
-          legacyConnected={
-            snapshot?.providers.some(
-              (provider) => provider.provider === 'cursor' && provider.connected,
-            ) ?? false
-          }
-        />
+        <GrokCloudPanel />
       </div>
     </section>
   );

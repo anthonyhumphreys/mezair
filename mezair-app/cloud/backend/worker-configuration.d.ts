@@ -49,6 +49,16 @@ declare namespace Cloudflare {
     STRIPE_WEBHOOK_SECRET?: string;
     /** Test-only API base override; defaults to https://api.stripe.com. */
     STRIPE_API_BASE?: string;
+    /** Private monthly add-on. No client-visible price defaults. */
+    STRIPE_PRICE_CLOUD_AGENTS_MONTHLY?: string;
+    CLOUD_AGENTS_MONTHLY_PENCE?: string;
+    CLOUD_AGENTS_COMPUTE_SECONDS?: string;
+    CLOUD_AGENTS_INCLUDED_REQUESTS?: string;
+    CLOUD_AGENTS_INCLUDED_MODEL?: string;
+    CLOUD_AGENTS_OPENAI_KEY?: string;
+    CLOUD_AGENTS_CHECKOUT_ENABLED?: string;
+    CLOUD_AGENTS_ROUTES?: string;
+    CLOUD_AGENTS_ALLOWED_HOSTS?: string;
     STRIPE_PRICE_SYNC_MONTHLY?: string;
     STRIPE_PRICE_SYNC_ANNUAL?: string;
     STRIPE_PRICE_COMPLIANCE_MONTHLY?: string;

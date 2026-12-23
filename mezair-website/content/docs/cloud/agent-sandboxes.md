@@ -254,29 +254,18 @@ bearer are never written to leases, events, results, or renderer state.
 To use the control plane from an external chat interface, [publish a read-only
 agent over AG-UI](/docs/cloud/ag-ui).
 
-## Use a Codex or Cursor subscription
+## Choose model access for a remote execution
 
-This section uses Codex or the legacy Cursor CLI **inside the selected Mezair worker**. It does not connect to an OpenAI-hosted Codex Cloud session or a Grok Build cloud agent. For existing Grok Build agents, see the separate [Desktop preview](/docs/desktop/grok-build-cloud).
+Desktop can request a worker with Codex sign-in or use a credential supplied
+by your control plane. The control plane must advertise support for the
+selected method. The AWS adapter advertises no subscription providers by
+default. Set `MEZAIR_AWS_AGENT_SUBSCRIPTION_PROVIDERS=codex` only if your
+worker implements [Codex device sign-in](https://learn.chatgpt.com/docs/auth#login-on-headless-devices)
+and removes the login when the session ends.
 
-The execution contract supports two model-auth modes:
-
-- a cloud-managed credential name, where the control plane owns secret
-  brokering;
-- an execution-scoped `codex` or `cursor` provider subscription login, where
-  no model API key or local OAuth cache crosses the boundary.
-
-[Codex supports ChatGPT subscription login and device-code login on headless
-machines](https://learn.chatgpt.com/docs/auth#login-on-headless-devices). A
-compatible worker can therefore ask the user to approve a one-time device flow,
-keep the refreshed login only inside the sandbox session, and destroy it during
-cleanup. Worker images that advertise `cursor` subscription support use the
-legacy Cursor CLI login. For a cloud-managed credential, connect the Cursor SDK
-in Desktop's Cloud Agents settings. The legacy worker receives the Cursor key
-as `CURSOR_API_KEY`.
-
-The AWS adapter advertises no subscription providers by default. Operators set
-`MEZAIR_AWS_AGENT_SUBSCRIPTION_PROVIDERS=codex,cursor` only for login flows the
-deployed image actually implements.
+For a provider-operated Grok Build agent, use the separate
+[Grok Build Cloud panel](/docs/desktop/grok-build-cloud). Its API key stays
+on your device.
 
 ## Desktop remote executions
 
@@ -287,9 +276,8 @@ is encrypted by Electron `safeStorage` in main-process SQLite; the renderer sees
 only endpoint/configured state. Working-tree changes and known secret-file
 paths are excluded and Desktop reports when local changes were left behind.
 
-Codex subscription is the default runtime selector. Grok Build subscription and
-cloud-managed credentials remain explicit alternatives, and a worker must
-support the selected login flow before the provider accepts the request.
+Desktop defaults to Codex sign-in. Select cloud-managed credentials when your
+control plane provides model access for this execution.
 
 ## What sandboxes should run
 
@@ -377,8 +365,7 @@ Example future inspect shape:
   you run. They require authentication and workspace authorization.
 - AWS Lambda MicroVM execution is read-only and requires a compatible worker
   image in your own AWS account. It does not apply working-tree patches.
-- Codex or Grok Build subscription sign-in requires a worker that explicitly
-  supports that provider's login flow.
+- Codex sign-in requires a worker that supports the login flow.
 - The beta service stores state locally. It does not provide shared hosted
   persistence, hosted memory or a hosted credential broker.
 - Mezair Cloud Agents hosted compute is **coming soon** and is not available to

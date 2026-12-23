@@ -127,6 +127,9 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Test worker snapshot lifecycle with Node native dependencies
+        run: node --test cloud/images/mezair-worker/test/*.test.mjs
+
       - name: Test staging status checks
         run: node --experimental-strip-types --test scripts/staging-status.node-test.mjs
 
@@ -190,7 +193,7 @@ jobs:
         run: pnpm test:hosted-deploy
 
   provisioner:
-    name: Managed provisioner tests
+    name: Cloud worker and provisioner tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -204,7 +207,14 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: mezair-app/cloud/provisioner/pnpm-lock.yaml
+          cache-dependency-path: |
+            mezair-app/cloud/provisioner/pnpm-lock.yaml
+            mezair-app/cloud/vercel-provisioner/pnpm-lock.yaml
       - run: pnpm install --ignore-workspace --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Test customer Vercel provisioner
+        working-directory: mezair-app/cloud/vercel-provisioner
+        run: |
+          pnpm install --ignore-workspace --frozen-lockfile
+          pnpm test

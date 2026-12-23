@@ -23,7 +23,7 @@ import {
 
 const activeConnections = new Map<CloudAgentConnectionProvider, AbortController>();
 
-const CONNECTABLE = new Set<CloudAgentConnectionProvider>(['cursor', 'devin']);
+const CONNECTABLE = new Set<CloudAgentConnectionProvider>(['cursor']);
 
 function requireConnectable(value: unknown): CloudAgentConnectionProvider {
   if (typeof value !== 'string' || !CONNECTABLE.has(value as CloudAgentConnectionProvider))

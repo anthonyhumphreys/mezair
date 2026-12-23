@@ -496,8 +496,10 @@ export function TeamSettings({
     node.target?.kind === 'existing-environment' ? node.target : null;
   const provisionedEnvironmentTarget =
     node.target?.kind === 'provisioned-environment' ? node.target : null;
-  const activeEnvironments = environments?.filter((environment) =>
-    ['provisioning', 'enrolled', 'running', 'suspended'].includes(environment.state),
+  const activeEnvironments = environments?.filter(
+    (environment) =>
+      environment.provider !== 'mezair-managed' &&
+      ['provisioning', 'enrolled', 'running', 'suspended'].includes(environment.state),
   );
 
   return (
@@ -610,7 +612,7 @@ export function TeamSettings({
                             : {
                                 target: {
                                   kind,
-                                  provider: 'mezair-managed',
+                                  provider: 'aws-lambda-microvm',
                                   ttlSeconds: 1800,
                                 },
                               },
@@ -805,7 +807,6 @@ export function TeamSettings({
                         })
                       }
                     >
-                      <option value="mezair-managed">Mezair managed</option>
                       <option value="aws-lambda-microvm">AWS microVM</option>
                       <option value="cloudflare-sandbox">Cloudflare Sandbox</option>
                       <option value="vercel-sandbox">Vercel Sandbox</option>

@@ -75,6 +75,7 @@ beforeEach(() => {
   mocks.environments.mockResolvedValue({
     environments: [
       { environmentId: 'running', provider: 'aws', state: 'running' },
+      { environmentId: 'private-chat', provider: 'mezair-managed', state: 'running' },
       { environmentId: 'dead', provider: 'aws', state: 'destroyed' },
     ],
   });
@@ -113,7 +114,6 @@ describe('delegation capability discovery', () => {
       'environment:running',
       'cloud:aws',
       'cloud:cloudflare',
-      'cloud:managed',
     ]);
     expect(result.destinations.find((d) => d.id === 'device:trusted')?.providers).toEqual([
       'codex',

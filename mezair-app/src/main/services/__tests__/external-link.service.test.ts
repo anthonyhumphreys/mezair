@@ -46,10 +46,22 @@ describe('external link handling', () => {
     expect(copyLinkMock).toHaveBeenCalledWith('https://example.com/path');
   });
 
+  it('omits sign-in links and OS error text from failed browser launches', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const link = 'https://claude.ai/login?state=private';
+      openExternalMock.mockRejectedValueOnce(new Error('Failed to open ' + link));
+      buildExternalLinkMenu(link)[0].click?.({} as never, {} as never, {} as never);
+      await Promise.resolve();
+      expect(log.mock.calls).toEqual([['Failed to open external link.']]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('opens new-window links externally and denies the in-app popup', () => {
     let windowOpenHandler:
-      | ((details: { url: string; frameName: string }) => { action: string })
-      | undefined;
+      ((details: { url: string; frameName: string }) => { action: string }) | undefined;
     const contents = {
       setWindowOpenHandler: vi.fn((handler) => {
         windowOpenHandler = handler;

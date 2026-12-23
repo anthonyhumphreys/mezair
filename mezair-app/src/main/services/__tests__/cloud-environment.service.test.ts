@@ -1,3 +1,4 @@
+import { customerWorkerReceipt, verifyCustomerWorker } from '../cloud-worker-access.service.js';
 import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
@@ -20,12 +21,6 @@ vi.mock('electron', () => ({
 const backendRpc = vi.hoisted(() => vi.fn());
 vi.mock('../sync-backend-client.service.js', () => ({
   rpc: backendRpc,
-}));
-
-const vercelCreate = vi.hoisted(() => vi.fn());
-const vercelGet = vi.hoisted(() => vi.fn());
-vi.mock('@vercel/sandbox', () => ({
-  Sandbox: { create: vercelCreate, get: vercelGet },
 }));
 
 const sdkSend = vi.hoisted(() => vi.fn());
@@ -109,8 +104,6 @@ beforeEach(() => {
   backendRpc.mockReset();
   sdkSend.mockReset();
   sdkCommands.length = 0;
-  vercelCreate.mockReset();
-  vercelGet.mockReset();
   fetchMock.mockReset();
 });
 
@@ -169,7 +162,11 @@ describe('provider connections', () => {
 
   it('scopes connections to (backend, account) and advertises provision capabilities', () => {
     addAwsConnection();
-    addProviderConnection(OTHER_SCOPE, { provider: 'vercel-sandbox', config: {} });
+    addProviderConnection(OTHER_SCOPE, {
+      provider: 'vercel-sandbox',
+      config: { url: 'https://sandbox.example.org' },
+      secret: JSON.stringify({ provisionerKey: 'mezair-vp1-' + 'e'.repeat(64) }),
+    });
     const list = listProviderConnections(SCOPE);
     expect(list).toHaveLength(1);
     expect(list[0]?.provider).toBe('aws-lambda-microvm');
@@ -242,7 +239,8 @@ describe('provisionEnvironment', () => {
     expect(hook['environmentId']).toBe('env_test1');
 
     const reports = backendRpc.mock.calls.map((call) => call[2] as Record<string, unknown>);
-    expect(reports.map((r) => r['state'])).toEqual(['provisioning', 'provisioning']);
+    expect(reports.map((r) => r['state'])).toEqual(['provisioning']);
+    expect(JSON.stringify(reports)).not.toContain('mvm-123');
     const local = listLocalEnvironments(SCOPE);
     expect(local).toHaveLength(1);
     expect(local[0]?.handle?.['providerRef']).toBe('mvm-123');
@@ -322,6 +320,7 @@ describe('provisionEnvironment', () => {
     expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('failed');
     const reports = backendRpc.mock.calls.map((call) => call[2] as Record<string, unknown>);
     expect(reports.map((r) => r['state'])).toContain('failed');
+    expect(JSON.stringify(reports)).not.toContain('access denied');
   });
 
   it('rejects mezair-managed: no device-side provider exists', async () => {
@@ -338,7 +337,9 @@ describe('provisionEnvironment', () => {
 
 describe('requestEnvironment', () => {
   const managedInput = {
-    environmentId: 'env_retry',
+    environmentId: 'remote-9e96ee56-95d8-4bdf-8882-1109a1abde33',
+    hostedRemoteChat: true,
+    cloudAgentRoute: 'codex-account' as const,
     provider: 'mezair-managed' as const,
     ttlSeconds: 1800,
   };
@@ -434,7 +435,7 @@ describe('requestEnvironment', () => {
       };
     });
     const mint = vi.fn().mockResolvedValue('mezair-ec-FFFFF-GGGGG-HHHHH-IIIII');
-    const input = { ...managedInput, environmentId: 'env_flight' };
+    const input = { ...managedInput, environmentId: 'remote-8e96ee56-95d8-4bdf-8882-1109a1abde34' };
     const [first, second] = await Promise.all([
       requestEnvironment(SCOPE, input, { mintEnvironmentCode: mint }),
       requestEnvironment(SCOPE, input, { mintEnvironmentCode: mint }),
@@ -445,79 +446,16 @@ describe('requestEnvironment', () => {
     expect(operations).toEqual(['job.list', 'environment.bootstrap', 'job.create']);
   });
 
-  it('finds an existing job in a bounded list from an older backend', async () => {
-    const operations: string[] = [];
-    let createdJob: {
-      id: string;
-      requestId: string;
-      payloadHash: string;
-      sourceEnrollmentId: string;
-      kind: 'provision-environment';
-      state: 'queued';
-      inputManifest: Record<string, never>;
-      requestedTarget: { kind: 'auto' };
-    } | null = null;
-    backendRpc.mockImplementation(
-      async (_connection: unknown, operation: string, params: unknown) => {
-        operations.push(operation);
-        if (operation === 'job.list') {
-          return {
-            result: {
-              jobs:
-                createdJob === null
-                  ? []
-                  : [
-                      {
-                        ...createdJob,
-                        id: 'job-other',
-                        requestId: 'env-env_legacy',
-                        payloadHash: 'a'.repeat(64),
-                        sourceEnrollmentId: 'enr-other',
-                      },
-                      createdJob,
-                    ],
-            },
-            serverTime: '',
-          };
-        }
-        if (operation === 'environment.bootstrap') return { result: { ok: true }, serverTime: '' };
-        if (operation !== 'job.create') throw new Error(`unexpected operation ${operation}`);
-        const request = params as { requestId: string; payloadHash: string };
-        createdJob = {
-          id: 'job-legacy',
-          requestId: request.requestId,
-          payloadHash: request.payloadHash,
-          sourceEnrollmentId: SCOPE.enrollmentId,
-          kind: 'provision-environment',
-          state: 'queued',
-          inputManifest: {},
-          requestedTarget: { kind: 'auto' },
-        };
-        return {
-          result: { job: createdJob },
-          serverTime: '',
-        };
-      },
-    );
-    const mint = vi.fn().mockResolvedValue('mezair-ec-JJJJJ-KKKKK-LLLLL-MMMMM');
-    const result = await requestEnvironment(
-      SCOPE,
-      { ...managedInput, environmentId: 'env_legacy' },
-      { mintEnvironmentCode: mint },
-    );
-    expect(result.job.id).toBe('job-legacy');
-    expect(mint).toHaveBeenCalledTimes(1);
-
-    operations.length = 0;
-    mint.mockClear();
-    const replay = await requestEnvironment(
-      SCOPE,
-      { ...managedInput, environmentId: 'env_legacy' },
-      { mintEnvironmentCode: mint },
-    );
-    expect(replay.job.id).toBe('job-legacy');
-    expect(mint).not.toHaveBeenCalled();
-    expect(operations).toEqual(['job.list']);
+  it('rejects unreviewed managed worker and workflow requests before minting', async () => {
+    for (const invalid of [
+      { hostedRemoteChat: false },
+      { cloudAgentRoute: undefined },
+      { imageRef: 'other' },
+    ])
+      await expect(requestEnvironment(SCOPE, { ...managedInput, ...invalid })).rejects.toThrow(
+        /interactive chat/,
+      );
+    expect(backendRpc).not.toHaveBeenCalled();
   });
 });
 
@@ -594,77 +532,133 @@ describe('vercel-sandbox provider (ENV-05)', () => {
     ttlSeconds: 3600,
   };
 
-  function addVercelConnection() {
+  const key = 'mezair-vp1-' + 'a'.repeat(64);
+  const url = 'https://sandbox.example.org';
+  function addVercelConnection(
+    secret = { provisionerKey: key },
+    config: Record<string, string> = { url },
+  ) {
     return addProviderConnection(SCOPE, {
       provider: 'vercel-sandbox',
-      config: {
-        image: 'vcr.vercel.com/team/proj/mezair-worker:latest',
-        teamId: 'team_1',
-        projectId: 'proj_1',
-      },
-      secret: JSON.stringify({ token: 'vercel-token' }),
+      config,
+      secret: JSON.stringify(secret),
     });
   }
-
-  it('creates the sandbox with the bootstrap env and runs the boot script', async () => {
+  it('only accepts a customer provisioner, never a Vercel token or image override', async () => {
+    expect(() => addVercelConnection({ provisionerKey: 'unrelated-token' })).toThrow(/dedicated/);
+    expect(() =>
+      addProviderConnection(SCOPE, {
+        provider: 'vercel-sandbox',
+        config: { url },
+        secret: JSON.stringify({ token: 'secret' }),
+      }),
+    ).toThrow();
+    for (const bad of [
+      'http://service.example',
+      'https://api.vercel.com',
+      'https://name:secret@worker.dev',
+      'https://worker.dev/?key=foo',
+    ])
+      expect(() => addVercelConnection(undefined, { url: bad })).toThrow(/HTTPS origin/);
+    expect(() => addVercelConnection(undefined, { url, image: 'untrusted' })).toThrow();
+    addVercelConnection();
+    await expect(
+      provisionEnvironment(SCOPE, { ...inputs, imageRef: 'bad' }, 'mezair-ec-IIIII'),
+    ).rejects.toThrow(/provisioner/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('uses the dedicated key only with the pinned origin, then verifies deletion', async () => {
     addVercelConnection();
     backendRpc.mockResolvedValue({ result: { environment: {} }, serverTime: '' });
-    const runCommand = vi.fn().mockResolvedValue({});
-    vercelCreate.mockResolvedValue({ name: 'mezair-env-vc1', runCommand });
-
+    const providerRef = 'mezair-' + 'f'.repeat(32);
+    fetchMock.mockResolvedValueOnce(Response.json({ providerRef }, { status: 201 }));
     const out = await provisionEnvironment(SCOPE, inputs, 'mezair-ec-IIIII');
-    expect(out['providerRef']).toBe('mezair-env-vc1');
-
-    const params = vercelCreate.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(params['name']).toBe('mezair-env-vc1');
-    expect(params['image']).toBe('vcr.vercel.com/team/proj/mezair-worker:latest');
-    expect(params['timeout']).toBe(3_600_000);
-    expect(params['persistent']).toBe(false);
-    expect(params['token']).toBe('vercel-token');
-    const env = (params['env'] as Record<string, string>)['MEZAIR_BOOTSTRAP_JSON'];
-    const bootstrap = JSON.parse(env) as Record<string, unknown>;
-    expect(bootstrap['provider']).toBe('vercel-sandbox');
-    expect(bootstrap['enrollmentCode']).toBe('mezair-ec-IIIII');
-    expect(runCommand).toHaveBeenCalledWith({
-      cmd: '/opt/mezair/bin/mezair-worker-boot',
-      detached: true,
+    expect(out.providerRef).toBe(providerRef);
+    const [origin, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(origin).toBe(url + '/v1/environments');
+    expect(init).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      headers: { authorization: 'Bearer ' + key },
     });
+    expect(JSON.parse(String(init.body)).bootstrap).toMatchObject({
+      provider: 'vercel-sandbox',
+      enrollmentCode: 'mezair-ec-IIIII',
+    });
+    expect(String(init.body)).not.toContain(key);
+    expect(JSON.stringify(backendRpc.mock.calls)).not.toContain(key);
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ ok: true }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ status: 'running' }));
+    expect(await terminateEnvironment(SCOPE, inputs.environmentId)).toBe('requested');
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(new Response('Page not found', { status: 404 }));
+    expect(await terminateEnvironment(SCOPE, inputs.environmentId)).toBe('requested');
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ status: 'terminated' }));
+    expect(await terminateEnvironment(SCOPE, inputs.environmentId)).toBe('verified');
   });
-
-  it('fails the environment when create rejects', async () => {
+  it('limits ephemeral access to the issuing desktop, its live provider receipt and matching enrollment', async () => {
+    const scope = { ...SCOPE, datasetEpoch: '1' };
+    const device = {
+      ...inputs,
+      enrollmentId: 'enr-worker',
+      enrollmentClass: 'ephemeral' as const,
+      self: false,
+      revoked: false,
+      credentialGeneration: 1,
+      installationId: 'app',
+      createdAt: new Date().toISOString(),
+      issuedBySelf: true as const,
+      enrollmentExpiresAt: new Date(Date.now() + 30_000).toISOString(),
+    };
+    expect(customerWorkerReceipt(scope, device)).toBe(false);
     addVercelConnection();
     backendRpc.mockResolvedValue({ result: { environment: {} }, serverTime: '' });
-    vercelCreate.mockRejectedValue(new Error('image not found'));
-    await expect(provisionEnvironment(SCOPE, inputs, 'mezair-ec-JJJJJ')).rejects.toThrow(
-      'image not found',
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ providerRef: 'mezair-' + 'c'.repeat(32) }, { status: 201 }),
     );
-    expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('failed');
+    await provisionEnvironment(SCOPE, inputs, 'mezair-ec-IIIII');
+    expect(customerWorkerReceipt(scope, device)).toBe(true);
+    expect(customerWorkerReceipt({ ...scope, ...OTHER_SCOPE }, device)).toBe(false);
+    for (const mismatch of [
+      { issuedBySelf: undefined },
+      { revoked: true },
+      { provider: 'cloudflare-sandbox' },
+      { enrollmentExpiresAt: 'invalid' },
+      { environmentId: 'different' },
+    ])
+      expect(customerWorkerReceipt(scope, { ...device, ...mismatch })).toBe(false);
+    const active = {
+      ...inputs,
+      enrollmentId: device.enrollmentId,
+      state: 'enrolled',
+      expiresAt: device.enrollmentExpiresAt,
+    };
+    for (const mismatch of [
+      { state: 'terminating' },
+      { enrollmentId: 'other' },
+      { reapedAt: new Date().toISOString() },
+    ]) {
+      backendRpc.mockResolvedValueOnce({ result: { environment: { ...active, ...mismatch } } });
+      expect(await verifyCustomerWorker(scope, device, SCOPE)).toBe(false);
+    }
+    backendRpc.mockResolvedValueOnce({ result: { environment: active } });
+    expect(await verifyCustomerWorker(scope, device, SCOPE)).toBe(true);
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ status: 'running' }));
+    await terminateEnvironment(SCOPE, inputs.environmentId);
+    expect(customerWorkerReceipt(scope, device)).toBe(false);
   });
-
-  it('stops the sandbox on terminate; a vanished sandbox is idempotent', async () => {
+  it('redacts provider errors', async () => {
     addVercelConnection();
     backendRpc.mockResolvedValue({ result: { environment: {} }, serverTime: '' });
-    vercelCreate.mockResolvedValue({ name: 'mezair-env-vc1', runCommand: vi.fn() });
-    await provisionEnvironment(SCOPE, inputs, 'mezair-ec-KKKKK');
-
-    const stop = vi.fn().mockResolvedValue({});
-    vercelGet
-      .mockResolvedValueOnce({ status: 'running', stop })
-      .mockResolvedValueOnce({ status: 'stopping' });
-    expect(await terminateEnvironment(SCOPE, 'env_VC1')).toBe('requested');
-    expect(vercelGet).toHaveBeenCalledWith(expect.objectContaining({ name: 'mezair-env-vc1' }));
-    expect(stop).toHaveBeenCalled();
-    expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('terminating');
-
-    vercelGet.mockResolvedValue({ status: 'stopped', stop });
-    expect(await terminateEnvironment(SCOPE, 'env_VC1')).toBe('verified');
-    expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('terminated');
-
-    vercelGet.mockRejectedValue(new Error('sandbox not found'));
-    db.prepare(
-      "UPDATE cloud_environments SET state = 'provisioning' WHERE environment_id = 'env_VC1'",
-    ).run();
-    expect(await terminateEnvironment(SCOPE, 'env_VC1')).toBe('verified');
+    fetchMock.mockResolvedValue(Response.json({ error: 'private response' }, { status: 500 }));
+    await expect(provisionEnvironment(SCOPE, inputs, 'mezair-ec-JJJJJ')).rejects.toThrow(/500/);
+    expect(JSON.stringify(backendRpc.mock.calls)).not.toContain('private response');
   });
 });
 
@@ -698,6 +692,34 @@ describe('terminate + reap', () => {
     );
     expect(await terminateEnvironment(SCOPE, 'env_term')).toBe('verified');
     expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('terminated');
+  });
+
+  it('coalesces deletion and retries a lost provider receipt without reopening the worker', async () => {
+    await provisioned();
+    sdkSend.mockImplementation((command: { kind: string }) =>
+      Promise.resolve(command.kind === 'get' ? { state: 'TERMINATED' } : {}),
+    );
+    backendRpc.mockRejectedValueOnce(new Error('lost report'));
+    const end = () => terminateEnvironment(SCOPE, 'env_term');
+    expect(await Promise.all([end(), end()])).toEqual(['requested', 'requested']);
+    expect(sdkCommands.filter((c) => c.kind === 'terminate')).toHaveLength(1);
+    expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('terminating');
+    expect(await reapExpiredEnvironments(SCOPE)).toBe(1);
+    expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('terminated');
+    backendRpc.mockClear();
+    expect(await reapExpiredEnvironments(SCOPE)).toBe(0);
+    expect(backendRpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed deletion eligible for the next sweep before its TTL', async () => {
+    await provisioned();
+    sdkSend.mockRejectedValueOnce(new Error('provider unavailable'));
+    await expect(terminateEnvironment(SCOPE, 'env_term')).rejects.toThrow();
+    expect(listLocalEnvironments(SCOPE)[0]?.state).toBe('terminating');
+    sdkSend.mockImplementation((command: { kind: string }) =>
+      Promise.resolve(command.kind === 'get' ? { state: 'TERMINATED' } : {}),
+    );
+    expect(await reapExpiredEnvironments(SCOPE)).toBe(1);
   });
 
   it('returns untracked for unknown environments', async () => {

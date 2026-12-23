@@ -139,7 +139,7 @@ let temporary;
 async function startTemporaryWorker(home, env, bootstrap) {
   // Run the image entrypoint and standalone daemon. Enrollment must exit
   // cleanly before the second process can use its persisted scoped session.
-  const child = spawn(process.execPath, [join(scratch, 'boot.mjs')], {
+  const child = spawn(process.execPath, [join(scratch, 'fixture-boot.mjs')], {
     cwd: home,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -241,6 +241,12 @@ try {
   for (const file of ['boot.mjs', 'snapshot-lifecycle.mjs']) {
     await copyFile(join(root, 'cloud/images/mezair-worker', file), join(scratch, file));
   }
+  // Only the container entrypoint owns /root. Run the same lifecycle here
+  // with the temporary worker's private directory as its image home.
+  await writeFile(
+    join(scratch, 'fixture-boot.mjs'),
+    "import { runWorker } from './boot.mjs';\nawait runWorker(process.cwd());\n",
+  );
   await build({
     ...daemonBundleOptions,
     absWorkingDir: root,
@@ -560,7 +566,12 @@ try {
     resumed[0].enrollmentCode !== bootstrap.enrollmentCode,
     'must mint a new temporary code',
   );
+  // A stale image login must not survive restore into the new enrollment.
+  const imageAuth = join(scratch, 'temporary-worker', '.codex', 'auth.json');
+  await mkdir(dirname(imageAuth), { recursive: true, mode: 0o700 });
+  await writeFile(imageAuth, 'synthetic-stale-login', { flag: 'wx', mode: 0o600 });
   const restored = await c.resume(resumed[0]);
+  assert.equal(existsSync(imageAuth), false, 'worker did not prune the image login on restore');
   const renewed = await waitForEnrollment(current);
   await eventually(async () => {
     await a.call('sync');

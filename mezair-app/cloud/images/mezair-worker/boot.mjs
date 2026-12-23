@@ -159,7 +159,7 @@ export function prepareWorkerStorage(dataDir, keyFilePath, run = spawnSync) {
   }
 }
 
-async function main() {
+export async function runWorker(imageHome) {
   const boot = readBootstrap();
   // The enrollment code is consumed once by enroll-environment — don't carry
   // it in this process's env for the worker's whole lifetime.
@@ -167,7 +167,7 @@ async function main() {
   mkdirSync(DATA_DIR, { recursive: true });
   if (boot.resumeFromSnapshot === true) {
     resetVolatileWorkerCredentials(DATA_DIR);
-    pruneSourceCredentials(DATA_DIR, '/root');
+    pruneSourceCredentials(DATA_DIR, imageHome);
   }
   prepareWorkerStorage(DATA_DIR, process.env.MEZAIR_VAULT_KEY_FILE ?? '/run/mezair/vault/worker.key');
 
@@ -215,12 +215,12 @@ async function main() {
 
   const code = await new Promise((resolve) => run.on('exit', resolve));
   clearTimeout(ttlTimer);
-  pruneSourceCredentials(DATA_DIR, '/root');
+  pruneSourceCredentials(DATA_DIR, imageHome);
   log(`worker exited ${code}${expired ? ' (ttl)' : ''}`);
   process.exit(expired ? 0 : (code ?? 1));
 }
 
 // Invoked as script vs imported for tests.
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main().catch((err) => fail(err instanceof Error ? err.message : String(err)));
+  runWorker('/root').catch((err) => fail(err instanceof Error ? err.message : String(err)));
 }

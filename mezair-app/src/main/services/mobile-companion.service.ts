@@ -3036,12 +3036,12 @@ export async function sendMeshCompanionMessage(
     (candidate) => candidate.activeSessionId === sessionId,
   );
   if (thread === undefined) throw new Error('This session has no active companion thread.');
-  await sendMobileMessage(thread.id, {
+  const usedId = await sendMobileMessage(thread.id, {
     ...input,
     sessionId,
     attachments: [...(input.attachments ?? []), ...claimedAttachments],
   });
-  return { accepted: true, sessionId };
+  return { accepted: true, sessionId: usedId };
 }
 
 export function resolveMeshCompanionApproval(
@@ -3142,10 +3142,11 @@ function exceedsThreadAccess(session: CodexSession, threadId: string): boolean {
   return Boolean(limit && current && constrainPermissionMode(current, limit) !== current);
 }
 
+/** Returns the session that took the message, which is new when access had to be reissued. */
 async function sendMobileMessage(
   threadId: string,
   input: MobileSendChatMessageInput,
-): Promise<void> {
+): Promise<string> {
   const message = input.message;
   if (!message?.trim()) throw new Error('Message is required.');
   const targetSessionId =
@@ -3164,8 +3165,12 @@ async function sendMobileMessage(
         'Access for this thread was reduced on your computer. Stop the run, then send again.',
       );
     await stopSessionAndWait(targetSessionId);
-    await startMobileWorkflow({ ...input, threadId, provider: session.provider });
-    return;
+    const restarted = await startMobileWorkflow({
+      ...input,
+      threadId,
+      provider: session.provider,
+    });
+    return restarted.session.id;
   }
   const thread = getChatThread(threadId);
   const timestamp = new Date().toISOString();
@@ -3182,23 +3187,32 @@ async function sendMobileMessage(
       threadId,
     });
   }
+  const options = {
+    collaborationMode: input.collaborationMode,
+    reasoningEffort: input.reasoningEffort,
+    model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
+  };
   // A second prompt must not compete with the running turn: guide Codex, queue the others.
+  // A plan needs a turn of its own, because guidance runs with the current turn's access.
   if (session.status === 'busy') {
-    const result = await followUpTurn({
-      sessionId: targetSessionId,
-      requestId: randomUUID(),
-      intent: !isAcpAgentProvider(session.provider) && session.currentTurnId ? 'guide' : 'queue',
-      message: message.trim(),
-      attachments,
-    });
+    const canGuide =
+      !isAcpAgentProvider(session.provider) &&
+      Boolean(session.currentTurnId) &&
+      input.collaborationMode !== 'plan';
+    const result = await followUpTurn(
+      {
+        sessionId: targetSessionId,
+        requestId: randomUUID(),
+        intent: canGuide ? 'guide' : 'queue',
+        message: message.trim(),
+        attachments,
+      },
+      options,
+    );
     if (result.status === 'failed')
       throw new Error(result.error ?? 'The running agent could not accept this message.');
   } else {
-    await sendMessage(targetSessionId, message.trim(), attachments, {
-      collaborationMode: input.collaborationMode,
-      reasoningEffort: input.reasoningEffort,
-      model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
-    });
+    await sendMessage(targetSessionId, message.trim(), attachments, options);
   }
   pushCompanionNotification(
     'sessions',
@@ -3207,6 +3221,7 @@ async function sendMobileMessage(
     'mobile',
   );
   emitCompanionEvent('sessions');
+  return targetSessionId;
 }
 
 export async function startMobileWorkflow(
@@ -3318,8 +3333,8 @@ async function continueMobileThread(
   );
 
   if (live && live.provider === provider && live.status !== 'error') {
-    await sendMobileMessage(threadId, { ...input, message, sessionId: live.id });
-    return mobileStartResult(threadId, getCodexSession(live.id) ?? live, message);
+    const usedId = await sendMobileMessage(threadId, { ...input, message, sessionId: live.id });
+    return mobileStartResult(threadId, getCodexSession(usedId) ?? live, message);
   }
   if (live && live.status !== 'ready' && live.status !== 'error')
     throw new Error('Stop the running agent before handing this thread to another provider.');

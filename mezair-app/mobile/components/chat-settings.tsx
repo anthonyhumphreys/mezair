@@ -57,7 +57,7 @@ export function ChatSettingsPicker({
   const defaultModel = models.find((option) => option.id === provider?.defaultModel);
   const modelLabel = model?.label ?? value.model ?? 'Default model';
   const efforts = legacy
-    ? CODEX_REASONING_EFFORTS
+    ? (getCodexModelOption(value.model)?.supportedReasoningEfforts ?? CODEX_REASONING_EFFORTS)
     : provider?.reasoningEfforts.length
       ? (getCodexModelOption(value.model ?? provider.defaultModel)?.supportedReasoningEfforts ??
         provider.reasoningEfforts)

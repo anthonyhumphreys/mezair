@@ -511,11 +511,14 @@ export function storedAccessChoices(): DesktopAccessChoices | null {
           isChatAccessLevel(level) ? level : 'read-only',
         );
       } else if (key?.startsWith(THREAD_ACCESS_STORAGE_PREFIX)) {
-        const workspaceId = key.slice(THREAD_ACCESS_STORAGE_PREFIX.length);
-        const store = readThreadAccessStore(workspaceId);
-        Object.assign(choices.threads, store.threads);
-        if (store.defaultSelected) limit(workspaceId, store.defaultLevel);
+        readThreadAccessStore(key.slice(THREAD_ACCESS_STORAGE_PREFIX.length));
       }
+    }
+    // Reading fills the cache, which also holds choices that could not be saved.
+    for (const [workspaceId, store] of accessStores) {
+      if (!workspaceId) continue;
+      Object.assign(choices.threads, store.threads);
+      if (store.defaultSelected) limit(workspaceId, store.defaultLevel);
     }
   } catch {
     return null;

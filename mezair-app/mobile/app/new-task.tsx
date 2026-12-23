@@ -36,6 +36,16 @@ export default function NewTaskScreen() {
     return () => clearTimeout(timer);
   }, []);
 
+  const routeWorkspaceId = params.workspaceId;
+  const needsRouteWorkspace = Boolean(
+    routeWorkspaceId && overview && overview.activeWorkspace?.id !== routeWorkspaceId,
+  );
+  useEffect(() => {
+    if (routeWorkspaceId && needsRouteWorkspace) void selectWorkspace(routeWorkspaceId);
+    // Only when the form opens: after that, the chips choose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeWorkspaceId]);
+
   const workspaces = overview?.workspaces ?? [];
   const workspaceId = chosenWorkspaceId ?? overview?.activeWorkspace?.id;
   // The host lists repositories only for the selected workspace.
@@ -165,7 +175,7 @@ export default function NewTaskScreen() {
         </ScrollView>
       </View>
 
-      {workspaceId && (repos.length !== 1 || !detail) && (
+      {workspaceId && (repos.length !== 1 || repoIds.length === 0 || !detail) && (
         <View style={{ gap: 8 }}>
           <Text style={labelStyle}>Repositories</Text>
           {!detail ? (

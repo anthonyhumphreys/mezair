@@ -112,16 +112,19 @@ function ChatThread() {
 
   const deliver = async (message: OptimisticMessage) => {
     if (!thread) return;
-    const input = { ...message.input, ...chatRequestOptions(settings, provider) };
+    const options = message.options ?? chatRequestOptions(settings, provider);
+    const input = { ...message.input, ...options };
     const route = sendRoute({
       activeSessionId: thread.activeSessionId,
       threadProvider: thread.provider,
-      provider,
+      provider: message.options
+        ? providers?.find((candidate) => candidate.id === options.provider)
+        : provider,
     });
     setSending(true);
     setOptimistic((current) => [
       ...current.filter((item) => item.id !== message.id),
-      { ...message, state: 'sending', error: undefined },
+      { ...message, options, state: 'sending', error: undefined },
     ]);
     try {
       if (route === 'message') {
@@ -129,7 +132,9 @@ function ChatThread() {
       } else if (route === 'continue') {
         await startWorkflow({ ...input, threadId: thread.id });
         // The thread now belongs to this provider, so follow it from here on.
-        setSettings((current) => ({ ...current, provider: undefined }));
+        setSettings((current) =>
+          current.provider === options.provider ? { ...current, provider: undefined } : current,
+        );
       } else {
         const result = await startWorkflow({
           ...input,
@@ -227,6 +232,7 @@ function ChatThread() {
     [busy, overview?.defaultProvider, providers, settings, thread?.provider],
   );
   const approvals = thread?.pendingApprovalCount ?? 0;
+  const loaded = Boolean(history);
   const notice = useMemo(
     () => (
       <>
@@ -243,7 +249,7 @@ function ChatThread() {
             <MaterialIcons name="chevron-right" size={20} color={colors.red} />
           </Pressable>
         )}
-        {error && (
+        {error && loaded && (
           <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
             {error}
           </Text>
@@ -260,7 +266,7 @@ function ChatThread() {
         )}
       </>
     ),
-    [approvals, error, from, handoff, provider, push],
+    [approvals, error, from, handoff, loaded, provider, push],
   );
 
   return (
@@ -295,6 +301,8 @@ function ChatThread() {
               />
             ) : history ? (
               <EmptyState title="No messages yet" body="Send a message to start." />
+            ) : error ? (
+              <EmptyState title="Could not load messages" body={error} />
             ) : (
               <ActivityIndicator color={colors.subtle} />
             )}

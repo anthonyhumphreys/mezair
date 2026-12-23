@@ -18,6 +18,7 @@ import {
   scrollContentStyle,
 } from '@/components/companion-ui';
 import { useCompanion } from '@/contexts/companion-context';
+import { useMinute } from '@/hooks/use-minute';
 import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useOpenThread } from '@/lib/routes';
 import { relativeTime } from '@/lib/time';
@@ -29,9 +30,13 @@ export default function ThreadsScreen() {
   const pull = usePullRefresh(refresh);
   const openThread = useOpenThread();
   const [query, setQuery] = useState('');
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [chosenWorkspaceId, setWorkspaceId] = useState<string | null>(null);
   const needle = useDeferredValue(query.trim().toLowerCase());
   const workspaces = overview?.workspaces;
+  // A workspace can be removed on Desktop while its filter is on.
+  const workspaceId = workspaces?.some((workspace) => workspace.id === chosenWorkspaceId)
+    ? chosenWorkspaceId
+    : null;
   const names = useMemo(
     () => new Map(workspaces?.map((workspace) => [workspace.id, workspace.name])),
     [workspaces],
@@ -140,13 +145,14 @@ const ThreadRow = memo(function ThreadRow({
   workspaceName?: string;
   onOpen: (threadId: string) => void;
 }) {
+  const now = useMinute();
   const failed = thread.activeSessionStatus === 'error';
   const running =
     thread.activeSessionStatus === 'busy' || thread.activeSessionStatus === 'starting';
   const meta = [
     workspaceName,
     agentProviderLabel(thread.provider),
-    relativeTime(thread.updatedAt),
+    relativeTime(thread.updatedAt, now),
   ].filter(Boolean);
   return (
     <Pressable

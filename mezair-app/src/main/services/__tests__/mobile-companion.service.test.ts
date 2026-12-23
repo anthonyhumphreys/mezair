@@ -645,7 +645,8 @@ describe('companion task start and continuation', () => {
   it('restarts an idle session that has more access than Desktop now allows', async () => {
     sessions = [live({ status: 'ready', mode: 'full-access' })];
     vi.mocked(getChatThreadAccessLimit).mockReturnValue('on-request');
-    await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+    const result = await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+    expect(result.session.id).toBe('new-session');
     expect(stopSessionAndWait).toHaveBeenCalledWith('old-session');
     expect(vi.mocked(startSession).mock.calls[0]?.[3]?.codexMode).toBe('on-request');
     expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -696,8 +697,23 @@ describe('companion task start and continuation', () => {
       await startMobileWorkflow({ threadId: 'thread-1', message: 'Also do this' });
       expect(followUpTurn).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: 'old-session', intent, message: 'Also do this' }),
+        expect.anything(),
       );
       expect(sendMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('queues a plan as its own turn, with the chosen settings', async () => {
+    sessions = [live({ status: 'busy', provider: 'codex', currentTurnId: 'turn-1' })];
+    await startMobileWorkflow({
+      threadId: 'thread-1',
+      message: 'Plan the next step',
+      collaborationMode: 'plan',
+      reasoningEffort: 'high',
+    });
+    expect(followUpTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ intent: 'queue' }),
+      expect.objectContaining({ collaborationMode: 'plan', reasoningEffort: 'high' }),
+    );
+  });
 });

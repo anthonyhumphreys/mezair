@@ -24,6 +24,15 @@ describe('Mesh thread continuation scope', () => {
     ).not.toThrow();
   });
 
+  it('uses the thread workspace when the phone does not name one', () => {
+    const workflow: Parameters<typeof assertMobileThreadScope>[1] = { threadId: 'thread-1' };
+    const several = {
+      scope: { workspaceIds: ['ws-1', 'ws-2'], repositoryIds: [] },
+    } as unknown as typeof scoped;
+    assertMobileThreadScope(several, workflow, { workspaceId: 'ws-2', repoIds: ['repo-9'] });
+    expect(workflow.workspaceId).toBe('ws-2');
+  });
+
   it.each([
     ['another workspace', { workspaceId: 'ws-2', repoIds: ['repo-1'] }],
     ['no workspace', { repoIds: ['repo-1'] }],

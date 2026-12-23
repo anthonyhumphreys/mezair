@@ -265,6 +265,8 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
           if (requestId !== overviewRequestIdRef.current) return;
           if (cached) applyOverview(cached, true);
         }
+        // That replaced the full widget, so publish the next good overview even if unchanged.
+        publishedAt.current = 0;
         publishPairedHostSnapshot(connection, connections.length);
       } finally {
         if (requestId === overviewRequestIdRef.current) setLoading(false);
@@ -529,11 +531,18 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     [connection],
   );
 
+  const connectionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    connectionIdRef.current = connection?.id ?? null;
+  }, [connection?.id]);
+
   const startWorkflow = useCallback(
     async (input: MobileStartChatInput): Promise<MobileStartChatResult> => {
       if (!connection) throw new Error('Connect to your computer first.');
       setError(null);
       const result = await startCompanionWorkflow(connection, input);
+      // The user may have switched to another computer while this one was answering.
+      if (connectionIdRef.current !== connection.id) return result;
       // Show the thread at once instead of holding navigation for another round trip.
       const current = overviewRef.current;
       if (current) {

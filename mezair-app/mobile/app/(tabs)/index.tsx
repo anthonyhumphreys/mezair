@@ -18,6 +18,7 @@ import {
   scrollContentStyle,
 } from '@/components/companion-ui';
 import { useCompanion } from '@/contexts/companion-context';
+import { useMinute } from '@/hooks/use-minute';
 import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { buildDashboard, type DashboardItem, type WorkspaceCard } from '@/lib/dashboard';
 import { useOpenThread, useRootPush } from '@/lib/routes';
@@ -243,7 +244,7 @@ const WorkspaceTile = memo(
     onOpen: (workspaceId: string) => void;
   }) {
     const waiting = workspace.approvals + workspace.failed;
-    const activity = relativeTime(workspace.lastActivityAt);
+    const activity = relativeTime(workspace.lastActivityAt, useMinute());
     return (
       <Pressable
         accessibilityRole="button"

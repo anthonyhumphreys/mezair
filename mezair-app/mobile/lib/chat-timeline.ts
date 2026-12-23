@@ -1,3 +1,4 @@
+import type { ChatRequestOptions } from './chat-options';
 import type {
   ChatAttachmentInput,
   ChatMessage,
@@ -16,6 +17,8 @@ export interface OptimisticMessage {
   state: 'sending' | 'failed';
   error?: string;
   input: OutgoingMessage;
+  /** Agent, model and mode at the first attempt, so a retry sends the same request. */
+  options?: ChatRequestOptions;
 }
 
 export type TimelineMessage =

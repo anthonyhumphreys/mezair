@@ -102,6 +102,7 @@ function settingsKey(settings: Settings): string {
     settings.llmProvider,
     settings.openaiModel,
     Boolean(settings.openaiApiKey),
+    Boolean(settings.llmGatewayApiKey),
     Boolean(settings.foundryApiKey && settings.foundryEndpoint),
   ]);
 }

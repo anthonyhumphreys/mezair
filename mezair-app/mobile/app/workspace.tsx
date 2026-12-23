@@ -1,5 +1,5 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo } from 'react';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { ActivityRow, LinkRow, ListSection } from '@/components/activity-list';
 import {
@@ -26,11 +26,14 @@ export default function WorkspaceScreen() {
   const loaded = Boolean(detail);
   const known = overview?.workspaces.find((workspace) => workspace.id === workspaceId);
 
+  // Screens above this one can select another workspace, so claim it back on return.
+  const claim = useRef(() => {});
   useEffect(() => {
-    if (!loaded && known) void selectWorkspace(workspaceId);
-    // Only when this screen opens: another screen may select a different workspace later.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId]);
+    claim.current = () => {
+      if (!loaded && known) void selectWorkspace(workspaceId);
+    };
+  });
+  useFocusEffect(useCallback(() => claim.current(), []));
 
   const dashboard = useMemo(
     () => (overview ? buildDashboard(overview, { workspaceId, recent: 12 }) : null),

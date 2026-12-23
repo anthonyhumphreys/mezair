@@ -37,7 +37,7 @@ export function chooseProvider(settings: ChatSettings, provider: AgentProvider):
 export function chatRequestOptions(
   settings: ChatSettings,
   provider: MobileProviderOption | undefined,
-) {
+): Partial<ChatSettings> {
   const { collaborationMode, reasoningEffort, model } = settings;
   if (!provider) return { collaborationMode, reasoningEffort, ...(model ? { model } : {}) };
   return {
@@ -47,6 +47,8 @@ export function chatRequestOptions(
     ...(model ? { model } : {}),
   };
 }
+
+export type ChatRequestOptions = ReturnType<typeof chatRequestOptions>;
 
 export type SendRoute = 'message' | 'continue' | 'new-thread';
 

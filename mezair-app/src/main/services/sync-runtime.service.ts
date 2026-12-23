@@ -1473,10 +1473,6 @@ async function dispatchMeshHostOperationOnce(
     if (isRecord(payload) && !('requestedTarget' in payload)) {
       requireMeshEnrollmentPrincipal(input, 'steer');
       const mobileInput = omitMeshAttachmentClaim(payload) as MobileStartChatInput;
-      assertMobileWorkflowScope(input, mobileInput);
-      if (mobileInput.attachments?.some((attachment) => attachment.path !== undefined)) {
-        throw new Error('Mesh workflow attachments must use encrypted upload references.');
-      }
       const companion = await import('./mobile-companion.service.js');
       if (mobileInput.threadId !== undefined) {
         const thread =
@@ -1484,6 +1480,10 @@ async function dispatchMeshHostOperationOnce(
             ? companion.getMeshCompanionThreadAccess(mobileInput.threadId)
             : null;
         assertMobileThreadScope(input, mobileInput, thread);
+      }
+      assertMobileWorkflowScope(input, mobileInput);
+      if (mobileInput.attachments?.some((attachment) => attachment.path !== undefined)) {
+        throw new Error('Mesh workflow attachments must use encrypted upload references.');
       }
       const { claimedAttachments, batchId } = await claimMeshCompanionAttachments(input, payload);
       const fileAttachments = await resolveMeshFileMentions(
@@ -1824,7 +1824,10 @@ function assertMobileWorkflowScope(
   }
 }
 
-/** A continued thread runs in its own workspace, so authorize that rather than the payload. */
+/**
+ * A continued thread runs in its own workspace, so authorize that rather than the payload,
+ * and fill it in for the checks that follow.
+ */
 export function assertMobileThreadScope(
   input: Pick<MeshHostOperationInput, 'scope'>,
   workflow: MobileStartChatInput,
@@ -1842,6 +1845,7 @@ export function assertMobileThreadScope(
   ) {
     throw new Error('This thread is outside the Mesh scope.');
   }
+  workflow.workspaceId = thread.workspaceId;
 }
 
 function omitMeshAttachmentClaim(payload: Record<string, unknown>): Record<string, unknown> {

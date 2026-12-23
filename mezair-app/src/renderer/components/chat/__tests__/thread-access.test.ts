@@ -667,10 +667,19 @@ describe('storedAccessChoices', () => {
         threads: {},
       }),
     });
-    expect(storedAccessChoices()).toEqual({
+    const choices = storedAccessChoices();
+    expect(choices).toMatchObject({
       threads: { one: 'on-request' },
       workspaces: { 'report-a': 'read-only', 'report-b': 'read-only' },
     });
+    expect(choices?.workspaces).not.toHaveProperty('report-c');
+    vi.unstubAllGlobals();
+  });
+
+  it('includes a default that could not be saved', () => {
+    stub({});
+    applyWorkspaceAccessDefault('report-unsaved', 'read-only');
+    expect(storedAccessChoices()?.workspaces).toMatchObject({ 'report-unsaved': 'read-only' });
     vi.unstubAllGlobals();
   });
 

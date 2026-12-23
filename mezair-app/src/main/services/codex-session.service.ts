@@ -285,6 +285,7 @@ interface PendingFollowUp {
   message: string;
   attachments: ChatAttachment[];
   tracked: boolean;
+  options?: ChatSendOptions;
 }
 
 interface FollowUpReceipt {
@@ -1464,7 +1465,11 @@ export async function steerTurn(
 }
 
 /** Deliver explicit follow-up intent with process-local idempotency by requestId. */
-export async function followUpTurn(request: ChatFollowUpRequest): Promise<ChatFollowUpResult> {
+/** `options` apply when the message becomes its own turn; guidance joins the running one. */
+export async function followUpTurn(
+  request: ChatFollowUpRequest,
+  options?: ChatSendOptions,
+): Promise<ChatFollowUpResult> {
   if (!request || typeof request !== 'object') {
     return failedFollowUp('', 'queue', 'A follow-up request is required.');
   }
@@ -1538,6 +1543,7 @@ export async function followUpTurn(request: ChatFollowUpRequest): Promise<ChatFo
       attachments,
     },
     receipt,
+    options,
   );
   receipt.inFlight = operation;
   const result = await operation;
@@ -1549,6 +1555,7 @@ async function dispatchFollowUp(
   session: ManagedSession,
   request: ChatFollowUpRequest,
   receipt: FollowUpReceipt,
+  options?: ChatSendOptions,
 ): Promise<ChatFollowUpResult> {
   try {
     assertSessionTurnAllowed(session.id);
@@ -1585,11 +1592,12 @@ async function dispatchFollowUp(
         message: request.message,
         attachments: request.attachments ?? [],
         tracked: true,
+        options,
       });
       return setFollowUpResult(session.id, receipt, request, 'queued');
     }
 
-    await sendMessage(session.id, request.message, request.attachments ?? [], undefined, {
+    await sendMessage(session.id, request.message, request.attachments ?? [], options, {
       receipt,
       request,
     });
@@ -2967,7 +2975,7 @@ async function flushPendingFollowUp(session: ManagedSession): Promise<boolean> {
       session.id,
       next.message,
       next.attachments,
-      undefined,
+      next.options,
       receipt
         ? { receipt, request: { requestId: next.requestId, intent: next.intent } }
         : undefined,

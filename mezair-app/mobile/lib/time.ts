@@ -1,7 +1,7 @@
-export function relativeTime(value: string | undefined): string {
+export function relativeTime(value: string | undefined, now: number): string {
   const timestamp = value ? Date.parse(value) : Number.NaN;
   if (!Number.isFinite(timestamp)) return '';
-  const diff = Date.now() - timestamp;
+  const diff = now - timestamp;
   if (diff < 60_000) return 'now';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;

@@ -23,9 +23,9 @@ const mono = JetBrains_Mono({
   display: "swap"
 });
 
-const title = "Mezair: every coding agent, one set of reins";
+const title = "Mezair | One app. All the horsepower.";
 const description =
-  "The free, open-source desktop app for Codex, Claude Code, Grok Build and Devin. Sign in with the plans you already pay for.";
+  "Run Codex, Claude Code, Grok Build, Devin and more in one free desktop app. Connect Azure AI Foundry and put your other machines to work with Sync & Mesh.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -41,6 +41,9 @@ export const metadata: Metadata = {
     "Claude Code",
     "Grok Build",
     "Devin",
+    "Azure AI Foundry",
+    "Sync & Mesh",
+    "Cloud Agents",
     "desktop app",
     "open source",
     "code review",

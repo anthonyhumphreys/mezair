@@ -18,8 +18,7 @@ The beta includes local execution, persisted events, source snapshots, a CLI
 service and an optional Desktop view. The AWS Lambda MicroVM adapter supports
 read-only execution. The sections below describe the contracts and their limits.
 
-**Mezair Cloud Agents is coming soon.** It will let you run this work on machines
-we host and is not available to enable yet. Existing integrations use your own
+**Mezair Cloud Agents** will run work on machines we host. Access is limited to selected beta testers. Existing integrations use your own
 machines or provider accounts; those providers bill you directly, and no Sync & Mesh
 subscription is required.
 
@@ -368,5 +367,4 @@ Example future inspect shape:
 - Codex sign-in requires a worker that supports the login flow.
 - The beta service stores state locally. It does not provide shared hosted
   persistence, hosted memory or a hosted credential broker.
-- Mezair Cloud Agents hosted compute is **coming soon** and is not available to
-  enable yet.
+- Mezair Cloud Agents shares the [hosted waitlist](/waitlist) with Sync & Mesh. An invitation to Sync & Mesh does not guarantee access to Cloud Agents.

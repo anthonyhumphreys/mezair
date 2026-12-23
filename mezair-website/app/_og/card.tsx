@@ -4,22 +4,27 @@ import { ImageResponse } from "next/og";
 import { MARK_LEG, MARK_NECK, MARK_TAIL, MARK_VIEWBOX } from "@/components/site/mark-geometry";
 
 /*
- * Social cards for every public page. They use the projection-room palette
- * (sRGB equivalents of the OKLCH tokens, which satori cannot parse), the wide
- * Archivo display voice, and real Desktop captures where a page has one.
+ * Social cards use sRGB equivalents of the site tokens and static Archivo
+ * because Satori cannot parse OKLCH or load the variable display face.
  */
 
 export const cardSize = { width: 1200, height: 630 };
 export const cardContentType = "image/png";
 
-const color = {
+const reading = {
   ground: "#060a17",
-  window: "#080e1d",
   text: "#f0f4f7",
   muted: "#acb5c1",
   rule: "#262e3d",
-  live: "#ff8f34",
-  key: "#253c67"
+  live: "#ff8f34"
+};
+
+const marketing = {
+  ground: "#ff8a2a",
+  text: "#140b04",
+  muted: "#3b2413",
+  rule: "#763906",
+  live: "#140b04"
 };
 
 const root = process.cwd();
@@ -34,18 +39,19 @@ async function asset(name: string) {
   return `data:image/jpeg;base64,${data.toString("base64")}`;
 }
 
-function Mark({ size, opacity = 1 }: { size: number; opacity?: number }) {
+function Mark({ size, fill, opacity = 1 }: { size: number; fill: string; opacity?: number }) {
   return (
     <svg width={size * 1.52} height={size} viewBox={MARK_VIEWBOX} style={{ opacity }}>
-      <path d={MARK_TAIL.d} transform={MARK_TAIL.transform} fill={color.text} />
-      <path d={MARK_NECK.d} transform={MARK_NECK.transform} fill={color.text} />
-      <path d={MARK_LEG.d} transform={MARK_LEG.transform} fill={color.text} />
+      <path d={MARK_TAIL.d} transform={MARK_TAIL.transform} fill={fill} />
+      <path d={MARK_NECK.d} transform={MARK_NECK.transform} fill={fill} />
+      <path d={MARK_LEG.d} transform={MARK_LEG.transform} fill={fill} />
     </svg>
   );
 }
 
 export type CardOptions = {
   title: string;
+  theme?: "reading" | "marketing";
   description?: string;
   /** Top-right label: the page or product. */
   label?: string;
@@ -59,7 +65,17 @@ export type CardOptions = {
   variant?: "default" | "mark";
 };
 
-export async function renderCard({ title, description, label, status, facts, image, variant = "default" }: CardOptions) {
+export async function renderCard({
+  title,
+  description,
+  label,
+  status,
+  facts,
+  image,
+  variant = "default",
+  theme = "reading"
+}: CardOptions) {
+  const color = theme === "marketing" ? marketing : reading;
   const [display, body, mono] = await fonts;
   const src = image ? await asset(image.file) : null;
   const titleSize = variant === "mark" ? 84 : image ? (title.length > 34 ? 56 : 66) : title.length > 48 ? 62 : 74;
@@ -80,8 +96,7 @@ export async function renderCard({ title, description, label, status, facts, ima
           fontFamily: "Archivo"
         }}
       >
-        {/* Cool key light pooled under the staged object. */}
-        <div
+        {theme === "reading" && <div
           style={{
             position: "absolute",
             left: 0,
@@ -91,15 +106,15 @@ export async function renderCard({ title, description, label, status, facts, ima
             background: `radial-gradient(ellipse 70% 75% at ${image ? "78% 92%" : "62% 105%"}, rgba(37,60,103,0.9) 0%, rgba(37,60,103,0.35) 38%, rgba(6,10,23,0) 72%)`,
             display: "flex"
           }}
-        />
+        />}
 
         {variant === "mark" ? (
           <div style={{ position: "absolute", right: 64, top: 150, display: "flex" }}>
-            <Mark size={290} />
+            <Mark fill={color.text} size={290} />
           </div>
         ) : !image ? (
           <div style={{ position: "absolute", right: -60, bottom: -40, display: "flex" }}>
-            <Mark size={380} opacity={0.07} />
+            <Mark fill={color.text} size={380} opacity={0.07} />
           </div>
         ) : null}
 
@@ -137,7 +152,7 @@ export async function renderCard({ title, description, label, status, facts, ima
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              <Mark size={34} />
+              <Mark fill={color.text} size={34} />
               <div style={{ fontSize: 30, letterSpacing: -0.6, fontFamily: "Archivo Expanded", display: "flex" }}>Mezair</div>
             </div>
             {label ? (
@@ -159,7 +174,8 @@ export async function renderCard({ title, description, label, status, facts, ima
                 fontSize: titleSize,
                 lineHeight: 1,
                 letterSpacing: -titleSize * 0.03,
-                maxWidth: variant === "mark" ? 600 : textWidth
+                maxWidth: variant === "mark" ? 600 : textWidth,
+                whiteSpace: theme === "marketing" ? "pre-wrap" : "normal"
               }}
             >
               {title}

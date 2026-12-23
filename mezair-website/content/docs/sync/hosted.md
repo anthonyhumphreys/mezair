@@ -11,9 +11,10 @@ order: 110
 # Mezair-hosted sync
 
 Mezair-hosted Sync & Mesh runs the backend for you. Access is currently an
-invite-only beta. Waitlist approval lets you create an account and subscribe;
-hosted Sync & Mesh requires an active subscription. Paid signup and production hosting are not available yet.
-[Request beta access](/waitlist) to join.
+invite-only beta. Paid signup and production hosting are not available yet.
+[Join the waitlist](/waitlist) for hosted Sync & Mesh and Cloud Agents.
+A Sync & Mesh invitation does not guarantee Cloud Agents access. Cloud Agents
+pricing and availability are still to be confirmed.
 
 Planned prices are £8.99 a month or £89.90 a year for one person, and £12 per
 team member a month. See [pricing](/pricing) for the current plans.
@@ -46,9 +47,8 @@ its own revocable credential.
 ## Beta access and billing
 
 Once your waitlist request is approved, follow the invitation email and finish
-signup with the approved email address. Choose a subscription on the
-[billing page](/account/billing) and complete Stripe checkout. Approval permits
-signup; hosted Sync & Mesh starts when the subscription is confirmed.
+signup with the approved email address. Check the [billing page](/account/billing)
+for options available to your account.
 
 Signup is invite-only until full public launch. If you have a Stripe promotion
 code, apply it during checkout.

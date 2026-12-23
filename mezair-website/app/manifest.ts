@@ -5,11 +5,11 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Mezair",
     short_name: "Mezair",
     description:
-      "The free, open-source desktop app for Codex, Claude Code, Grok Build and Devin. Sign in with the plans you already pay for.",
+      "Run Codex, Claude Code, Grok Build, Devin and more in one free desktop app. Connect Azure AI Foundry and put your other machines to work with Sync & Mesh.",
     start_url: "/",
     display: "browser",
-    background_color: "#060a17",
-    theme_color: "#060a17",
+    background_color: "#ff8a2a",
+    theme_color: "#ff8a2a",
     icons: [
       { src: "/mezair-mark.svg", type: "image/svg+xml", sizes: "any" },
       { src: "/mezair-icon.png", type: "image/png", sizes: "512x512" }

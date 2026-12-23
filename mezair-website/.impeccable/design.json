@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-11T00:00:00Z",
+  "generatedAt": "2026-12-23T14:59:00Z",
   "title": "Design System: Mezair website",
   "extensions": {
     "source": "DESIGN.md",
@@ -21,15 +21,16 @@
         ]
       },
       {
-        "name": "Projection room",
+        "name": "Marketing",
         "scope": [
           "/",
           "/sync",
           "/pricing",
+          "/products/compliance",
           "/what-does-mezair-mean"
         ],
         "selector": ".cine",
-        "theme": "Always dark; header theme toggle hidden.",
+        "theme": "Orange and warm black with Bricolage Grotesque.",
         "sources": [
           "app/marketing.css",
           "app/page.tsx",
@@ -39,17 +40,9 @@
           "components/marketing/use-timeline.ts",
           "components/marketing/use-reel.ts",
           "lib/screens.ts",
-          "public/screens/manifest.json"
-        ]
-      },
-      {
-        "name": "Naming variation",
-        "scope": [
-          "/what-does-mezair-mean"
-        ],
-        "selector": ".page (CSS Module, combined with .cine)",
-        "theme": "Local navy/text/action overrides on the cinematic base.",
-        "sources": [
+          "public/screens/manifest.json",
+          "components/marketing/page.tsx",
+          "components/marketing/features.tsx",
           "app/what-does-mezair-mean/page.tsx",
           "app/what-does-mezair-mean/meaning.module.css",
           "components/site/horseplay.tsx"
@@ -379,17 +372,17 @@
       },
       "cine-ground": {
         "role": "neutral",
-        "displayName": "Projection navy",
-        "canonical": "oklch(0.135 0.03 266)",
+        "displayName": "Warm black",
+        "canonical": "oklch(0.16 0.02 57)",
         "tonalRamp": [
-          "oklch(0.15 0.03 266)",
-          "oklch(0.26 0.03 266)",
-          "oklch(0.38 0.03 266)",
-          "oklch(0.49 0.03 266)",
-          "oklch(0.61 0.03 266)",
-          "oklch(0.72 0.03 266)",
-          "oklch(0.84 0.03 266)",
-          "oklch(0.95 0.03 266)"
+          "oklch(0.15 0.02 57)",
+          "oklch(0.26 0.02 57)",
+          "oklch(0.38 0.02 57)",
+          "oklch(0.49 0.02 57)",
+          "oklch(0.61 0.02 57)",
+          "oklch(0.72 0.02 57)",
+          "oklch(0.84 0.02 57)",
+          "oklch(0.95 0.02 57)"
         ],
         "source": {
           "file": "app/marketing.css",
@@ -397,39 +390,19 @@
           "property": "--background"
         }
       },
-      "cine-card": {
-        "role": "neutral",
-        "displayName": "Projection board",
-        "canonical": "oklch(0.175 0.03 264)",
-        "tonalRamp": [
-          "oklch(0.15 0.03 264)",
-          "oklch(0.26 0.03 264)",
-          "oklch(0.38 0.03 264)",
-          "oklch(0.49 0.03 264)",
-          "oklch(0.61 0.03 264)",
-          "oklch(0.72 0.03 264)",
-          "oklch(0.84 0.03 264)",
-          "oklch(0.95 0.03 264)"
-        ],
-        "source": {
-          "file": "app/marketing.css",
-          "selector": ".cine",
-          "property": "--card"
-        }
-      },
       "cine-text": {
         "role": "neutral",
-        "displayName": "Projection text",
-        "canonical": "oklch(0.965 0.006 250)",
+        "displayName": "Warm white",
+        "canonical": "oklch(0.976 0.009 65)",
         "tonalRamp": [
-          "oklch(0.15 0.006 250)",
-          "oklch(0.26 0.006 250)",
-          "oklch(0.38 0.006 250)",
-          "oklch(0.49 0.006 250)",
-          "oklch(0.61 0.006 250)",
-          "oklch(0.72 0.006 250)",
-          "oklch(0.84 0.006 250)",
-          "oklch(0.95 0.006 250)"
+          "oklch(0.15 0.009 65)",
+          "oklch(0.26 0.009 65)",
+          "oklch(0.38 0.009 65)",
+          "oklch(0.49 0.009 65)",
+          "oklch(0.61 0.009 65)",
+          "oklch(0.72 0.009 65)",
+          "oklch(0.84 0.009 65)",
+          "oklch(0.95 0.009 65)"
         ],
         "source": {
           "file": "app/marketing.css",
@@ -439,17 +412,17 @@
       },
       "cine-muted": {
         "role": "neutral",
-        "displayName": "Projection secondary text",
-        "canonical": "oklch(0.77 0.02 255)",
+        "displayName": "Secondary text",
+        "canonical": "oklch(0.745 0.018 60)",
         "tonalRamp": [
-          "oklch(0.15 0.02 255)",
-          "oklch(0.26 0.02 255)",
-          "oklch(0.38 0.02 255)",
-          "oklch(0.49 0.02 255)",
-          "oklch(0.61 0.02 255)",
-          "oklch(0.72 0.02 255)",
-          "oklch(0.84 0.02 255)",
-          "oklch(0.95 0.02 255)"
+          "oklch(0.15 0.018 60)",
+          "oklch(0.26 0.018 60)",
+          "oklch(0.38 0.018 60)",
+          "oklch(0.49 0.018 60)",
+          "oklch(0.61 0.018 60)",
+          "oklch(0.72 0.018 60)",
+          "oklch(0.84 0.018 60)",
+          "oklch(0.95 0.018 60)"
         ],
         "source": {
           "file": "app/marketing.css",
@@ -459,17 +432,17 @@
       },
       "cine-rule": {
         "role": "neutral",
-        "displayName": "Projection rule",
-        "canonical": "oklch(0.3 0.03 262)",
+        "displayName": "Dividers",
+        "canonical": "oklch(0.315 0.022 57)",
         "tonalRamp": [
-          "oklch(0.15 0.03 262)",
-          "oklch(0.26 0.03 262)",
-          "oklch(0.38 0.03 262)",
-          "oklch(0.49 0.03 262)",
-          "oklch(0.61 0.03 262)",
-          "oklch(0.72 0.03 262)",
-          "oklch(0.84 0.03 262)",
-          "oklch(0.95 0.03 262)"
+          "oklch(0.15 0.022 57)",
+          "oklch(0.26 0.022 57)",
+          "oklch(0.38 0.022 57)",
+          "oklch(0.49 0.022 57)",
+          "oklch(0.61 0.022 57)",
+          "oklch(0.72 0.022 57)",
+          "oklch(0.84 0.022 57)",
+          "oklch(0.95 0.022 57)"
         ],
         "source": {
           "file": "app/marketing.css",
@@ -479,8 +452,8 @@
       },
       "cine-action": {
         "role": "primary",
-        "displayName": "Live orange",
-        "canonical": "oklch(0.76 0.17 54)",
+        "displayName": "Mezair orange",
+        "canonical": "oklch(0.75 0.17 54)",
         "tonalRamp": [
           "oklch(0.15 0.17 54)",
           "oklch(0.26 0.17 54)",
@@ -494,27 +467,27 @@
         "source": {
           "file": "app/marketing.css",
           "selector": ".cine",
-          "property": "--primary"
+          "property": "--accent"
         }
       },
       "cine-action-ink": {
         "role": "neutral",
-        "displayName": "Projection action ink",
-        "canonical": "oklch(0.16 0.03 266)",
+        "displayName": "Button text",
+        "canonical": "oklch(0.16 0.02 57)",
         "tonalRamp": [
-          "oklch(0.15 0.03 266)",
-          "oklch(0.26 0.03 266)",
-          "oklch(0.38 0.03 266)",
-          "oklch(0.49 0.03 266)",
-          "oklch(0.61 0.03 266)",
-          "oklch(0.72 0.03 266)",
-          "oklch(0.84 0.03 266)",
-          "oklch(0.95 0.03 266)"
+          "oklch(0.15 0.02 57)",
+          "oklch(0.26 0.02 57)",
+          "oklch(0.38 0.02 57)",
+          "oklch(0.49 0.02 57)",
+          "oklch(0.61 0.02 57)",
+          "oklch(0.72 0.02 57)",
+          "oklch(0.84 0.02 57)",
+          "oklch(0.95 0.02 57)"
         ],
         "source": {
           "file": "app/marketing.css",
           "selector": ".cine",
-          "property": "--primary-foreground"
+          "property": "--background"
         }
       },
       "cine-window": {
@@ -637,26 +610,6 @@
           "property": "--artifact-ok"
         }
       },
-      "cine-key-light": {
-        "role": "neutral",
-        "displayName": "Cool key light",
-        "canonical": "oklch(0.36 0.08 262)",
-        "tonalRamp": [
-          "oklch(0.15 0.08 262)",
-          "oklch(0.26 0.08 262)",
-          "oklch(0.38 0.08 262)",
-          "oklch(0.49 0.08 262)",
-          "oklch(0.61 0.08 262)",
-          "oklch(0.72 0.08 262)",
-          "oklch(0.84 0.08 262)",
-          "oklch(0.95 0.08 262)"
-        ],
-        "source": {
-          "file": "app/marketing.css",
-          "selector": ".cine",
-          "property": "--cine-key"
-        }
-      },
       "cine-warn": {
         "role": "secondary",
         "displayName": "Attention yellow",
@@ -696,113 +649,13 @@
           "selector": ".cine",
           "property": "--cine-del"
         }
-      },
-      "meaning-ground": {
-        "role": "neutral",
-        "displayName": "Naming navy",
-        "canonical": "oklch(0.135 0.022 265)",
-        "tonalRamp": [
-          "oklch(0.15 0.022 265)",
-          "oklch(0.26 0.022 265)",
-          "oklch(0.38 0.022 265)",
-          "oklch(0.49 0.022 265)",
-          "oklch(0.61 0.022 265)",
-          "oklch(0.72 0.022 265)",
-          "oklch(0.84 0.022 265)",
-          "oklch(0.95 0.022 265)"
-        ],
-        "source": {
-          "file": "app/what-does-mezair-mean/meaning.module.css",
-          "selector": ".page",
-          "property": "--background"
-        }
-      },
-      "meaning-text": {
-        "role": "neutral",
-        "displayName": "Naming text",
-        "canonical": "oklch(0.96 0.008 250)",
-        "tonalRamp": [
-          "oklch(0.15 0.008 250)",
-          "oklch(0.26 0.008 250)",
-          "oklch(0.38 0.008 250)",
-          "oklch(0.49 0.008 250)",
-          "oklch(0.61 0.008 250)",
-          "oklch(0.72 0.008 250)",
-          "oklch(0.84 0.008 250)",
-          "oklch(0.95 0.008 250)"
-        ],
-        "source": {
-          "file": "app/what-does-mezair-mean/meaning.module.css",
-          "selector": ".page",
-          "property": "--foreground"
-        }
-      },
-      "meaning-muted": {
-        "role": "neutral",
-        "displayName": "Naming secondary text",
-        "canonical": "oklch(0.73 0.018 255)",
-        "tonalRamp": [
-          "oklch(0.15 0.018 255)",
-          "oklch(0.26 0.018 255)",
-          "oklch(0.38 0.018 255)",
-          "oklch(0.49 0.018 255)",
-          "oklch(0.61 0.018 255)",
-          "oklch(0.72 0.018 255)",
-          "oklch(0.84 0.018 255)",
-          "oklch(0.95 0.018 255)"
-        ],
-        "source": {
-          "file": "app/what-does-mezair-mean/meaning.module.css",
-          "selector": ".page",
-          "property": "--muted-foreground"
-        }
-      },
-      "meaning-rule": {
-        "role": "neutral",
-        "displayName": "Naming rule",
-        "canonical": "oklch(0.3 0.024 260)",
-        "tonalRamp": [
-          "oklch(0.15 0.024 260)",
-          "oklch(0.26 0.024 260)",
-          "oklch(0.38 0.024 260)",
-          "oklch(0.49 0.024 260)",
-          "oklch(0.61 0.024 260)",
-          "oklch(0.72 0.024 260)",
-          "oklch(0.84 0.024 260)",
-          "oklch(0.95 0.024 260)"
-        ],
-        "source": {
-          "file": "app/what-does-mezair-mean/meaning.module.css",
-          "selector": ".page",
-          "property": "--border"
-        }
-      },
-      "meaning-action": {
-        "role": "primary",
-        "displayName": "Naming orange",
-        "canonical": "oklch(0.77 0.16 55)",
-        "tonalRamp": [
-          "oklch(0.15 0.16 55)",
-          "oklch(0.26 0.16 55)",
-          "oklch(0.38 0.16 55)",
-          "oklch(0.49 0.16 55)",
-          "oklch(0.61 0.16 55)",
-          "oklch(0.72 0.16 55)",
-          "oklch(0.84 0.16 55)",
-          "oklch(0.95 0.16 55)"
-        ],
-        "source": {
-          "file": "app/what-does-mezair-mean/meaning.module.css",
-          "selector": ".page",
-          "property": "--primary"
-        }
       }
     },
     "tonalRampNote": "Tonal ramps are synthesized OKLCH preview strips, not additional source tokens. Canonical values and source mappings are the implemented values.",
     "typographyMeta": {
       "display": {
         "displayName": "Display",
-        "purpose": "Marketing hero headings on /sync and /pricing; the homepage and naming page carry their own larger route scales on the same wide voice."
+        "purpose": "Marketing hero headings. The homepage uses a larger three-line headline."
       },
       "headline": {
         "displayName": "Headline",
@@ -835,67 +688,23 @@
     },
     "shadows": [
       {
-        "name": "projected-window",
-        "value": "0 1px 0 oklch(1 0 0 / 0.07) inset, 0 50px 100px -40px oklch(0.04 0.02 265 / 0.95), 0 24px 40px -28px oklch(0.04 0.02 265 / 0.8)",
-        "purpose": "Real capture frames.",
-        "source": "app/marketing.css .cine .shot"
-      },
-      {
-        "name": "panel-capture",
-        "value": "filter: drop-shadow(0 30px 50px oklch(0.03 0.02 265 / 0.7))",
-        "purpose": "Transparent settings-panel captures; no frame.",
-        "source": "app/marketing.css .cine .shot[data-panel=\"true\"] img"
+        "name": "desktop",
+        "value": "0 50px 90px -30px oklch(0 0 0 / 0.75)",
+        "purpose": "Lift the Desktop window across the orange edge.",
+        "source": "app/marketing.css .cine .lift picture"
       },
       {
         "name": "mesh-stage-panel",
         "value": "0 1px 0 oklch(1 0 0 / 0.06) inset, 0 60px 120px -50px oklch(0.04 0.02 265 / 0.95), 0 24px 40px -28px oklch(0.04 0.02 265 / 0.8)",
         "purpose": "The Mesh stage on /sync.",
         "source": "app/marketing.css .cine .ms-panel"
-      },
-      {
-        "name": "key-light",
-        "value": "radial-gradient(48% 52% at 50% 48%, oklch(var(--cine-key) / 0.5), transparent 72%); homepage per-window pool: radial-gradient(50% 50% at 50% 52%, oklch(var(--cine-key) / 0.55), transparent 74%)",
-        "purpose": "Cool atmosphere behind a lit section or, on the homepage, behind each product window below the hero.",
-        "source": "app/marketing.css .cine-lit::before, .home-lit::before"
-      },
-      {
-        "name": "plans-board",
-        "value": "0 50px 100px -50px oklch(0.04 0.02 265 / 0.95)",
-        "purpose": "One pricing board.",
-        "source": "app/marketing.css .plans"
-      },
-      {
-        "name": "primary-button",
-        "value": "inset 0 -1px 0 oklch(0 0 0/0.18), 0 1px 2px oklch(0.2 0.02 255/0.12)",
-        "purpose": "Shallow action affordance.",
-        "source": "components/ui/button.tsx"
       }
     ],
     "motion": [
       {
-        "name": "cinematic-ease",
-        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
-        "purpose": "Stage settling, scene reveals and panel cuts."
-      },
-      {
-        "name": "page-load-rise",
-        "value": "700ms cubic-bezier(0.16, 1, 0.3, 1); from opacity 0.85, translateY(20px) scale(0.99), blur(1px)",
-        "purpose": "A single stage entrance; removed under reduced motion."
-      },
-      {
-        "name": "home-roll-call",
-        "value": "560ms var(--cine-ease) per name, delays 250/430/610/790ms; color peaks at foreground at 30% and returns to muted",
-        "purpose": "Homepage hero: each agent name is called in turn. No-preference motion only."
-      },
-      {
-        "name": "home-claim",
-        "value": "900ms var(--cine-ease) 1050ms backwards; from muted to foreground",
-        "purpose": "Homepage hero: the claim lands white after the names."
-      },
-      {
-        "name": "home-window-rise",
-        "value": "600ms cubic-bezier(0.16, 1, 0.3, 1) 1700ms backwards; from opacity 0.6, translateY(24px)",
-        "purpose": "Homepage hero window settles once the claim has landed."
+        "name": "feature-preview",
+        "value": "200ms opacity",
+        "purpose": "Switch the selected Desktop capture."
       },
       {
         "name": "mark-on-view",
@@ -922,29 +731,24 @@
     },
     "breakpoints": [
       {
-        "name": "scene-two-panes",
-        "value": "640px",
-        "purpose": "Wider shell padding; homepage hero window and wide captures replace the phone focal crops."
+        "name": "narrow-thread",
+        "value": "560px (max-width)",
+        "purpose": "Use the narrow retry thread."
       },
       {
         "name": "naming-stack",
         "value": "700px (max-width)",
-        "purpose": "Stack naming intro, caption and afterword."
+        "purpose": "Stack the naming page."
       },
       {
-        "name": "comparison-columns",
-        "value": "768px",
-        "purpose": "Comparison/billing columns, two plans, chapter hints, homepage free and hosted plans."
+        "name": "split",
+        "value": "800px (max-width)",
+        "purpose": "Stack the split sections and pricing rows."
       },
       {
-        "name": "desktop-stage",
-        "value": "1024px",
-        "purpose": "Header desktop nav, title row, homepage two-column hero and split sections."
-      },
-      {
-        "name": "four-plans",
-        "value": "1280px",
-        "purpose": "Four plan columns in one ruled board."
+        "name": "menu",
+        "value": "950px (max-width)",
+        "purpose": "Switch to the compact navigation menu."
       }
     ],
     "specimenNote": "Static component specimens render actual source styles without framework utilities. Scene wrappers repeat the scoped .cine variables because those variables are not root tokens. Runtime scene behavior remains in its source components."
@@ -954,7 +758,7 @@
       "name": "Primary button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Shared default action; inherits the current root theme. Marketing uses the large size.",
+      "description": "Shared default action; inherits the current root theme.",
       "html": "<button type=\"button\" class=\"ds-button ds-primary\">Download for Mac</button>",
       "css": ".ds-button{display:inline-flex;align-items:center;justify-content:center;gap:0.5rem;white-space:nowrap;border-radius:calc(var(--radius,0.625rem) - 2px);font-family:var(--font-sans),ui-sans-serif,system-ui,sans-serif;font-size:0.875rem;font-weight:500;line-height:1.25rem;height:2.5rem;padding:0.5rem 1rem;transition:background-color 150ms,border-color 150ms,color 150ms,transform 150ms;cursor:pointer}.ds-button:active{transform:translateY(1px)}.ds-button:focus-visible{outline:2px solid oklch(var(--ring));outline-offset:2px}.ds-button:disabled{pointer-events:none;opacity:.5}@media(prefers-reduced-motion:reduce){.ds-button{transition:none}}.ds-primary{border:0;background:oklch(var(--primary));color:oklch(var(--primary-foreground));font-weight:600;box-shadow:inset 0 -1px 0 oklch(0 0 0/.18),0 1px 2px oklch(.2 .02 255/.12)}.ds-primary:hover{background:color-mix(in oklch,oklch(var(--primary)) 88%,white)}"
     },
@@ -996,7 +800,7 @@
       "refersTo": "branch-chip",
       "description": "A compact mono branch identifier inside the authored product window.",
       "html": "<div class=\"ds-cine\"><span class=\"ds-branch\">main</span></div>",
-      "css": ".ds-cine{--background:0.135 0.03 266;--foreground:0.965 0.006 250;--card:0.175 0.03 264;--card-foreground:0.965 0.006 250;--popover:0.19 0.032 264;--popover-foreground:0.965 0.006 250;--primary:0.76 0.17 54;--primary-foreground:0.16 0.03 266;--secondary:0.21 0.03 264;--secondary-foreground:0.965 0.006 250;--muted:0.2 0.03 264;--muted-foreground:0.77 0.02 255;--accent:0.76 0.17 54;--accent-foreground:0.16 0.03 266;--border:0.3 0.03 262;--input:0.34 0.032 262;--ring:0.78 0.16 56;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-faint:0.46 0.035 260;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-accent:0.77 0.17 53;--artifact-ok:0.8 0.15 158;--cine-ease:cubic-bezier(0.16, 1, 0.3, 1);font-family:var(--font-sans),ui-sans-serif,system-ui,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-branch{display:inline-flex;align-items:center;gap:.35rem;border:1px solid oklch(var(--artifact-line)/.72);border-radius:999px;padding:.1rem .55rem;color:oklch(var(--artifact-dim));font-family:var(--font-mono),ui-monospace,monospace;font-size:11px;line-height:1.5;white-space:nowrap}"
+      "css": ".ds-cine{--background:0.16 0.02 57;--foreground:0.976 0.009 65;--muted-foreground:0.745 0.018 60;--border:0.315 0.022 57;--accent:0.75 0.17 54;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-ok:0.8 0.15 158;font-family:Bricolage Grotesque,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-branch{display:inline-flex;align-items:center;gap:.35rem;border:1px solid oklch(var(--artifact-line)/.72);border-radius:999px;padding:.1rem .55rem;color:oklch(var(--artifact-dim));font-family:var(--font-mono),ui-monospace,monospace;font-size:11px;line-height:1.5;white-space:nowrap}"
     },
     {
       "name": "Completed turn card",
@@ -1004,7 +808,7 @@
       "refersTo": "scene-turn-card",
       "description": "Static completed state of the scene’s turn card; the working rim is described in the motion contract.",
       "html": "<div class=\"ds-cine\"><div class=\"ds-turn\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"m5 12 4 4L19 6\"/></svg><div><strong>Work completed</strong><span>4 files changed</span></div></div></div>",
-      "css": ".ds-cine{--background:0.135 0.03 266;--foreground:0.965 0.006 250;--card:0.175 0.03 264;--card-foreground:0.965 0.006 250;--popover:0.19 0.032 264;--popover-foreground:0.965 0.006 250;--primary:0.76 0.17 54;--primary-foreground:0.16 0.03 266;--secondary:0.21 0.03 264;--secondary-foreground:0.965 0.006 250;--muted:0.2 0.03 264;--muted-foreground:0.77 0.02 255;--accent:0.76 0.17 54;--accent-foreground:0.16 0.03 266;--border:0.3 0.03 262;--input:0.34 0.032 262;--ring:0.78 0.16 56;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-faint:0.46 0.035 260;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-accent:0.77 0.17 53;--artifact-ok:0.8 0.15 158;--cine-ease:cubic-bezier(0.16, 1, 0.3, 1);font-family:var(--font-sans),ui-sans-serif,system-ui,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-turn{display:flex;align-items:center;gap:.7rem;border:1px solid oklch(var(--artifact-line)/.72);border-radius:12px;padding:.65rem .8rem;background:color-mix(in oklch,oklch(var(--artifact-raised)) 55%,oklch(var(--artifact-bg)));color:oklch(var(--artifact-text));font-size:13px;line-height:1.5}.ds-turn svg{flex:none;color:oklch(var(--artifact-ok))}.ds-turn strong{display:block;font-weight:600}.ds-turn span{display:block;font-size:12px;color:oklch(var(--artifact-dim))}"
+      "css": ".ds-cine{--background:0.16 0.02 57;--foreground:0.976 0.009 65;--muted-foreground:0.745 0.018 60;--border:0.315 0.022 57;--accent:0.75 0.17 54;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-ok:0.8 0.15 158;font-family:Bricolage Grotesque,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-turn{display:flex;align-items:center;gap:.7rem;border:1px solid oklch(var(--artifact-line)/.72);border-radius:12px;padding:.65rem .8rem;background:color-mix(in oklch,oklch(var(--artifact-raised)) 55%,oklch(var(--artifact-bg)));color:oklch(var(--artifact-text));font-size:13px;line-height:1.5}.ds-turn svg{flex:none;color:oklch(var(--artifact-ok))}.ds-turn strong{display:block;font-weight:600}.ds-turn span{display:block;font-size:12px;color:oklch(var(--artifact-dim))}"
     },
     {
       "name": "Product window",
@@ -1012,23 +816,23 @@
       "refersTo": "scene-window",
       "description": "Specimen of the scene-window token: a bounded, lit frame. Product imagery itself is always a real capture in the .shot frame.",
       "html": "<div class=\"ds-cine\"><div class=\"ds-window\"><div class=\"ds-window-bar\"><span class=\"ds-window-dot\"></span><strong>Mezair</strong><span>example repository</span></div><div class=\"ds-window-content\">Session on This MacBook</div></div></div>",
-      "css": ".ds-cine{--background:0.135 0.03 266;--foreground:0.965 0.006 250;--card:0.175 0.03 264;--card-foreground:0.965 0.006 250;--popover:0.19 0.032 264;--popover-foreground:0.965 0.006 250;--primary:0.76 0.17 54;--primary-foreground:0.16 0.03 266;--secondary:0.21 0.03 264;--secondary-foreground:0.965 0.006 250;--muted:0.2 0.03 264;--muted-foreground:0.77 0.02 255;--accent:0.76 0.17 54;--accent-foreground:0.16 0.03 266;--border:0.3 0.03 262;--input:0.34 0.032 262;--ring:0.78 0.16 56;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-faint:0.46 0.035 260;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-accent:0.77 0.17 53;--artifact-ok:0.8 0.15 158;--cine-ease:cubic-bezier(0.16, 1, 0.3, 1);font-family:var(--font-sans),ui-sans-serif,system-ui,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-window{overflow:hidden;border:1px solid oklch(var(--artifact-line)/.8);border-radius:16px;background:oklch(var(--artifact-bg));color:oklch(var(--artifact-text));font-size:13px;line-height:1.5;box-shadow:0 1px 0 oklch(1 0 0/.06) inset,0 50px 100px -40px oklch(.04 .02 265/.95),0 24px 40px -28px oklch(.04 .02 265/.8)}.ds-window-bar{display:flex;height:2.5rem;align-items:center;gap:.75rem;border-bottom:1px solid oklch(var(--artifact-line)/.72);padding:0 .9rem;color:oklch(var(--artifact-dim));font-size:12px}.ds-window-bar strong{font-weight:600;color:oklch(var(--artifact-text))}.ds-window-dot{width:.65rem;height:.65rem;border-radius:999px;background:oklch(var(--artifact-accent))}.ds-window-content{padding:1rem}"
+      "css": ".ds-cine{--background:0.16 0.02 57;--foreground:0.976 0.009 65;--muted-foreground:0.745 0.018 60;--border:0.315 0.022 57;--accent:0.75 0.17 54;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-ok:0.8 0.15 158;font-family:Bricolage Grotesque,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-window{overflow:hidden;border:1px solid oklch(var(--artifact-line)/.8);border-radius:16px;background:oklch(var(--artifact-bg));color:oklch(var(--artifact-text));font-size:13px;line-height:1.5;box-shadow:0 1px 0 oklch(1 0 0/.06) inset,0 50px 100px -40px oklch(.04 .02 265/.95),0 24px 40px -28px oklch(.04 .02 265/.8)}.ds-window-bar{display:flex;height:2.5rem;align-items:center;gap:.75rem;border-bottom:1px solid oklch(var(--artifact-line)/.72);padding:0 .9rem;color:oklch(var(--artifact-dim));font-size:12px}.ds-window-bar strong{font-weight:600;color:oklch(var(--artifact-text))}.ds-window-dot{width:.65rem;height:.65rem;border-radius:999px;background:oklch(var(--artifact-accent))}.ds-window-content{padding:1rem}"
     },
     {
       "name": "Selected reel chapter",
       "kind": "custom",
       "refersTo": "reel-tab",
-      "description": "Static specimen of a selected chapter at half progress; runtime progress and keyboard behavior remain in ProductReel.",
+      "description": "Static specimen of a selected chapter at half progress; runtime progress and keyboard behavior remain in MeshStage.",
       "html": "<div class=\"ds-cine\"><button class=\"ds-reel-tab\" type=\"button\" role=\"tab\" aria-selected=\"true\"><span class=\"ds-reel-progress\" aria-hidden=\"true\"></span><span class=\"ds-reel-label\">Agent work</span><span class=\"ds-reel-hint\">Watch every step</span></button></div>",
-      "css": ".ds-cine{--background:0.135 0.03 266;--foreground:0.965 0.006 250;--card:0.175 0.03 264;--card-foreground:0.965 0.006 250;--popover:0.19 0.032 264;--popover-foreground:0.965 0.006 250;--primary:0.76 0.17 54;--primary-foreground:0.16 0.03 266;--secondary:0.21 0.03 264;--secondary-foreground:0.965 0.006 250;--muted:0.2 0.03 264;--muted-foreground:0.77 0.02 255;--accent:0.76 0.17 54;--accent-foreground:0.16 0.03 266;--border:0.3 0.03 262;--input:0.34 0.032 262;--ring:0.78 0.16 56;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-faint:0.46 0.035 260;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-accent:0.77 0.17 53;--artifact-ok:0.8 0.15 158;--cine-ease:cubic-bezier(0.16, 1, 0.3, 1);font-family:var(--font-sans),ui-sans-serif,system-ui,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-reel-tab{position:relative;display:grid;min-height:2.9rem;align-content:start;gap:.1rem;border:0;border-top:1px solid oklch(var(--border));padding:.65rem .25rem .35rem 0;background:transparent;color:oklch(var(--muted-foreground));font-family:inherit;text-align:left;transition:color 300ms}.ds-reel-tab:hover,.ds-reel-tab[aria-selected=\"true\"]{color:oklch(var(--foreground))}.ds-reel-tab:focus-visible{outline:2px solid oklch(var(--ring));outline-offset:3px;border-radius:4px}.ds-reel-label{font-size:.9375rem;font-weight:600;line-height:1.3}.ds-reel-hint{display:none;font-size:.8125rem;line-height:1.4;color:oklch(var(--muted-foreground))}.ds-reel-progress{position:absolute;top:-1px;left:0;right:0;height:2px;background:oklch(var(--accent));transform:scaleX(.5);transform-origin:left center;transition:transform 140ms linear}@media(min-width:768px){.ds-reel-hint{display:block}}"
+      "css": ".ds-cine{--background:0.16 0.02 57;--foreground:0.976 0.009 65;--muted-foreground:0.745 0.018 60;--border:0.315 0.022 57;--accent:0.75 0.17 54;--artifact-bg:0.168 0.033 266;--artifact-raised:0.212 0.035 263;--artifact-line:0.35 0.036 262;--artifact-text:0.96 0.008 255;--artifact-dim:0.76 0.024 255;--artifact-ok:0.8 0.15 158;font-family:Bricolage Grotesque,sans-serif;color:oklch(var(--foreground));background:oklch(var(--background));padding:1rem}.ds-reel-tab{position:relative;display:grid;min-height:2.9rem;align-content:start;gap:.1rem;border:0;border-top:1px solid oklch(var(--border));padding:.65rem .25rem .35rem 0;background:transparent;color:oklch(var(--muted-foreground));font-family:inherit;text-align:left;transition:color 300ms}.ds-reel-tab:hover,.ds-reel-tab[aria-selected=\"true\"]{color:oklch(var(--foreground))}.ds-reel-tab:focus-visible{outline:2px solid oklch(var(--ring));outline-offset:3px;border-radius:4px}.ds-reel-label{font-size:.9375rem;font-weight:600;line-height:1.3}.ds-reel-hint{display:none;font-size:.8125rem;line-height:1.4;color:oklch(var(--muted-foreground))}.ds-reel-progress{position:absolute;top:-1px;left:0;right:0;height:2px;background:oklch(var(--accent));transform:scaleX(.5);transform-origin:left center;transition:transform 140ms linear}@media(min-width:768px){.ds-reel-hint{display:block}}"
     }
   ],
   "narrative": {
-    "northStar": "The projection room and the workbench",
-    "overview": "Mezair shares one identity across two visual worlds: a calm, inspectable reading workspace and a dramatic projection room where real captures of the working product carry the marketing. Both use cool neutrals, Archivo, the monochrome horse-M and a restrained orange action accent. The mark follows the text color.\n\nThe always-dark projection room covers `/`, `/sync`, `/pricing` and `/what-does-mezair-mean`. The naming page is its quieter identity expression: power under precise control, with strength, discipline, progression and elegance expressed through the large horse-M and a visitor-triggered hop. Docs, account, workspace, auth and shared-artifact routes retain their existing reading and operating styles; the cinematic scope does not replace them.",
+    "northStar": "One app. All the horsepower.",
+    "overview": "Mezair Desktop is the free, open-source app at the centre of the site. The marketing pages show how one developer can use their existing agents across machines. Real product captures demonstrate what runs today. The shared waitlist covers hosted Sync & Mesh and Cloud Agents. Only selected beta testers get Cloud Agents access.\n\nThe orange and warm black palette covers `/`, `/sync`, `/pricing`, `/products/compliance` and `/what-does-mezair-mean`. Docs, account, workspace, authentication, the Compliance dashboard and shared artifacts keep their reading or operating themes.",
     "keyCharacteristics": [
-      "Cool neutral grounds, a single action accent and explicit status words.",
-      "Wide, heavy display type paired with normal-width interface text.",
+      "Full orange fields with warm black text and the monochrome horse-M.",
+      "Heavy Bricolage Grotesque headlines and short, direct explanations.",
       "Real Desktop captures with fixture data, labelled motion diagrams, divided comparisons and quiet reading surfaces.",
       "Purposeful motion with pause controls, reduced-motion support and static initial frames."
     ],
@@ -1040,7 +844,7 @@
       },
       {
         "name": "The Display Rule",
-        "body": "Use wide Archivo for headings and large prices; keep body and interface text at normal width.",
+        "body": "Set marketing headings in Bricolage Grotesque at weight 800. Use Archivo for the reading surfaces.",
         "section": "typography"
       },
       {
@@ -1051,7 +855,7 @@
     ],
     "dos": [
       "Do keep the horse-M monochrome and bound to the surrounding text color.",
-      "Do use the scoped marketing palette on all four cinematic routes and keep their theme toggle hidden.",
+      "Do keep marketing styles scoped to the public marketing pages.",
       "Do use real captures with fixture data for every product image, with alt text that describes the screen, and label motion diagrams as fixture content.",
       "Do pair operational colors with text.",
       "Do keep chapter selection, pause controls, keyboard focus and reduced-motion behavior available.",
@@ -1062,7 +866,7 @@
       "Don't use gradient text, decorative glass, drawn or composited product UI, fake metrics or testimonials.",
       "Don't replace divided comparisons with a repetitive grid of equal icon cards.",
       "Don't add decorative eyebrows, kickers or machine-looking labels to marketing headings.",
-      "Don't turn the orange accent into a large decorative background or convey status through color alone."
+      "Don't convey status through color alone."
     ]
   }
 }

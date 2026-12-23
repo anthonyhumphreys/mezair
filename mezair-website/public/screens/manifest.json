@@ -56,8 +56,9 @@
     "source": "desktop",
     "route": "#/_dev/processing?showcase",
     "fixture": "Electron shell, Acme fixture workspace, ProcessingPreview showcase turn",
-    "appCommit": "1e91d524",
-    "capturedAt": "2026-10-31"
+    "appCommit": "cc5101c4",
+    "capturedAt": "2026-12-23",
+    "appWorkingTree": true
   },
   "desktop-run-steps": {
     "file": "/screens/desktop-run-steps.webp",
@@ -66,8 +67,9 @@
     "source": "desktop",
     "route": "#/_dev/processing?showcase",
     "fixture": "Electron shell, Acme fixture workspace, ProcessingPreview showcase turn expanded",
-    "appCommit": "1e91d524",
-    "capturedAt": "2026-10-31"
+    "appCommit": "cc5101c4",
+    "capturedAt": "2026-12-23",
+    "appWorkingTree": true
   },
   "factories-line": {
     "file": "/screens/factories-line.webp",
@@ -131,8 +133,9 @@
     "source": "replay",
     "route": "?mesh=jobs",
     "fixture": "MeshPreview: Mesh jobs with a watched attempt stream",
-    "appCommit": "1e91d524",
-    "capturedAt": "2026-10-31"
+    "appCommit": "cc5101c4",
+    "capturedAt": "2026-12-23",
+    "appWorkingTree": true
   },
   "mesh-session": {
     "file": "/screens/mesh-session.webp",

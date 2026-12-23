@@ -79,6 +79,7 @@ export function PrivateAnalytics() {
   return (
     <section
       aria-label="Website analytics preferences"
+      data-initial-consent={!preferencesOpen || undefined}
       className={`inset-x-4 bottom-4 z-50 mx-auto max-w-2xl border border-border bg-background p-4 text-foreground sm:rounded-xl sm:p-5 sm:shadow-lg ${preferencesOpen ? "fixed max-h-[85dvh] overflow-auto rounded-xl" : "sm:fixed"}`}
     >
       <p className="text-sm font-semibold">Help improve the website</p>

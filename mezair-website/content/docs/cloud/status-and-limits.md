@@ -13,8 +13,7 @@ order: 200
 Mezair Cloud is beta software. You can run Cells locally, build React/Vite
 clients, inspect them with the CLI and Lens, and try AWS preview deployments.
 
-**Mezair Cloud Agents is coming soon.** It will run agents on machines we host
-and is not available to enable yet. The existing integrations use your own
+**Mezair Cloud Agents** is in development. [Join the waitlist](/waitlist) for hosted Sync & Mesh and Cloud Agents. A Sync & Mesh invitation does not guarantee Cloud Agents access. Pricing and availability are still to be confirmed. The existing integrations use your own
 provider accounts, which bill you directly and require no Sync & Mesh subscription.
 
 Use it for local development, demos, tests and contribution work. Before a

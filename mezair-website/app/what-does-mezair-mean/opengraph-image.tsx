@@ -6,6 +6,7 @@ export const contentType = cardContentType;
 
 export default function Image() {
   return renderCard({
+    theme: "marketing",
     title: "What does Mezair mean?",
     description: "Mezair, pronounced may-ZAIR, is a dressage movement of controlled rises, each carrying the horse forward.",
     label: "What does Mezair mean?",

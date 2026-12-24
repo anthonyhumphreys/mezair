@@ -490,6 +490,8 @@ const api: MezairAPI = {
   },
 
   workflow: {
+    coordinate: (input) => ipcRenderer.invoke('workflow:coordinate', input),
+    investigate: (input) => ipcRenderer.invoke('workflow:investigate', input),
     pauseRun: (id: string) => ipcRenderer.invoke('workflow:pause-run', id),
     resumeRun: (id: string) => ipcRenderer.invoke('workflow:resume-run', id),
     retryNode: (id: string, nodeId: string) =>

@@ -151,6 +151,20 @@ function scaffoldItem(row: ScaffoldRow): WorkspaceActivityItem | null {
   return null;
 }
 
+export function getThreadActivity(): WorkspaceActivityItem[] {
+  const threadRows = getDb()
+    .prepare(
+      `SELECT id, workspace_id, title, persona_id, attention_state, attention_updated_at,
+              last_viewed_at, last_message_at, updated_at
+       FROM chat_threads
+       WHERE settled_at IS NULL
+         AND workspace_id IS NOT NULL
+         AND attention_state != 'idle'`,
+    )
+    .all() as AttentionThreadRow[];
+  return threadRows.map(threadItem).filter((item) => item !== null);
+}
+
 /**
  * Cross-workspace activity feed: threads needing attention, automation triage,
  * repo indexing/errors, and scaffold sessions — aggregated in one pass so the
@@ -168,17 +182,7 @@ export function getWorkspaceActivityFeed(): WorkspaceActivitySummary[] {
     byWorkspace.set(item.workspaceId, list);
   };
 
-  const threadRows = db
-    .prepare(
-      `SELECT id, workspace_id, title, persona_id, attention_state, attention_updated_at,
-              last_viewed_at, last_message_at, updated_at
-       FROM chat_threads
-       WHERE settled_at IS NULL
-         AND workspace_id IS NOT NULL
-         AND attention_state != 'idle'`,
-    )
-    .all() as AttentionThreadRow[];
-  for (const row of threadRows) push(threadItem(row));
+  for (const item of getThreadActivity()) push(item);
 
   const repoRows = db
     .prepare(

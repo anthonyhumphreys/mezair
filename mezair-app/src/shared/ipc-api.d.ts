@@ -632,6 +632,10 @@ export interface MezairAPI {
   };
 
   workflow: {
+    coordinate: (
+      input: import('./conductor').ConductorRequest,
+    ) => Promise<import('./conductor').Briefing>;
+    investigate: (input: import('./conductor').Investigation) => Promise<string>;
     pauseRun: (runId: string) => Promise<PublicWorkflowRun>;
     resumeRun: (runId: string) => Promise<PublicWorkflowRun>;
     retryNode: (runId: string, nodeId: string) => Promise<PublicWorkflowRun>;

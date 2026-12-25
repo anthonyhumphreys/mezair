@@ -1447,6 +1447,15 @@ async function dispatchMeshHostOperationOnce(
     }
     if (input.operation === 'read.carplay-snapshot') {
       if (isRecord(payload) && 'voice' in payload) {
+        // Version 1 is the counts-only route. Older hosts reject other versions
+        // without interpreting a question as a command or exposing a snapshot.
+        if (payload['voice'] === 2) {
+          requireMeshEnrollmentPrincipal(input, 'steer');
+          if (input.scope.repositoryIds.length)
+            throw new Error('Voice chat needs whole workspace access.');
+          const { voiceBriefing } = await import('./conductor.service.js');
+          return voiceBriefing(payload, input.scope.workspaceIds);
+        }
         if (
           payload['voice'] !== 1 ||
           typeof payload['workspaceId'] !== 'string' ||

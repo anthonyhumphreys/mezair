@@ -9,6 +9,39 @@ import type {
 } from '../../src/shared/types';
 import { requestEncryptedCompanionOperation, type CompanionConnection } from './mezair-api';
 
+export async function askDrive(
+  connection: CompanionConnection,
+  turn: {
+    target: 'conductor' | 'workspace';
+    workspaceId?: string;
+    message: string;
+    history: string[];
+  },
+  signal: AbortSignal,
+) {
+  const result =
+    connection.authMode === 'account'
+      ? await requestEncryptedCompanionOperation(
+          connection,
+          'read.carplay-snapshot',
+          { ...turn, voice: 2 },
+          signal,
+        )
+      : await fetchCarPlayJson<unknown>(connection, '/api/carplay/chat', {
+          method: 'POST',
+          body: JSON.stringify(turn),
+          signal,
+        });
+  if (
+    !isRecord(result) ||
+    typeof result.answer !== 'string' ||
+    !result.answer.trim() ||
+    result.answer.length > 600
+  )
+    throw new Error('Invalid voice answer.');
+  return { answer: result.answer };
+}
+
 export async function fetchDriveSnapshot(
   connection: CompanionConnection,
 ): Promise<CarPlayDriveSnapshot> {

@@ -233,7 +233,7 @@ async function storeUnlockedConnection(connection: AccountConnection) {
   await SecureStore.deleteItemAsync(DRIVE_SESSION_KEY);
 }
 
-// Serialize migration with refresh and sign-out. Only the opted-in device
+// Serialize migration with refresh and sign-out. Only the current Drive device
 // session may be read after first unlock. Never expose the whole host roster.
 export function setDriveAccountAccess(scope: string | null): Promise<void> {
   return serializeAccountWrite(async () => {

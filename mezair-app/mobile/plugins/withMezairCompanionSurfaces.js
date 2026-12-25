@@ -473,6 +473,30 @@ import UIKit
 final class MezairAppSceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
 
+  // CarPlay may connect before the handset scene. Share the single React root
+  // so a cold start has a DriveTurn listener without duplicating host discovery.
+  private static var root: UIViewController?
+
+  static func startForCarPlayIfNeeded() {
+    guard root == nil, let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
+    let bootstrap = UIWindow(frame: .zero)
+    start(appDelegate, in: bootstrap)
+    bootstrap.isHidden = true
+    bootstrap.rootViewController = nil
+  }
+
+  private static func start(_ appDelegate: AppDelegate, in window: UIWindow) {
+    if let root {
+      window.rootViewController = root
+      window.makeKeyAndVisible()
+      return
+    }
+    appDelegate.configureReactNativeFactoryIfNeeded().startReactNative(
+      withModuleName: "main", in: window, launchOptions: nil
+    )
+    root = window.rootViewController
+  }
+
   func scene(
     _ scene: UIScene,
     willConnectTo session: UISceneSession,
@@ -486,11 +510,7 @@ final class MezairAppSceneDelegate: UIResponder, UIWindowSceneDelegate {
     let window = UIWindow(windowScene: windowScene)
     self.window = window
 
-    appDelegate.configureReactNativeFactoryIfNeeded().startReactNative(
-      withModuleName: "main",
-      in: window,
-      launchOptions: nil
-    )
+    Self.start(appDelegate, in: window)
   }
 
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

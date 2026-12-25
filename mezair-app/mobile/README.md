@@ -16,7 +16,7 @@ WidgetKit live snapshots, and the generated watchOS target.
   launch links for status sweep, review, test hunt, and handoff.
 - Relay watch approvals, chat controls, interrupts, and workflow launches through WatchConnectivity
   and `mezair-companion://workflow/<action-id>` deep links.
-- Provide Mezair Drive Mode contracts for CarPlay and Siri Shortcuts behind build flags. See
+- Include CarPlay voice conversations by default. Siri Shortcuts remain optional. See
   [docs/mezair-drive-mode-carplay.md](docs/mezair-drive-mode-carplay.md).
 
 ## Commands

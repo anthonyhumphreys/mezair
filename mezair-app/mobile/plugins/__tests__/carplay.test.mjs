@@ -30,6 +30,18 @@ async function apply(mod, modResults) {
   return (await mod({ ...expo, modResults, modRequest })).modResults;
 }
 
+test('a standard build includes CarPlay voice without an environment flag', async () => {
+  const previous = process.env;
+  try {
+    process.env = { ...previous };
+    delete process.env.MEZAIR_ENABLE_CARPLAY;
+    const mods = withDriveMode(structuredClone(expo)).mods.ios;
+    assert.equal((await apply(mods.entitlements, {}))[entitlement], true);
+  } finally {
+    process.env = previous;
+  }
+});
+
 test('the phone and Android app use the registered companion ID', () => {
   assert.equal(expo.ios.bundleIdentifier, 'dev.mezair.app.mobile.companion');
   assert.equal(expo.android.package, expo.ios.bundleIdentifier);
@@ -136,6 +148,7 @@ test('only phone Debug uses the development profile, and disabling removes it', 
   assert.equal(debug.buildSettings[profile], '"Mezair Companion CarPlay Development"');
   assert.equal(debug.buildSettings[signing], 'Manual');
   assert.equal(release.buildSettings[profile], undefined);
+  assert.equal(release.buildSettings.CODE_SIGN_STYLE, 'Automatic');
   assert.deepEqual(watch.buildSettings, { CODE_SIGN_STYLE: 'Automatic' });
   await apply(driveMods(false).xcodeproj, project);
   assert.equal(debug.buildSettings[profile], undefined);

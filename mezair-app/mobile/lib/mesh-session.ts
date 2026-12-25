@@ -1073,14 +1073,22 @@ export class MeshMachineSessionConnection {
         reject(new MeshMachineRequestError('machine-request-id-in-use', true));
         return;
       }
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(
-          new MeshMachineRequestError(
-            mutating ? 'machine-request-uncertain' : 'machine-request-timeout',
-          ),
-        );
-      }, 15_000);
+      const timer = setTimeout(
+        () => {
+          this.pending.delete(id);
+          reject(
+            new MeshMachineRequestError(
+              mutating ? 'machine-request-uncertain' : 'machine-request-timeout',
+            ),
+          );
+        },
+        payload.kind === 'request' &&
+          payload.operation === 'read.carplay-snapshot' &&
+          isRecord(payload.payload) &&
+          payload.payload.voice === 2
+          ? 35_000
+          : 15_000,
+      );
       this.pending.set(id, { resolve, reject, timer, mutating });
       void this.outbound
         .run(

@@ -8,6 +8,7 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
   private weak var scene: CPTemplateApplicationScene?
 
   func templateApplicationScene(_ scene: CPTemplateApplicationScene, didConnect controller: CPInterfaceController) {
+    MezairAppSceneDelegate.startForCarPlayIfNeeded()
     self.scene = scene
     self.controller = controller
     controller.delegate = self
@@ -22,23 +23,36 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
   }
 
   private func root() {
-    let item: CPListItem
-    if #available(iOS 26.4, *), DriveChannel.shared.revision != nil, DriveVoiceCoordinator.ready {
-      item = CPListItem(text: "Talk to Mezair", detailText: nil, image: UIImage(systemName: "waveform"))
-      item.handler = { [weak self] _, done in
-        done()
-        self?.start()
+    let channel = DriveChannel.shared
+    let items: [CPListItem]
+    if #available(iOS 26.4, *), let revision = channel.revision, DriveVoiceCoordinator.ready {
+      func destination(_ name: String, _ icon: String, _ target: String, _ id: String? = nil) -> CPListItem {
+        let item = CPListItem(text: name, detailText: nil, image: UIImage(systemName: icon))
+        item.handler = { [weak self] _, done in
+          done()
+          guard channel.revision == revision else { return }
+          self?.start(target: target, workspace: id)
+        }
+        return item
       }
+      let workspaces = channel.settings["workspaces"] as? [[String: String]] ?? []
+      items = (workspaces.isEmpty || channel.settings["pinned"] as? Bool == true ? [] : [destination("Conductor", "waveform", "conductor")])
+        + workspaces.compactMap { row -> CPListItem? in
+          guard let id = row["id"], let name = row["name"] else { return nil }
+          return destination(name, "folder", "workspace", id)
+        } + [destination("Status and notes", "list.bullet", "status")]
     } else {
-      item = CPListItem(text: "Finish Drive Mode setup", detailText: "On your iPhone when parked")
+      let item = CPListItem(text: "Check connection and speech access",
+                            detailText: "On your iPhone when parked")
       item.isEnabled = false
+      items = [item]
     }
-    controller?.setRootTemplate(CPListTemplate(title: "Mezair", sections: [CPListSection(items: [item])]),
-                                animated: false, completion: nil)
+    let list = CPListTemplate(title: "Mezair", sections: [CPListSection(items: items)])
+    controller?.setRootTemplate(list, animated: false, completion: nil)
   }
 
   @available(iOS 26.4, *)
-  private func start() {
+  private func start(target: String, workspace: String?) {
     guard let controller, voice == nil, scene?.activationState == .foregroundActive,
           DriveVoiceCoordinator.ready, DriveChannel.shared.revision != nil else { return }
     let stop = CPButton(image: UIImage(systemName: "xmark.circle.fill")!) { [weak self] _ in self?.finish() }
@@ -57,7 +71,7 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
         self.finish()
         return
       }
-      self.coordinator = DriveVoiceCoordinator(sample: false, state: { [weak self] name in
+      self.coordinator = DriveVoiceCoordinator(sample: false, target: target, workspace: workspace, state: { [weak self] name in
         self?.voice?.activateVoiceControlState(withIdentifier: name)
       }, finished: { [weak self] in self?.finish() })
       self.coordinator?.start()

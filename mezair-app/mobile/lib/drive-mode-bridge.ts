@@ -4,9 +4,11 @@ import * as Crypto from 'expo-crypto';
 import type { CompanionConnection } from './mezair-api';
 import { getAccountConnection, setDriveAccountAccess } from './mezair-account';
 import { mobileMeshAccountScope, onMobileMeshAccountInvalidated } from './mesh-account-lifecycle';
-import { createDriveNote, fetchDriveVoiceStatus } from './drive-mode-api';
+import { askDrive, createDriveNote, fetchDriveVoiceStatus } from './drive-mode-api';
 
+type Workspace = { id: string; name: string };
 interface Setup {
+  workspaces?: Workspace[];
   revision: string;
   // Older opt-ins only covered workspaceId. Never silently broaden them.
   workspaceIds?: string[];
@@ -20,6 +22,10 @@ interface Setup {
 interface Turn {
   revision: string;
   requestId: string;
+  target?: 'conductor' | 'workspace';
+  workspaceId?: string;
+  message?: string;
+  history?: string[];
   body?: string;
   id?: string;
   expiresAt?: number;
@@ -29,7 +35,11 @@ interface DriveBridge {
   addListener(name: string): void;
   removeListeners(count: number): void;
   prepare(): Promise<string | null>;
-  configure(settings: Partial<Pick<Setup, 'revision' | 'alias' | 'notes'>>): Promise<void>;
+  configure(
+    settings: { pinned?: boolean } & Partial<
+      Pick<Setup, 'revision' | 'alias' | 'notes' | 'workspaces'>
+    >,
+  ): Promise<void>;
   reply(id: string, result: object): void;
   sample(): Promise<boolean>;
   stopSample(): void;
@@ -113,11 +123,12 @@ async function readStatus(setup: Setup, signal: AbortSignal) {
 
 export function enableDrive(
   connection: CompanionConnection,
-  workspaces: string[],
+  ids: string[],
   destination?: { workspaceId: string; alias: string },
+  workspaces?: Workspace[],
 ) {
   return update(async (version) => {
-    const workspaceIds = [...new Set(workspaces)].sort();
+    const workspaceIds = [...new Set(ids)].sort();
     if (!driveBridge || !workspaceIds.length || workspaceIds.some((id) => !id?.trim()))
       throw new Error('Drive Mode needs an available workspace.');
     if (destination && !workspaceIds.includes(destination.workspaceId))
@@ -132,6 +143,7 @@ export function enableDrive(
     const setup: Setup = {
       revision,
       workspaceIds,
+      workspaces,
       workspaceId: destination?.workspaceId,
       scope,
       connection,
@@ -151,7 +163,12 @@ export function enableDrive(
       await setDriveAccountAccess(scope);
       await saveSetup(setup);
       if (version !== generation) throw new Error('The selected host changed.');
-      await driveBridge.configure({ revision, alias, notes });
+      await driveBridge.configure({
+        revision,
+        alias,
+        notes,
+        ...(workspaces ? { workspaces } : {}),
+      });
     } catch (error) {
       await clear();
       throw error;
@@ -165,27 +182,93 @@ export async function checkDriveSelection(connection: CompanionConnection) {
   if (setup && !sameHost(setup.connection, connection)) await disableDrive();
 }
 
-// Only a fresh overview from this host can change the set used on locked launch.
-// A removed notes destination is never replaced with the current workspace.
-export function syncDriveWorkspaces(connection: CompanionConnection, workspaceIds: string[]) {
+// Run only for a live overview. Do not send a voice turn, record audio or enable
+// notes on connection. iOS owns the microphone and speech permission prompts.
+export function connectDrive(connection: CompanionConnection, rows: Workspace[]) {
   if (!driveBridge) return Promise.resolve();
+  const workspaces = rows
+    .map(({ id, name }) => ({ id, name }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const workspaceIds = workspaces.map((w) => w.id);
+  const scheduled = generation;
   const action = updating.then(async () => {
-    const setup = await readStoredSetup();
-    if (!setup?.workspaceIds || !sameHost(setup.connection, connection)) return;
-    const ids = [...new Set(workspaceIds)].sort();
-    if (JSON.stringify(ids) === JSON.stringify(setup.workspaceIds)) return;
-    ++generation;
-    active?.controller.abort();
-    setup.workspaceIds = ids;
-    setup.revision = Crypto.randomUUID();
-    if (!setup.workspaceId || !ids.includes(setup.workspaceId)) {
-      setup.notes = false;
-      setup.alias = '';
-      delete setup.workspaceId;
+    if (scheduled !== generation) return;
+    const prior = await readStoredSetup();
+    if (scheduled !== generation) return;
+    if (prior && !sameHost(prior.connection, connection)) return;
+    if (!workspaces.length) {
+      if (prior) await clear();
+      return;
     }
-    await saveSetup(setup);
-    const { revision, alias, notes } = setup;
-    await driveBridge?.configure({ revision, alias, notes });
+    const account = connection.authMode === 'account' ? await getAccountConnection() : null;
+    if (connection.authMode === 'account' && !account) throw new Error('Sign in first.');
+    const scope = account ? mobileMeshAccountScope(account) : null;
+    if (scheduled !== generation) return;
+    if (prior && prior.scope !== scope) {
+      await clear();
+      return;
+    }
+    // Pre-roster setups were pinned to a single workspace. Don't migrate their
+    // access to all workspaces without a fresh permission check on the phone.
+    if (prior && !prior.workspaceIds) {
+      const pinned = workspaces.find((w) => w.id === prior.workspaceId);
+      if (!pinned) {
+        await clear();
+        return;
+      }
+      if (
+        prior.workspaces?.length === 1 &&
+        prior.workspaces[0].id === pinned.id &&
+        prior.workspaces[0].name === pinned.name
+      )
+        return;
+      ++generation;
+      active?.controller.abort();
+      const setup = { ...prior, revision: Crypto.randomUUID(), workspaces: [pinned] };
+      await saveSetup(setup);
+      await driveBridge.configure({
+        revision: setup.revision,
+        notes: setup.notes,
+        alias: setup.alias,
+        workspaces: [pinned],
+        pinned: true,
+      });
+      return;
+    }
+    if (prior && JSON.stringify(workspaces) === JSON.stringify(prior.workspaces)) return;
+    const version = ++generation;
+    active?.controller.abort();
+    if (!prior) {
+      const error = await driveBridge.prepare();
+      if (error) throw new Error(error);
+    }
+    if (version !== generation) return;
+    const keepNotes =
+      !!prior?.notes && !!prior.workspaceId && workspaceIds.includes(prior.workspaceId);
+    const setup: Setup = {
+      connection,
+      scope,
+      revision: Crypto.randomUUID(),
+      workspaceIds,
+      workspaces,
+      notes: keepNotes,
+      alias: keepNotes ? prior!.alias : '',
+      workspaceId: keepNotes ? prior!.workspaceId : undefined,
+    };
+    try {
+      if (!prior) await setDriveAccountAccess(scope);
+      await saveSetup(setup);
+      if (version !== generation) return;
+      await driveBridge.configure({
+        revision: setup.revision,
+        notes: setup.notes,
+        alias: setup.alias,
+        workspaces,
+      });
+    } catch (error) {
+      await clear();
+      throw error;
+    }
   });
   updating = action.catch(() => undefined);
   return action;
@@ -200,6 +283,31 @@ async function dispatch(turn: Turn, signal: AbortSignal) {
     if (!account || scope !== mobileMeshAccountScope(account)) return { failure: 'denied' };
   }
   if (signal.aborted) return { failure: 'denied' };
+  if (turn.target !== undefined || turn.message !== undefined) {
+    if (
+      !setup.workspaces?.length ||
+      turn.body !== undefined ||
+      !turn.message?.trim() ||
+      !Array.isArray(turn.history)
+    )
+      return { failure: 'denied' };
+    const { target, message, history } = turn;
+    if (target === 'conductor' && setup.workspaceIds?.length && turn.workspaceId === undefined)
+      return askDrive(connection, { target, message, history }, signal);
+    if (
+      target === 'workspace' &&
+      (setup.workspaceIds
+        ? setup.workspaceIds.includes(turn.workspaceId ?? '')
+        : setup.workspaceId === turn.workspaceId) &&
+      setup.workspaces.some((w) => w.id === turn.workspaceId)
+    )
+      return askDrive(
+        connection,
+        { target, workspaceId: turn.workspaceId, message, history },
+        signal,
+      );
+    return { failure: 'denied' };
+  }
   if (turn.body === undefined) return readStatus(setup, signal);
   if (!setup.notes || !workspaceId || !turn.id || !turn.expiresAt || turn.expiresAt <= Date.now())
     return { failure: 'denied' };

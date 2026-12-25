@@ -20,6 +20,7 @@ import {
 import { useCompanion } from '@/contexts/companion-context';
 import { useMinute } from '@/hooks/use-minute';
 import { usePullRefresh } from '@/hooks/use-pull-refresh';
+import { threadPreview } from '@/lib/dashboard';
 import { useOpenThread } from '@/lib/routes';
 import { relativeTime } from '@/lib/time';
 import { agentProviderLabel } from '../../../../src/shared/agent-providers';
@@ -48,7 +49,7 @@ export default function ThreadsScreen() {
         .filter(
           (thread) =>
             !needle ||
-            `${thread.title} ${thread.preview ?? ''} ${names.get(thread.workspaceId ?? '') ?? ''}`
+            `${thread.title} ${threadPreview(thread, '')} ${names.get(thread.workspaceId ?? '') ?? ''}`
               .toLowerCase()
               .includes(needle),
         )
@@ -173,7 +174,7 @@ const ThreadRow = memo(function ThreadRow({
           {thread.title}
         </Text>
         <Text numberOfLines={2} style={listStyles.detail}>
-          {thread.preview || `${thread.messageCount} messages`}
+          {threadPreview(thread)}
         </Text>
         <Text numberOfLines={1} style={listStyles.meta}>
           {meta.join(' · ')}

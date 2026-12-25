@@ -63,7 +63,7 @@ function ChatThread() {
   const {
     threads,
     overview,
-    error,
+    threadError: error,
     selectThread,
     sendMessage,
     startWorkflow,
@@ -237,7 +237,7 @@ function ChatThread() {
     [busy, overview?.defaultProvider, providers, settings, thread?.provider],
   );
   const approvals = thread?.pendingApprovalCount ?? 0;
-  const loaded = Boolean(history);
+  const retryHistory = useCallback(() => void selectThread(threadId), [selectThread, threadId]);
   const notice = useMemo(
     () => (
       <>
@@ -254,11 +254,6 @@ function ChatThread() {
             <MaterialIcons name="chevron-right" size={20} color={colors.red} />
           </Pressable>
         )}
-        {error && loaded && (
-          <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
-            {error}
-          </Text>
-        )}
         {handoff && provider && (
           <View style={[styles.notice, { backgroundColor: colors.blueSoft }]}>
             <MaterialIcons name="swap-horiz" size={18} color={colors.blue} />
@@ -271,7 +266,7 @@ function ChatThread() {
         )}
       </>
     ),
-    [approvals, error, from, handoff, loaded, provider, push],
+    [approvals, from, handoff, provider, push],
   );
 
   return (
@@ -304,10 +299,13 @@ function ChatThread() {
                 title="Thread unavailable"
                 body="Go back and choose a current thread, or open it on your Mac."
               />
+            ) : error ? (
+              <>
+                <EmptyState title="Messages unavailable" body={error} />
+                <ActionButton label="Retry" variant="secondary" onPress={retryHistory} />
+              </>
             ) : history ? (
               <EmptyState title="No messages yet" body="Send a message to start." />
-            ) : error ? (
-              <EmptyState title="Could not load messages" body={error} />
             ) : (
               <ActivityIndicator color={colors.subtle} />
             )}
@@ -357,6 +355,14 @@ function ChatThread() {
             >
               <MaterialIcons name="arrow-downward" size={20} color={colors.ink} />
             </Pressable>
+          </View>
+        )}
+        {error && timeline.length > 0 && (
+          <View style={styles.external}>
+            <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
+              {error}
+            </Text>
+            <ActionButton label="Retry" variant="secondary" onPress={retryHistory} />
           </View>
         )}
         {thread?.external ? (

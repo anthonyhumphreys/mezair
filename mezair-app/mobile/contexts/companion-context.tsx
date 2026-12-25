@@ -82,6 +82,7 @@ interface CompanionContextValue {
   threads: MobileChatThreadSummary[];
   loading: boolean;
   error: string | null;
+  threadError: string | null;
   pendingThreadId: string | null;
   consumePendingThread: () => void;
   pairFromQr: (rawQrPayload: string, deviceName: string) => Promise<void>;
@@ -147,6 +148,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const loadedThread = history?.connection === connection ? history : null;
   const [loading, setLoading] = useState(true);
+  const [threadError, setThreadError] = useState<string | null>(null);
   const [actionError, setError] = useState<string | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const error = overviewError ?? actionError;
@@ -384,6 +386,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       focusedThread.current = null;
       threadRequestIdRef.current++;
       setSelectedThreadId(null);
+      setThreadError(null);
       setHistory(null);
       if (nextConnection || nextConnectionCount > 0) {
         await publishConnectionWidgetSnapshot(nextConnection, nextConnectionCount);
@@ -509,14 +512,15 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
   const selectThread = useCallback(
     async (threadId: string | null) => {
       const requestId = ++threadRequestIdRef.current;
+      if (focusedThread.current !== threadId) setThreadError(null);
       focusedThread.current = threadId;
       setSelectedThreadId(threadId);
       // Blur releases demand and fences in-flight reads without erasing the transcript.
       if (!connection || !threadId) return;
-      setError(null);
       try {
         const messages = await fetchThreadHistory(connection, threadId);
         if (requestId === threadRequestIdRef.current) {
+          setThreadError(null);
           setHistory((previous) => {
             if (previous?.connection !== connection || previous.threadId !== threadId)
               return { connection, threadId, messages };
@@ -526,7 +530,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         }
       } catch (err) {
         if (requestId !== threadRequestIdRef.current) return;
-        setError(err instanceof Error ? err.message : 'Failed to load chat history.');
+        setThreadError(
+          err instanceof Error && err.message.includes('machine-history-too-large')
+            ? 'This conversation is too large to load here. Open it on your Mac.'
+            : 'Couldn’t load messages from your Mac.',
+        );
       }
     },
     [connection],
@@ -788,6 +796,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       threads,
       loading,
       error,
+      threadError,
       pendingThreadId,
       consumePendingThread,
       pairFromQr,
@@ -817,6 +826,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       consumePendingThread,
       disconnect,
       error,
+      threadError,
       fetchSignalDetail,
       interrupt,
       loading,

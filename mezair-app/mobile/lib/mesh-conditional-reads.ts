@@ -35,24 +35,39 @@ export function createConditionalReads<Overview extends { generatedAt: string },
       request: (params: object) => Promise<unknown>,
       normalize: (raw: unknown) => Message[],
     ): Promise<Message[]> {
-      const base = history?.key === key ? history : undefined;
-      const raw = await request({ conditional: 1, tag: base?.tag, count: base?.value.length });
-      if (Array.isArray(raw)) return normalize(raw);
-      if (
-        !raw ||
-        typeof raw !== 'object' ||
-        !('tag' in raw) ||
-        typeof raw.tag !== 'string' ||
-        !('keep' in raw) ||
-        (raw.keep !== 0 && (!base || raw.keep !== base.value.length)) ||
-        !('messages' in raw)
-      )
-        throw new Error('Invalid Mesh history revision.');
-      const tail = normalize(raw.messages);
-      const value =
-        base && raw.keep !== 0 ? (tail.length ? base.value.concat(tail) : base.value) : tail;
-      history = { key, tag: raw.tag, value };
-      return value;
+      let base = history?.key === key ? history : undefined;
+      for (let page = 0; page < 64; page++) {
+        const raw = await request({
+          conditional: 1,
+          pages: 1,
+          tag: base?.tag,
+          count: base?.value.length,
+        });
+        if (Array.isArray(raw)) return normalize(raw);
+        if (raw && typeof raw === 'object' && 'tooLarge' in raw && raw.tooLarge === true)
+          throw new Error('machine-history-too-large');
+        if (
+          !raw ||
+          typeof raw !== 'object' ||
+          !('tag' in raw) ||
+          typeof raw.tag !== 'string' ||
+          !('keep' in raw) ||
+          (raw.keep !== 0 && (!base || raw.keep !== base.value.length)) ||
+          !('messages' in raw)
+        )
+          throw new Error('Invalid Mesh history revision.');
+        const tail = normalize(raw.messages);
+        const value: Message[] =
+          base && raw.keep !== 0 ? (tail.length ? base.value.concat(tail) : base.value) : tail;
+        base = { key, tag: raw.tag, value };
+        if ('more' in raw && raw.more === true) {
+          if (!tail.length) throw new Error('Invalid Mesh history page.');
+          continue;
+        }
+        history = base;
+        return value;
+      }
+      throw new Error('machine-history-too-large');
     },
   };
 }

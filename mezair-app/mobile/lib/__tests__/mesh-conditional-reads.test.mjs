@@ -155,3 +155,38 @@ test('a session completed during reconnect triggers one final focused history re
   assert.equal(sessionEnded('b', busy, idle), false);
   assert.equal(sessionEnded(null, busy, idle), false);
 });
+
+test('pages by UTF-8 bytes, rechecks edited prefixes and never caches partial history', async () => {
+  const reads = createConditionalReads();
+  const rows = Array.from({ length: 3 }, (_, id) => ({ id, content: '😀'.repeat(50000) }));
+  let calls = 0;
+  const read = () =>
+    reads.thread(
+      'a',
+      async (params) => {
+        if (++calls === 2) rows[0].content = 'edited';
+        const page = historyResponse(rows, wire(params));
+        assert.ok(Buffer.from(JSON.stringify(page)).toString('base64').length < 512 * 1024);
+        if (calls === 2) assert.equal(page.keep, 0);
+        return wire(page);
+      },
+      normalize,
+    );
+  assert.deepEqual(await read(), rows);
+  assert.equal(calls, 3);
+  assert.deepEqual(await read(), rows);
+  assert.equal(calls, 4);
+  assert.deepEqual(historyResponse(rows, { conditional: 1 }), { tooLarge: true });
+  await assert.rejects(
+    reads.thread(
+      'b',
+      async (params) => historyResponse([{ content: 'x'.repeat(524288) }], params),
+      normalize,
+    ),
+    /machine-history-too-large/,
+  );
+  await assert.rejects(
+    reads.thread('b', async () => ({ tag: 'x', keep: 0, messages: [], more: true }), normalize),
+    /Invalid Mesh history page/,
+  );
+});

@@ -6,6 +6,19 @@ import type {
   MobileOverview,
 } from '../../src/shared/types';
 
+// Older hosts and cached snapshots can carry a system marker instead of dialogue.
+export function threadPreview(thread: MobileChatThreadSummary, fallback?: string): string {
+  const preview = thread.preview?.replace(/\s+/g, ' ').trim();
+  if (
+    preview &&
+    !/^(turn_outcome|command_exec|tool_call|follow_up_delivery|agent_ui_intent|thread_status|thinking|usage_context|plan_update)$/.test(
+      preview,
+    )
+  )
+    return preview;
+  return fallback ?? (thread.messageCount === 1 ? '1 message' : thread.messageCount + ' messages');
+}
+
 export interface DashboardItem {
   id: string;
   kind: 'approval' | 'failed' | 'running' | 'thread';
@@ -109,7 +122,9 @@ export function buildDashboard(
         ? 'The agent stopped with an error'
         : session.status === 'starting'
           ? 'Starting…'
-          : (thread?.preview ?? 'Working…'),
+          : thread
+            ? threadPreview(thread, 'Working…')
+            : 'Working…',
       workspaceName: names.get(id ?? ''),
       provider: session.provider,
       threadId: thread?.id ?? session.appThreadId,
@@ -128,7 +143,7 @@ export function buildDashboard(
       id: thread.id,
       kind: 'thread',
       title: thread.title,
-      detail: thread.preview || `${thread.messageCount} messages`,
+      detail: threadPreview(thread),
       workspaceName: names.get(thread.workspaceId ?? ''),
       provider: thread.provider,
       threadId: thread.id,

@@ -260,6 +260,37 @@ describe('Mesh file mention snapshots', () => {
 });
 
 describe('mesh companion history projection', () => {
+  it('keeps conversation text and safe activity hints within the iPhone socket limit', () => {
+    const base = { timestamp: '2026-05-26T10:00:00.000Z', role: 'system' } as const;
+    const content = 'Long reply'.repeat(1000);
+    vi.mocked(loadChatHistory).mockReturnValue([
+      ...Array.from({ length: 210 }, (_, i) => ({
+        ...base,
+        id: String(i),
+        content: 'x'.repeat(2500),
+        event: { type: 'command_exec' as const, exitCode: 1, command: '/private/path' },
+      })),
+      { ...base, id: 'reply', role: 'assistant', content },
+      {
+        ...base,
+        id: 'ok',
+        content: 'turn_outcome',
+        event: { type: 'turn_outcome', turnOutcome: 'completed' },
+      },
+      {
+        ...base,
+        id: 'failed',
+        content: 'turn_outcome',
+        event: { type: 'turn_outcome', turnOutcome: 'failed' },
+      },
+    ]);
+    const rows = readMeshCompanionThreadHistory('thread-1');
+    expect(rows[0].event).toEqual({ type: 'command_exec', exitCode: 1 });
+    expect(rows.at(-2)?.content).toBe(content);
+    expect(rows.at(-1)?.event?.turnOutcome).toBe('failed');
+    expect(Buffer.from(JSON.stringify(rows)).toString('base64').length).toBeLessThan(512 * 1024);
+  });
+
   it('does not expose host paths through event, repo, citation, or attachment metadata', () => {
     vi.mocked(loadChatHistory).mockReturnValue([
       {

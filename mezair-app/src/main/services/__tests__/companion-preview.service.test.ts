@@ -116,3 +116,23 @@ it('rejects a resize during capture or before dispatch', async () => {
   ).rejects.toThrow(/changed/);
   expect(sendCommand.mock.calls.every(([op]) => op === 'Page.getLayoutMetrics')).toBe(true);
 });
+
+it('releases outside the view when a simulator drag is interrupted by resize', async () => {
+  vi.mocked(getSimulatorPreviewStatus).mockReturnValue({
+    running: true,
+    url: 'http://localhost:3200',
+  });
+  const { target } = await frame();
+  const normal = { cssLayoutViewport: { clientWidth: 401, clientHeight: 801 } };
+  sendCommand
+    .mockResolvedValueOnce(normal)
+    .mockResolvedValueOnce(normal)
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ cssLayoutViewport: { clientWidth: 400, clientHeight: 801 } });
+  const input = { kind: 'swipe', x: 0.5, y: 0.5, end: { x: 0.8, y: 0.8 } };
+  await expect(runCompanionPreview({ ...request, target, input }, true)).rejects.toThrow(/changed/);
+  expect(sendCommand).toHaveBeenLastCalledWith(
+    'Input.dispatchMouseEvent',
+    expect.objectContaining({ type: 'mouseReleased', buttons: 0, x: -1, y: -1 }),
+  );
+});

@@ -110,7 +110,8 @@ export async function runCompanionPreview(
         type: 'keyDown',
         ...(key === 'Enter' ? { text: '\r' } : {}),
       });
-      await send('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
+      check();
+      await target.debugger.sendCommand('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
     } else if ((action.kind === 'tap' || action.kind === 'swipe') && point(action)) {
       const x = action.x * (width - 1),
         y = action.y * (height - 1);
@@ -123,9 +124,30 @@ export async function runCompanionPreview(
           buttons: type === 'mouseReleased' ? 0 : 1,
           clickCount: 1,
         });
-      if (action.kind === 'tap') {
+      const drag = async (dx: number, dy: number, steps: number) => {
         await mouse('mousePressed', x, y);
-        await mouse('mouseReleased', x, y);
+        try {
+          for (let i = 1; i <= steps; i++) {
+            await new Promise((r) => setTimeout(r, 16));
+            await mouse('mouseMoved', x + (dx * i) / steps, y + (dy * i) / steps);
+          }
+          await mouse('mouseReleased', x + dx, y + dy);
+        } catch (error) {
+          // Cancel outside the resized viewport, never on a replacement page.
+          check();
+          await target.debugger.sendCommand('Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            button: 'left',
+            buttons: 0,
+            clickCount: 0,
+            x: -1,
+            y: -1,
+          });
+          throw error;
+        }
+      };
+      if (action.kind === 'tap') {
+        await drag(0, 0, 0);
       } else if (point(action.end)) {
         const dx = action.end.x * (width - 1) - x,
           dy = action.end.y * (height - 1) - y;
@@ -137,14 +159,7 @@ export async function runCompanionPreview(
             deltaX: -dx,
             deltaY: -dy,
           });
-        else {
-          await mouse('mousePressed', x, y);
-          for (let i = 1; i <= 8; i++) {
-            await new Promise((r) => setTimeout(r, 16));
-            await mouse('mouseMoved', x + (dx * i) / 8, y + (dy * i) / 8);
-          }
-          await mouse('mouseReleased', x + dx, y + dy);
-        }
+        else await drag(dx, dy, 8);
       } else throw new Error('Invalid swipe.');
     } else throw new Error('Invalid preview action.');
     return { ok: true };

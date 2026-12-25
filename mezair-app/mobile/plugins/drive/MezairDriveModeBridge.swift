@@ -33,7 +33,7 @@ final class DriveChannel {
 
   func attach(_ bridge: MezairDriveModeBridge) {
     emitter = bridge
-    if let request, request["body"] == nil { bridge.sendEvent(withName: "DriveTurn", body: request) }
+    if let request, request["body"] == nil, request["message"] == nil { bridge.sendEvent(withName: "DriveTurn", body: request) }
   }
 
   func detach(_ bridge: MezairDriveModeBridge) {
@@ -44,7 +44,7 @@ final class DriveChannel {
   }
 
   func send(_ payload: [String: Any], completion: @escaping ([String: Any]) -> Void) {
-    guard let revision, request == nil, emitter != nil || payload["body"] == nil else {
+    guard let revision, request == nil, emitter != nil || (payload["body"] == nil && payload["message"] == nil) else {
       completion(["failure": "unavailable"])
       return
     }

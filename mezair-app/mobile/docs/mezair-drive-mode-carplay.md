@@ -11,7 +11,13 @@ iOS asks. On-device English recognition must be available. There is no Drive Mod
 A fresh overview supplies workspace names. The app starts listening only after a tap.
 
 - Tap **Conductor** to talk about activity across the workspaces your device can access.
-- Tap a **workspace** to limit the conversation to its activity and workflows.
+- Tap a **workspace** and speak a task. It starts a normal agent thread. Follow-ups in
+  this conversation continue that thread. Say “check progress” to hear the latest response.
+- From Conductor, say “Ask Studio to run tests” to delegate to the workspace named Studio.
+  If the name is ambiguous, choose the workspace from the list.
+- Say “review approvals” to hear a pending command. Say “approve once”, “approve for
+  session” or “decline” within 45 seconds. Only eligible commands can be approved.
+  Requests requiring full review stay on the Mac.
 - Ask a follow-up after the cue. Say “repeat” to hear the answer again. Say “stop” or tap
   **End** to finish. A host or roster change ends the conversation.
 - Choose **Status and notes** for counts or optional confirmed notes. Set a note destination
@@ -20,15 +26,14 @@ A fresh overview supplies workspace names. The app starts listening only after a
 To save a thought, say “Take a note” and dictate up to 240 UTF-16 units. Use “replace that
 with…” to correct it. Say “save it” or “save note” after the read-back, or “cancel” to discard.
 Confirmation expires after 30 seconds. Check Workspace Notes if the host did not acknowledge
-a submission. Drive Mode never retries it automatically. It cannot approve work, run commands,
-interrupt agents, or start a handover.
+a submission. Status and notes never retries a note automatically or starts an agent task.
 
 ## Connection and privacy
 
-Recognition happens locally. Each chat turn sends the transcript and up to three previous
-exchanges to the Mac. Its configured model sees that text and scoped activity metadata.
-Only a short spoken reply is returned. Chat cannot launch an investigation, approve work
-or run commands. Anyone in the car can ask questions and hear answers.
+Recognition happens locally. Anyone in the car can send tasks, approve eligible commands
+and hear replies. Conductor questions send the transcript and up to three previous exchanges
+to the configured model with scoped activity metadata. Workspace turns use the same provider,
+workspace access and stored history as typed tasks. Ending voice chat leaves the agent running.
 
 The active connection uses device-only Keychain storage after the first unlock to support
 locked-phone use. Sign-out and host changes clear the previous configuration. Removing
@@ -36,7 +41,8 @@ a note destination disables note capture. Notes require Control access for accou
 
 ## Host API
 
-- Chat uses authenticated `POST /api/carplay/chat` or encrypted `read.carplay-snapshot` with `voice: 2`.
+- Workspace speech uses the existing typed chat and approval operations.
+- Conductor uses authenticated `POST /api/carplay/chat` or encrypted `read.carplay-snapshot` with `voice: 2`.
   A workspace target requires an explicit workspace ID. Conductor uses the authorized
   workspace set. Repository-limited grants cannot use voice chat.
 - Status uses `GET /api/carplay/voice?workspaceId=…` or `read.carplay-snapshot` with

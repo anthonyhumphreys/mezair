@@ -127,7 +127,6 @@ export function ChatSettingsPicker({
           />
         ) : (
           <>
-            {' '}
             <View style={{ flexShrink: 1, flexGrow: prominent ? 1 : 0 }}>
               <Text numberOfLines={1} style={styles.triggerTitle}>
                 {agentLabel} · {modelLabel}

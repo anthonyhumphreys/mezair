@@ -38,6 +38,8 @@ function render(hostStatus, hosts, devices, { signedIn = true, saved = true } = 
     },
     'expo-router': {},
     'react-native': {
+      Platform: { OS: 'ios' },
+      NativeModules: { MezairWidgetBridge: { enableAlerts: () => true } },
       View: contents,
       Text: contents,
       ScrollView: contents,

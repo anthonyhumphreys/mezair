@@ -82,6 +82,8 @@ ${window}
   await writeFile(delegate, template);
   await patch();
   const patched = await readFile(delegate, 'utf8');
+  assert.match(patched, /UNUserNotificationCenter.current\(\).delegate = CompanionActions.shared/);
+  assert.match(patched, /CompanionActions.shared.pushToken/);
   assert.doesNotMatch(patched, /startReactNative\(/);
   assert.match(patched, /reactNativeFactory = factory/);
   assert.equal(patched.match(/func configureReactNativeFactoryIfNeeded/g)?.length, 1);
@@ -153,4 +155,21 @@ test('only phone Debug uses the development profile, and disabling removes it', 
   await apply(driveMods(false).xcodeproj, project);
   assert.equal(debug.buildSettings[profile], undefined);
   assert.equal(debug.buildSettings[signing], undefined);
+});
+
+test('APNs registration stays off until provisioned', async () => {
+  const old = process.env;
+  try {
+    for (const enabled of [false, true]) {
+      process.env = { ...old, MEZAIR_ENABLE_APNS: String(enabled) };
+      const mods = withSurfaces(structuredClone(expo)).mods.ios;
+      assert.equal(
+        (await apply(mods.entitlements, {}))['aps-environment'],
+        enabled ? 'development' : undefined,
+      );
+      assert.equal((await apply(mods.infoPlist, {})).MezairRegisterForPush, enabled);
+    }
+  } finally {
+    process.env = old;
+  }
 });

@@ -35,12 +35,16 @@ function withMezairCompanionSurfaces(config) {
       },
     };
     config.modResults.NSSupportsLiveActivities = true;
+    config.modResults.MezairRegisterForPush = process.env.MEZAIR_ENABLE_APNS === 'true';
     return config;
   });
 
   config = withEntitlementsPlist(config, (config) => {
     const bundleId = config.ios?.bundleIdentifier;
     if (!bundleId) return config;
+    if (process.env.MEZAIR_ENABLE_APNS === 'true')
+      config.modResults['aps-environment'] = 'development';
+    else delete config.modResults['aps-environment'];
     config.modResults['com.apple.security.application-groups'] = [getAppGroupIdentifier(bundleId)];
     return config;
   });
@@ -374,8 +378,29 @@ async function writeCompanionSurfaceSources(iosRoot, projectName, iosBundleId, a
 }
 
 async function patchAppDelegateForSceneLifecycle(appDelegatePath) {
-  const source = await fs.readFile(appDelegatePath, 'utf8');
+  let source = await fs.readFile(appDelegatePath, 'utf8');
+  if (!source.includes('CompanionActions.shared.pushToken')) {
+    source = source.replace(
+      '  // Linking API',
+      `  public override func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+    super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: token)
+    CompanionActions.shared.pushToken = token.map { String(format: "%02x", $0) }.joined()
+  }
+
+  // Linking API`,
+    );
+    await fs.writeFile(appDelegatePath, source, 'utf8');
+  }
   const hasHelper = source.includes('func configureReactNativeFactoryIfNeeded()');
+  if (!source.includes('UNUserNotificationCenter.current().delegate = CompanionActions.shared')) {
+    const patched = source.replace(
+      '    return super.application(application, didFinishLaunchingWithOptions:',
+      '    UNUserNotificationCenter.current().delegate = CompanionActions.shared\n    return super.application(application, didFinishLaunchingWithOptions:',
+    );
+    await fs.writeFile(appDelegatePath, 'import UserNotifications\n' + patched, 'utf8');
+    if (patched === source) throw new Error('Unable to patch AppDelegate notification startup.');
+    return patchAppDelegateForSceneLifecycle(appDelegatePath);
+  }
   if (hasHelper && !source.includes('startReactNative(')) return;
 
   // Expo's factory setup varies by SDK. Keep it intact and remove only its
@@ -510,6 +535,12 @@ final class MezairAppSceneDelegate: UIResponder, UIWindowSceneDelegate {
     let window = UIWindow(windowScene: windowScene)
     self.window = window
 
+    if let response = connectionOptions.notificationResponse {
+      let payload = response.notification.request.content.userInfo.compactMapValues { $0 as? String }
+      CompanionActions.shared.open(payload as? [String:String] ?? [:])
+    } else if let url = connectionOptions.urlContexts.first?.url, url.scheme == "mezair-companion", let route = url.host {
+      CompanionActions.shared.open(["route":route, "thread":url.lastPathComponent])
+    }
     Self.start(appDelegate, in: window)
   }
 
@@ -607,6 +638,29 @@ import ActivityKit
 import React
 import WatchConnectivity
 import WidgetKit
+import UserNotifications
+
+final class CompanionActions: NSObject, UNUserNotificationCenterDelegate {
+  static let shared = CompanionActions()
+  weak var bridge: MezairWidgetBridge?
+  // MEZAIR-62 will bind this transient token to the authenticated enrollment.
+  var pushToken: String?
+  var pending: [String:String]?
+  func open(_ action: [String:String]) {
+    pending = action
+    bridge?.sendEvent(withName: "MezairOpen", body: nil)
+  }
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    completionHandler([.banner, .list, .sound])
+  }
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+    let action = response.notification.request.content.userInfo.compactMapValues { $0 as? String }
+    DispatchQueue.main.async {
+      self.open(action as? [String:String] ?? [:])
+      completionHandler()
+    }
+  }
+}
 
 struct MezairLiveActivityAttributes: ActivityAttributes {
   public struct ContentState: Codable, Hashable {
@@ -640,16 +694,50 @@ final class MezairWidgetBridge: RCTEventEmitter, WCSessionDelegate {
   }
 
   override func supportedEvents() -> [String]! {
-    ["MezairWatchMessage"]
+    ["MezairWatchMessage", "MezairOpen"]
   }
 
   override func startObserving() {
+    DispatchQueue.main.async { CompanionActions.shared.bridge = self }
     hasActiveListeners = true
     configureWatchSession()
   }
 
   override func stopObserving() {
+    DispatchQueue.main.async {
+      if CompanionActions.shared.bridge === self { CompanionActions.shared.bridge = nil }
+    }
     hasActiveListeners = false
+  }
+
+  @objc(takeAction:rejecter:)
+  func takeAction(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    DispatchQueue.main.async {
+      let action = CompanionActions.shared.pending
+      CompanionActions.shared.pending = nil
+      resolve(action)
+    }
+  }
+
+  @objc(enableAlerts:rejecter:)
+  func enableAlerts(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
+      if ok && Bundle.main.object(forInfoDictionaryKey: "MezairRegisterForPush") as? Bool == true {
+        DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+      }
+      resolve(ok)
+    }
+  }
+
+  @objc(alert:)
+  func alert(_ payload: [String:String]) {
+    guard let id = payload["id"], let body = payload["body"] else { return }
+    let content = UNMutableNotificationContent()
+    content.title = "Mezair"
+    content.body = body
+    content.sound = .default
+    content.userInfo = payload
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
   }
 
   @objc(writeSnapshot:resolver:rejecter:)
@@ -868,6 +956,9 @@ function widgetBridgeObjC() {
 
 @interface RCT_EXTERN_MODULE(MezairWidgetBridge, RCTEventEmitter)
 
+RCT_EXTERN_METHOD(takeAction:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(enableAlerts:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(alert:(NSDictionary *)payload)
 RCT_EXTERN_METHOD(writeSnapshot:(NSDictionary *)payload
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
@@ -992,7 +1083,7 @@ struct MezairCommandWidget: Widget {
     }
     .configurationDisplayName("Mezair Command Deck")
     .description("Start Mezair workflows and inspect active work.")
-    .supportedFamilies([.systemSmall, .systemMedium])
+    .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular])
   }
 }
 
@@ -1004,7 +1095,17 @@ struct MezairWidgetView: View {
   }
 
   var body: some View {
-    if family == .systemSmall {
+    if family == .accessoryRectangular || family == .accessoryCircular {
+      VStack(alignment: .leading, spacing: 2) {
+        Label(String(snapshot.counts.pendingApprovals) + (family == .accessoryRectangular ? " approvals" : ""), systemImage: "checkmark.circle")
+          .font(.headline)
+        if family == .accessoryRectangular {
+          Text(String(snapshot.counts.busySessions) + " running").font(.caption).lineLimit(2)
+        }
+      }
+      .widgetURL(URL(string: snapshot.primaryDestination))
+      .containerBackground(for: .widget) { Color.clear }
+    } else if family == .systemSmall {
       Link(destination: URL(string: snapshot.primaryDestination) ?? workflowUrl(snapshot.quickActions.first?.id ?? "status-sweep")) {
         VStack(alignment: .leading, spacing: 7) {
           WidgetMasthead(snapshot: snapshot, compact: true)
@@ -1219,6 +1320,8 @@ func bestWidgetActions(_ snapshot: MezairWidgetSnapshot) -> [MezairWidgetAction]
 
 func actionIcon(_ action: MezairWidgetAction) -> String {
   switch action.id {
+  case "new": return "plus.bubble"
+  case "resume": return "bubble.left"
   case let value where value.contains("security"):
     return "shield"
   case let value where value.contains("review"):

@@ -1,7 +1,17 @@
 import { router } from 'expo-router';
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Linking, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import {
+  Alert,
+  NativeModules,
+  Platform,
+  Linking,
+  ScrollView,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import Constants from 'expo-constants';
 import { enrollWithCode, signInWithWorkOS, signOutAccount } from '@/lib/mezair-account';
@@ -504,6 +514,27 @@ export default function SettingsScreen() {
 
       {unavailable && !account && pairingPanel}
       <DriveModeSetup />
+      {Platform.OS === 'ios' && NativeModules.MezairWidgetBridge?.enableAlerts && (
+        <Panel>
+          <Text style={titleStyle}>Task notifications</Text>
+          <Text style={{ color: companionColors.muted }}>
+            Get alerts for approvals, questions, shared conversations and task results while
+            connected. Message text stays private.
+          </Text>
+          <ActionButton
+            label="Manage notifications"
+            onPress={async () => {
+              const ok = await NativeModules.MezairWidgetBridge.enableAlerts();
+              if (ok)
+                Alert.alert('Notifications enabled', 'You can change alerts in iPhone Settings.', [
+                  { text: 'Done' },
+                  { text: 'Settings', onPress: () => void Linking.openSettings() },
+                ]);
+              else void Linking.openSettings();
+            }}
+          />
+        </Panel>
+      )}
 
       {connections.length > 0 && (
         <Panel>

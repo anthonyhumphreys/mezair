@@ -3,6 +3,7 @@ import UIKit
 
 final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPInterfaceControllerDelegate {
   private var controller: CPInterfaceController?
+  private weak var recentList: CPListTemplate?
   private var voice: CPVoiceControlTemplate?
   private var coordinator: DriveVoiceCoordinator?
   private weak var scene: CPTemplateApplicationScene?
@@ -36,7 +37,12 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
         return item
       }
       let workspaces = channel.settings["workspaces"] as? [[String: String]] ?? []
-      items = (workspaces.isEmpty || channel.settings["pinned"] as? Bool == true ? [] : [destination("Conductor", "waveform", "conductor")])
+      let recent = CPListItem(text: "Continue conversation", detailText: nil, image: UIImage(systemName: "clock"))
+      recent.handler = { [weak self] _, done in
+        done()
+        self?.showRecent(revision, workspaces)
+      }
+      items = (workspaces.isEmpty ? [] : [recent]) + (workspaces.isEmpty || channel.settings["pinned"] as? Bool == true ? [] : [destination("Conductor", "waveform", "conductor")])
         + workspaces.compactMap { row -> CPListItem? in
           guard let id = row["id"], let name = row["name"] else { return nil }
           return destination(name, "folder", "workspace", id)
@@ -52,7 +58,36 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
   }
 
   @available(iOS 26.4, *)
-  private func start(target: String, workspace: String?) {
+  private func showRecent(_ revision: String, _ workspaces: [[String:String]]) {
+    guard let controller, voice == nil, DriveChannel.shared.revision == revision else { return }
+    let loading = CPListItem(text: "Loading conversations…", detailText: nil)
+    loading.isEnabled = false
+    let list = CPListTemplate(title: "Recent conversations", sections: [CPListSection(items: [loading])])
+    recentList = list
+    controller.pushTemplate(list, animated: true, completion: nil)
+    DriveChannel.shared.send(["recent": true]) { [weak self, weak list] result in
+      guard let self, let list, DriveChannel.shared.revision == revision else { return }
+      var rows = (result["threads"] as? [[String:String]] ?? []).compactMap { row -> CPListItem? in
+        guard let id = row["id"], let ws = row["workspaceId"], let name = workspaces.first(where: { $0["id"] == ws })?["name"] else { return nil }
+        let item = CPListItem(text: row["title"], detailText: name)
+        item.handler = { [weak self] _, done in
+          done()
+          guard DriveChannel.shared.revision == revision else { return }
+          self?.start(target: "workspace", workspace: ws, thread: id)
+        }
+        return item
+      }
+      if rows.isEmpty {
+        let empty = CPListItem(text: result["failure"] == nil ? "No recent conversations" : "Couldn’t load conversations", detailText: nil)
+        empty.isEnabled = false
+        rows = [empty]
+      }
+      list.updateSections([CPListSection(items: rows)])
+    }
+  }
+
+  @available(iOS 26.4, *)
+  private func start(target: String, workspace: String?, thread: String? = nil) {
     guard let controller, voice == nil, scene?.activationState == .foregroundActive,
           DriveVoiceCoordinator.ready, DriveChannel.shared.revision != nil else { return }
     let stop = CPButton(image: UIImage(systemName: "xmark.circle.fill")!) { [weak self] _ in self?.finish() }
@@ -71,7 +106,7 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
         self.finish()
         return
       }
-      self.coordinator = DriveVoiceCoordinator(sample: false, target: target, workspace: workspace, state: { [weak self] name in
+      self.coordinator = DriveVoiceCoordinator(sample: false, target: target, workspace: workspace, thread: thread, state: { [weak self] name in
         self?.voice?.activateVoiceControlState(withIdentifier: name)
       }, finished: { [weak self] in self?.finish() })
       self.coordinator?.start()
@@ -89,6 +124,7 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
   }
 
   func templateWillDisappear(_ template: CPTemplate, animated: Bool) {
+    if template === recentList { DriveChannel.shared.cancelRecent() }
     if template === voice { finish(dismiss: false) }
   }
 
@@ -98,6 +134,7 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
 
   func templateApplicationScene(_ scene: CPTemplateApplicationScene, didDisconnectInterfaceController controller: CPInterfaceController) {
     finish(dismiss: false)
+    DriveChannel.shared.cancelRecent()
     NotificationCenter.default.removeObserver(self)
     controller.delegate = nil
     self.controller = nil

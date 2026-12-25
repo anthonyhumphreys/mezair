@@ -525,3 +525,25 @@ test('checking progress never starts work, and a queued prompt cannot claim an e
   assert.equal(f.scope.chat.length, 2);
   f.stop();
 });
+
+test('recent selection filters scope and never starts a replacement on stale selection', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  const t = { id: 'thread', title: 'Website', workspaceId: 'ws', updatedAt: '2026-01-01' };
+  f.scope.overview.threads = [{ ...t, workspaceId: 'other' }, { ...t, external: true }, t];
+  f.emit({ ...turn, recent: true });
+  await tick();
+  assert.deepEqual(f.scope.replies.at(-1).value.threads, [
+    { id: 'thread', title: 'Website', workspaceId: 'ws' },
+  ]);
+  assert.match(await talk(f, 'Run tests', { threadId: 'gone' }), /unavailable/);
+  assert.equal(f.scope.chat.length, 0);
+  await talk(f, 'Run tests', { threadId: 'thread' });
+  assert.equal(f.scope.chat[0].threadId, 'thread');
+  const conductor = { target: 'conductor', workspaceId: undefined };
+  assert.match(await talk(f, 'Resume my last conversation in ws', conductor), /Website/);
+  assert.equal(f.scope.chat.length, 1);
+  await talk(f, 'Follow up', conductor);
+  assert.equal(f.scope.chat[1].threadId, 'thread');
+  f.stop();
+});

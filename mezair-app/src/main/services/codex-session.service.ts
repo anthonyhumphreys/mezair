@@ -2845,8 +2845,9 @@ function handleServerMessage(session: ManagedSession, line: string): void {
       if (event.type === 'approval_request') {
         setSessionThreadAttention(session, 'approval');
       } else if (
-        deliveredEvent.type === 'agent_ui_intent' &&
-        deliveredEvent.agentUIIntent?.kind === 'question'
+        event.type === 'input_request' ||
+        (deliveredEvent.type === 'agent_ui_intent' &&
+          deliveredEvent.agentUIIntent?.kind === 'question')
       ) {
         setSessionThreadAttention(session, 'input');
       } else if (event.type === 'thread_status') {
@@ -3063,10 +3064,9 @@ function setSessionThreadAttention(
 ): void {
   if (!session.appThreadId) return;
   try {
-    updateChatThreadAttention(
-      session.appThreadId,
-      state === 'working' && hasPendingAgentQuestion(session.id) ? 'input' : state,
-    );
+    const attention = state === 'working' && hasPendingAgentQuestion(session.id) ? 'input' : state;
+    updateChatThreadAttention(session.appThreadId, attention);
+    if (attention === 'input' || attention === 'failed') emitCompanionEvent('sessions');
   } catch (error) {
     console.warn(
       `[Codex:${session.id.slice(0, 8)}] Failed to persist thread attention state:`,

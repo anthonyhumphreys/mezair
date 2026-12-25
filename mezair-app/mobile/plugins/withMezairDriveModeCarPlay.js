@@ -29,7 +29,7 @@ const SHORTCUTS_FILE = `${GROUP_NAME}/MezairDriveShortcuts.swift`;
 
 function withMezairDriveModeCarPlay(config) {
   const carPlayEnabled = process.env.MEZAIR_ENABLE_CARPLAY !== 'false';
-  const shortcutsEnabled = process.env.MEZAIR_ENABLE_SIRI_SHORTCUTS === 'true';
+  const shortcutsEnabled = process.env.MEZAIR_ENABLE_SIRI_SHORTCUTS !== 'false';
 
   // Expo can reuse an existing native project when a flag changes.
   config = withEntitlementsPlist(config, (config) => {
@@ -179,23 +179,41 @@ function shortcutsSwift() {
 import Foundation
 
 @available(iOS 16.0, *)
-struct MezairPrepareHandoverIntent: AppIntent {
-  static var title: LocalizedStringResource = "Prepare Mezair Handover"
-  static var description = IntentDescription("Ask the paired desktop host to prepare a handover.")
-
-  func perform() async throws -> some IntentResult {
-    UserDefaults.standard.set("prepare-handover", forKey: "mezair.pendingShortcut.v1")
+struct MezairResumeIntent: AppIntent {
+  static var title: LocalizedStringResource = "Resume conversation"
+  static var openAppWhenRun: Bool = true
+  @MainActor func perform() async throws -> some IntentResult {
+    CompanionActions.shared.open(["route": "resume"])
     return .result()
   }
 }
 
 @available(iOS 16.0, *)
-struct MezairPauseAllIntent: AppIntent {
-  static var title: LocalizedStringResource = "Pause Mezair Sessions"
-  static var description = IntentDescription("Pause active Mezair agent sessions on the paired host.")
+struct MezairInboxIntent: AppIntent {
+  static var title: LocalizedStringResource = "Review approvals"
+  static var openAppWhenRun: Bool = true
+  @MainActor func perform() async throws -> some IntentResult {
+    CompanionActions.shared.open(["route": "approvals"])
+    return .result()
+  }
+}
 
-  func perform() async throws -> some IntentResult {
-    UserDefaults.standard.set("pause-all", forKey: "mezair.pendingShortcut.v1")
+@available(iOS 16.0, *)
+struct MezairNewIntent: AppIntent {
+  static var title: LocalizedStringResource = "New task"
+  static var openAppWhenRun: Bool = true
+  @MainActor func perform() async throws -> some IntentResult {
+    CompanionActions.shared.open(["route": "new-task"])
+    return .result()
+  }
+}
+
+@available(iOS 16.0, *)
+struct MezairThreadsIntent: AppIntent {
+  static var title: LocalizedStringResource = "Open threads"
+  static var openAppWhenRun: Bool = true
+  @MainActor func perform() async throws -> some IntentResult {
+    CompanionActions.shared.open(["route": "chats"])
     return .result()
   }
 }
@@ -203,20 +221,10 @@ struct MezairPauseAllIntent: AppIntent {
 @available(iOS 16.0, *)
 struct MezairDriveShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
-    [
-      AppShortcut(
-        intent: MezairPrepareHandoverIntent(),
-        phrases: ["Prepare Mezair handover", "Prepare handover in \\(.applicationName)"],
-        shortTitle: "Prepare handover",
-        systemImageName: "doc.text"
-      ),
-      AppShortcut(
-        intent: MezairPauseAllIntent(),
-        phrases: ["Pause Mezair sessions", "Pause sessions in \\(.applicationName)"],
-        shortTitle: "Pause sessions",
-        systemImageName: "pause.circle"
-      )
-    ]
+    AppShortcut(intent: MezairResumeIntent(), phrases: ["Resume my conversation in \\(.applicationName)"], shortTitle: "Resume conversation", systemImageName: "bubble.left")
+    AppShortcut(intent: MezairInboxIntent(), phrases: ["Review approvals in \\(.applicationName)"], shortTitle: "Review approvals", systemImageName: "checkmark.circle")
+    AppShortcut(intent: MezairNewIntent(), phrases: ["Start a task in \\(.applicationName)"], shortTitle: "New task", systemImageName: "plus.bubble")
+    AppShortcut(intent: MezairThreadsIntent(), phrases: ["Show threads in \\(.applicationName)"], shortTitle: "Open threads", systemImageName: "bubble.left.and.bubble.right")
   }
 }
 `;

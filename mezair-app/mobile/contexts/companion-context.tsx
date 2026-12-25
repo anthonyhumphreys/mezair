@@ -8,7 +8,9 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { AppState, Linking } from 'react-native';
+import { threadHref } from '@/lib/routes';
+import { createAlertFeed } from '@/lib/companion-alerts';
+import { AppState, Linking, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import { router, type RelativePathString } from 'expo-router';
 import type {
   ChatMessage,
@@ -192,6 +194,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     if (overviewRef.current) void saveCachedOverview(pending.connectionId, overviewRef.current);
   }, []);
 
+  const [alerts] = useState(createAlertFeed);
   const applyOverview = useCallback((incoming: MobileOverview, cached = false) => {
     const previous = overviewRef.current;
     // The timestamp changes on every read, so compare without it.
@@ -253,6 +256,11 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
             if (lastDriveRoster.current === roster) lastDriveRoster.current = null;
           });
         }
+        if (Platform.OS === 'ios') {
+          const visible = AppState.currentState === 'active' ? focusedThread.current : null;
+          for (const alert of alerts(connection.id, nextOverview, visible))
+            NativeModules.MezairWidgetBridge?.alert?.(alert);
+        }
         if (applyOverview(nextOverview) && !cacheWrite.current) {
           cacheWrite.current = {
             connectionId: connection.id,
@@ -277,7 +285,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         if (requestId === overviewRequestIdRef.current) setLoading(false);
       }
     },
-    [applyOverview, connection, connections.length, flushCache, publishPairedHostSnapshot],
+    [alerts, applyOverview, connection, connections.length, flushCache, publishPairedHostSnapshot],
   );
 
   useEffect(() => {
@@ -541,6 +549,43 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     },
     [connection],
   );
+
+  const hasOverview = !!overview;
+  useEffect(() => {
+    const bridge = NativeModules.MezairWidgetBridge;
+    if (
+      Platform.OS !== 'ios' ||
+      !connection ||
+      !bridge?.takeAction ||
+      !hasOverview ||
+      usingCachedOverview
+    )
+      return;
+    const consume = async () => {
+      const action = await bridge.takeAction();
+      if (
+        !action ||
+        connectionIdRef.current !== connection.id ||
+        (action.host && action.host !== connection.id)
+      )
+        return;
+      const { route, thread } = action;
+      const threads = overviewRef.current?.threads ?? [];
+      const id = route === 'resume' ? threads.find((t) => !t.external)?.id : thread;
+      if (id && threads.some((t) => t.id === id)) {
+        router.navigate(threadHref(id));
+        return;
+      }
+      if (route === 'new-task') router.navigate('/new-task');
+      else if (route === 'approvals') router.navigate('/(tabs)/approvals');
+      else if (route === 'chats' || route === 'resume') router.navigate('/(tabs)/chats');
+      else if (route === 'settings') router.navigate('/(tabs)/settings');
+      else if (route === 'work') router.navigate('/(tabs)');
+    };
+    const sub = new NativeEventEmitter(bridge).addListener('MezairOpen', consume);
+    void consume();
+    return () => sub.remove();
+  }, [connection, hasOverview, usingCachedOverview]);
 
   const connectionIdRef = useRef<string | null>(null);
   useEffect(() => {

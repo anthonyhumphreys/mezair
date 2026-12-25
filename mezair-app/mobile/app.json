@@ -11,7 +11,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "dev.mezair.app.mobile.companion",
       "appleTeamId": "8JKS2SZ3MY",
-      "buildNumber": "20",
+      "buildNumber": "21",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Connect securely to your Mezair hosts on your local network.",
         "NSAppTransportSecurity": {

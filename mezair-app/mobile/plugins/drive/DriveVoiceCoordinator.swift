@@ -291,7 +291,10 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     utterance = phrase
     afterSpeech = then
     synth.speak(phrase)
-    later(35) { $0.end() }
+    later(35) { [weak phrase] owner in
+      guard let phrase, owner.utterance === phrase else { return }
+      owner.end()
+    }
   }
 
   nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish phrase: AVSpeechUtterance) {

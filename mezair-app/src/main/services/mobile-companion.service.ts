@@ -1194,6 +1194,23 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     touchDevice(authn.auth.device.id);
   }
 
+  if (
+    req.method === 'POST' &&
+    (url.pathname === '/api/preview/frame' || url.pathname === '/api/preview/input')
+  ) {
+    const { runCompanionPreview } = await import('./companion-preview.service.js');
+    res.setHeader('Cache-Control', 'no-store');
+    sendJson(
+      res,
+      200,
+      await runCompanionPreview(
+        await readJsonBody<unknown>(req),
+        url.pathname === '/api/preview/input',
+      ),
+    );
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/events/ticket') {
     const issued = issueEventStreamTicket(authn.auth);
     res.setHeader('Cache-Control', 'no-store');

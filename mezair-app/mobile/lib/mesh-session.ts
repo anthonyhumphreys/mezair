@@ -510,6 +510,8 @@ async function bootstrapRoute(
       'command.carplay-approval',
       'command.carplay-note',
       'command.carplay-handover',
+      'read.preview-frame',
+      'command.preview-input',
     ] as MeshMachineOperation[]
   ).filter((operation) => host.operations.includes(operation));
   const capabilities = (

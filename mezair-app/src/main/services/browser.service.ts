@@ -391,6 +391,25 @@ export function stopBridge(): void {
   detachDebugger();
 }
 
+let previewNavigation = randomUUID();
+function previewNavigated(details: { isMainFrame: boolean }) {
+  if (details.isMainFrame) previewNavigation = randomUUID();
+}
+
+// Only expose the currently attached workspace guest to the internal preview adapter.
+export function companionPreviewTarget(workspaceId: string) {
+  const target = attachedWebContents;
+  if (
+    !workspaceId ||
+    targetScope?.workspaceId !== workspaceId ||
+    !target ||
+    target.isDestroyed() ||
+    !target.debugger.isAttached()
+  )
+    return null;
+  return { target, generation: targetGeneration + previewNavigation };
+}
+
 /** Attach the CDP debugger to a webContents (the embedded webview). */
 export function attachDebugger(webContents: WebContents): void {
   if (attachedWebContents === webContents) return;
@@ -409,6 +428,7 @@ export function attachDebugger(webContents: WebContents): void {
     webContents.debugger.sendCommand('Runtime.enable').catch(() => {});
     webContents.debugger.sendCommand('Network.enable').catch(() => {});
 
+    webContents.on('did-start-navigation', previewNavigated);
     webContents.on('destroyed', () => {
       if (attachedWebContents === webContents) {
         attachedWebContents = null;
@@ -425,6 +445,7 @@ export function detachDebugger(): void {
   invalidateTarget();
   if (attachedWebContents) {
     try {
+      attachedWebContents.off('did-start-navigation', previewNavigated);
       attachedWebContents.debugger.detach();
     } catch {
       /* already detached */

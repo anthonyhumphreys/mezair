@@ -9,6 +9,7 @@ type RootStackParamList = {
   '(tabs)': undefined;
   thread: { threadId: string };
   'thread-inbox': undefined;
+  preview: undefined;
   'new-task': { workspaceId?: string } | undefined;
   workspace: { workspaceId: string };
   'work-items': undefined;

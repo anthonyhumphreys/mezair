@@ -942,6 +942,9 @@ export class MeshHostSessionService {
     if (!this.isSessionFresh(session)) {
       return [{ kind: 'session.revoked', reason: 'expired' }];
     }
+    // Live frame reads are ephemeral. Retaining each JPEG exhausts the
+    // session receipt budget within minutes and keeps private pixels around.
+    if (payload.operation === 'read.preview-frame') session.receipts.delete(payload.requestId);
     receipt.result = result;
     delete receipt.pending;
     return [{ kind: 'response', requestId: payload.requestId, result }];
@@ -1406,6 +1409,8 @@ function operationsForTier(tier: 'observe' | 'approve' | 'steer'): Set<MeshMachi
     operations.add('command.carplay-pause-all');
     operations.add('command.carplay-note');
     operations.add('command.carplay-handover');
+    operations.add('read.preview-frame');
+    operations.add('command.preview-input');
     operations.add('dashboard.command.wake');
   }
   return operations;

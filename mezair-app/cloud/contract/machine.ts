@@ -41,6 +41,8 @@ export const MESH_MACHINE_OPERATIONS = [
   'command.carplay-approval',
   'command.carplay-note',
   'command.carplay-handover',
+  'read.preview-frame',
+  'command.preview-input',
   'dashboard.command.wake',
   ...BROWSER_WORKSPACE_OPERATIONS,
 ] as const;

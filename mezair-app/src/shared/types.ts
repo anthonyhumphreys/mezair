@@ -1436,6 +1436,8 @@ export interface CodexEvent {
   errorMessage?: string;
   /** Stable app-server item identity for composing streamed assistant messages. */
   itemId?: string;
+  /** Number of characters already streamed for this host-owned item. */
+  textOffset?: number;
   /** Normalised assistant-message phase when the provider exposes it. */
   assistantPhase?: ChatAssistantPhase;
 }

@@ -85,8 +85,10 @@ import { getLlmGatewayCodexConfigArgs, LLM_GATEWAY_KEY_ENV } from '../../shared/
 import { applyLlmGatewayEnvironment } from './llm-gateway.service.js';
 import { resolveLlmGatewayModelConfig } from './llm-gateway.service.js';
 import { resolveCodexRuntime } from './codex-runtime.service.js';
+import { CompanionReply } from './companion-reply.js';
 import { saveChatEvent } from './chat-evidence.service.js';
 import {
+  saveChatEntry,
   getChatThread,
   setChatThreadAccessMode,
   setChatThreadProviderThreadId,
@@ -151,7 +153,10 @@ import {
 
 const DEVIN_AUTH_METHOD = 'devin-browser';
 
+type TurnOptions = ChatSendOptions & { companion?: boolean };
+
 interface ManagedSession {
+  companionReply?: CompanionReply;
   id: string;
   repoId?: string;
   /** Every repo in the session's scope; the MCP endpoint enforces tool repo arguments against it. */
@@ -285,7 +290,7 @@ interface PendingFollowUp {
   message: string;
   attachments: ChatAttachment[];
   tracked: boolean;
-  options?: ChatSendOptions;
+  options?: TurnOptions;
 }
 
 interface FollowUpReceipt {
@@ -952,7 +957,7 @@ export async function sendMessage(
   sessionId: string,
   message: string,
   attachments: ChatAttachment[] = [],
-  options?: ChatSendOptions,
+  options?: TurnOptions,
   followUpTracking?: {
     receipt: FollowUpReceipt;
     request: Pick<ChatFollowUpRequest, 'requestId' | 'intent'>;
@@ -961,7 +966,11 @@ export async function sendMessage(
 ): Promise<void> {
   const session = sessions.get(sessionId);
   if (!session) throw new Error(`Session not found: ${sessionId}`);
-  if (session.preparingSend || (session.provider === 'agy' && session.agyPromptRequestId))
+  if (
+    session.companionReply ||
+    session.preparingSend ||
+    (session.provider === 'agy' && session.agyPromptRequestId)
+  )
     throw new Error('This session already has a send in progress. Queue a follow-up instead.');
   session.preparingSend = true;
   if (session.provider === 'agy') session.agyCancelling = false;
@@ -1094,6 +1103,15 @@ export async function sendMessage(
     }
     if (session.provider === 'agy' && session.agyCancelling)
       throw new Error('Antigravity prompt was cancelled before it started.');
+    // A phone can start or resume a turn without any renderer tracking its session.
+    // Keep ownership per turn so a later desktop send returns to renderer persistence.
+    const replyThreadId = session.appThreadId;
+    session.companionReply =
+      options?.companion && session.origin !== 'browser' && replyThreadId
+        ? new CompanionReply(session.personaId, (entry) =>
+            saveChatEntry(replyThreadId, session.repoId ?? null, sessionId, entry),
+          )
+        : undefined;
     session.status = 'busy';
     setSessionThreadAttention(session, 'working');
     broadcastEvent(sessionId, { type: 'status', status: 'thinking' });
@@ -1468,7 +1486,7 @@ export async function steerTurn(
 /** `options` apply when the message becomes its own turn; guidance joins the running one. */
 export async function followUpTurn(
   request: ChatFollowUpRequest,
-  options?: ChatSendOptions,
+  options?: TurnOptions,
 ): Promise<ChatFollowUpResult> {
   if (!request || typeof request !== 'object') {
     return failedFollowUp('', 'queue', 'A follow-up request is required.');
@@ -1555,7 +1573,7 @@ async function dispatchFollowUp(
   session: ManagedSession,
   request: ChatFollowUpRequest,
   receipt: FollowUpReceipt,
-  options?: ChatSendOptions,
+  options?: TurnOptions,
 ): Promise<ChatFollowUpResult> {
   try {
     assertSessionTurnAllowed(session.id);
@@ -1883,6 +1901,7 @@ export function stopSession(sessionId: string): void {
   const session = sessions.get(sessionId);
   if (!session) return;
   session.stopping = true;
+  session.companionReply?.finish(false);
   cancelAgentQuestionsForSession(sessionId);
   revokeAgentMcpToken(sessionId);
   failPendingFollowUps(session, 'The session stopped before this queued task could start.');
@@ -3098,6 +3117,12 @@ function notifyForChatEvent(session: ManagedSession, event: CodexEvent): void {
 
 function broadcastEvent(sessionId: string, event: CodexEvent): void {
   const session = sessions.get(sessionId);
+  if (session?.companionReply) {
+    event = session.companionReply.receive(event);
+    if (event.type === 'status' && (event.status === 'complete' || event.status === 'error')) {
+      session.companionReply = undefined;
+    }
+  }
   let persistedByMain = session?.origin === 'browser';
   if (
     (event.type === 'turn_outcome' || event.type === 'follow_up_delivery') &&

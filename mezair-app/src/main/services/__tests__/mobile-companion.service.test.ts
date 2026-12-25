@@ -585,7 +585,7 @@ describe('companion task start and continuation', () => {
       'new-session',
       'Hello',
       [],
-      expect.objectContaining({ model: 'auto' }),
+      expect.objectContaining({ model: 'auto', companion: true }),
     );
     expect(result.thread).toMatchObject({ id: 'thread-1', provider: 'claude' });
   });
@@ -751,7 +751,11 @@ describe('companion task start and continuation', () => {
     });
     expect(followUpTurn).toHaveBeenCalledWith(
       expect.objectContaining({ intent: 'queue' }),
-      expect.objectContaining({ collaborationMode: 'plan', reasoningEffort: 'high' }),
+      expect.objectContaining({
+        collaborationMode: 'plan',
+        reasoningEffort: 'high',
+        companion: true,
+      }),
     );
   });
 });

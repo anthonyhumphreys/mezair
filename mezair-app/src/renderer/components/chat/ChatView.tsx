@@ -344,7 +344,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       ? activePlan
       : null;
 
-  const panels = useChatPanels();
+  const panels = useChatPanels(activeWorkspace?.id);
 
   const { activeSessions, executionSessionStates, setExecutionSessionStates } = useChatViewData();
 

@@ -743,6 +743,50 @@ export function subscribeToCompanionEvents(
   };
 }
 
+export async function requestPreview(
+  connection: CompanionConnection,
+  workspaceId: string,
+  signal: AbortSignal,
+  action?: { target: string; input: import('../../src/shared/companion-preview').PreviewInput },
+  revision?: string,
+) {
+  const payload = { workspaceId, ...action, ...(revision ? { revision } : {}) };
+  const result =
+    connection.authMode === 'account'
+      ? await requestAccountMachine(
+          connection,
+          action ? 'command.preview-input' : 'read.preview-frame',
+          payload,
+          signal,
+        )
+      : await fetchJson(connection, action ? '/api/preview/input' : '/api/preview/frame', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+          signal,
+        });
+  if (!action && isRecord(result) && result.state === 'failed')
+    throw new Error('No live preview available for this workspace.');
+  if (!action && revision && isRecord(result) && result.unchanged === true) return null;
+  if (action) {
+    if (!isRecord(result) || result.ok !== true)
+      throw new Error('Input was not confirmed. Refresh the preview.');
+    return null;
+  }
+  if (
+    !isRecord(result) ||
+    typeof result.revision !== 'string' ||
+    typeof result.jpeg !== 'string' ||
+    !result.jpeg.length ||
+    result.jpeg.length > 200000 ||
+    typeof result.target !== 'string' ||
+    !result.target ||
+    (result.mode !== 'web' && result.mode !== 'simulator') ||
+    ![result.width, result.height].every((n) => typeof n === 'number' && n > 0 && n <= 16384)
+  )
+    throw new Error('Invalid preview frame.');
+  return result as unknown as import('../../src/shared/companion-preview').PreviewFrame;
+}
+
 async function fetchJson<T>(
   connection: CompanionConnection,
   path: string,
@@ -1302,7 +1346,10 @@ async function fetchWithTimeout(url: string, init: TimedFetchInit = {}): Promise
     () => controller.abort(),
     init.timeoutMs ?? COMPANION_REQUEST_TIMEOUT_MS,
   );
-  const { timeoutMs: _timeoutMs, timeoutMessage, signal: _signal, ...fetchInit } = init;
+  const { timeoutMs: _timeoutMs, timeoutMessage, signal, ...fetchInit } = init;
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort);
 
   try {
     return await fetch(url, {
@@ -1315,6 +1362,7 @@ async function fetchWithTimeout(url: string, init: TimedFetchInit = {}): Promise
     }
     throw err;
   } finally {
+    signal?.removeEventListener('abort', abort);
     clearTimeout(timeout);
   }
 }

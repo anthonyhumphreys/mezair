@@ -30,7 +30,12 @@ interface BrowserPanelProps {
   onClose?: () => void;
 }
 
-export function BrowserPanel({
+export function BrowserPanel(props: BrowserPanelProps = {}) {
+  const { activeWorkspace } = useWorkspace();
+  return <WorkspacePreview key={activeWorkspace?.id} {...props} />;
+}
+
+function WorkspacePreview({
   initialMode = 'browser',
   initialUrl = '',
   presentation = 'route',

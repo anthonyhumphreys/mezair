@@ -37,6 +37,10 @@ export default function RootLayout() {
             name="thread-inbox"
             options={{ title: 'Inbox', headerBackButtonDisplayMode: 'minimal' }}
           />
+          <Stack.Screen
+            name="preview"
+            options={{ title: 'Live preview', headerBackButtonDisplayMode: 'minimal' }}
+          />
           <Stack.Screen name="work-items" options={{ title: 'Work items' }} />
           <Stack.Screen
             name="workspace"

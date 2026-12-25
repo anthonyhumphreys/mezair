@@ -10,6 +10,12 @@ Connect the iPhone to the Mac while parked. Allow microphone and speech recognit
 iOS asks. On-device English recognition must be available. There is no Drive Mode toggle.
 A fresh overview supplies workspace names. The app starts listening only after a tap.
 
+- Tap **Continue conversation** to pick from six recent threads. You can also say
+  “Resume my last conversation in Studio” or “Resume thread Website review”.
+  Named pickup requires one matching title. Speak your next prompt after the readback.
+- On iPhone, ask Siri to “Open live preview in Mezair Companion”, “Resume my conversation
+  in Mezair Companion”, “Review approvals in Mezair Companion”, “Show threads in Mezair
+  Companion” or “Start a task in Mezair Companion”. These open the app for interaction.
 - Tap **Conductor** to talk about activity across the workspaces your device can access.
 - Tap a **workspace** and speak a task. It starts a normal agent thread. Follow-ups in
   this conversation continue that thread. Say “check progress” to hear the latest response.

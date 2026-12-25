@@ -762,6 +762,12 @@ Sign-out, account replacement and revocation fence delayed callbacks, pending
 responses and advertisements before they can reach a new scope. Final subscriber
 release cancels proactive work without interrupting a pending mutation.
 
+Interactive Companion previews use separate frame and input operations scoped
+to the currently attached workspace guest. Require whole-workspace control.
+Bind input to the displayed target generation, navigation and viewport. Retain
+receipts for input, never frames. Roll out the hosted operation allowlist before
+advertising these operations from Desktop. Keep account requests on Mesh.
+
 Companion reads can opt into conditional snapshots and thread history. Compare
 only the authorized, path-filtered projection on each read. Reuse a history
 prefix only when its digest still matches, and keep legacy full responses for

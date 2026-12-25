@@ -139,6 +139,29 @@ export default function HomeScreen() {
         </View>
       ) : (
         <>
+          {!stale && overview?.activeWorkspace && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => push('preview')}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 12,
+                padding: 16,
+                borderRadius: 18,
+                backgroundColor: pressed ? colors.surfaceMuted : colors.surface,
+              })}
+            >
+              <MaterialIcons name="devices" size={24} color={colors.accent} />
+              <View style={{ flex: 1 }}>
+                <Text style={listStyles.rowTitle}>Live preview</Text>
+                <Text style={{ color: colors.muted }} numberOfLines={1}>
+                  Web or Simulator · {overview.activeWorkspace.name}
+                </Text>
+              </View>
+              <MaterialIcons name="chevron-right" size={22} color={colors.faint} />
+            </Pressable>
+          )}
           {stale && (
             <View accessibilityRole="alert" style={styles.notice}>
               <Text style={listStyles.rowTitle}>

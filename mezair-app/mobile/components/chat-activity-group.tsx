@@ -108,6 +108,8 @@ function activityCountLabel(event: CodexEvent | undefined): string {
       return 'edit';
     case 'file_read':
       return 'read';
+    case 'text':
+      return 'update';
     case 'thinking':
       return 'reasoning';
     case 'error':
@@ -121,7 +123,7 @@ function describeActivity(message: ChatMessage): string {
   const event = message.event;
   switch (event?.type) {
     case 'command_exec':
-      return event.command?.trim() || 'Command';
+      return event.command?.trim() || (event.exitCode ? 'Command failed' : 'Ran command');
     case 'file_edit':
       return event.filePath ? `Edited ${event.filePath}` : 'File edited';
     case 'file_read':
@@ -151,7 +153,7 @@ function activityDetail(event: CodexEvent | undefined, fallback: string): string
   if (!event) return fallback;
   switch (event.type) {
     case 'command_exec':
-      return [event.command, event.output].filter(Boolean).join('\n\n');
+      return [event.command, event.output].filter(Boolean).join('\n\n') || fallback;
     case 'file_edit':
       return event.diff || event.filePath || fallback;
     case 'file_read':

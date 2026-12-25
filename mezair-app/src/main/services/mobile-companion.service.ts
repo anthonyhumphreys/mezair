@@ -2372,10 +2372,11 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
         )) AS provider,
         t.ag_ui_connection_id IS NOT NULL AS external,
         (
-          SELECT m.content
+          SELECT substr(trim(m.content), 1, 240)
           FROM chat_messages m
-          WHERE m.thread_id = t.id
-          ORDER BY m.timestamp DESC
+          WHERE m.thread_id = t.id AND m.role IN ('user', 'assistant')
+            AND trim(m.content) <> ''
+          ORDER BY m.timestamp DESC, m.rowid DESC
           LIMIT 1
         ) AS preview,
         (
@@ -2441,27 +2442,68 @@ export type MeshCompanionChatMessage = Omit<
   ChatMessage,
   'attachments' | 'event' | 'repoContext'
 > & {
+  event?: Pick<NonNullable<ChatMessage['event']>, 'type' | 'turnOutcome' | 'exitCode'>;
   attachments?: Array<Omit<ChatAttachment, 'path'>>;
   citations?: Citation[];
 };
 
 export function readMeshCompanionThreadHistory(threadId: string): MeshCompanionChatMessage[] {
   if (!threadId.trim() || threadId.length > 256) throw new Error('A valid thread id is required.');
-  return loadChatHistory(threadId).map(
-    ({ attachments, event: _event, repoContext: _repoContext, citations, ...message }) => ({
-      ...message,
-      ...(citations === undefined
-        ? {}
-        : {
-            citations: citations.map((citation) => ({
-              ...citation,
-              filePath: safeMeshCitationLabel(citation.filePath),
-            })),
-          }),
-      ...(attachments === undefined
-        ? {}
-        : { attachments: attachments.map(({ path: _hostPath, ...attachment }) => attachment) }),
-    }),
+  return loadChatHistory(threadId).flatMap<MeshCompanionChatMessage>(
+    ({ attachments, event, repoContext: _repoContext, citations, ...message }) => {
+      // Only project display hints. Never forward raw events, tool inputs or host paths.
+      const activity = message.role === 'system' ? event : undefined;
+      if (activity) {
+        switch (activity.type) {
+          case 'turn_outcome':
+            if (activity.turnOutcome !== 'failed' && activity.turnOutcome !== 'interrupted')
+              return [];
+            return [
+              {
+                ...message,
+                content: activity.turnOutcome === 'failed' ? 'Run failed' : 'Run interrupted',
+                event: { type: activity.type, turnOutcome: activity.turnOutcome },
+              },
+            ];
+          case 'command_exec':
+            return [
+              {
+                ...message,
+                content:
+                  message.content.length > 240
+                    ? message.content.slice(0, 240) + '…'
+                    : message.content,
+                event: { type: activity.type, exitCode: activity.exitCode },
+              },
+            ];
+          case 'file_read':
+          case 'file_edit':
+          case 'tool_call':
+          case 'error':
+          case 'text':
+            break;
+          default:
+            return [];
+        }
+      }
+      return [
+        {
+          ...message,
+          ...(activity ? { event: { type: activity.type } } : {}),
+          ...(citations === undefined
+            ? {}
+            : {
+                citations: citations.map((citation) => ({
+                  ...citation,
+                  filePath: safeMeshCitationLabel(citation.filePath),
+                })),
+              }),
+          ...(attachments === undefined
+            ? {}
+            : { attachments: attachments.map(({ path: _hostPath, ...attachment }) => attachment) }),
+        },
+      ];
+    },
   );
 }
 

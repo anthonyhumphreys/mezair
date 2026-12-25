@@ -20,6 +20,10 @@ export function snapshotResponse<T extends { generatedAt: string }>(snapshot: T,
     : { ...snapshot, tag };
 }
 
+// Leave room for base64 expansion, authenticated envelope and response metadata
+// within the 512 KiB socket message limit.
+const HISTORY_PAGE_BYTES = 352 * 1024;
+
 export function historyResponse<T>(messages: T[], request: Record<string, unknown>) {
   if (request.conditional !== 1) return messages;
   const tag = revision(messages);
@@ -34,5 +38,18 @@ export function historyResponse<T>(messages: T[], request: Record<string, unknow
     request.tag === (count === messages.length ? tag : revision(messages.slice(0, count)))
       ? count
       : 0;
+  let bytes = 2;
+  for (let end = keep; end < messages.length; end++) {
+    bytes += Buffer.byteLength(JSON.stringify(messages[end])) + 1;
+    if (bytes <= HISTORY_PAGE_BYTES) continue;
+    if (request.pages !== 1 || end === keep) return { tooLarge: true };
+    // The next request must prove this exact prefix, even if the chat changed mid-read.
+    return {
+      tag: revision(messages.slice(0, end)),
+      keep,
+      messages: messages.slice(keep, end),
+      more: true,
+    };
+  }
   return { tag, keep, messages: messages.slice(keep) };
 }

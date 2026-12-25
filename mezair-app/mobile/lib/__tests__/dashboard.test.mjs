@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDashboard } from '../dashboard.ts';
+import { buildDashboard, threadPreview } from '../dashboard.ts';
 
 const at = (minute) => `2026-12-23T10:${String(minute).padStart(2, '0')}:00.000Z`;
 const thread = (id, workspaceId, minute, extra = {}) => ({
@@ -109,5 +109,15 @@ test('finds a running thread linked only by its session, and leaves the input or
   assert.deepEqual(
     data.threads.map((item) => item.id),
     before,
+  );
+});
+
+test('legacy thread previews show message counts instead of internal events', () => {
+  for (const preview of ['turn_outcome', 'command_exec', 'tool_call', 'thinking']) {
+    assert.equal(threadPreview(thread('t', 'w', 0, { preview })), '2 messages');
+  }
+  assert.equal(
+    threadPreview(thread('t', 'w', 0, { preview: '  Finished!\nAll done.' })),
+    'Finished! All done.',
   );
 });

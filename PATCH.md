@@ -765,7 +765,10 @@ release cancels proactive work without interrupting a pending mutation.
 Companion reads can opt into conditional snapshots and thread history. Compare
 only the authorized, path-filtered projection on each read. Reuse a history
 prefix only when its digest still matches, and keep legacy full responses for
-clients without the opt-in. Coalesce mobile activity refreshes while retaining
+clients without the opt-in. Project conversational previews and compact activity
+without raw event metadata. Page large conditional histories for clients that
+request pages, checking authorization and prefix integrity on each continuation.
+Keep thread read errors local to the conversation. Coalesce mobile activity refreshes while retaining
 a trailing read. Desktop attempt reports refresh matching host jobs only.
 Resnapshot and incomplete hints still trigger a full reconciliation.
 

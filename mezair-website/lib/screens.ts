@@ -79,6 +79,18 @@ const text: Record<ScreenId, ScreenText> = {
     alt: "Sync and Mesh status for this device: connected to the Acme Sync Cloudflare backend, Sync on with the live connection up, and this device allowed to run Mesh jobs.",
     caption: "The connected backend and whether this device runs Mesh jobs."
   },
+  "mesh-jobs-stream": {
+    alt: "A Mesh job sent from Dana's MacBook Pro and pinned to studio-mac. Its live output shows a Codex session starting, a failing retry test, an edit to src/lib/retry.ts and 14 passing tests, with a marked gap in the stream and a Stop job button.",
+    caption: "Live output from a job running on another Mac."
+  },
+  "mesh-session-move": {
+    alt: "A Codex session on this device with Move session open, offering studio-mac and build-box.",
+    caption: "Choosing another computer for a session."
+  },
+  "surface-review-mobile": {
+    alt: "A working tree review with a Blocked verdict: a logged refresh token, a rotation race and an unbounded limiter need fixes. The critical and high findings each give a file and line.",
+    caption: "The verdict and the findings behind it."
+  },
   "surface-review": {
     alt: "An inline Review surface in a Mezair thread for a working tree: a Blocked verdict followed by findings grouped by severity. Review details is collapsed; it contains the risks, chapter explanations and secondary actions.",
     caption: "A review that leads with the verdict and findings, with supporting detail available on expansion."
@@ -102,7 +114,7 @@ const text: Record<ScreenId, ScreenText> = {
 };
 
 /** Settings panels captured on a transparent ground; they sit on the page without an extra frame. */
-const panels = new Set<ScreenId>(["mesh-jobs", "mesh-approval", "mesh-session", "mesh-devices", "mesh-status"]);
+const panels = new Set<ScreenId>(["mesh-jobs", "mesh-jobs-stream", "mesh-session-move", "mesh-approval", "mesh-session", "mesh-devices", "mesh-status"]);
 
 export type Screen = ScreenText & (typeof manifest)[ScreenId] & { id: ScreenId; panel: boolean };
 

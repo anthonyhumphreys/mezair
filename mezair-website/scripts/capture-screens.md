@@ -21,7 +21,7 @@ The source code labels all fixture content as synthetic. The Acme workspace, its
 
 ## Homepage captures
 
-The homepage hero uses `desktop-run-complete` from the Electron fixture. At phone widths it shows `retry-workflow-mobile`, the same task in the narrow replay layout. The feature switcher uses `factories-line`, `surface-review`, `surface-findings`, `surface-pipeline`, `surface-dependencies` and `factories-workflows`. Check all six images before publishing, including after running the replay harness.
+The hero wall uses card-sized crops: `factories-line-mobile`, `mesh-jobs-stream`, `mesh-session-move`, `agents-at-work-rail` and the `surface-*-mobile` crops, plus `companion-home`. The feature scene uses `factories-line`, `mesh-jobs-stream`, `companion-home` and `surface-review`, with narrower crops on phones. The feature switcher uses `surface-findings`, `surface-pipeline`, `surface-dependencies` and `factories-workflows`. Check these images before publishing, including after running the replay harness.
 
 A manifest entry with `appWorkingTree: true` was captured from uncommitted source on top of `appCommit`; that commit alone does not reproduce the image.
 

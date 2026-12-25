@@ -92,15 +92,16 @@ export function Hero({
   title,
   children,
   secondary,
-  home = false
+  wall
 }: {
   title: React.ReactNode;
   children: React.ReactNode;
   secondary?: React.ReactNode;
-  home?: boolean;
+  /** The homepage wall of captures. It starts beside the title and runs on past the orange. */
+  wall?: React.ReactNode;
 }) {
-  return (
-    <section className={`orange hero${home ? " home-hero" : ""}`}>
+  const hero = (
+    <section className={`orange hero${wall ? " home-hero" : ""}`}>
       <MezairMark className="giant" />
       <div className="wrap">
         <h1>{title}</h1>
@@ -110,6 +111,13 @@ export function Hero({
         </div>
       </div>
     </section>
+  );
+  if (!wall) return hero;
+  return (
+    <div className="spill">
+      {hero}
+      {wall}
+    </div>
   );
 }
 

@@ -219,8 +219,19 @@ struct MezairThreadsIntent: AppIntent {
 }
 
 @available(iOS 16.0, *)
+struct MezairPreviewIntent: AppIntent {
+  static var title: LocalizedStringResource = "Live preview"
+  static var openAppWhenRun: Bool = true
+  @MainActor func perform() async throws -> some IntentResult {
+    CompanionActions.shared.open(["route": "preview"])
+    return .result()
+  }
+}
+
+@available(iOS 16.0, *)
 struct MezairDriveShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
+    AppShortcut(intent: MezairPreviewIntent(), phrases: ["Open live preview in \\(.applicationName)"], shortTitle: "Live preview", systemImageName: "display")
     AppShortcut(intent: MezairResumeIntent(), phrases: ["Resume my conversation in \\(.applicationName)"], shortTitle: "Resume conversation", systemImageName: "bubble.left")
     AppShortcut(intent: MezairInboxIntent(), phrases: ["Review approvals in \\(.applicationName)"], shortTitle: "Review approvals", systemImageName: "checkmark.circle")
     AppShortcut(intent: MezairNewIntent(), phrases: ["Start a task in \\(.applicationName)"], shortTitle: "New task", systemImageName: "plus.bubble")

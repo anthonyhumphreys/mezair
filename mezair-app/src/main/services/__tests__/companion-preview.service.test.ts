@@ -84,3 +84,20 @@ it('maps web scroll and simulator drag to the displayed viewport', async () => {
     expect.objectContaining({ type: 'mouseReleased', y: 200 }),
   );
 });
+
+it('skips unchanged images but sends fresh bytes on a new target', async () => {
+  const { revision } = await frame();
+  expect(await runCompanionPreview({ ...request, revision }, false)).toEqual({ unchanged: true });
+  guest.generation = 'new';
+  expect(await runCompanionPreview({ ...request, revision }, false)).toHaveProperty('jpeg');
+});
+it('does not insert simulator text into the wrapper web page', async () => {
+  vi.mocked(getSimulatorPreviewStatus).mockReturnValue({
+    running: true,
+    url: 'http://localhost:3200',
+  });
+  const { target } = await frame();
+  await expect(
+    runCompanionPreview({ ...request, target, input: { kind: 'text', text: 'example' } }, true),
+  ).rejects.toThrow(/keyboard/);
+});

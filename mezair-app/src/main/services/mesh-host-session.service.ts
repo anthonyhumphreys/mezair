@@ -243,6 +243,7 @@ interface SessionRecord {
   attachDeadlineMonotonic: number | null;
   attachTimer: ReturnType<typeof setTimeout> | null;
   receipts: Map<string, RequestReceipt>;
+  pendingPreview: Map<string, RequestReceipt>;
   revoked: boolean;
 }
 
@@ -738,6 +739,7 @@ export class MeshHostSessionService {
         attachDeadlineMonotonic: nowMonotonic + MESH_HOST_UNATTACHED_SESSION_TTL_MS,
         attachTimer: null,
         receipts: new Map(),
+        pendingPreview: new Map(),
         revoked: false,
       };
       this.sessions.set(sessionId, session);
@@ -914,7 +916,9 @@ export class MeshHostSessionService {
     const digest = createHmac('sha256', session.sessionToken)
       .update(JSON.stringify({ operation: payload.operation, payload: payload.payload }), 'utf8')
       .digest('hex');
-    const prior = session.receipts.get(payload.requestId);
+    const preview = payload.operation === 'read.preview-frame' || payload.operation === 'command.preview-input';
+    const receipts = preview ? session.pendingPreview : session.receipts;
+    const prior = session.receipts.get(payload.requestId) ?? session.pendingPreview.get(payload.requestId);
     if (prior !== undefined) {
       if (prior.digest !== digest) {
         return [{ kind: 'error', requestId: payload.requestId, code: 'request-id-conflict', message: 'Request id was already used with a different operation.' }];
@@ -922,7 +926,7 @@ export class MeshHostSessionService {
       const result = prior.pending === undefined ? prior.result : await prior.pending;
       return [{ kind: 'response', requestId: payload.requestId, result }];
     }
-    if (session.receipts.size >= MAX_REQUEST_RECEIPTS) {
+    if (receipts.size >= (preview ? 8 : MAX_REQUEST_RECEIPTS)) {
       return [{ kind: 'error', requestId: payload.requestId, code: 'receipt-capacity', message: 'Session request receipt capacity is full.' }];
     }
     if (this.bindings.dispatchOperation === undefined) {
@@ -937,14 +941,14 @@ export class MeshHostSessionService {
         payload: payload.payload,
       }).catch(() => ({ state: 'failed', error: 'Operation failed on the host.' }));
     const receipt: RequestReceipt = { digest, pending, createdAt: Date.now() };
-    session.receipts.set(payload.requestId, receipt);
+    receipts.set(payload.requestId, receipt);
     const result = await pending;
     if (!this.isSessionFresh(session)) {
       return [{ kind: 'session.revoked', reason: 'expired' }];
     }
-    // Live frame reads are ephemeral. Retaining each JPEG exhausts the
-    // session receipt budget within minutes and keeps private pixels around.
-    if (payload.operation === 'read.preview-frame') session.receipts.delete(payload.requestId);
+    // Only coalesce in-flight preview requests. Input replay is protected by
+    // durable command receipts in sync-runtime. Never retain completed frames.
+    if (preview) receipts.delete(payload.requestId);
     receipt.result = result;
     delete receipt.pending;
     return [{ kind: 'response', requestId: payload.requestId, result }];
@@ -1288,6 +1292,7 @@ export class MeshHostSessionService {
     session.attachTimer = null;
     session.sessionToken.fill(0);
     session.receipts.clear();
+    session.pendingPreview.clear();
     session.subscribedWorkspaceIds.clear();
     session.subscriptionInstalled = false;
     const owner = session.socketOwner;

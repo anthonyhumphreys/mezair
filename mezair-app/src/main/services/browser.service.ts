@@ -391,6 +391,7 @@ export function stopBridge(): void {
   detachDebugger();
 }
 
+const guestOwners = new WeakMap<WebContents, string>();
 let previewNavigation = randomUUID();
 function previewNavigated(details: { isMainFrame: boolean }) {
   if (details.isMainFrame) previewNavigation = randomUUID();
@@ -403,6 +404,7 @@ export function companionPreviewTarget(workspaceId: string) {
     !workspaceId ||
     targetScope?.workspaceId !== workspaceId ||
     !target ||
+    guestOwners.get(target) !== workspaceId ||
     target.isDestroyed() ||
     !target.debugger.isAttached()
   )
@@ -418,6 +420,8 @@ export function attachDebugger(webContents: WebContents): void {
 
   try {
     webContents.debugger.attach('1.3');
+    if (targetScope && !guestOwners.has(webContents))
+      guestOwners.set(webContents, targetScope.workspaceId);
     attachedWebContents = webContents;
     invalidateTarget();
     console.log('[Browser] CDP debugger attached');

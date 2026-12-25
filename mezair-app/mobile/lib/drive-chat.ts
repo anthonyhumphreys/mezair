@@ -254,17 +254,30 @@ export async function voiceTurn(
     /^resume (?:my |the )?(?:last|latest|most recent) (?:conversation|thread|chat)(?: in (.+))?$/.exec(
       command,
     );
-  if (resume) {
-    const matches = resume[1]
+  const named = /^resume (?:the )?(?:thread|conversation|chat) (?:called |named )?(.+)$/.exec(
+    command,
+  );
+  if (resume || named) {
+    const matches = resume?.[1]
       ? allowed.filter((w) => w.name.trim().toLowerCase() === resume[1])
       : allowed;
-    if (resume[1] && matches.length !== 1) return { answer: 'Choose one workspace to resume.' };
+    if (resume?.[1] && matches.length !== 1) return { answer: 'Choose one workspace to resume.' };
     const overview = await fetchOverview(
       connection,
       matches.length === 1 ? matches[0].id : undefined,
     );
     check(signal);
-    const thread = recentVoiceThreads(overview, matches)[0];
+    const recent = recentVoiceThreads(overview, matches);
+    const normalize = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+    const title = named && normalize(named[1]);
+    const candidates = named ? recent.filter((t) => title && normalize(t.title) === title) : recent;
+    if (named && candidates.length !== 1)
+      return { answer: 'I couldn’t match one title. Choose a thread from Continue conversation.' };
+    const thread = candidates[0];
     if (!thread) return { answer: 'No recent conversation available.' };
     state.resume = {
       workspace: matches.find((w) => w.id === thread.workspaceId)!,

@@ -9,5 +9,6 @@ export type PreviewFrame = {
   target: string;
   width: number;
   height: number;
+  revision: string;
   jpeg: string;
 };

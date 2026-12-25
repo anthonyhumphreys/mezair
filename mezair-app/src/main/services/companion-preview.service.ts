@@ -16,7 +16,7 @@ let interacting = false;
 export async function runCompanionPreview(
   payload: unknown,
   input: boolean,
-): Promise<PreviewFrame | { ok: true }> {
+): Promise<PreviewFrame | { unchanged: true } | { ok: true }> {
   if (!record(payload) || typeof payload.workspaceId !== 'string' || !payload.workspaceId)
     throw new Error('Choose a workspace.');
   const workspace = payload.workspaceId;
@@ -69,14 +69,19 @@ export async function runCompanionPreview(
             ? image
             : image.resize({ width: Math.max(1, Math.round(size.width * ratio)), quality: 'good' });
         const data = scaled.toJPEG(66);
-        if (data.length <= 150000)
-          return { target: token, mode, width, height, jpeg: data.toString('base64') };
+        if (data.length <= 150000) {
+          const revision = createHash('sha256').update(token).update(data).digest('hex');
+          if (payload.revision === revision) return { unchanged: true };
+          return { target: token, mode, width, height, revision, jpeg: data.toString('base64') };
+        }
       }
       throw new Error('Preview too large. Resize the Mac preview.');
     }
     if (payload.target !== token || !record(payload.input))
       throw new Error('Preview changed. Refresh to continue.');
     const action = payload.input;
+    if (mode === 'simulator' && !['reload', 'tap', 'swipe'].includes(String(action.kind)))
+      throw new Error('Use the simulator keyboard.');
     const send = async (method: string, params: Record<string, unknown>) => {
       check();
       await target.debugger.sendCommand(method, params);

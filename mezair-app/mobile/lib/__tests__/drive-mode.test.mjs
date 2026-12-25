@@ -547,3 +547,23 @@ test('recent selection filters scope and never starts a replacement on stale sel
   assert.equal(f.scope.chat[1].threadId, 'thread');
   f.stop();
 });
+
+test('spoken titles must match exactly one accessible thread and never submit on selection', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  const t = {
+    id: 'thread',
+    title: 'Website — Review!',
+    workspaceId: 'ws',
+    updatedAt: '2026-01-01',
+  };
+  f.scope.overview.threads = [t, { ...t, id: 'other' }];
+  assert.match(await talk(f, 'Resume thread website review'), /Choose a thread/);
+  f.scope.overview.threads = [t, { ...t, id: 'other', workspaceId: 'private' }];
+  assert.match(await talk(f, 'Resume conversation called website'), /Choose a thread/);
+  assert.match(await talk(f, 'Resume thread website review'), /Resuming Website/);
+  assert.equal(f.scope.chat.length, 0);
+  await talk(f, 'What changed?');
+  assert.equal(f.scope.chat[0].threadId, 'thread');
+  f.stop();
+});

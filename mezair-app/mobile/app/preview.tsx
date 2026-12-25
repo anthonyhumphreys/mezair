@@ -66,6 +66,8 @@ function Mirror({
     let timer: ReturnType<typeof setTimeout>;
     let busy = false;
     let version = 0;
+    let revision: string | undefined;
+    let unchanged = 0;
     const controller = new AbortController();
     const run = async (action?: { target: string; input: PreviewInput }) => {
       const id = ++version;
@@ -77,15 +79,29 @@ function Mirror({
       try {
         if (action) {
           await requestPreview(connection, workspace, controller.signal, action);
+          if (action.input.kind === 'text' && !controller.signal.aborted) setText('');
           await new Promise((r) => setTimeout(r, action.input.kind === 'reload' ? 350 : 100));
         }
         if (controller.signal.aborted) return;
-        const next = await requestPreview(connection, workspace, controller.signal);
+        const next = await requestPreview(
+          connection,
+          workspace,
+          controller.signal,
+          undefined,
+          revision,
+        );
         if (controller.signal.aborted || id !== version) return;
         if (!action) setSending(false);
-        setFrame(next);
+        if (next) {
+          revision = next.revision;
+          setFrame(next);
+        }
+        unchanged = next || action ? 0 : unchanged + 1;
         setError('');
-        timer = setTimeout(() => void run(), 550);
+        const delay = next
+          ? Math.max(550, next.jpeg.length / 80)
+          : Math.min(4000, 550 * (1 + unchanged));
+        timer = setTimeout(() => void run(), delay);
       } catch (e) {
         if (!controller.signal.aborted && id === version) {
           setError(e instanceof Error ? e.message : 'Preview unavailable.');
@@ -229,42 +245,43 @@ function Mirror({
               ? 'Resume to interact.'
               : frame.mode === 'web'
                 ? 'Tap to click · Swipe to scroll'
-                : 'Tap or swipe to control the simulator'}
+                : 'Tap or swipe · Use the simulator keyboard'}
           </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <TextInput
-              style={{
-                flex: 1,
-                padding: 12,
-                borderRadius: 22,
-                backgroundColor: c.surface,
-                color: c.ink,
-              }}
-              autoCorrect={false}
-              autoCapitalize="none"
-              placeholder="Type into focused field"
-              placeholderTextColor={c.subtle}
-              maxLength={1000}
-              value={text}
-              onChangeText={setText}
-              editable={!paused}
-            />
-            <Control
-              label="Backspace"
-              icon="backspace"
-              onPress={() => submit({ kind: 'backspace' })}
-              disabled={paused || sending}
-            />
-            <Control
-              label={text ? 'Insert text' : 'Enter'}
-              icon={text ? 'arrow-upward' : 'keyboard-return'}
-              onPress={() => {
-                submit(text ? { kind: 'text', text } : { kind: 'enter' });
-                setText('');
-              }}
-              disabled={paused || sending}
-            />
-          </View>
+          {frame.mode === 'web' && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <TextInput
+                style={{
+                  flex: 1,
+                  padding: 12,
+                  borderRadius: 22,
+                  backgroundColor: c.surface,
+                  color: c.ink,
+                }}
+                autoCorrect={false}
+                autoCapitalize="none"
+                placeholder="Type into focused field"
+                placeholderTextColor={c.subtle}
+                maxLength={1000}
+                value={text}
+                onChangeText={setText}
+                editable={!paused && !sending}
+              />
+              <Control
+                label="Backspace"
+                icon="backspace"
+                onPress={() => submit({ kind: 'backspace' })}
+                disabled={paused || sending}
+              />
+              <Control
+                label={text ? 'Insert text' : 'Enter'}
+                icon={text ? 'arrow-upward' : 'keyboard-return'}
+                onPress={() => {
+                  submit(text ? { kind: 'text', text } : { kind: 'enter' });
+                }}
+                disabled={paused || sending}
+              />
+            </View>
+          )}
         </View>
       )}
     </KeyboardAvoidingView>

@@ -748,8 +748,9 @@ export async function requestPreview(
   workspaceId: string,
   signal: AbortSignal,
   action?: { target: string; input: import('../../src/shared/companion-preview').PreviewInput },
+  revision?: string,
 ) {
-  const payload = { workspaceId, ...action };
+  const payload = { workspaceId, ...action, ...(revision ? { revision } : {}) };
   const result =
     connection.authMode === 'account'
       ? await requestAccountMachine(
@@ -765,6 +766,7 @@ export async function requestPreview(
         });
   if (!action && isRecord(result) && result.state === 'failed')
     throw new Error('No live preview available for this workspace.');
+  if (!action && revision && isRecord(result) && result.unchanged === true) return null;
   if (action) {
     if (!isRecord(result) || result.ok !== true)
       throw new Error('Input was not confirmed. Refresh the preview.');
@@ -772,6 +774,7 @@ export async function requestPreview(
   }
   if (
     !isRecord(result) ||
+    typeof result.revision !== 'string' ||
     typeof result.jpeg !== 'string' ||
     !result.jpeg.length ||
     result.jpeg.length > 200000 ||

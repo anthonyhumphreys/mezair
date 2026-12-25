@@ -577,6 +577,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (route === 'new-task') router.navigate('/new-task');
+      else if (route === 'preview') router.navigate('/preview' as RelativePathString);
       else if (route === 'approvals') router.navigate('/(tabs)/approvals');
       else if (route === 'chats' || route === 'resume') router.navigate('/(tabs)/chats');
       else if (route === 'settings') router.navigate('/(tabs)/settings');

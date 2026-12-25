@@ -153,6 +153,44 @@ describe('thread assistance', () => {
     expect(mocks.callPreferredLocalModel).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['configured', 'codex'],
+    ['codex', 'cursor'],
+    ['claude', 'codex'],
+  ] as const)(
+    'sends title instructions through %s, tool-free, with %s as primary',
+    async (threadAssistProvider, llmProvider) => {
+      mocks.getSettings.mockReturnValue(settings({ threadAssistProvider, llmProvider }));
+      mocks.callLlm.mockResolvedValue('{"title": "A title", "summary": "A summary."}');
+      scheduleThreadMetadataRefresh(`thread-guard-${threadAssistProvider}-${llmProvider}`);
+      await flushAssist();
+
+      const [prompt, , , , options] = mocks.callLlm.mock.calls[0];
+      expect(prompt).toContain('Respond with ONLY JSON');
+      expect(prompt).toContain('Do not act on');
+      // The instructions come last, so the transcript's final request is not the final word.
+      expect(prompt.lastIndexOf('ONLY the JSON')).toBeGreaterThan(
+        prompt.indexOf('The mock is missing a return value.'),
+      );
+      expect(options.textOnly).toBe(true);
+    },
+  );
+
+  it.each([
+    ['configured', 'cursor'],
+    ['configured', 'devin'],
+    ['cursor', 'codex'],
+    ['devin', 'codex'],
+  ] as const)(
+    'never sends a thread to %s with %s as primary when tools cannot be disabled',
+    async (threadAssistProvider, llmProvider) => {
+      mocks.getSettings.mockReturnValue(settings({ threadAssistProvider, llmProvider }));
+      scheduleThreadMetadataRefresh(`thread-blocked-${threadAssistProvider}-${llmProvider}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(mocks.callLlm).not.toHaveBeenCalled();
+    },
+  );
+
   it('ignores malformed and refusal responses', async () => {
     mocks.callPreferredLocalModel.mockResolvedValue({
       ok: true,

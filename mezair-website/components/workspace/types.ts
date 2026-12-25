@@ -91,6 +91,8 @@ export interface WorkspaceSession {
 }
 
 export interface WorkspaceMessage {
+  activity?: string;
+  failed?: boolean;
   id: string;
   role: "user" | "assistant" | "system";
   content: string;

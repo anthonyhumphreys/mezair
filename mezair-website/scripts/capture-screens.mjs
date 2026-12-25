@@ -73,10 +73,11 @@ const captures = [
     id: 'agents-at-work',
     source: 'probe',
     route: 'agents-at-work.html?picker',
+    steps: [{ click: 'Advanced' }, { wait: 500 }, { eval: 'document.activeElement?.blur(); true' }],
     viewport: [1440, 900],
     settle: 2500,
     fixture:
-      'AgentsAtWorkProbe: production ChatView with synthetic Acme threads for Codex, Claude Code, Cursor and Devin; Cursor thread active with the model picker open',
+      'AgentsAtWorkProbe: production ChatView with synthetic Acme threads for Codex, Claude Code, Grok Build and Devin; Codex thread active with the model picker open',
   },
   {
     id: 'desktop-run-complete',
@@ -92,7 +93,8 @@ const captures = [
     route: '#/_dev/processing?showcase',
     viewport: [1440, 900],
     settle: 2500,
-    steps: [{ click: 'Work completed' }, { wait: 800 }],
+    steps: [{ click: 'Work completed' }, { wait: 800 },
+      { eval: 'document.querySelector("[data-chat-scroll-container]").scrollTop = 0' }, { wait: 300 }],
     fixture: 'Electron shell, Acme fixture workspace, ProcessingPreview showcase turn expanded',
   },
   {

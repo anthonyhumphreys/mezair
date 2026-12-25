@@ -61,7 +61,7 @@ export default function SyncPage() {
             </Link>
           </div>
         </div>
-        <Shot id="companion-home" className="companion" caption={false} sizes="(max-width: 480px) 85vw, 360px" />
+        <Shot id="companion-chat" className="companion" caption={false} sizes="(max-width: 480px) 85vw, 360px" />
       </section>
 
       <section className="orange band" id="what-syncs">

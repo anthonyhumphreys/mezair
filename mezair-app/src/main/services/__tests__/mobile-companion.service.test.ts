@@ -270,6 +270,12 @@ describe('mesh companion history projection', () => {
         content: 'x'.repeat(2500),
         event: { type: 'command_exec' as const, exitCode: 1, command: '/private/path' },
       })),
+      {
+        ...base,
+        id: 'tool',
+        content: 'Tool failed',
+        event: { type: 'tool_call', toolStatus: 'failed', toolInput: { path: '/private/path' } },
+      },
       { ...base, id: 'reply', role: 'assistant', content },
       {
         ...base,
@@ -286,6 +292,7 @@ describe('mesh companion history projection', () => {
     ]);
     const rows = readMeshCompanionThreadHistory('thread-1');
     expect(rows[0].event).toEqual({ type: 'command_exec', exitCode: 1 });
+    expect(rows.at(-3)?.event).toEqual({ type: 'tool_call', toolStatus: 'failed' });
     expect(rows.at(-2)?.content).toBe(content);
     expect(rows.at(-1)?.event?.turnOutcome).toBe('failed');
     expect(Buffer.from(JSON.stringify(rows)).toString('base64').length).toBeLessThan(512 * 1024);

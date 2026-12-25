@@ -19,6 +19,7 @@ export const ChatActivityGroup = memo(
     const hasError = messages.some(
       (message) =>
         message.event?.type === 'error' ||
+        (message.event?.type === 'tool_call' && message.event.toolStatus === 'failed') ||
         (message.event?.type === 'command_exec' && (message.event.exitCode ?? 0) !== 0),
     );
 
@@ -85,7 +86,9 @@ function ActivityDetail({ message }: { message: ChatMessage }) {
     <View style={activityDetailStyle}>
       <View style={activityDetailHeaderStyle}>
         <MaterialIcons name={activityIcon(event)} size={15} color={activityColor(event)} />
-        <Text selectable style={activityDetailTitleStyle}>{title}</Text>
+        <Text selectable style={activityDetailTitleStyle}>
+          {title}
+        </Text>
         <Text style={timeStyle}>{messageTime(message.timestamp)}</Text>
       </View>
       {detail && detail !== title ? (
@@ -158,6 +161,7 @@ function describeActivity(message: ChatMessage): string {
     case 'file_read':
       return event.filePath ? `Read ${event.filePath}` : 'File read';
     case 'tool_call':
+      if (event.toolStatus === 'failed') return (event.toolName || 'Tool call') + ' failed';
       return event.toolName ? `Used ${event.toolName}` : 'Tool call';
     case 'thinking':
       return 'Reasoning';
@@ -221,7 +225,7 @@ function activityIcon(event: CodexEvent | undefined): IconName {
 }
 
 function activityColor(event: CodexEvent | undefined) {
-  if (event?.type === 'error') return companionColors.red;
+  if (event?.type === 'error' || event?.toolStatus === 'failed') return companionColors.red;
   if (event?.type === 'file_edit' || event?.type === 'file_read') return companionColors.blue;
   if (event?.type === 'thinking') return companionColors.accent;
   return companionColors.subtle;

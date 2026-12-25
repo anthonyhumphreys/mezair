@@ -39,7 +39,7 @@ import type {
   ChatDelegationIntegrationPlan,
   ChatDelegationVerificationSelection,
 } from '../../shared/chat-delegation.js';
-import { resolveCodexReasoningEffort } from '../../shared/codex-models.js';
+import { DEFAULT_CODEX_MODEL, resolveCodexReasoningEffort } from '../../shared/codex-models.js';
 import { SYNC_ENTITY_WORKFLOW_TEMPLATE } from '../../shared/sync-mesh.js';
 import { getDb } from '../db/database.js';
 import { detectCodexCli } from './codex-bridge.service.js';
@@ -1752,6 +1752,43 @@ interface ChatWorkflowRunStartInput extends Omit<WorkflowRunStartInput, 'templat
   remoteReviewCandidates?: RemoteReviewCandidate[];
   remoteReviewBaseCommits?: Record<string, string>;
   remoteReviewBackend?: RemoteReviewBackendBinding;
+}
+
+export function startConductorRun(
+  workspaceId: string,
+  repoId: string,
+  repo: string,
+  kickoff: string,
+): WorkflowRun {
+  const now = new Date().toISOString();
+  const templateId = 'conductor:' + randomUUID();
+  return startPreparedWorkflowRun(
+    { workspaceId, repoIds: [repoId], kickoff, templateId, permissionCeiling: 'read-only' },
+    {
+      id: templateId,
+      name: 'Conductor · ' + repo,
+      description: 'Read-only investigation',
+      createdAt: now,
+      updatedAt: now,
+      edges: [],
+      nodes: [
+        {
+          id: 'investigate',
+          name: 'Investigate',
+          personaId: 'coder',
+          provider: 'codex',
+          prompt:
+            'Investigate the kickoff question without editing files. Return a concise finding with evidence and any uncertainty.',
+          model: DEFAULT_CODEX_MODEL,
+          reasoningEffort: 'medium',
+          executionStrategy: 'focused',
+          permissionMode: 'read-only',
+          target: { kind: 'local' },
+          position: { x: 0, y: 0 },
+        },
+      ],
+    },
+  );
 }
 
 export function startWorkflowRun(input: WorkflowRunStartInput): WorkflowRun {

@@ -1,3 +1,4 @@
+import { coordinate, launchInvestigation } from '../services/conductor.service.js';
 import { ipcMain } from 'electron';
 import type { WorkflowTemplateInput } from '../../shared/types.js';
 import { publicWorkflowRun } from '../services/workflow-public.js';
@@ -21,6 +22,8 @@ import {
 } from '../services/workflow.service.js';
 
 export function registerWorkflowHandlers(): void {
+  ipcMain.handle('workflow:coordinate', (_event, input) => coordinate(input));
+  ipcMain.handle('workflow:investigate', (_event, input) => launchInvestigation(input));
   recoverInterruptedWorkflowRuns();
   ipcMain.handle('workflow:pause-run', (_event, id: string) =>
     publicWorkflowRun(pauseWorkflowRun(id)),

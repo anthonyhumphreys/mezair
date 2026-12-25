@@ -1,6 +1,7 @@
+import { Conductor } from './Conductor';
 import { useMemo } from 'react';
 import { ArrowRight, CheckCircle2, Inbox } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { WorkspaceActivityItem, WorkspaceActivityStatus } from '../../../shared/types';
 import {
   SidebarActivityIcon,
@@ -40,6 +41,7 @@ function statusRank(status: WorkspaceActivityStatus): number {
 
 export function InboxView() {
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const { items } = useSidebarActivity();
   const { workspaceActivity, activeWorkspace, switchWorkspace } = useWorkspace();
 
@@ -84,7 +86,7 @@ export function InboxView() {
 
   const totalItems = groups.reduce((sum, group) => sum + group.items.length, 0);
 
-  const openItem = (item: WorkspaceActivityItem) => {
+  const openItem = (item: Pick<WorkspaceActivityItem, 'workspaceId' | 'route'>) => {
     if (item.workspaceId === activeWorkspace?.id) {
       navigate(item.route);
       return;
@@ -92,11 +94,27 @@ export function InboxView() {
     void switchWorkspace(item.workspaceId).then(() => navigate(item.route));
   };
 
+  if (params.has('conductor'))
+    return (
+      <Conductor
+        back={() => setParams({})}
+        open={(workspaceId, route) => openItem({ workspaceId, route })}
+      />
+    );
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg-primary">
       <ViewHeader
         icon={Inbox}
         title="Activity"
+        actions={
+          <button
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-text-primary hover:bg-bg-tertiary"
+            onClick={() => setParams({ conductor: '1' })}
+          >
+            Ask Conductor
+          </button>
+        }
         description="Decisions waiting on you and work in flight across every workspace."
       />
 

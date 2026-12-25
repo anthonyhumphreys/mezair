@@ -121,12 +121,17 @@ async function readStatus(setup: Setup, signal: AbortSignal) {
   return totals;
 }
 
+function sortedWorkspaces(rows: Workspace[]) {
+  return rows.map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 export function enableDrive(
   connection: CompanionConnection,
   ids: string[],
   destination?: { workspaceId: string; alias: string },
-  workspaces?: Workspace[],
+  rows?: Workspace[],
 ) {
+  const workspaces = rows && sortedWorkspaces(rows);
   return update(async (version) => {
     const workspaceIds = [...new Set(ids)].sort();
     if (!driveBridge || !workspaceIds.length || workspaceIds.some((id) => !id?.trim()))
@@ -186,9 +191,7 @@ export async function checkDriveSelection(connection: CompanionConnection) {
 // notes on connection. iOS owns the microphone and speech permission prompts.
 export function connectDrive(connection: CompanionConnection, rows: Workspace[]) {
   if (!driveBridge) return Promise.resolve();
-  const workspaces = rows
-    .map(({ id, name }) => ({ id, name }))
-    .sort((a, b) => a.id.localeCompare(b.id));
+  const workspaces = sortedWorkspaces(rows);
   const workspaceIds = workspaces.map((w) => w.id);
   const scheduled = generation;
   const action = updating.then(async () => {
@@ -196,7 +199,8 @@ export function connectDrive(connection: CompanionConnection, rows: Workspace[])
     const prior = await readStoredSetup();
     if (scheduled !== generation) return;
     if (prior && !sameHost(prior.connection, connection)) return;
-    if (!workspaces.length) {
+    if (!workspaces.length && (!prior || prior.workspaceIds)) {
+      active?.controller.abort();
       if (prior) await clear();
       return;
     }
@@ -213,7 +217,16 @@ export function connectDrive(connection: CompanionConnection, rows: Workspace[])
     if (prior && !prior.workspaceIds) {
       const pinned = workspaces.find((w) => w.id === prior.workspaceId);
       if (!pinned) {
-        await clear();
+        // Retain the original restriction even while the workspace is unavailable.
+        active?.controller.abort();
+        await driveBridge.configure({});
+        await saveSetup({
+          ...prior,
+          revision: Crypto.randomUUID(),
+          workspaces: [],
+          notes: false,
+          alias: '',
+        });
         return;
       }
       if (
@@ -222,7 +235,6 @@ export function connectDrive(connection: CompanionConnection, rows: Workspace[])
         prior.workspaces[0].name === pinned.name
       )
         return;
-      ++generation;
       active?.controller.abort();
       const setup = { ...prior, revision: Crypto.randomUUID(), workspaces: [pinned] };
       await saveSetup(setup);
@@ -236,7 +248,9 @@ export function connectDrive(connection: CompanionConnection, rows: Workspace[])
       return;
     }
     if (prior && JSON.stringify(workspaces) === JSON.stringify(prior.workspaces)) return;
-    const version = ++generation;
+    // A roster write invalidates the active turn, not other queued live rosters.
+    // Only explicit setup, host changes and sign-out advance generation.
+    const version = scheduled;
     active?.controller.abort();
     if (!prior) {
       const error = await driveBridge.prepare();
@@ -276,7 +290,13 @@ export function connectDrive(connection: CompanionConnection, rows: Workspace[])
 
 async function dispatch(turn: Turn, signal: AbortSignal) {
   const setup = await driveSetup();
-  if (!setup || setup.revision !== turn.revision || signal.aborted) return { failure: 'denied' };
+  if (
+    !setup ||
+    setup.workspaces?.length === 0 ||
+    setup.revision !== turn.revision ||
+    signal.aborted
+  )
+    return { failure: 'denied' };
   const { connection, workspaceId, scope } = setup;
   if (connection.authMode === 'account') {
     const account = await getAccountConnection();

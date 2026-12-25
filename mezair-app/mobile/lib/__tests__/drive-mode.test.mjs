@@ -352,3 +352,44 @@ test('direct CarPlay sends only the selected conversation and does not replay ca
   assert.equal(f.scope.calls.length, 1);
   f.stop();
 });
+
+test('queued updates preserve the latest workspace list without reviving a signed-out setup', async () => {
+  const f = await fixture();
+  await Promise.all([syncRoster(f, connection, ['a']), syncRoster(f, connection, ['b', 'a'])]);
+  assert.deepEqual((await f.driveSetup()).workspaceIds, ['a', 'b']);
+  await Promise.all([syncRoster(f, connection, ['old']), f.disableDrive()]);
+  assert.equal(await f.driveSetup(), null);
+  f.stop();
+});
+
+test('unchanged settings do not reset a conversation when overview order changes', async () => {
+  const f = await fixture();
+  f.scope.result = ({ workspaceId }) => ({ ...status, workspaceId });
+  await f.enableDrive(connection, ['b', 'a'], undefined, [
+    { id: 'b', name: 'b' },
+    { id: 'a', name: 'a' },
+  ]);
+  const before = f.scope.settings;
+  await syncRoster(f, connection, ['a', 'b']);
+  assert.equal(f.scope.settings, before);
+  f.stop();
+});
+
+test('missing pinned workspaces remain restricted through empty and unrelated rosters', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  const prior = { ...(await f.driveSetup()), workspaceIds: undefined, workspaceId: 'ws' };
+  f.scope.store.set('mezair.drive.setup.v2', JSON.stringify(prior));
+  for (const ids of [[], ['other']]) {
+    await syncRoster(f, connection, ids);
+    assert.deepEqual(f.scope.settings, {});
+    assert.equal((await f.driveSetup()).workspaceId, 'ws');
+    f.emit(turn);
+    await tick();
+    assert.equal(f.scope.replies.at(-1).value.failure, 'denied');
+  }
+  await syncRoster(f, connection, ['other', 'ws']);
+  assert.equal(f.scope.settings.pinned, true);
+  assert.deepEqual(f.scope.settings.workspaces, [{ id: 'ws', name: 'ws' }]);
+  f.stop();
+});

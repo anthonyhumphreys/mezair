@@ -351,6 +351,8 @@ describe('Codex CLI routing', () => {
       '--skip-git-repo-check',
       '--sandbox',
       'read-only',
+      '-c',
+      'approval_policy="never"',
       '--color',
       'never',
       '--output-last-message',

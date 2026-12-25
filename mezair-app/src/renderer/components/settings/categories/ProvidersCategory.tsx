@@ -15,6 +15,7 @@ import type {
   LlmGatewayStatus,
   ReasoningEffort,
 } from '../../../../shared/types';
+import { supportsThreadAssist } from '../../../../shared/types';
 import { DEFAULT_CODEX_MODEL, resolveModelReasoningEffort } from '../../../../shared/codex-models';
 import { AzureCliSetup } from '../../shared/AzureCliSetup';
 import { SettingsLink } from '../../shared/SettingsLink';
@@ -318,6 +319,8 @@ export function ProvidersCategory() {
   const assistAgentProvider = AGENT_PROVIDER_OPTIONS.some((option) => option.id === assistProvider)
     ? (assistProvider as AgentProvider)
     : null;
+  const assistTarget = assistProvider === 'configured' ? provider : assistAgentProvider;
+  const assistUnsupported = assistTarget !== null && !supportsThreadAssist(assistTarget);
   const modelsFor = (agent: AgentProvider, model: string | null) =>
     buildProviderModelOptions(
       agent,
@@ -1417,7 +1420,7 @@ export function ProvidersCategory() {
             />
           )}
           {AGENT_PROVIDER_OPTIONS.filter(
-            (option) => option.id !== 'agy' && enabledProviders.includes(option.id),
+            (option) => supportsThreadAssist(option.id) && enabledProviders.includes(option.id),
           ).map((option) => (
             <ProviderButton
               key={option.id}
@@ -1428,7 +1431,13 @@ export function ProvidersCategory() {
             />
           ))}
         </ButtonGrid>
-        {assistAgentProvider && (
+        {assistUnsupported && (
+          <p className="text-xs text-text-tertiary">
+            Thread assistance is paused because this provider can’t run without tools. Choose
+            another provider above to generate titles.
+          </p>
+        )}
+        {assistAgentProvider && !assistUnsupported && (
           <div className="space-y-1">
             <label className="block text-sm text-text-secondary">Thread assistance model</label>
             <select

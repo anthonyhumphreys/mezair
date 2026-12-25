@@ -309,6 +309,10 @@ export function buildCodexExecArgs(
     '--skip-git-repo-check',
     '--sandbox',
     'read-only',
+    // The sandbox alone is not enough: a user's config.toml can pair on-request
+    // approvals with an automatic reviewer, which approves writes outside it.
+    '-c',
+    'approval_policy="never"',
     '--color',
     'never',
     '--output-last-message',

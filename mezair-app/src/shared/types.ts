@@ -2906,6 +2906,11 @@ export type LocalLlmMode = 'off' | 'prefer-simple';
  */
 export type ThreadAssistProvider = 'off' | 'configured' | LocalLlmProvider | AgentProvider;
 
+/** Thread titles need a tool-free call, which these agent CLIs cannot guarantee. */
+export function supportsThreadAssist(provider: AgentProvider): boolean {
+  return provider !== 'cursor' && provider !== 'devin' && provider !== 'agy';
+}
+
 export interface AppleModelFeatureFlags {
   streaming: boolean;
   instructions: boolean;

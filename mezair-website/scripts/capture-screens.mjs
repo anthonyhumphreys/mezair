@@ -199,6 +199,10 @@ const crops = [
   { id: 'surface-findings-mobile', from: 'surface-findings', box: [140, 185, 820, 690] },
   // The run list: Needs you and In progress groups with station pips and names.
   { id: 'factories-line-mobile', from: 'factories-line', box: [520, 512, 742, 906] },
+  // Homepage wall and phone layouts: one readable part of each surface.
+  { id: 'mesh-jobs-stream', from: 'mesh-jobs', box: [48, 112, 900, 740] },
+  { id: 'mesh-session-move', from: 'mesh-session', box: [30, 10, 1190, 345] },
+  { id: 'surface-review-mobile', from: 'surface-review', box: [36, 146, 660, 484] },
 ];
 
 class Cdp {

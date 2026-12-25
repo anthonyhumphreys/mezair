@@ -1,9 +1,8 @@
 import Link from "next/link";
-import { getImageProps } from "next/image";
-import { screen, type ScreenId } from "@/lib/screens";
 import { Features } from "@/components/marketing/features";
 import { Close, CloudAgents, Hero, MarketingPage } from "@/components/marketing/page";
-import { Shot } from "@/components/marketing/shot";
+import { Ride } from "@/components/marketing/ride";
+import { Wall } from "@/components/marketing/wall";
 import { githubRepositoryUrl, individualMonthlyPrice } from "@/lib/site";
 
 const tools = [
@@ -25,26 +24,20 @@ const tools = [
   ["Raycast and menu bar", "companion-surfaces"]
 ];
 
-function heroImage(id: ScreenId, sizes: string) {
-  const { file, width, height } = screen(id);
-  return getImageProps({
-    src: file,
-    width,
-    height,
-    sizes,
-    loading: "eager",
-    fetchPriority: "high",
-    alt: "A Mezair Desktop thread raising the retry limit from three to five, with 14 passing tests and two changed files ready to review."
-  }).props;
-}
-
 export default function Home() {
-  const desktop = heroImage("desktop-run-complete", "(min-width: 1352px) 1312px, 96vw");
-  const mobile = heroImage("retry-workflow-mobile", "95vw");
   return (
     <MarketingPage active="/">
       <Hero
-        home
+        wall={
+          <div className="overrun">
+            <Wall />
+            <p className="wrap providers">
+              Bring your existing subscriptions or connect{" "}
+              <Link href="/docs/desktop/chat-personas-and-llm">OpenAI, Azure AI Foundry or LLMGateway</Link>. Amazon
+              Bedrock support is on the way.
+            </p>
+          </div>
+        }
         title={
           <>
             One app.
@@ -57,47 +50,13 @@ export default function Home() {
       >
         Run Codex, Claude Code, Grok Build, Devin and more from one free desktop app, on every computer you own.
       </Hero>
-      <div className="wrap lift">
-        <picture>
-          <source
-            media="(max-width: 560px)"
-            srcSet={mobile.srcSet}
-            sizes={mobile.sizes}
-            width={mobile.width}
-            height={mobile.height}
-          />
-          <img {...desktop} alt={desktop.alt} />
-        </picture>
-        <p className="providers">
-          Bring your existing subscriptions or connect{" "}
-          <Link href="/docs/desktop/chat-personas-and-llm">OpenAI, Azure AI Foundry or LLMGateway</Link>. Amazon
-          Bedrock support is on the way.
-        </p>
-      </div>
 
-      <section className="wrap band split" id="machines">
-        <div>
-          <h2>Harness the other machines.</h2>
-          <p className="lead">
-            Your laptop shouldn’t do all the pulling. With Sync &amp; Mesh, send jobs to the Mac in the office or
-            the Linux box under the desk.
-          </p>
-          <ul className="points">
-            <li>Watch the output live. Approve the next step from your iPhone.</li>
-            <li>Move a session to another computer and carry on.</li>
-            <li>Sync your workspace settings with end-to-end encryption.</li>
-          </ul>
-          <Link className="text-link" href="/sync">
-            Explore Sync &amp; Mesh
-          </Link>
-        </div>
-        <Shot id="mesh-jobs" caption={false} className="machine" />
-      </section>
+      <Ride />
 
       <section className="orange band" id="everything">
         <div className="wrap">
           <h2>
-            That’s one trick.
+            That’s four tricks.
             <br />
             Here are the rest.
           </h2>

@@ -120,29 +120,79 @@ html:has(.cine) {
 .cine .hero { position: relative; overflow: hidden; padding-block: clamp(2rem, 4vw, 3.5rem) clamp(4rem, 8vw, 8rem); }
 .cine .hero .wrap { position: relative; }
 .cine .hero h1 { font-size: clamp(2.85rem, 8.7vw, 8.5rem); }
-.cine .home-hero h1 { font-size: clamp(2.8rem, 11.8vw, 11.4rem); line-height: 0.9; }
 .cine .giant { position: absolute; width: min(74vw, 70rem); right: -9vw; top: 4.5rem; color: oklch(0.702 0.176 51); }
 .cine .hero-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 2rem 4rem; margin-top: 2.5rem; }
 .cine .lead { font-size: clamp(1.25rem, 1.9vw, 1.65rem); line-height: 1.32; max-width: 32ch; font-weight: 450; text-wrap: pretty; }
 .cine h2 + .lead { margin-top: 2rem; }
 .cine .detail { font-size: 1.125rem; color: var(--dim); margin-block: 1.5rem; max-width: 58ch; }
 .cine .hero .actions { max-width: 21rem; }
-.cine .home-hero { padding-bottom: clamp(12rem, 30vw, 29rem); }
-.cine .lift { position: relative; margin-top: calc(-1 * clamp(9rem, 26vw, 25rem)); }
-.cine .shot img { width: 100%; height: auto; }
-/* Frame the thread above the Desktop status bar. */
-.cine .lift picture { display: block; border-radius: 1rem; overflow: hidden; box-shadow: 0 50px 90px -30px oklch(0 0 0 / 0.75); }
-.cine .lift img { width: 100%; height: auto; aspect-ratio: 1440 / 870; object-fit: cover; object-position: top; }
-@media (max-width: 560px) {
-  .cine .lift picture { max-width: 24rem; margin-inline: auto; }
-  .cine .lift img { aspect-ratio: 390 / 690; }
-}
-.cine .providers { margin: 2rem auto 0; max-width: 62ch; text-align: center; color: var(--dim); text-wrap: balance; }
+.cine .providers { color: var(--dim); text-wrap: pretty; }
 .cine .providers a { color: var(--paper); }
 .cine .points { margin-block: 2rem 1rem; font-size: 1.1rem; }
 .cine .points li { border-top: 1px solid var(--line); padding-block: 1rem; }
-.cine .machine { background: oklch(var(--artifact-bg)); border-radius: 1rem; padding: clamp(0.75rem, 2.5vw, 2rem); }
 .cine .companion { width: min(100%, 22rem); margin-inline: auto; border-radius: 2rem; overflow: hidden; }
+
+/* --- Homepage wall --------------------------------------------------------------
+   The headline, copy and wall share one unit so they keep clear of each other at
+   any width. The wall starts beside the title and runs on into the black. */
+.cine { --u: min(1vw, 18px); }
+.cine .spill { --tilt: -12deg; position: relative; overflow: clip; }
+.cine :is(.spill, .ride) .wrap, .cine:has(.spill) .masthead { width: min(100% - 2.5rem, 91.1 * var(--u)); }
+.cine .home-hero { min-height: calc(62 * var(--u) - 4.5rem); padding-block: calc(4.4 * var(--u)) 3rem; }
+.cine .home-hero h1 { font-size: calc(11.4 * var(--u)); line-height: 0.9; }
+.cine .home-hero .hero-row { flex-wrap: nowrap; justify-content: start; align-items: start; gap: 3rem; width: calc(62 * var(--u)); margin-top: calc(3 * var(--u)); }
+.cine .home-hero .hero-row > * { flex: 1; }
+.cine .home-hero .lead { font-size: max(1.1rem, 1.62 * var(--u)); text-wrap: balance; }
+.cine .home-hero .actions { max-width: none; }
+.cine .overrun { min-height: calc(20 * var(--u)); padding-top: calc(7 * var(--u)); }
+.cine .overrun .providers { font-size: 1.125rem; }
+.cine .wall { pointer-events: none; }
+.cine .tilt { position: absolute; left: 50%; top: 0; transform: rotate(var(--tilt)); transform-origin: 0 0; }
+.cine .tilt ul { position: absolute; display: grid; gap: calc(1.5 * var(--u)); width: calc(18 * var(--u)); transform: translateY(calc(var(--drift, 0) * var(--by) * var(--u))); }
+.cine .tilt ul:nth-child(1) { left: calc(-1 * var(--u)); top: calc(4.7 * var(--u)); --by: 5; }
+.cine .tilt ul:nth-child(2) { left: calc(18.6 * var(--u)); top: calc(8.7 * var(--u)); --by: -13; }
+.cine .tilt ul:nth-child(3) { left: calc(38.2 * var(--u)); top: calc(13.6 * var(--u)); --by: 4; }
+/* Ends the factory list after a full row, above the last line of the title. */
+.cine .tilt ul:nth-child(1) img { aspect-ratio: 742 / 778; object-fit: cover; object-position: top; }
+.cine .tilt li { padding: 0.35rem; border-radius: 0.95rem; background: var(--ink); color: var(--paper); box-shadow: 0 30px 50px -22px oklch(0.26 0.07 46 / 0.7); }
+.cine .tilt span { display: block; padding: 0.4rem 0.6rem 0.55rem; font-size: max(0.8rem, 1.2 * var(--u)); font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.cine .tilt img { width: 100%; height: auto; border-radius: 0.65rem; background: oklch(var(--artifact-bg)); }
+.cine .tilt .phone-only { display: none; }
+
+/* --- The ride: four features, one stage --------------------------------------------
+   Stacked sections by default. With motion, scripting and enough height, the stage
+   pins and scroll-scene.tsx scrubs each beat with --in, --out, --text and --zoom. */
+.cine .ride { position: relative; }
+.cine .ride-mark { position: absolute; }
+.cine .ride-steps { display: none; }
+.cine .beat { padding-block: calc(var(--band) / 2); }
+.cine .beat > .wrap { display: grid; grid-template-columns: minmax(0, 4.4fr) minmax(0, 8.6fr); gap: clamp(2rem, 4vw, 4rem); align-items: center; }
+.cine .beat h2 { font-size: clamp(2.6rem, 5.4vw, 5.6rem); }
+.cine .beat .text-link { margin-top: 1rem; }
+.cine .beat-shot { --by: var(--by-wide); --focus: var(--focus-wide); justify-self: center; width: min(100%, 76svh * var(--ratio)); overflow: hidden; border-radius: 1rem; background: oklch(var(--artifact-bg)); box-shadow: 0 0 0 1px oklch(var(--artifact-line) / 0.8), 0 50px 90px -30px oklch(0 0 0 / 0.75); }
+.cine .beat-shot img { display: block; width: 100%; height: auto; transform-origin: var(--focus); }
+.cine .beat[data-kind="phone"] .beat-shot { border-radius: 2.6rem; border: 6px solid oklch(0.3 0.01 57); }
+
+@media (scripting: enabled) and (prefers-reduced-motion: no-preference) and (min-height: 520px) {
+  .cine .ride { --beat: 90svh; height: calc(100svh + 3.65 * var(--beat)); margin-top: -14svh; }
+  .cine .ride-mark { top: calc(var(--i) * var(--beat) + 1px); }
+  .cine .ride-pin { position: sticky; top: 0; height: 100svh; overflow: clip; }
+  .cine .beat { position: absolute; inset: 0 0 3.5rem; padding: 0; display: grid; align-items: center; pointer-events: none; }
+  .cine .beat[data-active] { pointer-events: auto; }
+  /* The standing layer also stops Safari leaving a faint frame of the outgoing copy behind. */
+  .cine .beat-copy { will-change: opacity, transform; opacity: var(--text, 0); transform: translateY(calc((1 - var(--text, 0)) * 2.5rem)); }
+  .cine .beat-shot {
+    will-change: transform;
+    transform:
+      translate(calc((1 - var(--in, 0)) * 22svh - var(--out, 0) * 24svh), calc((1 - var(--in, 0)) * var(--rise, 105svh) - var(--out, 0) * 115svh))
+      rotate(calc((1 - var(--in, 0) + var(--out, 0)) * -12deg))
+      scale(calc(1 - (1 - var(--in, 0)) * 0.3));
+  }
+  .cine .beat:first-of-type { --rise: 30svh; }
+  .cine .beat-shot img { transform: scale(calc(1 + var(--zoom, 0) * var(--by))); }
+  .cine .ride-steps { position: absolute; inset: auto 0 1.25rem; display: flex; gap: 0.5rem 2rem; font-size: 0.95rem; color: var(--dim); }
+  .cine .ride-steps [data-active] { color: var(--paper); text-decoration: underline; text-decoration-color: var(--orange); text-decoration-thickness: 2px; text-underline-offset: 6px; }
+}
 
 /* Keep the capture in view as visitors move through the feature list. */
 .cine .showcase {
@@ -227,9 +277,44 @@ html:has(.cine) {
   .cine .showcase button { scroll-margin-top: 39svh; }
   .cine .showcase { margin-top: 2rem; }
   .cine .showcase ul { padding-bottom: 1rem; }
-  .cine .home-hero h1 { font-size: min(14vw, 6rem); }
   .cine .giant { right: -13vw; width: 90vw; }
-  .cine .providers { text-align: left; text-wrap: pretty; }
+}
+/* Phones get their own wall under the buttons: two columns, off both edges, into the black. */
+@media (max-width: 800px) {
+  .cine .home-hero { min-height: 0; padding-block: 1.5rem 74vw; }
+  .cine .home-hero h1 { font-size: min(14.6vw, 7rem); }
+  .cine .home-hero .hero-row { flex-direction: column; gap: 1.5rem; width: auto; margin-top: 1.5rem; }
+  .cine .home-hero .lead { font-size: 1.3rem; }
+  .cine .overrun { position: relative; min-height: 0; padding-top: 100vw; }
+  .cine .tilt { left: 0; top: -74vw; }
+  .cine .tilt ul { width: 58vw; gap: 3.5vw; --u: 1vw; }
+  .cine .tilt ul:nth-child(1) { left: -20vw; top: 14vw; --by: 8; }
+  .cine .tilt ul:nth-child(2) { left: 41.5vw; top: 25vw; --by: -26; }
+  .cine .tilt ul:nth-child(3) { display: none; }
+  .cine .tilt ul:nth-child(1) img { aspect-ratio: auto; }
+  /* This column runs off the left edge, so its names sit at the right. */
+  .cine .tilt ul:nth-child(1) span { text-align: right; }
+  .cine .tilt span { font-size: max(0.95rem, 3.8vw); }
+  .cine .tilt .phone-only { display: block; }
+  .cine .tilt .desktop-only { display: none; }
+}
+/* Portrait tablets share the phone stage: copy above, capture below. */
+@media (max-width: 800px), (max-width: 1100px) and (orientation: portrait) {
+  .cine .beat > .wrap { grid-template-columns: minmax(0, 1fr); gap: 1.75rem; }
+  .cine .beat h2 { font-size: min(11.5vw, 4.5rem); }
+  .cine .beat .lead { font-size: 1.15rem; margin-top: 1rem; }
+  .cine .beat .text-link { margin-top: 0.25rem; }
+  .cine .beat-shot { --by: var(--by-narrow); --focus: 0% 0%; width: min(100%, 46rem); }
+  .cine .beat[data-kind="phone"] .beat-shot { --focus: 50% 45%; width: min(76%, 26rem); }
+}
+@media (max-width: 800px) and (scripting: enabled) and (prefers-reduced-motion: no-preference) and (min-height: 520px),
+  (max-width: 1100px) and (orientation: portrait) and (scripting: enabled) and (prefers-reduced-motion: no-preference) and (min-height: 520px) {
+  .cine .ride { margin-top: 0; }
+  .cine .beat { inset: 0; align-items: stretch; padding-top: max(1.75rem, 5svh); }
+  .cine .beat > .wrap { height: 100%; min-height: 0; grid-template-rows: auto minmax(0, 1fr); align-items: start; }
+  .cine .beat-shot { align-self: safe center; }
+  .cine .beat[data-kind="phone"] .beat-shot { align-self: start; }
+  .cine .ride-steps { display: none; }
 }
 @media (max-width: 767px) {
   .cine footer > .page-shell { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 2rem 1rem; }

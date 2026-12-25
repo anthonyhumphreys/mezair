@@ -6,12 +6,6 @@ import { screen } from "@/lib/screens";
 
 const features = [
   [
-    "Software factories",
-    "Label a GitHub issue and get a pull request back for review. In beta.",
-    "factories-line"
-  ],
-  ["Code review", "See the verdict first, then jump to the file and line behind each finding.", "surface-review"],
-  [
     "Security audit",
     "Spot a token in a log statement and ask your agent to fix it right there.",
     "surface-findings"

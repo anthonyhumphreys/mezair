@@ -114,7 +114,7 @@ export default function SyncPage() {
             </dd>
             <dd>
               <Link className="text-link" href="/pricing">
-                See planned prices
+                Compare plans
               </Link>
             </dd>
           </div>

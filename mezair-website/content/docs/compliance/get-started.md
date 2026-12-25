@@ -10,7 +10,7 @@ order: 10
 
 # Connect a compliance project
 
-Mezair Compliance is in Beta. [Billing](/account/billing#compliance) shows whether you can start a standalone subscription or already have access through paid hosted Sync & Mesh. A standalone subscription costs £5.99 monthly or £59.90 annually. You can use the web workspace without enrolling a Sync device.
+Mezair Compliance is in Beta. [Billing](/account/billing#compliance) shows whether you can start a standalone subscription or already have access through paid hosted Sync & Mesh. Standalone pricing is TBC. You can use the web workspace without enrolling a Sync device.
 
 ## Create a pack
 

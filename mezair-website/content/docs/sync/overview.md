@@ -33,8 +33,7 @@ conformance suite.
 
 Mezair-hosted signup requires waitlist approval during the closed beta.
 Approval permits signup; an active subscription enables hosted Sync & Mesh.
-Checkout is closed and production hosting is not available yet. Proposed paid plans start at £8.99 a
-month for one person. You can run your own backend without paying Mezair; your
+Checkout is closed and production hosting is not available yet. Hosted pricing is TBC. You can run your own backend without paying Mezair; your
 infrastructure costs still apply. See [pricing](/pricing).
 
 Sync & Mesh, including [LAN-first Mesh routing](/docs/sync/lan-first-routes),

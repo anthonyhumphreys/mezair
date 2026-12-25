@@ -7,7 +7,7 @@ import { plans, pricingFaqs, releasesUrl } from "@/lib/site";
 export const metadata = pageMetadata({
   title: "Pricing | Mezair",
   description:
-    "Desktop is free. Compare self-hosting with planned hosted Sync & Mesh prices, standalone Compliance and limited Cloud Agents beta access.",
+    "Desktop is free. Compare free self-hosting, hosted Sync & Mesh, Team, Compliance and Cloud Agents. Paid pricing is TBC.",
   path: "/pricing"
 });
 
@@ -46,11 +46,9 @@ export default function PricingPage() {
               {plan.note && <p>{plan.note}</p>}
             </div>
             <div>
-              {(plan.id === "team" || plan.id === "sync") && <p>Planned price</p>}
               <p>
                 <strong>{plan.price}</strong> {plan.cadence}
               </p>
-              {plan.annual && <p>{plan.annual}</p>}
               <a className="text-link" href={plan.cta.href}>
                 {plan.cta.label}
               </a>
@@ -69,7 +67,7 @@ export default function PricingPage() {
           </div>
           <p>Only selected beta testers get access. A Sync &amp; Mesh invitation doesn’t guarantee a place.</p>
           <div>
-            <p>Pricing and availability to be confirmed.</p>
+            <p><strong>TBC</strong></p>
             <Waitlist />
           </div>
         </article>

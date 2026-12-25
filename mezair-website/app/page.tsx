@@ -4,7 +4,7 @@ import { Close, CloudAgents, Hero, MarketingPage } from "@/components/marketing/
 import { Ride } from "@/components/marketing/ride";
 import { Shot } from "@/components/marketing/shot";
 import { Wall } from "@/components/marketing/wall";
-import { githubRepositoryUrl, individualMonthlyPrice } from "@/lib/site";
+import { githubRepositoryUrl } from "@/lib/site";
 
 const tools = [
   ["Terminal", "terminal-and-editor"],
@@ -109,12 +109,12 @@ export default function Home() {
           <div>
             <dt>Sync &amp; Mesh, hosted</dt>
             <dd>Invite-only beta. Paid signup hasn’t opened yet.</dd>
-            <dd>Planned from {individualMonthlyPrice} a month</dd>
+            <dd>Pricing TBC</dd>
           </div>
           <div>
             <dt>Cloud Agents</dt>
             <dd>In development. Limited beta access.</dd>
-            <dd>To be confirmed</dd>
+            <dd>Pricing TBC</dd>
           </div>
         </dl>
         <div className="link-row">

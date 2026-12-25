@@ -232,7 +232,7 @@ function OrganizationRecord({
           <label className="grid gap-1 text-sm">Billing interval
             <select value={interval} disabled={pending} onChange={(event) => setInterval(event.target.value as "month" | "year")}
               className="min-h-11 rounded-md border bg-background px-3">
-              <option value="month">£12 per seat monthly</option><option value="year">£120 per seat annually</option>
+              <option value="month">Monthly per seat · TBC</option><option value="year">Annual per seat · TBC</option>
             </select>
           </label>
           <Button type="submit" disabled={pending}>Subscribe for {seats} seats</Button>

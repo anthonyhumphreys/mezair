@@ -30,8 +30,8 @@ const beats: Beat[] = [
   },
   {
     name: "Sync & Mesh",
-    title: "Harness the other machines.",
-    body: "Your laptop shouldn’t do all the pulling. Send jobs to the Mac in the office or the Linux box under the desk, and watch the output live.",
+    title: "Put every machine to work.",
+    body: "Sync your setup across computers. Send a job from your laptop to the Linux box under your desk and watch the output live.",
     link: ["Explore Sync & Mesh", "/sync"],
     wide: "mesh-jobs-stream",
     narrow: "mesh-jobs-stream",
@@ -40,8 +40,8 @@ const beats: Beat[] = [
   },
   {
     name: "iPhone companion",
-    title: "Approve it from the sofa.",
-    body: "Read the thread, inspect the commands and approve the next step from your iPhone.",
+    title: "Pick up the thread.",
+    body: "Start on Desktop. From your iPhone, see what ran, ask a follow-up or approve the next step.",
     link: ["Meet the companion", "/docs/desktop/companion-surfaces"],
     wide: "companion-chat",
     narrow: "companion-chat",

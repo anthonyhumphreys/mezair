@@ -46,8 +46,12 @@ export default function SyncPage() {
             logins.
           </p>
           <p className="detail">
-            Follow the output from your iPhone and approve a waiting step. Back at your desk, move the session to
-            another machine. It resumes from an encrypted checkpoint once your changes are committed and pushed.
+            Pick up the thread on your iPhone to check progress or send a follow-up. With session handoff,
+            you can move the session to another computer at the same commit once you’ve pushed your changes.
+          </p>
+          <p className="detail">
+            <strong>Multiplayer.</strong> Choose what to share and send a teammate an encrypted thread snapshot.
+            They can import it into their own workspace and continue privately with their own permissions.
           </p>
           <div className="link-row">
             <Link className="text-link" href="/docs/sync/mesh-jobs">
@@ -55,6 +59,9 @@ export default function SyncPage() {
             </Link>
             <Link className="text-link" href="/docs/sync/session-handoff">
               Move a session
+            </Link>
+            <Link className="text-link" href="/docs/sync/artifacts-and-shares">
+              Share a thread
             </Link>
             <Link className="text-link" href="/docs/desktop/companion-surfaces">
               Pair your phone

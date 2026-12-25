@@ -1,4 +1,5 @@
 // Reviewed, inert imports. A package grants no repository or provider authority.
+import { announceThreadPickup } from './companion-pickups.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -331,6 +332,7 @@ export async function confirmThreadPickup(input: ThreadPickupInput): Promise<Cha
       })!;
     })();
     frozen.threadId = thread.id;
+    announceThreadPickup(thread.id);
     return thread;
   } catch (error) {
     for (const file of createdFiles) {

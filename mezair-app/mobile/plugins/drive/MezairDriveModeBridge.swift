@@ -50,7 +50,14 @@ final class DriveChannel {
     }
     var event = payload
     event["revision"] = revision
-    event["requestId"] = UUID().uuidString
+    let id = UUID().uuidString
+    event["requestId"] = id
+    if payload["recent"] as? Bool == true {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+        guard let self, self.request?["requestId"] as? String == id else { return }
+        self.cancelRecent()
+      }
+    }
     request = event
     self.completion = completion
     emitter?.sendEvent(withName: "DriveTurn", body: event)
@@ -62,6 +69,13 @@ final class DriveChannel {
     request = nil
     completion = nil
     callback?(result)
+  }
+
+  func cancelRecent() {
+    guard request?["recent"] as? Bool == true else { return }
+    let callback = completion
+    cancel()
+    callback?(["failure":"unavailable"])
   }
 
   func cancel() {

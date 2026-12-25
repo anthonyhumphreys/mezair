@@ -315,9 +315,10 @@ function buildWidgetActions(overview: MobileOverview): WidgetActionSnapshot[] {
       title: 'Approval',
       subtitle: approvalHeadline(topApproval),
       tone: 'red',
-      destination: topQueueItem?.threadId
-        ? `mezair-companion://chats/${encodeURIComponent(topQueueItem.threadId)}`
-        : 'mezair-companion://approvals',
+      destination:
+        topQueueItem?.sessionId === topApproval.sessionId && topQueueItem?.threadId
+          ? `mezair-companion://chats/${encodeURIComponent(topQueueItem.threadId)}`
+          : 'mezair-companion://approvals',
     });
   }
 
@@ -331,6 +332,22 @@ function buildWidgetActions(overview: MobileOverview): WidgetActionSnapshot[] {
     });
   }
 
+  const latest = overview.threads.find((t) => !t.external && t.id !== activeThread?.id);
+  if (latest)
+    actions.push({
+      id: 'resume',
+      title: 'Resume',
+      subtitle: latest.title,
+      tone: 'blue',
+      destination: 'mezair-companion://chats/' + encodeURIComponent(latest.id),
+    });
+  actions.push({
+    id: 'new',
+    title: 'New task',
+    subtitle: 'Start a conversation',
+    tone: 'blue',
+    destination: 'mezair-companion://new-task',
+  });
   if (topSignal) {
     actions.push({
       id: `signal:${topSignal.id}`,
@@ -423,9 +440,10 @@ function widgetState(overview: MobileOverview): {
         desktopReviewCount > 0
           ? `${desktopReviewCount} require Mac review.`
           : topQueueItem?.detail || 'Review command and file access requests.',
-      destination: topQueueItem?.threadId
-        ? `mezair-companion://chats/${encodeURIComponent(topQueueItem.threadId)}`
-        : 'mezair-companion://approvals',
+      destination:
+        topApproval && topQueueItem?.threadId
+          ? `mezair-companion://chats/${encodeURIComponent(topQueueItem.threadId)}`
+          : 'mezair-companion://approvals',
       label: topQueueItem?.actionLabel ?? 'Review',
       attentionLevel: 'approval',
     };
@@ -459,6 +477,15 @@ function widgetState(overview: MobileOverview): {
     };
   }
 
+  const latest = overview.threads.find((t) => !t.external);
+  if (latest && !topHealthSignal)
+    return {
+      headline: latest.title,
+      detail: 'Continue your conversation',
+      label: 'Resume',
+      destination: 'mezair-companion://chats/' + encodeURIComponent(latest.id),
+      attentionLevel: 'idle',
+    };
   const latestRun = overview.recentRuns?.[0];
   const latestRunDetail = latestRun
     ? `Last ${runSourceLabel(latestRun.source)}: ${runStatusLabel(latestRun.status)} / ${latestRun.evidenceCount} evidence`

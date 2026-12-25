@@ -11,6 +11,7 @@ import {
 type Workspace = { id: string; name: string };
 type Turn = {
   conversationId: string;
+  threadId?: string;
   revision: string;
   target: 'conductor' | 'workspace';
   workspaceId?: string;
@@ -25,7 +26,12 @@ type Agent = {
   sessionId: string;
 };
 type Pending = { approval: MobileApprovalRequest; expires: number };
-type Conversation = { key: string; agent?: Agent; pending?: Pending };
+type Conversation = {
+  key: string;
+  resume?: { workspace: Workspace; threadId: string };
+  agent?: Agent;
+  pending?: Pending;
+};
 let current: Conversation | undefined;
 
 function check(signal: AbortSignal) {
@@ -161,6 +167,12 @@ async function follow(
   return { answer: 'Sent to ' + agent.workspace.name + '. Say check progress for an update.' };
 }
 
+export function recentVoiceThreads(overview: MobileOverview, roster: Workspace[]) {
+  return overview.threads
+    .filter((t) => !t.external && t.id && roster.some((w) => w.id === t.workspaceId))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
 // Only native recognition from this conversation can confirm an action.
 // Model replies and transcript history are never parsed as control messages.
 export async function voiceTurn(
@@ -170,10 +182,17 @@ export async function voiceTurn(
   signal: AbortSignal,
 ) {
   check(signal);
-  const key = JSON.stringify([turn.revision, turn.conversationId, turn.target, turn.workspaceId]);
+  const key = JSON.stringify([
+    turn.revision,
+    turn.conversationId,
+    turn.target,
+    turn.workspaceId,
+    turn.threadId,
+  ]);
   if (current?.key !== key) current = { key };
   const state = current;
   let workspace = roster.find((w) => w.id === turn.workspaceId);
+  workspace ??= state.resume?.workspace;
   const allowed = workspace ? [workspace] : roster;
   let message = turn.message.trim();
   const command = message
@@ -208,7 +227,18 @@ export async function voiceTurn(
   ) {
     const overview = await fetchOverview(connection, workspace?.id);
     check(signal);
-    const list = pendingIn(overview, allowed);
+    const selectedThread = state.agent?.threadId ?? state.resume?.threadId ?? turn.threadId;
+    const list = pendingIn(overview, allowed).filter(
+      (item) =>
+        !selectedThread ||
+        overview.activeSessions.some(
+          (session) => session.id === item.sessionId && session.appThreadId === selectedThread,
+        ) ||
+        overview.threads?.some(
+          (t) => t.id === selectedThread && t.activeSessionId === item.sessionId,
+        ) ||
+        item.sessionId === state.agent?.sessionId,
+    );
     const item =
       list.find((a) => a.sessionId === state.agent?.sessionId && canApprove(a)) ??
       list.find(canApprove) ??
@@ -220,11 +250,41 @@ export async function voiceTurn(
       allowed.find((w) => w.id === item.workspaceId)!,
     );
   }
+  const resume =
+    /^resume (?:my |the )?(?:last|latest|most recent) (?:conversation|thread|chat)(?: in (.+))?$/.exec(
+      command,
+    );
+  if (resume) {
+    const matches = resume[1]
+      ? allowed.filter((w) => w.name.trim().toLowerCase() === resume[1])
+      : allowed;
+    if (resume[1] && matches.length !== 1) return { answer: 'Choose one workspace to resume.' };
+    const overview = await fetchOverview(
+      connection,
+      matches.length === 1 ? matches[0].id : undefined,
+    );
+    check(signal);
+    const thread = recentVoiceThreads(overview, matches)[0];
+    if (!thread) return { answer: 'No recent conversation available.' };
+    state.resume = {
+      workspace: matches.find((w) => w.id === thread.workspaceId)!,
+      threadId: thread.id,
+    };
+    state.agent = undefined;
+    return { answer: 'Resuming ' + thread.title.slice(0, 100) + '. What would you like to do?' };
+  }
+  if (command === 'check progress' && !state.agent && (state.resume || turn.threadId)) {
+    const id = state.resume?.threadId ?? turn.threadId;
+    const overview = await fetchOverview(connection, workspace?.id);
+    check(signal);
+    const thread = recentVoiceThreads(overview, allowed).find((t) => t.id === id);
+    return { answer: thread?.preview?.slice(0, 450) || 'No update available.' };
+  }
   if (command === 'check progress') {
     if (!state.agent) return { answer: 'No task in this voice conversation yet.' };
     return follow(connection, state, state.agent, signal, false);
   }
-  if (turn.target === 'conductor') {
+  if (turn.target === 'conductor' && !state.resume) {
     const delegation = /^ask (.+?) to (.+)$/i.exec(message);
     if (!delegation)
       return askDrive(connection, { target: 'conductor', message, history: turn.history }, signal);
@@ -243,21 +303,23 @@ export async function voiceTurn(
   const detail = overview.activeWorkspace;
   if (detail?.id !== workspace.id || !detail.repos.length)
     return { answer: 'That workspace is unavailable. Check your Mac.' };
-  const input = previous
-    ? { threadId: previous.threadId }
-    : { repoIds: detail.repos.map((repo) => repo.id) };
+  const threadId = previous?.threadId ?? state.resume?.threadId ?? turn.threadId;
+  if (
+    !previous &&
+    threadId &&
+    !recentVoiceThreads(overview, [workspace]).some((t) => t.id === threadId)
+  )
+    return { answer: 'That thread is unavailable. Choose another conversation.' };
+  const input = threadId ? { threadId } : { repoIds: detail.repos.map((repo) => repo.id) };
   const result = await startWorkflow(connection, { ...input, workspaceId: workspace.id, message });
   check(signal);
-  if (
-    result.thread.workspaceId !== workspace.id ||
-    (previous && previous.threadId !== result.thread.id)
-  )
+  if (result.thread.workspaceId !== workspace.id || (threadId && threadId !== result.thread.id))
     throw new Error('Unexpected voice thread.');
   const busyFollowUp =
-    !!previous &&
+    !!threadId &&
     overview.activeSessions.some(
       (session) =>
-        (session.id === previous.sessionId || session.appThreadId === previous.threadId) &&
+        (session.id === previous?.sessionId || session.appThreadId === threadId) &&
         (session.status === 'busy' || session.status === 'starting'),
     );
   state.agent = {

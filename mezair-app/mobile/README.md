@@ -16,7 +16,10 @@ WidgetKit live snapshots, and the generated watchOS target.
   launch links for status sweep, review, test hunt, and handoff.
 - Relay watch approvals, chat controls, interrupts, and workflow launches through WatchConnectivity
   and `mezair-companion://workflow/<action-id>` deep links.
-- Include CarPlay voice conversations by default. Siri Shortcuts remain optional. See
+- Include CarPlay voice conversations by default. Choose **Continue conversation** or say “Resume my last conversation in Studio” to a connected Conductor, substituting your workspace name.
+- Use Siri or Shortcuts to resume, open threads, review approvals or open a new task. These actions open Companion for review and never submit a command.
+- Choose **Settings → Task notifications → Manage notifications** to allow local iPhone alerts. A live update can trigger an alert for a request, result or picked-up thread. The first snapshot establishes a silent baseline. iOS may suspend the app in the background.
+- Remote push is pending MEZAIR-62. The build flag `MEZAIR_ENABLE_APNS=true` only prepares registration. No provider key or token upload is included. See
   [docs/mezair-drive-mode-carplay.md](docs/mezair-drive-mode-carplay.md).
 
 ## Commands

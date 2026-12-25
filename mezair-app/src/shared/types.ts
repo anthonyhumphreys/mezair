@@ -1743,6 +1743,7 @@ export interface CarPlayNoteRequest {
 }
 
 export interface MobileCompanionNotification {
+  threadId?: string;
   id: string;
   type: 'overview' | 'approvals' | 'sessions' | 'settings' | 'notes' | 'carplay' | 'handover';
   surface?: CompanionSurface;
@@ -1752,6 +1753,8 @@ export interface MobileCompanionNotification {
 }
 
 export interface MobileChatThreadSummary {
+  attentionState?: ChatThreadAttentionState;
+  attentionUpdatedAt?: string;
   id: string;
   personaId: string;
   title: string;

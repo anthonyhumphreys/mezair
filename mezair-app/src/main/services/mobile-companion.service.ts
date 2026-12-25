@@ -1,3 +1,4 @@
+import { recentPickups } from './companion-pickups.js';
 import { cachedWorkItemRows } from './workitem-context.service.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -255,6 +256,8 @@ registerCompanionAuthCacheInvalidator(() => {
 });
 
 interface ChatThreadRow {
+  attention_state: MobileChatThreadSummary['attentionState'];
+  attention_updated_at: string | null;
   id: string;
   workspace_id: string | null;
   persona_id: string;
@@ -1920,7 +1923,7 @@ export function getMobileOverview(requestedWorkspaceId?: string): MobileOverview
     workflow: buildWorkflowDigest(activeWorkspace, activeSessions, pendingApprovals, threads),
     quickActions: listMobileQuickActions(),
     companion: buildStatus(ensureMobileCompanionSettings()),
-    notifications: listRecentCompanionNotifications(),
+    notifications: [...listRecentCompanionNotifications(), ...recentPickups()],
     providers: listCompanionProviders(),
     defaultProvider: defaultCompanionProvider(),
   };
@@ -2369,6 +2372,8 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
         t.repo_ids_json,
         t.updated_at,
         t.last_message_at,
+        t.attention_state,
+        t.attention_updated_at,
         COALESCE(t.provider_thread_provider, (
           SELECT s.provider
           FROM chat_sessions s
@@ -2407,6 +2412,8 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
       preview: row.preview ?? undefined,
       messageCount: row.message_count,
       updatedAt: row.last_message_at ?? row.updated_at,
+      attentionState: row.attention_state,
+      attentionUpdatedAt: row.attention_updated_at ?? undefined,
       activeSessionId: activeSession?.id,
       activeSessionStatus: activeSession?.status,
       pendingApprovalCount: activeSession

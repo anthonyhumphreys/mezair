@@ -16,6 +16,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   private let conversationID = UUID().uuidString
+  private let thread: String?
   private let target: String
   private let workspace: String?
   private var history: [String] = []
@@ -37,7 +38,8 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
   private var cached: (DriveCounts, Date)?
   private var waiting = false
 
-  init(sample: Bool, target: String = "status", workspace: String? = nil, state: @escaping (String) -> Void, finished: @escaping () -> Void) {
+  init(sample: Bool, target: String = "status", workspace: String? = nil, thread: String? = nil, state: @escaping (String) -> Void, finished: @escaping () -> Void) {
+    self.thread = thread
     self.target = target
     self.workspace = workspace
     self.sample = sample
@@ -208,6 +210,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     }
     guard text.utf16.count <= 800 else { handle(.speak("Please ask a shorter question.")); return }
     var turn: [String: Any] = ["target": target, "message": text, "history": history, "conversationId": conversationID]
+    if let thread { turn["threadId"] = thread }
     if let workspace { turn["workspaceId"] = workspace }
     request(turn) { owner, result in
       guard let answer = result["answer"] as? String else {

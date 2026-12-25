@@ -4,7 +4,8 @@ import * as Crypto from 'expo-crypto';
 import type { CompanionConnection } from './mezair-api';
 import { getAccountConnection, setDriveAccountAccess } from './mezair-account';
 import { mobileMeshAccountScope, onMobileMeshAccountInvalidated } from './mesh-account-lifecycle';
-import { voiceTurn } from './drive-chat';
+import { fetchOverview } from './mezair-api';
+import { recentVoiceThreads, voiceTurn } from './drive-chat';
 import { createDriveNote, fetchDriveVoiceStatus } from './drive-mode-api';
 
 type Workspace = { id: string; name: string };
@@ -24,6 +25,8 @@ interface Turn {
   revision: string;
   requestId: string;
   conversationId?: string;
+  recent?: boolean;
+  threadId?: string;
   target?: 'conductor' | 'workspace';
   workspaceId?: string;
   message?: string;
@@ -305,6 +308,21 @@ async function dispatch(turn: Turn, signal: AbortSignal) {
     if (!account || scope !== mobileMeshAccountScope(account)) return { failure: 'denied' };
   }
   if (signal.aborted) return { failure: 'denied' };
+  if (turn.recent) {
+    const roster = (setup.workspaces ?? []).filter(
+      (w) => setup.workspaceIds?.includes(w.id) ?? w.id === setup.workspaceId,
+    );
+    if (!roster.length) return { failure: 'denied' };
+    const overview = await fetchOverview(
+      connection,
+      roster.length === 1 ? roster[0].id : undefined,
+    );
+    return {
+      threads: recentVoiceThreads(overview, roster)
+        .slice(0, 6)
+        .map((t) => ({ id: t.id, title: t.title.slice(0, 80), workspaceId: t.workspaceId })),
+    };
+  }
   if (turn.target !== undefined || turn.message !== undefined) {
     if (
       !setup.workspaces?.length ||
@@ -326,7 +344,15 @@ async function dispatch(turn: Turn, signal: AbortSignal) {
     return voiceTurn(
       connection,
       permitted,
-      { revision: setup.revision, conversationId, target, workspaceId: selected, message, history },
+      {
+        revision: setup.revision,
+        conversationId,
+        threadId: turn.threadId,
+        target,
+        workspaceId: selected,
+        message,
+        history,
+      },
       signal,
     );
   }

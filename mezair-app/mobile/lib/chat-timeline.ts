@@ -5,6 +5,11 @@ import type {
   MobileCompanionFileMentionReference,
 } from '../../src/shared/types';
 
+export function activityStart(messages: ChatMessage[], firstId: ChatMessage['id'] | null) {
+  const index = firstId === null ? -1 : messages.findIndex((message) => message.id === firstId);
+  return index < 0 ? Math.max(0, messages.length - 10) : index;
+}
+
 export interface OutgoingMessage {
   message: string;
   attachments: ChatAttachmentInput[];

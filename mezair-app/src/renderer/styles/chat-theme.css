@@ -208,7 +208,7 @@
   border-color: var(--color-border-subtle, var(--mezair-chat-border-subtle));
 }
 
-.chat-work-card[data-open='true'] > button > .chat-work-chevron,
+.chat-work-card > button[aria-expanded='true'] > .chat-work-chevron,
 .chat-work-card[open] > summary > .chat-work-chevron {
   transform: rotate(90deg);
 }

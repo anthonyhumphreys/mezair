@@ -3,7 +3,7 @@ import { memo, useState, type ComponentProps } from 'react';
 import { Text, TouchableOpacity, View, type TextStyle } from 'react-native';
 import { companionColors } from '@/components/companion-ui';
 import Animated, { FadeInDown, LinearTransition, ReduceMotion } from 'react-native-reanimated';
-import { sameMessages } from '@/lib/chat-timeline';
+import { activityStart, sameMessages } from '@/lib/chat-timeline';
 import { messageTime } from '@/lib/time';
 import type { ChatMessage, CodexEvent } from '../../src/shared/types';
 
@@ -11,9 +11,9 @@ type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
 export const ChatActivityGroup = memo(
   function ChatActivityGroup({ messages }: { messages: ChatMessage[] }) {
-    const [expanded, setExpanded] = useState(false);
-    const [visible, setVisible] = useState(10);
-    const hidden = Math.max(0, messages.length - visible);
+    const [firstId, setFirstId] = useState<ChatMessage['id'] | null>(null);
+    const expanded = firstId !== null;
+    const hidden = activityStart(messages, firstId);
     const summary = summarizeActivity(messages);
 
     const hasError = messages.some(
@@ -36,7 +36,7 @@ export const ChatActivityGroup = memo(
           accessibilityLabel={hasError ? 'Error in activity. ' + summary : summary}
           accessibilityState={{ expanded }}
           activeOpacity={0.72}
-          onPress={() => setExpanded((current) => !current)}
+          onPress={() => setFirstId(expanded ? null : messages[hidden].id)}
           style={activityGroupHeaderStyle}
         >
           <MaterialIcons
@@ -58,7 +58,7 @@ export const ChatActivityGroup = memo(
             {hidden > 0 && (
               <TouchableOpacity
                 accessibilityRole="button"
-                onPress={() => setVisible((count) => count + 20)}
+                onPress={() => setFirstId(messages[Math.max(0, hidden - 20)].id)}
                 style={{ minHeight: 44, justifyContent: 'center', alignItems: 'center' }}
               >
                 <Text style={{ color: companionColors.blue }}>
@@ -85,7 +85,7 @@ function ActivityDetail({ message }: { message: ChatMessage }) {
     <View style={activityDetailStyle}>
       <View style={activityDetailHeaderStyle}>
         <MaterialIcons name={activityIcon(event)} size={15} color={activityColor(event)} />
-        <Text style={activityDetailTitleStyle}>{title}</Text>
+        <Text selectable style={activityDetailTitleStyle}>{title}</Text>
         <Text style={timeStyle}>{messageTime(message.timestamp)}</Text>
       </View>
       {detail && detail !== title ? (

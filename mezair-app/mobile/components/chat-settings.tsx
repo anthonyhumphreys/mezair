@@ -35,6 +35,7 @@ export function ChatSettingsPicker({
   providers,
   defaultProvider,
   providerLock,
+  currentModel,
   prominent = false,
   compact = false,
 }: {
@@ -45,6 +46,8 @@ export function ChatSettingsPicker({
   defaultProvider?: AgentProvider;
   /** Why the agent cannot be changed right now. */
   providerLock?: string;
+  /** The model this thread already runs on. A new task has none and follows the default. */
+  currentModel?: string;
   prominent?: boolean;
   compact?: boolean;
 }) {
@@ -64,8 +67,13 @@ export function ChatSettingsPicker({
       setRefreshing(false);
     }
   };
-  const models = provider?.available ? provider.models : [];
-  const modelId = selectedModel(value, provider);
+  const catalogue = provider?.available ? provider.models : [];
+  // The host may be running a model its catalogue does not list. Show it rather than "Default".
+  const models =
+    currentModel && provider?.available && !catalogue.some(({ id }) => id === currentModel)
+      ? [{ id: currentModel, label: currentModel }, ...catalogue]
+      : catalogue;
+  const modelId = selectedModel(value, provider) ?? currentModel;
   const model = models.find((option) => option.id === modelId);
   const defaultModel = models.find((option) => option.id === provider?.defaultModel);
   const modelLabel = model?.label ?? 'Default model';
@@ -83,13 +91,9 @@ export function ChatSettingsPicker({
     .filter(Boolean)
     .join(' · ');
   const needle = query.trim().toLowerCase();
-  const visibleModels = [
-    {
-      id: '',
-      label: 'Default',
-    },
-    ...models,
-  ].filter((option) => !needle || option.label.toLowerCase().includes(needle));
+  const visibleModels = [...(currentModel ? [] : [{ id: '', label: 'Default' }]), ...models].filter(
+    (option) => !needle || option.label.toLowerCase().includes(needle),
+  );
 
   const close = () => {
     setOpen(false);

@@ -436,6 +436,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const switchWorkspace = useCallback(
     async (id: string) => {
       const previous = activeWorkspace;
+      if (!workspaceSwitchNeeded(id, previous?.id, desiredWorkspaceIdRef.current)) return;
       await loadActiveWorkspace(id, true);
       if (desiredWorkspaceIdRef.current !== id) return;
       // WS7: surface the switch so the shell can offer an Undo toast.
@@ -581,6 +582,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       {children}
     </WorkspaceContext.Provider>
   );
+}
+
+/** Going back to the workspace on screen still matters while a switch away from it is loading. */
+export function workspaceSwitchNeeded(
+  requestedWorkspaceId: string,
+  activeWorkspaceId: string | undefined,
+  desiredWorkspaceId: string | null,
+): boolean {
+  return requestedWorkspaceId !== activeWorkspaceId || requestedWorkspaceId !== desiredWorkspaceId;
 }
 
 export function shouldApplyWorkspaceLoad(

@@ -28,6 +28,8 @@ import {
   hasDesktopReportedAccess,
   getChatThreadProviderBinding,
   loadChatHistory,
+  saveChatEntry,
+  updateChatThread,
 } from '../chat-persistence.service.js';
 import {
   followUpTurn,
@@ -40,9 +42,10 @@ import {
 import { getSettings } from '../settings.service.js';
 import { getWorkspace } from '../workspace.service.js';
 
+const desktopWindow = vi.hoisted(() => ({ send: vi.fn(), getURL: () => '' }));
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/mezair-mobile-companion-test-user-data') },
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [{ webContents: desktopWindow }] },
 }));
 
 const dbMock = vi.hoisted(() => ({ prepare: null as null | ((sql: string) => unknown) }));
@@ -101,6 +104,7 @@ vi.mock('../chat-persistence.service.js', () => ({
   getChatThreadProviderBinding: vi.fn(() => null),
   loadChatHistory: vi.fn(() => []),
   saveChatEntry: vi.fn(),
+  updateChatThread: vi.fn(),
 }));
 
 import {
@@ -607,6 +611,50 @@ describe('companion task start and continuation', () => {
     );
   });
 
+  it('tells open windows about a companion turn before its output starts', async () => {
+    desktopWindow.send.mockClear();
+    let sentBeforeTurn: unknown[] = [];
+    vi.mocked(sendMessage).mockImplementationOnce(async () => {
+      sentBeforeTurn = desktopWindow.send.mock.calls.map(([, event]) => event);
+    });
+
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+
+    expect(sentBeforeTurn).toContainEqual(
+      expect.objectContaining({
+        type: 'companion_turn',
+        sessionId: 'new-session',
+        appThreadId: 'thread-1',
+        companionTurn: {
+          thread: expect.objectContaining({ id: 'thread-1' }),
+          session: expect.objectContaining({ id: 'new-session' }),
+          message: expect.objectContaining({ role: 'user', content: 'Carry on' }),
+        },
+      }),
+    );
+  });
+
+  it('continues a thread on its saved model instead of the desktop default', async () => {
+    vi.mocked(getChatThread).mockReturnValue({
+      ...thread,
+      modelSelection: { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' },
+    });
+    vi.mocked(getChatThreadProviderBinding).mockReturnValue({
+      provider: 'codex',
+      providerThreadId: 'native-1',
+    });
+
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+
+    expect(vi.mocked(startSession).mock.calls[0]?.[3]).toMatchObject({ model: 'gpt-6.3-astra' });
+    expect(sendMessage).toHaveBeenCalledWith(
+      'new-session',
+      'Carry on',
+      [],
+      expect.objectContaining({ model: 'gpt-6.3-astra', reasoningEffort: 'high' }),
+    );
+  });
+
   it('hands a ready thread to another provider without the old native session', async () => {
     sessions = [live()];
     vi.mocked(getChatThreadProviderBinding).mockReturnValue({
@@ -740,6 +788,28 @@ describe('companion task start and continuation', () => {
       expect(sendMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('saves a queued message under the id its delivery receipts use', async () => {
+    sessions = [live({ status: 'busy', provider: 'claude' })];
+    vi.mocked(saveChatEntry).mockClear();
+    vi.mocked(followUpTurn).mockClear();
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Also do this' });
+    const savedId = vi.mocked(saveChatEntry).mock.calls[0]?.[3].id;
+    expect(savedId).toBeTruthy();
+    expect(vi.mocked(followUpTurn).mock.calls[0]?.[0].requestId).toBe(savedId);
+  });
+
+  it('saves an effort change that comes without a model', async () => {
+    sessions = [live()];
+    vi.mocked(getChatThread).mockReturnValue({
+      ...thread,
+      modelSelection: { provider: 'codex', model: 'gpt-retired', reasoningEffort: 'low' },
+    });
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Go on', reasoningEffort: 'high' });
+    expect(updateChatThread).toHaveBeenCalledWith('thread-1', {
+      modelSelection: { provider: 'codex', model: 'gpt-retired', reasoningEffort: 'high' },
+    });
+  });
 
   it('queues a plan as its own turn, with the chosen settings', async () => {
     sessions = [live({ status: 'busy', provider: 'codex', currentTurnId: 'turn-1' })];

@@ -27,6 +27,65 @@ export function effectiveProvider(
   );
 }
 
+/** Choices made on this screen. Anything unset follows the thread, so Desktop changes show up. */
+export type ThreadChoices = Partial<ChatSettings> & Pick<ChatSettings, 'collaborationMode'>;
+
+interface ThreadModel {
+  provider?: AgentProvider;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+}
+
+/** The thread's model, while it stays with the provider that model belongs to. */
+export function threadModel(
+  choices: Pick<ChatSettings, 'provider'>,
+  thread: ThreadModel | undefined,
+): string | undefined {
+  return !choices.provider || choices.provider === thread?.provider ? thread?.model : undefined;
+}
+
+export function threadSettings(
+  choices: ThreadChoices,
+  thread: ThreadModel | undefined,
+): ChatSettings {
+  return {
+    provider: choices.provider,
+    model: choices.model ?? threadModel(choices, thread),
+    collaborationMode: choices.collaborationMode,
+    reasoningEffort: choices.reasoningEffort ?? thread?.reasoningEffort ?? 'medium',
+  };
+}
+
+/**
+ * The thread's saved model or effort changed, because a send was saved or Desktop chose again.
+ * Drop the choice here so it cannot overwrite the newer one. Older hosts do not report either.
+ */
+export function followThread(choices: ThreadChoices, thread: ThreadModel): ThreadChoices {
+  const reported = thread.model !== undefined || thread.reasoningEffort !== undefined;
+  const handingOff = choices.provider !== undefined && choices.provider !== thread.provider;
+  if (!reported || handingOff) return choices;
+  return { ...choices, model: undefined, reasoningEffort: undefined };
+}
+
+/** Keep only what the user changed, so switching to Plan does not also pin the model. */
+export function changedChoices(
+  choices: ThreadChoices,
+  shown: ChatSettings,
+  next: ChatSettings,
+): ThreadChoices {
+  const switched = next.provider !== undefined && next.provider !== shown.provider;
+  const modelChanged = next.model !== shown.model;
+  return {
+    provider: switched ? next.provider : choices.provider,
+    model: modelChanged ? next.model : choices.model,
+    reasoningEffort:
+      next.reasoningEffort !== shown.reasoningEffort
+        ? next.reasoningEffort
+        : choices.reasoningEffort,
+    collaborationMode: next.collaborationMode,
+  };
+}
+
 /** A model belongs to one provider, so choosing another provider clears it. */
 export function chooseProvider(settings: ChatSettings, provider: AgentProvider): ChatSettings {
   if (settings.provider === provider) return settings;

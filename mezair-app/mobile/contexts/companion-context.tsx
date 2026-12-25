@@ -321,7 +321,10 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       setSelectedWorkspaceId(workspaceId);
       await Promise.all([
         saveSelectedWorkspaceId(connection.id, workspaceId).catch((err: unknown) => {
-          setError(err instanceof Error ? err.message : 'Failed to remember workspace selection.');
+          if (selectedWorkspaceIdRef.current === workspaceId)
+            setError(
+              err instanceof Error ? err.message : 'Failed to remember workspace selection.',
+            );
         }),
         refresh(workspaceId),
       ]);
@@ -337,7 +340,8 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     setSelectedWorkspaceId(null);
     await Promise.all([
       saveSelectedWorkspaceId(connection.id, null).catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Failed to remember workspace selection.');
+        if (selectedWorkspaceIdRef.current === null)
+          setError(err instanceof Error ? err.message : 'Failed to remember workspace selection.');
       }),
       refresh(null),
     ]);

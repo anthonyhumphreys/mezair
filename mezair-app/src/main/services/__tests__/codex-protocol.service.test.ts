@@ -295,6 +295,26 @@ describe('codex protocol service', () => {
     ]);
   });
 
+  it.each([
+    ['nested', { error: { message: 'Model rejected.' }, willRetry: false }, 'Model rejected.'],
+    ['legacy', { message: 'Model rejected.' }, 'Model rejected.'],
+    [
+      'JSON detail',
+      { error: { message: '{"detail":"The \'opus\' model is not supported."}' } },
+      "The 'opus' model is not supported.",
+    ],
+    [
+      'JSON API error',
+      { error: { message: '{"error":{"message":"Bad model."},"status":400}' } },
+      'Bad model.',
+    ],
+    ['missing', {}, 'Unknown error'],
+  ])('reports the provider reason from a %s error', (_name, params, errorMessage) => {
+    expect(collectEvents(createState(), [{ method: 'error', params }])).toEqual([
+      { type: 'error', errorMessage },
+    ]);
+  });
+
   it('uses the buffered patch when a completed file change only contains paths', () => {
     const state = createState();
     const events = collectEvents(state, [
@@ -880,33 +900,36 @@ describe('codex protocol service', () => {
     ]);
   });
 
-  it.each(['Cursor', 'Devin'])('preserves %s ACP resource links in assistant messages', (agentLabel) => {
-    const contents = [
-      { type: 'text', text: 'Report:' },
-      { type: 'resource_link', uri: 'file:///tmp/Local%20report.txt', name: 'Local report.txt' },
-      { type: 'resource_link', uri: 'https://example.test/?a=1&b=2', name: 'Source [1]' },
-      { type: 'resource_link', uri: 'mcp://resources/private', name: 'Private resource' },
-      { type: 'resource_link', uri: 'file://remote.test/tmp/report.txt', name: 'Remote file' },
-      { type: 'resource_link', uri: 'javascript:alert(1)', name: 'Label only' },
-    ];
-    const events = collectEvents(
-      { ...createState(), agentLabel },
-      contents.map((content) => ({
-        method: 'session/update',
-        params: { update: { sessionUpdate: 'agent_message_chunk', content } },
-      })),
-    );
-    expect(events).toEqual(
-      [
-        'Report:',
-        String.raw` [Local report\.txt](<file:///tmp/Local%20report.txt>) `,
-        String.raw` [Source \[1\]](<https://example.test/?a=1&amp;b=2>) `,
-        ' Private resource ',
-        ' Remote file ',
-        ' Label only ',
-      ].map((text) => ({ type: 'text', text, agentLabel })),
-    );
-  });
+  it.each(['Cursor', 'Devin'])(
+    'preserves %s ACP resource links in assistant messages',
+    (agentLabel) => {
+      const contents = [
+        { type: 'text', text: 'Report:' },
+        { type: 'resource_link', uri: 'file:///tmp/Local%20report.txt', name: 'Local report.txt' },
+        { type: 'resource_link', uri: 'https://example.test/?a=1&b=2', name: 'Source [1]' },
+        { type: 'resource_link', uri: 'mcp://resources/private', name: 'Private resource' },
+        { type: 'resource_link', uri: 'file://remote.test/tmp/report.txt', name: 'Remote file' },
+        { type: 'resource_link', uri: 'javascript:alert(1)', name: 'Label only' },
+      ];
+      const events = collectEvents(
+        { ...createState(), agentLabel },
+        contents.map((content) => ({
+          method: 'session/update',
+          params: { update: { sessionUpdate: 'agent_message_chunk', content } },
+        })),
+      );
+      expect(events).toEqual(
+        [
+          'Report:',
+          String.raw` [Local report\.txt](<file:///tmp/Local%20report.txt>) `,
+          String.raw` [Source \[1\]](<https://example.test/?a=1&amp;b=2>) `,
+          ' Private resource ',
+          ' Remote file ',
+          ' Label only ',
+        ].map((text) => ({ type: 'text', text, agentLabel })),
+      );
+    },
+  );
 
   it('normalises Cursor ACP form elicitation into a structured input request', () => {
     const events = collectEvents({ ...createState(), agentLabel: 'Cursor' }, [
@@ -1283,18 +1306,21 @@ describe('ACP work-surface parity', () => {
   });
 
   it('stamps the connected agent label on emitted events only when the session provides one', () => {
-    const acpEvents = collectEvents({ ...createState(), threadId: 'cursor-1', agentLabel: 'Cursor' }, [
-      {
-        method: 'session/update',
-        params: {
-          sessionId: 'cursor-1',
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: [{ type: 'text', text: 'hi' }],
+    const acpEvents = collectEvents(
+      { ...createState(), threadId: 'cursor-1', agentLabel: 'Cursor' },
+      [
+        {
+          method: 'session/update',
+          params: {
+            sessionId: 'cursor-1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: [{ type: 'text', text: 'hi' }],
+            },
           },
         },
-      },
-    ]);
+      ],
+    );
     expect(acpEvents[0]).toEqual({ type: 'text', text: 'hi', agentLabel: 'Cursor' });
 
     const codexEvents = collectEvents(createState(), [{ method: 'thread/compacted', params: {} }]);

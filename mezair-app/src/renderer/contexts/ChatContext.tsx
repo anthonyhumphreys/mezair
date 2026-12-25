@@ -55,11 +55,8 @@ import type {
   WorkItem,
   WorkspaceScaffoldStatus,
 } from '../../shared/types';
-import {
-  CODEX_REASONING_EFFORTS,
-  DEFAULT_CODEX_MODEL,
-  resolveModelReasoningEffort,
-} from '../../shared/codex-models';
+import { DEFAULT_CODEX_MODEL, resolveModelReasoningEffort } from '../../shared/codex-models';
+import type { ThreadModelSelection } from '../../shared/model-selection';
 import { useWorkspace, repoIsMapped } from './WorkspaceContext';
 import { loadDesignModePreference } from '../utils/design-mode';
 import { extractFigmaRefs, formatFigmaRefsForPrompt } from '../utils/figma-url';
@@ -67,7 +64,12 @@ import {
   CODEX_SELECTION_CHANGED_EVENT,
   type CodexSelectionChangedDetail,
 } from '../utils/codex-selection';
-import { buildChatModelOptions, type ChatModelOption } from '../utils/chat-model-options';
+import type { ChatModelOption } from '../utils/chat-model-options';
+import {
+  INITIAL_CHAT_MODEL_DEFAULTS,
+  resolveChatModelState,
+  type ChatModelDefaults,
+} from '../utils/chat-model-state';
 import {
   DEFAULT_MODEL_PICKER_PREFERENCES,
   type ModelPickerPreferences,
@@ -353,20 +355,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [agentUIIntents, setAgentUIIntents] = useState<AgentUIIntent[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [model, setModelState] = useState(DEFAULT_CODEX_MODEL);
-  const [modelProvider, setModelProvider] = useState<AgentProvider>('codex');
-  const [modelOptions, setModelOptions] = useState<ChatModelOption[]>(() =>
-    buildChatModelOptions(['codex'], 'codex', DEFAULT_CODEX_MODEL, null, null),
-  );
-  const [reasoningLevel, setReasoningLevel] = useState<ReasoningEffort>('medium');
-  const [modelPickerPreferences, setModelPickerPreferences] = useState(
-    DEFAULT_MODEL_PICKER_PREFERENCES,
+  const [modelDefaults, setModelDefaults] = useState<ChatModelDefaults>(
+    INITIAL_CHAT_MODEL_DEFAULTS,
   );
   const modelSelectionRequestRef = useRef(0);
-  const selectedProviderRef = useRef(modelProvider);
-  const [reasoningOptions, setReasoningOptions] =
-    useState<ReasoningEffort[]>(CODEX_REASONING_EFFORTS);
-  const reasoningLevelRef = useRef<ReasoningEffort>('medium');
   const [collaborationMode, setCollaborationModeState] = useState<ChatCollaborationMode>(() =>
     loadCollaborationMode(),
   );
@@ -406,6 +398,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         : (scopedThreads.find((thread) => thread.id === activeThreadId) ?? null),
     [isTemporaryChat, temporaryThread, scopedThreads, activeThreadId],
   );
+  const {
+    provider: modelProvider,
+    model,
+    options: modelOptions,
+    reasoningEffort: reasoningLevel,
+    reasoningOptions,
+  } = useMemo(
+    () => resolveChatModelState(activeThread?.modelSelection, modelDefaults),
+    [activeThread?.modelSelection, modelDefaults],
+  );
+  const modelPickerPreferences = modelDefaults.pickerPreferences;
+  const selectedProviderRef = useRef(modelProvider);
+  selectedProviderRef.current = modelProvider;
   const activePlanIntent = agentUIIntents.find(
     (intent): intent is AgentUIPlanIntent =>
       intent.kind === 'plan' &&
@@ -428,7 +433,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const sessionRef = useRef<CodexSession | null>(null);
   sessionRef.current = session;
-  reasoningLevelRef.current = reasoningLevel;
   const threadSessionStops = useRef(new Map<string, Promise<void>>());
   const entriesRef = useRef<ChatEntry[]>([]);
   entriesRef.current = entries;
@@ -744,12 +748,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       );
       // Include resolutions received while the reads were pending, then hydrate once.
       const resolutions = historyResolutionsRef.current?.messages;
+      const messages = [...page.messages];
+      for (const [key, message] of resolutions ?? []) {
+        if (message.role !== 'user') continue;
+        resolutions?.delete(key);
+        if (!messages.some((loaded) => loaded.id === message.id)) messages.push(message);
+      }
       const baseline = chatMessagesToEntries(
-        resolutions?.size ? [...page.messages, ...resolutions.values()] : page.messages,
+        resolutions?.size ? [...messages, ...resolutions.values()] : messages,
       );
       historyPageRef.current = {
         threadId,
-        messages: page.messages,
+        messages,
         entries: baseline,
         cursor: page.before,
       };
@@ -848,6 +858,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       workItem?: Pick<WorkItem, 'id' | 'provider' | 'title'>;
       isCurrent?: () => boolean;
       externalAgentConnectionId?: string;
+      modelSelection?: ThreadModelSelection;
     }) => {
       const persona = opts?.persona ?? activePersona;
       if (!persona || (opts?.externalAgentConnectionId && !activeWorkspace)) return null;
@@ -869,6 +880,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             workItemId: opts?.workItem?.id,
             workItemProvider: opts?.workItem?.provider,
             workItemTitle: opts?.workItem?.title,
+            modelSelection: opts?.modelSelection,
             repoIds: repoSelection.map((repo) => repo.id),
             activeRepoId: primaryRepo?.id ?? null,
           });
@@ -994,12 +1006,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     async (threadId: string, repoId: string | null, sourceMessageId: string, content: string) => {
       if (isTemporaryChat) return;
       const settings = await window.mezair.settings.get().catch(() => null);
+      const selection = threadsRef.current.find((thread) => thread.id === threadId)?.modelSelection;
       const artifactInputs = extractChatArtifactInputs(content, {
         threadId,
         repoId,
         sourceMessageId,
-        model: settings?.openaiModel,
-        reasoningEffort: reasoningLevelRef.current,
+        model: selection?.model ?? settings?.openaiModel,
+        reasoningEffort: selection?.reasoningEffort ?? settings?.reasoningLevel,
       });
       if (artifactInputs.length === 0) return;
 
@@ -1279,6 +1292,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const enabledProviders = [
         ...new Set<AgentProvider>([provider, ...(settings.enabledLlmProviders ?? [])]),
       ];
+      if (requestId !== modelSelectionRequestRef.current) return;
+      // Apply the selection now; probing the provider CLIs for their catalogues can take seconds.
+      setModelDefaults((current) => ({
+        ...current,
+        provider,
+        model: selection?.model ?? settings.openaiModel ?? DEFAULT_CODEX_MODEL,
+        reasoningEffort: selection?.reasoningEffort ?? settings.reasoningLevel,
+        enabledProviders,
+        pickerPreferences: settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES,
+      }));
       const [codexStatus, cursorStatus, devinStatus, llmGatewayStatus, claudeStatus] =
         await Promise.all([
           enabledProviders.some((provider) => ['codex', 'openai', 'azure'].includes(provider))
@@ -1298,43 +1321,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             : Promise.resolve(null),
         ]);
       if (requestId !== modelSelectionRequestRef.current) return;
-      const model =
-        provider === 'agy'
-          ? 'auto'
-          : (selection?.model ?? settings.openaiModel ?? DEFAULT_CODEX_MODEL);
-      const options = buildChatModelOptions(
-        enabledProviders,
-        provider,
-        model,
+      setModelDefaults((current) => ({
+        ...current,
         codexStatus,
         cursorStatus,
-        llmGatewayStatus,
         devinStatus,
+        llmGatewayStatus,
         claudeStatus,
-      );
-      const selectedOption = options.find(
-        (option) => option.provider === provider && option.id === model,
-      );
-      const reasoning = selectedOption?.supportedReasoningEfforts ?? [];
-      const effort = isAcpAgentProvider(provider)
-        ? (selection?.reasoningEffort ?? settings.reasoningLevel)
-        : resolveModelReasoningEffort(
-            selectedOption,
-            selection?.reasoningEffort ?? settings.reasoningLevel,
-          );
-      const currentSession = sessionRef.current;
-      if (currentSession?.provider && currentSession.provider !== provider) {
-        const threadId = findThreadIdForSession(currentSession.id);
-        if (threadId) await stopThreadLiveSession(threadId);
-      }
-      if (requestId !== modelSelectionRequestRef.current) return;
-      selectedProviderRef.current = provider;
-      setModelState(model);
-      setModelProvider(provider);
-      setModelOptions(options);
-      setModelPickerPreferences(settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES);
-      setReasoningOptions(reasoning);
-      setReasoningLevel(effort);
+      }));
     };
     const handleSelectionChanged = (event: Event) => {
       void applySelection((event as CustomEvent<CodexSelectionChangedDetail>).detail).catch(
@@ -1348,17 +1342,65 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       modelSelectionRequestRef.current += 1;
       window.removeEventListener(CODEX_SELECTION_CHANGED_EVENT, handleSelectionChanged);
     };
-  }, [findThreadIdForSession, stopThreadLiveSession]);
+  }, []);
+
+  /**
+   * A conversation that has started keeps its own model, so changing it there must not move the
+   * app-wide default. Before that, the picker sets the default, which the new chat then follows.
+   */
+  const saveModelSelection = useCallback(
+    (selection: Required<ThreadModelSelection>, effortOnly = false) => {
+      const thread = activeThreadRef.current;
+      if (
+        thread &&
+        (thread.modelSelection ||
+          threadHasStarted(thread, Boolean(liveSessionsByThreadIdRef.current[thread.id])))
+      ) {
+        applyThreadState({ ...thread, modelSelection: selection });
+        void window.mezair.chat
+          .updateThread(thread.id, { modelSelection: selection })
+          .catch((error) => {
+            // Undo only this choice, so the next send does not treat it as saved.
+            const undo = <T extends ChatThread | null>(current: T): T =>
+              current?.id === thread.id && current.modelSelection === selection
+                ? { ...current, modelSelection: thread.modelSelection }
+                : current;
+            setThreads((current) => current.map(undo));
+            setTemporaryThread(undo);
+            setError(error instanceof Error ? error.message : 'Could not save the model.');
+          });
+        return;
+      }
+      if (effortOnly) {
+        const { reasoningEffort } = selection;
+        setModelDefaults((current) => ({ ...current, reasoningEffort }));
+        void window.mezair.settings
+          .update({ reasoningLevel: reasoningEffort })
+          .catch(console.error);
+        return;
+      }
+      // A settings read already in flight must not undo this choice.
+      modelSelectionRequestRef.current += 1;
+      setModelDefaults((current) => ({ ...current, ...selection }));
+      void window.mezair.settings
+        .update({
+          llmProvider: selection.provider,
+          openaiModel: selection.model,
+          reasoningLevel: selection.reasoningEffort,
+        })
+        .catch(console.error);
+    },
+    [applyThreadState],
+  );
 
   const updateModel = useCallback(
     (nextModel: string, nextProvider: AgentProvider, requestedReasoning?: ReasoningEffort) => {
-      modelSelectionRequestRef.current += 1;
       const option = modelOptions.find(
         (candidate) => candidate.provider === nextProvider && candidate.id === nextModel,
       );
-      const candidateReasoning = requestedReasoning ?? reasoningLevelRef.current;
+      const candidateReasoning = requestedReasoning ?? reasoningLevel;
       const nextReasoning = isAcpAgentProvider(nextProvider)
-        ? reasoningLevelRef.current
+        ? reasoningLevel
         : resolveModelReasoningEffort(option, candidateReasoning);
       if (activeWorkspace)
         bindThreadAccessProvider(activeWorkspace.id, activeThreadId, modelProvider);
@@ -1370,29 +1412,28 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         );
       }
       selectedProviderRef.current = nextProvider;
-      setModelState(nextModel);
-      setModelProvider(nextProvider);
-      if (!isAcpAgentProvider(nextProvider)) {
-        setReasoningOptions(option?.supportedReasoningEfforts ?? []);
-        setReasoningLevel(nextReasoning);
-      } else {
-        setReasoningOptions([]);
-      }
-      void window.mezair.settings
-        .update({
-          llmProvider: nextProvider,
-          openaiModel: nextModel,
-          ...(isAcpAgentProvider(nextProvider) ? {} : { reasoningLevel: nextReasoning }),
-        })
-        .catch(console.error);
+      saveModelSelection({
+        provider: nextProvider,
+        model: nextModel,
+        reasoningEffort: nextReasoning,
+      });
     },
-    [activeThreadId, activeWorkspace, modelOptions, modelProvider, stopThreadLiveSession],
+    [
+      activeThreadId,
+      activeWorkspace,
+      modelOptions,
+      modelProvider,
+      reasoningLevel,
+      saveModelSelection,
+      stopThreadLiveSession,
+    ],
   );
 
-  const updateReasoningLevel = useCallback((level: ReasoningEffort) => {
-    setReasoningLevel(level);
-    void window.mezair.settings.update({ reasoningLevel: level }).catch(console.error);
-  }, []);
+  const updateReasoningLevel = useCallback(
+    (level: ReasoningEffort) =>
+      saveModelSelection({ provider: modelProvider, model, reasoningEffort: level }, true),
+    [model, modelProvider, saveModelSelection],
+  );
 
   useEffect(() => {
     if (!activeWorkspace) {
@@ -1799,6 +1840,37 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
+      if (event.type === 'model_selection') {
+        const { appThreadId, modelSelection } = event;
+        setThreads((previous) =>
+          previous.map((thread) =>
+            thread.id === appThreadId ? { ...thread, modelSelection } : thread,
+          ),
+        );
+        return;
+      }
+      if (event.type === 'companion_turn' && event.companionTurn) {
+        const { thread, session: companionSession, message } = event.companionTurn;
+        const previous = liveSessionsByThreadIdRef.current[thread.id];
+        if (previous && previous.id !== companionSession.id) forgetLiveSession(previous.id);
+        rememberLiveSession(thread.id, companionSession);
+        applyThreadState(thread);
+        // A history read already in flight may have started before this message was saved.
+        if (!historyPageRef.current && historyResolutionsRef.current?.threadId === thread.id)
+          historyResolutionsRef.current.messages.set(message.id, message);
+        if (activeThreadRef.current?.id !== thread.id) return;
+        flushPendingStreamEntry();
+        // The reply can arrive before React renders this session.
+        sessionRef.current = companionSession;
+        setSession(companionSession);
+        setError(null);
+        setEntries((entries) =>
+          entries.some((entry) => entry.kind === 'user' && entry.id === message.id)
+            ? entries
+            : [...entries, ...chatMessagesToEntries([message])],
+        );
+        return;
+      }
       if (event.type === 'access_update' && event.access && eventSessionId) {
         const threadId = findThreadIdForSession(eventSessionId);
         const current = threadId ? liveSessionsByThreadIdRef.current[threadId] : undefined;
@@ -2043,7 +2115,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             `${agentEventLabel(event, sessionRef.current?.provider)} could not complete this turn.`,
         );
       } else if (event.type === 'status') {
-        // Ignore intermediate status events.
+        // A companion can start this turn, so the composer has not marked it busy.
+        if (event.status === 'thinking') setBusy(true);
       } else if (event.type === 'thinking' && event.text) {
         queueStreamEntry('thinking', event.text);
       } else if (event.type === 'text' && event.text) {
@@ -2147,6 +2220,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
     return cleanup;
   }, [
+    applyThreadState,
+    forgetLiveSession,
     findThreadIdForSession,
     flushPendingStreamEntry,
     getLiveAssistantOutput,
@@ -2416,6 +2491,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             thread = renamedThread;
             applyThreadState(renamedThread);
           }
+        }
+      }
+
+      const recorded = thread.modelSelection;
+      if (
+        recorded?.provider !== modelProvider ||
+        recorded.model !== model ||
+        recorded.reasoningEffort !== reasoningLevel
+      ) {
+        // From its first message a thread stays on this model when the default changes.
+        const pinnedThread = await window.mezair.chat.updateThread(thread.id, {
+          modelSelection: { provider: modelProvider, model, reasoningEffort: reasoningLevel },
+        });
+        if (pinnedThread) {
+          thread = pinnedThread;
+          applyThreadState(pinnedThread);
         }
       }
 
@@ -3066,6 +3157,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const timestampBase = snapshotStartedAt - sourceEntries.length - 2;
       const questionTimestamp = new Date(snapshotStartedAt - 1).toISOString();
 
+      const provider = parentSession.provider ?? modelProvider;
+      const sideModel = provider === modelProvider ? model : undefined;
       let sideThread: ChatThread;
       try {
         sideThread = await window.mezair.chat.createThread({
@@ -3076,6 +3169,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           activeRepoId: primaryRepo?.id ?? null,
           purpose: 'side-question',
           sideQuestionOfThreadId: parentThread.id,
+          modelSelection: { provider, model: sideModel, reasoningEffort: reasoningLevel },
         });
         applyThreadState(sideThread);
       } catch (err) {
@@ -3132,13 +3226,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return false;
       }
 
-      const provider = parentSession.provider ?? modelProvider;
       let sideSession: CodexSession | null = null;
       try {
         const designOptions = buildDesignChatStartOptions(parentPersona.id, displayMessage);
         const startOptions: ChatStartOptions = {
           threadId: sideThread.id,
           provider,
+          model: sideModel,
           codexMode: 'read-only',
           ...(activeWorkspace
             ? {
@@ -3191,7 +3285,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
         await window.mezair.chat.send(sideSession.id, enriched, attachments, {
           collaborationMode: 'default',
-          model,
+          model: sideModel,
           reasoningEffort: reasoningLevel,
         });
       } catch (err) {
@@ -3870,6 +3964,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           activeThreadRef.current?.title,
           ancestorEntries[ancestorEntries.length - 1]?.content,
         ),
+        modelSelection: { provider: modelProvider, model, reasoningEffort: reasoningLevel },
       });
       if (!forkedThread) {
         if (before) throw new Error('Could not create the edited conversation branch.');
@@ -3934,6 +4029,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       createThreadRecord,
       detachLiveSession,
       chatLayout,
+      model,
+      modelProvider,
+      reasoningLevel,
       scaffoldModeActive,
     ],
   );
@@ -3972,7 +4070,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setBusy(false);
       setError(null);
       setActivePersona(targetPersona);
-      setReasoningLevel(opts.reasoningLevel ?? reasoningLevel);
+
+      // A launched chat is a new thread: start it from the default, not the thread that was open.
+      const launch = resolveChatModelState(undefined, modelDefaults);
+      const modelSelection = {
+        provider: launch.provider,
+        model: launch.model,
+        reasoningEffort: opts.reasoningLevel ?? launch.reasoningEffort,
+      };
 
       const useWorkItemThread = !!opts.workItem;
       const targetLayout = useWorkItemThread ? 'workitems' : 'classic';
@@ -3991,6 +4096,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             repoIds: selectedRepos.map((repo) => repo.id),
             activeRepoId: selectedRepos[0]?.id ?? null,
             pullRequest: opts.pullRequest,
+            modelSelection,
           })
         : await window.mezair.chat.createThread({
             workspaceId: activeWorkspace?.id ?? null,
@@ -3999,6 +4105,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             repoIds: selectedRepos.map((repo) => repo.id),
             activeRepoId: selectedRepos[0]?.id ?? null,
             pullRequest: opts.pullRequest,
+            modelSelection,
           });
 
       if (!isNavigationCurrent()) return;
@@ -4030,7 +4137,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           readThreadAccessStore(activeWorkspace?.id ?? ''),
           createdThread.id,
           workspaceAccessDefault,
-          modelProvider,
+          launch.provider,
         );
         const designOptions = buildDesignChatStartOptions(targetPersona.id, opts.message);
         const nextSession =
@@ -4042,7 +4149,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                   workspace: activeWorkspace ? { workspaceId: activeWorkspace.id } : undefined,
                   threadId: createdThread.id,
                   changeReviewId: opts.changeReviewId,
-                  provider: modelProvider,
+                  provider: launch.provider,
+                  model: launch.model,
                   codexMode: preparedAccess.mode,
                   permissionProfile: preparedAccess.permissionProfile,
                   ...designOptions,
@@ -4055,7 +4163,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                     ...(workspaceChatCwd ? { cwd: workspaceChatCwd } : {}),
                   },
                   threadId: createdThread.id,
-                  provider: modelProvider,
+                  provider: launch.provider,
+                  model: launch.model,
                   codexMode: preparedAccess.mode,
                   permissionProfile: preparedAccess.permissionProfile,
                   ...designOptions,
@@ -4096,8 +4205,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           collaborationMode: requestedMode,
           permissionMode: preparedAccess.mode,
           permissionProfile: preparedAccess.permissionProfile,
-          model,
-          reasoningEffort: opts.reasoningLevel ?? reasoningLevel,
+          model: launch.model,
+          reasoningEffort: modelSelection.reasoningEffort,
           checkpointKey: userEntryId,
         });
         if (!isNavigationCurrent()) return;
@@ -4118,8 +4227,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setChatLayout,
       setCollaborationMode,
       collaborationMode,
-      model,
-      modelProvider,
+      modelDefaults,
       personas,
       rememberLiveSession,
       repos,

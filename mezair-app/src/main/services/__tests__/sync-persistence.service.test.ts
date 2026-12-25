@@ -139,7 +139,7 @@ beforeEach(() => {
 
 describe('schema migrations', () => {
   it('leaves SCHEMA_VERSION at the current schema after later packets', () => {
-    expect(SCHEMA_VERSION).toBe(129);
+    expect(SCHEMA_VERSION).toBe(130);
   });
 
   it('migration 70 adds the sequence allocator, review flag, and scan staging', () => {

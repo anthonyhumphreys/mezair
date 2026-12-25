@@ -286,6 +286,7 @@ describe('ACP session parity (cursor/devin)', () => {
       mocks.timeline.push(`event:${payload.event.type}`);
     });
     mocks.settings.llmProvider = 'cursor';
+    mocks.settings.openaiModel = 'auto';
     mocks.settings.codexMode = 'workspace-auto';
     mocks.personas['coder'] = {
       capabilities: { canWriteFiles: true, canRunCommands: true, canReadFiles: true },
@@ -1200,6 +1201,25 @@ describe('ACP session parity (cursor/devin)', () => {
       proc.written.some((line) => line.includes('full-perm') && line.includes('allow-once')),
     ).toBe(true);
     expect(events.some((e) => e.event.type === 'approval_request')).toBe(false);
+  });
+
+  it('keeps a Codex session on its own model when the desktop default is Claude', async () => {
+    Object.assign(mocks.settings, { llmProvider: 'claude', openaiModel: 'opus' });
+    const proc = createFakeAcpProcess();
+    const session = await startAcpSession(proc, { provider: 'codex', model: 'gpt-6.3-astra' });
+    await sendMessage(session.id, 'from the phone', [], { companion: true });
+    expect(writtenRequests(proc, 'turn/start').at(-1)?.params).toMatchObject({
+      model: 'gpt-6.3-astra',
+    });
+  });
+
+  it('does not start Codex on the default model of another provider', async () => {
+    Object.assign(mocks.settings, { llmProvider: 'claude', openaiModel: 'opus' });
+    const proc = createFakeAcpProcess();
+    await startAcpSession(proc, { provider: 'codex' });
+    expect(writtenRequests(proc, 'thread/start').at(-1)?.params).toMatchObject({
+      model: 'gpt-5.6-sol',
+    });
   });
 
   it('uses Codex automatic approval review without changing the workspace sandbox', async () => {

@@ -60,7 +60,7 @@ import {
   type RemoteSessionProvider,
 } from './mesh-session.service.js';
 import { commonParentDir } from './codex-protocol.service.js';
-import { resolveSessionModel } from './codex-session.service.js';
+import { defaultSessionModel } from './codex-session.service.js';
 import { getSettings } from './settings.service.js';
 import { writeSessionOwnership } from './mesh-ownership.service.js';
 import { interruptBrowserWorkspaceTurnsAbove } from './browser-session-ownership.service.js';
@@ -4187,8 +4187,7 @@ export async function prepareStartSessionJob(
           repositoryCommits: commits,
           executionPolicy: bootstrapManifestPolicy(),
         }));
-  const model =
-    input.model ?? resolveSessionModel(provider as AgentProvider, getSettings().openaiModel);
+  const model = input.model ?? defaultSessionModel(provider as AgentProvider);
   // The coordinator's manifest carries routing keys only; the prompt and
   // execution context seal under the job's task content key.
   const manifest: ExecutionManifest = {
@@ -4307,8 +4306,7 @@ export async function createCodeTaskJob(input: CodeTaskJobInput): Promise<JobSum
           repositoryCommits: commits,
           executionPolicy: bootstrapManifestPolicy(),
         });
-  const model =
-    input.model ?? resolveSessionModel(provider as AgentProvider, getSettings().openaiModel);
+  const model = input.model ?? defaultSessionModel(provider as AgentProvider);
   const manifest: ExecutionManifest = {
     workspaceDefinitionRevision: revision,
     repositories,
@@ -4389,8 +4387,7 @@ export function workflowNodeJobRequest(input: WorkflowNodeJobInput): {
     requestId,
     build: async () => {
       const provider: RemoteSessionProvider = input.provider ?? 'codex';
-      const model =
-        input.model ?? resolveSessionModel(provider as AgentProvider, getSettings().openaiModel);
+      const model = input.model ?? defaultSessionModel(provider as AgentProvider);
       const manifest: ExecutionManifest =
         input.pinnedManifest ??
         (await (async () => {

@@ -34,6 +34,7 @@ import type {
   Citation,
   ChatFileMentionSearchResult,
   ChatMessage,
+  CodexEvent,
   ChatThread,
   CodexRegisteredSkill,
   CodexSession,
@@ -94,6 +95,11 @@ import {
 import { resolveReviewRepairPaths } from './change-review.service.js';
 import { constrainPermissionMode } from '../../../cloud/contract/permissions.js';
 import { isAcpAgentProvider, isAgentProvider } from '../../shared/agent-providers.js';
+import {
+  defaultModelForProvider,
+  parseThreadModelSelection,
+  type ThreadModelSelection,
+} from '../../shared/model-selection.js';
 import { prepareChatAttachments } from './chat-attachment.service.js';
 import { searchChatFileMentions } from './chat-file-mention.service.js';
 import {
@@ -110,6 +116,7 @@ import {
   getChatThreadProviderBinding,
   loadChatHistory,
   saveChatEntry,
+  updateChatThread,
 } from './chat-persistence.service.js';
 import { getCodexRegistrySnapshot } from './codex-registry.service.js';
 import {
@@ -258,6 +265,7 @@ registerCompanionAuthCacheInvalidator(() => {
 interface ChatThreadRow {
   attention_state: MobileChatThreadSummary['attentionState'];
   attention_updated_at: string | null;
+  model_selection_json: string | null;
   id: string;
   workspace_id: string | null;
   persona_id: string;
@@ -2390,6 +2398,7 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
         t.last_message_at,
         t.attention_state,
         t.attention_updated_at,
+        t.model_selection_json,
         COALESCE(t.provider_thread_provider, (
           SELECT s.provider
           FROM chat_sessions s
@@ -2419,6 +2428,11 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
 
   const threads = rows.map((row) => {
     const activeSession = sessions.find((session) => session.appThreadId === row.id);
+    const saved = parseThreadModelSelection(row.model_selection_json);
+    const provider =
+      activeSession?.provider ??
+      saved?.provider ??
+      (isAgentProvider(row.provider) ? row.provider : undefined);
     return {
       id: row.id,
       personaId: row.persona_id,
@@ -2435,8 +2449,12 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
       pendingApprovalCount: activeSession
         ? approvals.filter((approval) => approval.sessionId === activeSession.id).length
         : 0,
-      provider:
-        activeSession?.provider ?? (isAgentProvider(row.provider) ? row.provider : undefined),
+      ...(provider
+        ? {
+            provider,
+            ...companionThreadModel(provider, saved?.provider === provider ? saved : undefined),
+          }
+        : {}),
       ...(row.external ? { external: true } : {}),
     };
   });
@@ -2457,6 +2475,18 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
   return [...missingActiveThreads, ...threads]
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
     .slice(0, 40);
+}
+
+/** What the thread runs on when the companion does not choose, so it can show that. */
+function companionThreadModel(
+  provider: AgentProvider,
+  saved: ThreadModelSelection | undefined,
+): Pick<MobileChatThreadSummary, 'model' | 'reasoningEffort'> {
+  const settings = getSettings();
+  return {
+    model: (saved?.model ?? defaultModelForProvider(provider, settings)) || undefined,
+    reasoningEffort: saved?.reasoningEffort ?? settings.reasoningLevel,
+  };
 }
 
 /** Mesh RPC projection; local policy and operation scope are enforced by the caller. */
@@ -3261,11 +3291,13 @@ async function sendMobileMessage(
     return restarted.session.id;
   }
   const thread = getChatThread(threadId);
+  // Delivery receipts name the request, so the saved message must share its id.
+  const messageId = randomUUID();
   const timestamp = new Date().toISOString();
   const attachments = prepareChatAttachments(input.attachments ?? []);
   if (thread) {
-    saveChatEntry(threadId, session.repoId ?? null, targetSessionId, {
-      id: randomUUID(),
+    saveCompanionMessage(threadId, session.repoId ?? null, session, {
+      id: messageId,
       role: 'user',
       content: message.trim(),
       attachments,
@@ -3278,7 +3310,8 @@ async function sendMobileMessage(
   const options = {
     collaborationMode: input.collaborationMode,
     companion: true,
-    reasoningEffort: input.reasoningEffort,
+    reasoningEffort:
+      input.reasoningEffort ?? savedSelection(thread, session.provider)?.reasoningEffort,
     model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
   };
   // A second prompt must not compete with the running turn: guide Codex, queue the others.
@@ -3291,7 +3324,7 @@ async function sendMobileMessage(
     const result = await followUpTurn(
       {
         sessionId: targetSessionId,
-        requestId: randomUUID(),
+        requestId: messageId,
         intent: canGuide ? 'guide' : 'queue',
         message: message.trim(),
         attachments,
@@ -3303,6 +3336,18 @@ async function sendMobileMessage(
   } else {
     await sendMessage(targetSessionId, message.trim(), attachments, options);
   }
+  // Desktop reopens the thread on whatever the companion last chose for it.
+  if (thread && session.provider && (input.model?.trim() || input.reasoningEffort))
+    saveThreadModel(threadId, targetSessionId, {
+      provider: session.provider,
+      model:
+        input.model?.trim() ||
+        savedSelection(thread, session.provider)?.model ||
+        options.model ||
+        getCodexSessionModel(targetSessionId) ||
+        undefined,
+      reasoningEffort: options.reasoningEffort,
+    });
   pushCompanionNotification(
     'sessions',
     'Session updated',
@@ -3387,6 +3432,54 @@ export async function startMobileWorkflow(
   return runMobileTurn({ thread, session, title, message, attachments, model, input });
 }
 
+function sendChatEventToWindows(event: CodexEvent & { sessionId: string; appThreadId: string }) {
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send('chat:event', event);
+}
+
+/**
+ * Save a companion's message and tell open windows. They did not start this session, so without
+ * the event they would ignore its output.
+ */
+function saveCompanionMessage(
+  threadId: string,
+  repoId: string | null,
+  session: CodexSession,
+  message: ChatMessage,
+): void {
+  saveChatEntry(threadId, repoId, session.id, message);
+  const thread = getChatThread(threadId);
+  if (!thread) return;
+  sendChatEventToWindows({
+    type: 'companion_turn',
+    sessionId: session.id,
+    appThreadId: threadId,
+    companionTurn: { thread, session, message },
+  });
+}
+
+/** Save the companion's choice and tell open windows, which may be showing this thread. */
+function saveThreadModel(
+  threadId: string,
+  sessionId: string,
+  modelSelection: ThreadModelSelection,
+): void {
+  updateChatThread(threadId, { modelSelection });
+  sendChatEventToWindows({
+    type: 'model_selection',
+    sessionId,
+    appThreadId: threadId,
+    modelSelection,
+  });
+}
+
+/** A thread's saved model and effort only apply while it stays on the same provider. */
+function savedSelection(
+  thread: Pick<ChatThread, 'modelSelection'> | null,
+  provider: AgentProvider | undefined,
+): ChatThread['modelSelection'] {
+  return thread?.modelSelection?.provider === provider ? thread?.modelSelection : undefined;
+}
+
 /** ACP agents must not inherit the Codex model from Settings. */
 function companionModel(
   provider: AgentProvider | undefined,
@@ -3416,7 +3509,8 @@ async function continueMobileThread(
   const live = listCompanionSessions().find((session) => session.appThreadId === threadId);
   const binding = getChatThreadProviderBinding(threadId);
   const summaryProvider = listMobileChatThreads().find((item) => item.id === threadId)?.provider;
-  const previous = live?.provider ?? binding?.provider ?? summaryProvider;
+  const previous =
+    live?.provider ?? thread.modelSelection?.provider ?? binding?.provider ?? summaryProvider;
   const provider = resolveCompanionProvider(
     input.provider ?? (previous === 'agy' ? undefined : previous),
   );
@@ -3433,7 +3527,8 @@ async function continueMobileThread(
   if (repoPaths.length !== thread.repoIds.length)
     throw new Error('A repository in this thread is unavailable. Reconnect it on your computer.');
   const attachments = prepareChatAttachments(input.attachments ?? []);
-  const model = companionModel(provider, input.model);
+  const saved = savedSelection(thread, provider);
+  const model = companionModel(provider, input.model ?? saved?.model);
   if (live) await stopSessionAndWait(live.id);
   // The desktop window owns per-thread access, so never exceed what it last chose. Read it
   // here: startSession fences later changes, and nothing may be awaited in between.
@@ -3469,7 +3564,7 @@ function threadRepoPaths(repoIds: string[]): string[] {
 }
 
 async function runMobileTurn(turn: {
-  thread: Pick<ChatThread, 'id' | 'personaId' | 'repoIds'>;
+  thread: Pick<ChatThread, 'id' | 'personaId' | 'repoIds' | 'modelSelection'>;
   session: CodexSession;
   title: string;
   message: string;
@@ -3491,7 +3586,7 @@ async function runMobileTurn(turn: {
     session.providerThreadId ?? null,
     session.provider,
   );
-  saveChatEntry(thread.id, repoId, session.id, {
+  saveCompanionMessage(thread.id, repoId, session, {
     id: randomUUID(),
     role: 'user',
     content: message,
@@ -3501,10 +3596,18 @@ async function runMobileTurn(turn: {
     sessionId: session.id,
     threadId: thread.id,
   });
+  const reasoningEffort =
+    input.reasoningEffort ?? savedSelection(thread, session.provider)?.reasoningEffort;
+  if (session.provider)
+    saveThreadModel(thread.id, session.id, {
+      provider: session.provider,
+      model: getCodexSessionModel(session.id) ?? turn.model,
+      reasoningEffort,
+    });
   await sendMessage(session.id, message, attachments, {
     collaborationMode: input.collaborationMode,
     companion: true,
-    reasoningEffort: input.reasoningEffort,
+    reasoningEffort,
     model: turn.model,
   });
   pushCompanionNotification(

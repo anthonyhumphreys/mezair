@@ -42,6 +42,7 @@ import {
   saveChatThreadPlan,
   setChatSessionProviderTurnId,
   setChatThreadAccessMode,
+  setChatThreadProviderThreadId,
   updateChatThread,
   updateChatThreadAttention,
 } from '../chat-persistence.service.js';
@@ -239,6 +240,35 @@ describe('chat thread persistence', () => {
     expect(updated?.title).toBe('Renamed impact review');
     expect(updated?.repoIds).toEqual([]);
     expect(updated?.activeRepoId).toBeUndefined();
+  });
+
+  it('keeps each thread on its own model selection', () => {
+    const selection = {
+      provider: 'codex' as const,
+      model: 'gpt-6.3-astra',
+      reasoningEffort: 'high' as const,
+    };
+    const first = createChatThread({
+      workspaceId: 'ws-1',
+      personaId: 'coder',
+      modelSelection: selection,
+    });
+    const second = createChatThread({ workspaceId: 'ws-1', personaId: 'coder' });
+    expect(second.modelSelection).toBeUndefined();
+    updateChatThread(second.id, { modelSelection: { provider: 'claude', model: 'opus' } });
+
+    const listed = listChatThreads('ws-1');
+    expect(listed.find((thread) => thread.id === first.id)?.modelSelection).toEqual(selection);
+    expect(listed.find((thread) => thread.id === second.id)?.modelSelection).toEqual({
+      provider: 'claude',
+      model: 'opus',
+    });
+  });
+
+  it('recovers the provider of a thread saved before models were recorded', () => {
+    const thread = createChatThread({ workspaceId: 'ws-1', personaId: 'coder' });
+    setChatThreadProviderThreadId(thread.id, 'native-1', 'codex');
+    expect(getChatThread(thread.id)?.modelSelection).toEqual({ provider: 'codex' });
   });
 
   it('persists side-question purpose and parent metadata through thread reads', () => {

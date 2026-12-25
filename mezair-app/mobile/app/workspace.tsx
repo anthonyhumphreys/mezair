@@ -14,23 +14,28 @@ import { useCompanion } from '@/contexts/companion-context';
 import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { buildDashboard, type DashboardItem } from '@/lib/dashboard';
 import { useOpenThread, useRootPush } from '@/lib/routes';
+import { needsWorkspaceSelection } from '@/lib/workspace-selection';
 
 export default function WorkspaceScreen() {
   const { workspaceId } = useLocalSearchParams<{ workspaceId: string }>();
-  const { overview, refresh, selectWorkspace, openOnDesktop, error } = useCompanion();
+  const { overview, refresh, selectWorkspace, selectedWorkspaceId, openOnDesktop, error } =
+    useCompanion();
   const openThread = useOpenThread();
   const push = useRootPush();
   const pull = usePullRefresh(refresh);
   // The host details one workspace at a time: repositories, work items and findings.
   const detail = overview?.activeWorkspace?.id === workspaceId ? overview : null;
-  const loaded = Boolean(detail);
   const known = overview?.workspaces.find((workspace) => workspace.id === workspaceId);
 
   // Screens above this one can select another workspace, so claim it back on return.
   const claim = useRef(() => {});
   useEffect(() => {
     claim.current = () => {
-      if (!loaded && known) void selectWorkspace(workspaceId);
+      if (
+        known &&
+        needsWorkspaceSelection(workspaceId, overview?.activeWorkspace?.id, selectedWorkspaceId)
+      )
+        void selectWorkspace(workspaceId);
     };
   });
   useFocusEffect(useCallback(() => claim.current(), []));

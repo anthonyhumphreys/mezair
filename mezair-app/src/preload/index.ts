@@ -416,6 +416,7 @@ const api: MezairAPI = {
     listWorkItemThreads: (workspaceId: string | null) =>
       ipcRenderer.invoke('chat:list-work-item-threads', workspaceId),
     createThread: (input: {
+      modelSelection?: import('../shared/model-selection').ThreadModelSelection;
       workspaceId?: string | null;
       personaId: string;
       purpose?: ChatThreadPurpose;
@@ -439,6 +440,7 @@ const api: MezairAPI = {
     updateThread: (
       threadId: string,
       updates: {
+        modelSelection?: import('../shared/model-selection').ThreadModelSelection;
         title?: string;
         personaId?: string;
         workItemTitle?: string;

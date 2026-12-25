@@ -24,6 +24,11 @@ import type {
 } from '../../shared/types.js';
 import { getDb } from '../db/database.js';
 import { isAgentProvider } from '../../shared/agent-providers.js';
+import {
+  normaliseThreadModelSelection,
+  parseThreadModelSelection,
+  type ThreadModelSelection,
+} from '../../shared/model-selection.js';
 import { constrainPermissionMode, isPermissionMode } from '../../../cloud/contract/permissions.js';
 import { revokeThreadSharesInBackground } from './share-deletion-hooks.js';
 
@@ -103,9 +108,11 @@ interface CreateChatThreadInput {
   workItemTitle?: string;
   repoIds?: string[];
   activeRepoId?: string | null;
+  modelSelection?: ThreadModelSelection;
 }
 
 interface UpdateChatThreadInput {
+  modelSelection?: ThreadModelSelection;
   title?: string;
   personaId?: string;
   workItemTitle?: string;
@@ -147,6 +154,8 @@ interface ChatThreadRow {
   message_count: number;
   checkout_locked: number;
   provider_thread_id: string | null;
+  provider_thread_provider: string | null;
+  model_selection_json: string | null;
   ag_ui_connection_id?: string | null;
   active_plan_json: string | null;
   active_plan_updated_at: string | null;
@@ -306,6 +315,14 @@ function parseGoalSnapshot(value: string | null | undefined): ChatGoalSnapshot |
   }
 }
 
+function mapModelSelection(row: ChatThreadRow): ThreadModelSelection | undefined {
+  const saved = parseThreadModelSelection(row.model_selection_json);
+  if (saved || !row.provider_thread_id) return saved;
+  // Threads from before selections were saved still know which provider holds their history.
+  const provider = row.provider_thread_provider;
+  return { provider: isAgentProvider(provider) ? provider : 'codex' };
+}
+
 function mapThreadRow(row: ChatThreadRow): ChatThread {
   return {
     id: row.id,
@@ -328,6 +345,7 @@ function mapThreadRow(row: ChatThreadRow): ChatThread {
     messageCount: Number(row.message_count ?? 0),
     checkoutLocked: row.checkout_locked === 1,
     providerThreadId: row.provider_thread_id ?? undefined,
+    modelSelection: mapModelSelection(row),
     ...(row.ag_ui_connection_id ? { externalAgentConnectionId: row.ag_ui_connection_id } : {}),
     activePlan: parsePlanSnapshot(row.active_plan_json),
     activeGoal: parseGoalSnapshot(row.active_goal_json),
@@ -377,6 +395,8 @@ export function listChatThreads(workspaceId: string | null, personaId?: string):
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.provider_thread_provider,
+         t.model_selection_json,
          t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
@@ -437,6 +457,8 @@ export function listWorkItemChatThreads(workspaceId: string | null): ChatThread[
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.provider_thread_provider,
+         t.model_selection_json,
          t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
@@ -499,6 +521,8 @@ export function getChatThread(threadId: string): ChatThread | null {
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.provider_thread_provider,
+         t.model_selection_json,
          t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
@@ -553,6 +577,8 @@ export function findWorkItemChatThread(
          t.updated_at,
          t.last_message_at,
          t.provider_thread_id,
+         t.provider_thread_provider,
+         t.model_selection_json,
          t.ag_ui_connection_id,
          t.active_plan_json,
          t.active_plan_updated_at,
@@ -597,6 +623,7 @@ export function createChatThread(input: CreateChatThreadInput, threadId?: string
   const activeRepoId = input.activeRepoId ?? repoIds[0] ?? null;
   const now = new Date().toISOString();
   const purpose = input.purpose ?? 'normal';
+  const modelSelection = normaliseThreadModelSelection(input.modelSelection);
   const sideQuestionOfThreadId = input.sideQuestionOfThreadId?.trim() || null;
 
   if (purpose === 'side-question') {
@@ -634,8 +661,9 @@ export function createChatThread(input: CreateChatThreadInput, threadId?: string
        active_repo_id,
        created_at,
        updated_at,
-       last_message_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+       last_message_at,
+       model_selection_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
   ).run(
     id,
     input.workspaceId ?? null,
@@ -650,6 +678,7 @@ export function createChatThread(input: CreateChatThreadInput, threadId?: string
     activeRepoId,
     now,
     now,
+    modelSelection ? JSON.stringify(modelSelection) : null,
   );
 
   return getChatThread(id)!;
@@ -723,6 +752,7 @@ export function updateChatThread(
   threadId: string,
   updates: UpdateChatThreadInput,
 ): ChatThread | null {
+  const modelSelection = normaliseThreadModelSelection(updates.modelSelection);
   const releaseCheckpointScope =
     updates.repoIds !== undefined && !temporaryChatThreadIds.has(threadId)
       ? acquireCheckpointLifecycle({ threadId })
@@ -748,6 +778,7 @@ export function updateChatThread(
       if (updates.viewed) temporary.thread.lastViewedAt = now;
       if (updates.summary !== undefined) temporary.thread.summary = updates.summary ?? undefined;
       if (updates.titleLocked === true) temporary.thread.titleLocked = true;
+      if (modelSelection) temporary.thread.modelSelection = modelSelection;
       temporary.thread.updatedAt = now;
       return { ...temporary.thread, repoIds: [] };
     }
@@ -821,6 +852,11 @@ export function updateChatThread(
     if (updates.summary !== undefined) {
       assignments.push('summary = ?');
       values.push(updates.summary?.trim() || null);
+    }
+
+    if (modelSelection) {
+      assignments.push('model_selection_json = ?');
+      values.push(JSON.stringify(modelSelection));
     }
 
     if (updates.titleLocked === true) {

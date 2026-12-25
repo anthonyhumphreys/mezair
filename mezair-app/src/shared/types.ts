@@ -1122,6 +1122,8 @@ export interface ChatThread {
   /** Any persisted session or message locks normal checkout changes. */
   checkoutLocked?: boolean;
   providerThreadId?: string;
+  /** Model this thread runs on; absent until it has one of its own. */
+  modelSelection?: import('./model-selection.js').ThreadModelSelection;
   activePlan?: ChatPlanSnapshot;
   activeGoal?: ChatGoalSnapshot;
   attentionState: ChatThreadAttentionState;
@@ -1339,6 +1341,8 @@ export type CodexInputResponse =
 
 export interface CodexEvent {
   type:
+    | 'model_selection'
+    | 'companion_turn'
     | 'text'
     | 'thinking'
     | 'file_read'
@@ -1365,6 +1369,10 @@ export interface CodexEvent {
     | 'usage_context'
     | 'thread_metadata'
     | 'access_update';
+  /** A companion's message, with the thread and session it runs on, so Desktop can follow it. */
+  companionTurn?: { thread: ChatThread; session: CodexSession; message: ChatMessage };
+  /** The model a companion chose for this thread. */
+  modelSelection?: import('./model-selection.js').ThreadModelSelection;
   access?: {
     mode: CodexMode;
     permissionProfile: import('./agent-access.js').PermissionProfile;
@@ -1770,6 +1778,9 @@ export interface MobileChatThreadSummary {
   pendingApprovalCount: number;
   /** Provider of the live session, or the last one that worked on this thread. */
   provider?: AgentProvider;
+  /** What the next message runs on unless the companion chooses otherwise. */
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
   /** True when an external agent owns this conversation and a companion cannot continue it. */
   external?: boolean;
 }

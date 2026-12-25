@@ -73,6 +73,7 @@ import {
 } from './codex-protocol.service.js';
 import { emitCompanionEvent } from './companion-events.service.js';
 import { normaliseCodexModel, normaliseReasoningEffort } from '../../shared/codex-models.js';
+import { defaultModelForProvider } from '../../shared/model-selection.js';
 import {
   agySpawnEnv,
   claudeSpawnEnv,
@@ -350,6 +351,11 @@ export function resolveSessionModel(provider: AgentProvider, configuredModel: st
   return normaliseCodexModel(configuredModel);
 }
 
+/** Model for a session on this provider when the caller did not choose one. */
+export function defaultSessionModel(provider: AgentProvider): string {
+  return resolveSessionModel(provider, defaultModelForProvider(provider, getSettings()));
+}
+
 function resolveGatewayBillingMode(value: string | undefined): LlmGatewayBillingMode | undefined {
   if (value === undefined) return undefined;
   if (value === 'devpass' || value === 'payg') return value;
@@ -545,7 +551,7 @@ async function startManagedSession(
     : (runtime?.codexMode ?? modeOverride ?? settings.codexMode ?? 'on-request');
   const configuredModel = resolveSessionModel(
     agentProvider,
-    options?.model ?? runtime?.model ?? settings.openaiModel,
+    options?.model ?? runtime?.model ?? defaultModelForProvider(agentProvider, settings),
   );
   const gatewayConfig =
     agentProvider === 'llmgateway'
@@ -993,9 +999,10 @@ export async function sendMessage(
     assertSessionRepositoryScope(session);
 
     const settings = getSettings();
+    // The default may belong to another provider, so a turn without a model keeps the session's.
     const configuredModel = resolveSessionModel(
       session.agentProvider,
-      options?.model ?? settings.openaiModel,
+      options?.model ?? session.model ?? defaultModelForProvider(session.agentProvider, settings),
     );
     const gatewayConfig =
       session.agentProvider === 'llmgateway'

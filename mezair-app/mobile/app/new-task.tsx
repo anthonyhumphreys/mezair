@@ -14,10 +14,11 @@ import { useCompanion } from '@/contexts/companion-context';
 import { chatRequestOptions, effectiveProvider, selectedRepoIds } from '@/lib/chat-options';
 import { loadNewTaskDraft, saveNewTaskDraft } from '@/lib/new-task-draft';
 import { threadHref } from '@/lib/routes';
+import { needsWorkspaceSelection } from '@/lib/workspace-selection';
 
 export default function NewTaskScreen() {
   const params = useLocalSearchParams<{ workspaceId?: string }>();
-  const { overview, startWorkflow, selectWorkspace } = useCompanion();
+  const { overview, startWorkflow, selectWorkspace, selectedWorkspaceId } = useCompanion();
   const inputRef = useRef<TextInput>(null);
   const [draft, setDraft] = useState(() => loadNewTaskDraft().text);
   const [settings, setSettings] = useState(() => loadNewTaskDraft().settings);
@@ -69,7 +70,8 @@ export default function NewTaskScreen() {
   const chooseWorkspace = (id: string) => {
     void Haptics.selectionAsync();
     setChosenWorkspaceId(id);
-    if (overview?.activeWorkspace?.id !== id) void selectWorkspace(id);
+    if (needsWorkspaceSelection(id, overview?.activeWorkspace?.id, selectedWorkspaceId))
+      void selectWorkspace(id);
   };
 
   const submit = async () => {

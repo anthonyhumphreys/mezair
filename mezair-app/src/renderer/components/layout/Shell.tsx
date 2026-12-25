@@ -42,7 +42,6 @@ interface ShellProps {
 
 export function Shell({ connectionStatus, userRole, cloudFeaturesEnabled }: ShellProps) {
   const {
-    activeWorkspace,
     workspaces,
     activeScaffoldSession,
     repos,
@@ -85,13 +84,13 @@ export function Shell({ connectionStatus, userRole, cloudFeaturesEnabled }: Shel
       if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       if (event.key < '1' || event.key > '9' || isEditableShortcutTarget(event.target)) return;
       const workspace = workspaces[Number(event.key) - 1];
-      if (!workspace || workspace.id === activeWorkspace?.id) return;
+      if (!workspace) return;
       event.preventDefault();
       void switchWorkspace(workspace.id);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [workspaces, activeWorkspace?.id, switchWorkspace, isToolWindow]);
+  }, [workspaces, switchWorkspace, isToolWindow]);
 
   // WS7: the "Switched to X" toast auto-dismisses after a few seconds.
   useEffect(() => {

@@ -469,7 +469,7 @@ export function CommandPalette({
           shortcut: position <= 9 ? `Ctrl+${position}` : undefined,
           keywords: ['workspace', 'switch', workspace.name.toLowerCase()],
           action: () => {
-            if (!isActive) void switchWorkspace(workspace.id);
+            void switchWorkspace(workspace.id);
             onClose();
           },
         };

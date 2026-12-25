@@ -108,9 +108,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
   };
 
   const openPanel = (workspace: WorkspaceSummary, kind: 'bootstrap' | 'setup') => {
-    if (workspace.id !== activeWorkspace?.id) {
-      void switchWorkspace(workspace.id);
-    }
+    void switchWorkspace(workspace.id);
     setPanelWorkspace(workspace);
     setPanelKind(kind);
   };
@@ -258,7 +256,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
                     {...props}
                     type="button"
                     onClick={() => {
-                      if (!active) void switchWorkspace(workspace.id);
+                      void switchWorkspace(workspace.id);
                     }}
                     onContextMenu={(event) => {
                       event.preventDefault();
@@ -359,7 +357,7 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
               <button
                 type="button"
                 onClick={() => {
-                  if (!active) void switchWorkspace(workspace.id);
+                  void switchWorkspace(workspace.id);
                 }}
                 className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 aria-current={active ? 'true' : undefined}

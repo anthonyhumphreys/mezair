@@ -5,6 +5,7 @@ import {
   readInitialWorkspaceIdFromLocation,
   repoIsMapped,
   shouldApplyWorkspaceLoad,
+  workspaceSwitchNeeded,
 } from '../WorkspaceContext';
 
 describe('readInitialWorkspaceIdFromLocation', () => {
@@ -33,6 +34,16 @@ describe('readInitialWorkspaceIdFromLocation', () => {
         search: '?workspaceId=top-level-workspace',
       }),
     ).toBe('hash-workspace');
+  });
+});
+
+describe('workspaceSwitchNeeded', () => {
+  it('skips the workspace on screen unless a switch away from it is loading', () => {
+    expect(workspaceSwitchNeeded('a', 'a', 'a')).toBe(false);
+    expect(workspaceSwitchNeeded('a', 'a', 'b')).toBe(true);
+    expect(workspaceSwitchNeeded('b', 'a', 'a')).toBe(true);
+    // A failed load leaves the request behind, so choosing it again must retry.
+    expect(workspaceSwitchNeeded('b', 'a', 'b')).toBe(true);
   });
 });
 

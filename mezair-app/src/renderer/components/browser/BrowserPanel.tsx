@@ -32,18 +32,7 @@ interface BrowserPanelProps {
 
 export function BrowserPanel(props: BrowserPanelProps = {}) {
   const { activeWorkspace } = useWorkspace();
-  // URL state and the underlying guest belong to one workspace. A retained
-  // chat pane must not relabel the old page when its workspace changes.
-  const [original] = useState(activeWorkspace?.id);
-  const inherited = original && original !== activeWorkspace?.id;
-  return (
-    <WorkspacePreview
-      key={activeWorkspace?.id}
-      {...props}
-      initialMode={inherited ? 'browser' : props.initialMode}
-      initialUrl={inherited ? '' : props.initialUrl}
-    />
-  );
+  return <WorkspacePreview key={activeWorkspace?.id} {...props} />;
 }
 
 function WorkspacePreview({

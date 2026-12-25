@@ -68,6 +68,7 @@ function Mirror({
     let version = 0;
     let revision: string | undefined;
     let unchanged = 0;
+    let failures = 0;
     const controller = new AbortController();
     const run = async (action?: { target: string; input: PreviewInput }) => {
       const id = ++version;
@@ -76,6 +77,7 @@ function Mirror({
         busy = true;
         setSending(true);
       }
+      let reading = false;
       try {
         if (action) {
           await requestPreview(connection, workspace, controller.signal, action);
@@ -83,6 +85,7 @@ function Mirror({
           await new Promise((r) => setTimeout(r, action.input.kind === 'reload' ? 350 : 100));
         }
         if (controller.signal.aborted) return;
+        reading = true;
         const next = await requestPreview(
           connection,
           workspace,
@@ -96,6 +99,7 @@ function Mirror({
           revision = next.revision;
           setFrame(next);
         }
+        failures = 0;
         unchanged = next || action ? 0 : unchanged + 1;
         setError('');
         const delay = next
@@ -106,6 +110,9 @@ function Mirror({
         if (!controller.signal.aborted && id === version) {
           setError(e instanceof Error ? e.message : 'Preview unavailable.');
           setFrame(null);
+          revision = undefined;
+          // Reload can outlast the host's wait. Only retry reads, never a gesture.
+          if (reading && ++failures <= 3) timer = setTimeout(() => void run(), 1000 * failures);
         }
       } finally {
         if (action && !controller.signal.aborted) {

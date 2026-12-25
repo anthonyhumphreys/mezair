@@ -101,3 +101,18 @@ it('does not insert simulator text into the wrapper web page', async () => {
     runCompanionPreview({ ...request, target, input: { kind: 'text', text: 'example' } }, true),
   ).rejects.toThrow(/keyboard/);
 });
+
+it('rejects a resize during capture or before dispatch', async () => {
+  const { target } = await frame();
+  const resize = () =>
+    sendCommand
+      .mockResolvedValueOnce({ cssLayoutViewport: { clientWidth: 401, clientHeight: 801 } })
+      .mockResolvedValueOnce({ cssLayoutViewport: { clientWidth: 400, clientHeight: 801 } });
+  resize();
+  await expect(frame()).rejects.toThrow(/changed/);
+  resize();
+  await expect(
+    runCompanionPreview({ ...request, target, input: { kind: 'tap', x: 0, y: 0 } }, true),
+  ).rejects.toThrow(/changed/);
+  expect(sendCommand.mock.calls.every(([op]) => op === 'Page.getLayoutMetrics')).toBe(true);
+});

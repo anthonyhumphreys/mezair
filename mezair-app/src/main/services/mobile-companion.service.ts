@@ -1200,14 +1200,13 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   ) {
     const { runCompanionPreview } = await import('./companion-preview.service.js');
     res.setHeader('Cache-Control', 'no-store');
-    sendJson(
-      res,
-      200,
-      await runCompanionPreview(
-        await readJsonBody<unknown>(req),
-        url.pathname === '/api/preview/input',
-      ),
-    );
+    const body = await readJsonBody<unknown>(req);
+    const fresh = await authenticateRequest(req);
+    if (!fresh.ok || (fresh.auth.kind === 'enrollment' && fresh.auth.tier !== 'steer')) {
+      sendJson(res, 403, { error: 'Preview access denied.' });
+      return;
+    }
+    sendJson(res, 200, await runCompanionPreview(body, url.pathname === '/api/preview/input'));
     return;
   }
 

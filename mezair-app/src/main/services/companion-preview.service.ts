@@ -54,12 +54,20 @@ export async function runCompanionPreview(
     const { clientWidth: width, clientHeight: height } = metrics.cssLayoutViewport;
     if (!(width > 0 && height > 0 && width <= 16384 && height <= 16384))
       throw new Error(unavailable);
+    const checkViewport = async () => {
+      check();
+      const { cssLayoutViewport: current } =
+        await target.debugger.sendCommand('Page.getLayoutMetrics');
+      check();
+      if (current.clientWidth !== width || current.clientHeight !== height)
+        throw new Error('Preview changed. Refresh to continue.');
+    };
     const token = createHash('sha256')
       .update(JSON.stringify([generation, url.href, width, height, mode]))
       .digest('hex');
     if (!input) {
       const image = await target.capturePage();
-      check();
+      await checkViewport();
       if (image.isEmpty()) throw new Error(unavailable);
       const size = image.getSize();
       for (const edge of [1120, 800, 560]) {
@@ -83,7 +91,7 @@ export async function runCompanionPreview(
     if (mode === 'simulator' && !['reload', 'tap', 'swipe'].includes(String(action.kind)))
       throw new Error('Use the simulator keyboard.');
     const send = async (method: string, params: Record<string, unknown>) => {
-      check();
+      await checkViewport();
       await target.debugger.sendCommand(method, params);
     };
     if (action.kind === 'reload') target.reload();

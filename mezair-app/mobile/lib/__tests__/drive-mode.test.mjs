@@ -561,7 +561,13 @@ test('spoken titles must match exactly one accessible thread and never submit on
   assert.match(await talk(f, 'Resume thread website review'), /Choose a thread/);
   f.scope.overview.threads = [t, { ...t, id: 'other', workspaceId: 'private' }];
   assert.match(await talk(f, 'Resume conversation called website'), /Choose a thread/);
-  assert.match(await talk(f, 'Resume thread website review'), /Resuming Website/);
+  f.scope.overview.threads = [
+    { ...t, title: 'Called customer' },
+    { ...t, id: 'other', title: 'Customer' },
+  ];
+  assert.match(await talk(f, 'Resume thread Called customer'), /Resuming Called customer/);
+  f.scope.overview.threads = [t];
+  assert.match(await talk(f, 'Resume thread named website review'), /Resuming Website/);
   assert.equal(f.scope.chat.length, 0);
   await talk(f, 'What changed?');
   assert.equal(f.scope.chat[0].threadId, 'thread');

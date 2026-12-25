@@ -254,9 +254,7 @@ export async function voiceTurn(
     /^resume (?:my |the )?(?:last|latest|most recent) (?:conversation|thread|chat)(?: in (.+))?$/.exec(
       command,
     );
-  const named = /^resume (?:the )?(?:thread|conversation|chat) (?:called |named )?(.+)$/.exec(
-    command,
-  );
+  const named = /^resume (?:the )?(?:thread|conversation|chat) (.+)$/.exec(command);
   if (resume || named) {
     const matches = resume?.[1]
       ? allowed.filter((w) => w.name.trim().toLowerCase() === resume[1])
@@ -274,7 +272,11 @@ export async function voiceTurn(
         .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim();
     const title = named && normalize(named[1]);
-    const candidates = named ? recent.filter((t) => title && normalize(t.title) === title) : recent;
+    let candidates = named ? recent.filter((t) => title && normalize(t.title) === title) : recent;
+    if (title && !candidates.length && /^(called|named) /.test(title)) {
+      const shortTitle = title.replace(/^(called|named) /, '');
+      candidates = recent.filter((t) => normalize(t.title) === shortTitle);
+    }
     if (named && candidates.length !== 1)
       return { answer: 'I couldn’t match one title. Choose a thread from Continue conversation.' };
     const thread = candidates[0];

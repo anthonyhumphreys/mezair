@@ -96,8 +96,9 @@ export function DriveModeSetup() {
     <Panel>
       <Text style={titleStyle}>CarPlay Drive Mode</Text>
       <Text style={bodyStyle}>
-        Tap a workspace to talk to its agent, or tell Conductor “Ask Studio to run tests.” Say
-        “review approvals” to hear a request and “stop” to end voice chat.
+        Choose Continue conversation to pick a thread. Or tap Conductor or a workspace to start
+        listening, then say “Resume thread Website review.” A workspace searches only its own
+        threads. Say “review approvals” to hear a request and “stop” to end voice chat.
       </Text>
       <Text style={subtleStyle}>
         Your iPhone recognises English speech locally. Your Mac’s configured model receives the

@@ -173,6 +173,26 @@ function clientTrafficKey(session: Awaited<ReturnType<typeof openEnrollmentSessi
 }
 
 describe('Mesh host sessions', () => {
+  it.each(['observe', 'approve', 'steer'] as const)('gates preview access and keeps frame reads ephemeral for %s', async (tier) => {
+    const fixture = createEnrollmentService();
+    fixture.claims.principal.operations = ['read.snapshot','read.preview-frame','command.preview-input'];
+    fixture.principal.tier = tier;
+    const {response} = await openEnrollmentSession(fixture);
+    const send = (operation:'read.snapshot'|'read.preview-frame'|'command.preview-input', requestId:string) =>
+      fixture.service.processClientPayload(response.sessionId, {kind:'request', operation, requestId, payload:{workspaceId:'studio'}});
+    if(tier!=='steer'){
+      expect(await send('read.preview-frame','frame-0001')).toMatchObject([{code:'operation-forbidden'}]);
+      expect(await send('command.preview-input','input-0001')).toMatchObject([{code:'operation-forbidden'}]);
+      expect(fixture.dispatchOperation).not.toHaveBeenCalled();
+      return;
+    }
+    for(let i=0;i<270;i++)expect(await send('read.preview-frame','frame-test-'+i)).toMatchObject([{kind:'response'}]);
+    for(let i=0;i<270;i++)expect(await send('command.preview-input','input-test-'+i)).toMatchObject([{kind:'response'}]);
+    await Promise.all([send('command.preview-input','input-0001'),send('command.preview-input','input-0001')]);
+    expect(fixture.dispatchOperation).toHaveBeenCalledTimes(541);
+    expect(await send('read.snapshot','snapshot-0001')).toMatchObject([{kind:'response'}]);
+  });
+
   it('binds ticket admission to account, host enrollment, machine, generation and one-use challenge', async () => {
     const fixture = createEnrollmentService();
     const ephemeral = fixture.ephemeral;

@@ -1254,6 +1254,7 @@ function isNativeMeshMutation(input: MeshHostOperationInput): boolean {
     input.operation === 'command.carplay-pause-all' ||
     input.operation === 'command.carplay-approval' ||
     input.operation === 'command.carplay-note' ||
+    input.operation === 'command.preview-input' ||
     input.operation === 'command.carplay-handover'
   );
 }
@@ -1266,6 +1267,19 @@ async function dispatchMeshHostOperationOnce(
     throw new Error('Unsupported Mesh host operation.');
   }
   const payload = input.payload;
+  if (input.operation === 'read.preview-frame' || input.operation === 'command.preview-input') {
+    requireMeshEnrollmentPrincipal(input, 'steer');
+    if (
+      !isRecord(payload) ||
+      typeof payload['workspaceId'] !== 'string' ||
+      input.scope.repositoryIds.length
+    )
+      throw new Error('Preview requires whole workspace control.');
+    assertMeshWorkspaceAccess(input, payload['workspaceId']);
+    const { runCompanionPreview } = await import('./companion-preview.service.js');
+    return runCompanionPreview(payload, input.operation === 'command.preview-input');
+  }
+
   if (input.operation === 'read.snapshot') {
     const workspaceId =
       isRecord(payload) && typeof payload['workspaceId'] === 'string'

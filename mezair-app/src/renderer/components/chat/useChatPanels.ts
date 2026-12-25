@@ -10,11 +10,12 @@ import type { PreviewMode } from '../browser/BrowserPanel';
 
 export type ChatPanelId = 'activity' | 'preview' | 'review';
 
-export function useChatPanels() {
+export function useChatPanels(workspaceId?: string) {
   const [activityOpen, setActivityOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<PreviewMode | null>(null);
-  const [previewInitialUrl, setPreviewInitialUrl] = useState('');
+  const [previewRequest, setPreviewRequest] = useState({ workspaceId, url: '' });
+  const previewInitialUrl = previewRequest.workspaceId === workspaceId ? previewRequest.url : '';
   const [itsmWorkbenchOpen, setItsmWorkbenchOpen] = useState(true);
   const [goalPopoverOpen, setGoalPopoverOpen] = useState(false);
   const lastPreviewModeRef = useRef<PreviewMode>('browser');
@@ -44,13 +45,16 @@ export function useChatPanels() {
   }, []);
 
   /** Route intents (`?preview=…`) jump straight to a specific preview mode. */
-  const openPreview = useCallback((mode: PreviewMode, initialUrl = '') => {
-    setPreviewMode(mode);
-    setPreviewInitialUrl(initialUrl);
-    setItsmWorkbenchOpen(false);
-    setActivityOpen(false);
-    setReviewOpen(false);
-  }, []);
+  const openPreview = useCallback(
+    (mode: PreviewMode, initialUrl = '') => {
+      setPreviewMode(mode);
+      setPreviewRequest({ workspaceId, url: initialUrl });
+      setItsmWorkbenchOpen(false);
+      setActivityOpen(false);
+      setReviewOpen(false);
+    },
+    [workspaceId],
+  );
 
   const toggleItsmWorkbench = useCallback(() => {
     setItsmWorkbenchOpen((open) => {
@@ -78,7 +82,10 @@ export function useChatPanels() {
     closeActivity,
     reviewOpen,
     closeReview,
-    previewMode,
+    previewMode:
+      previewMode && previewRequest.workspaceId !== workspaceId
+        ? ('browser' as const)
+        : previewMode,
     previewInitialUrl,
     itsmWorkbenchOpen,
     toggleItsmWorkbench,

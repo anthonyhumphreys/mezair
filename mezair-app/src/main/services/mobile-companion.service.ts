@@ -1194,6 +1194,22 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     touchDevice(authn.auth.device.id);
   }
 
+  if (
+    req.method === 'POST' &&
+    (url.pathname === '/api/preview/frame' || url.pathname === '/api/preview/input')
+  ) {
+    const { runCompanionPreview } = await import('./companion-preview.service.js');
+    res.setHeader('Cache-Control', 'no-store');
+    const body = await readJsonBody<unknown>(req);
+    const fresh = await authenticateRequest(req);
+    if (!fresh.ok || (fresh.auth.kind === 'enrollment' && fresh.auth.tier !== 'steer')) {
+      sendJson(res, 403, { error: 'Preview access denied.' });
+      return;
+    }
+    sendJson(res, 200, await runCompanionPreview(body, url.pathname === '/api/preview/input'));
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/events/ticket') {
     const issued = issueEventStreamTicket(authn.auth);
     res.setHeader('Cache-Control', 'no-store');

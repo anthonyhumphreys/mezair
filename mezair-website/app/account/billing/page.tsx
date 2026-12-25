@@ -63,7 +63,7 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
             </CardTitle>
             <CardDescription>
               Keep project evidence, review audit findings and export versioned packs. Included with paid
-              hosted Sync &amp; Mesh or £5.99 a month or £59.90 a year on its own.
+              hosted Sync &amp; Mesh. Standalone pricing is TBC.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3 text-sm">

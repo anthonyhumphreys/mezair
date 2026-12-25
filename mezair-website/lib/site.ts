@@ -35,8 +35,6 @@ export const featureBeta = {
   label: "Beta"
 } as const;
 
-export const individualMonthlyPrice = "£8.99";
-
 /** Agent providers Mezair Desktop can drive today (mezair-app/src/shared/agent-providers.ts). */
 export const desktopProviders = ["Codex", "Claude Code", "Grok Build", "Devin", "OpenAI", "Azure AI Foundry", "LLMGateway"] as const;
 
@@ -277,8 +275,7 @@ export type Plan = {
   id: "desktop" | "sync" | "compliance" | "team" | "self-host";
   name: string;
   price: string;
-  cadence: string;
-  annual?: string;
+  cadence?: string;
   summary: string;
   features: string[];
   cta: { label: string; href: string };
@@ -323,9 +320,7 @@ export const plans: Plan[] = [
   {
     id: "sync",
     name: "Hosted Sync & Mesh",
-    price: individualMonthlyPrice,
-    cadence: "a month",
-    annual: "or £89.90 a year",
+    price: "TBC",
     summary: "Encrypted sync and Mesh jobs across your machines.",
     features: [
       "Everything in Desktop",
@@ -341,9 +336,7 @@ export const plans: Plan[] = [
   {
     id: "team",
     name: "Hosted Team",
-    price: "£12",
-    cadence: "per member a month",
-    annual: "or £120 per member a year",
+    price: "TBC",
     summary: "Shared setups for people who work together.",
     features: [
       "Everything in Sync, for each member",
@@ -358,9 +351,7 @@ export const plans: Plan[] = [
   {
     id: "compliance",
     name: "Compliance",
-    price: "£5.99",
-    cadence: "a month",
-    annual: "or £59.90 a year",
+    price: "TBC",
     summary: "Review project evidence in Desktop or on the web.",
     features: [
       "DPIAs and security assurance packs",

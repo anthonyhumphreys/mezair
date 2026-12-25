@@ -14,10 +14,9 @@ Mezair-hosted Sync & Mesh runs the backend for you. Access is currently an
 invite-only beta. Paid signup and production hosting are not available yet.
 [Join the waitlist](/waitlist) for hosted Sync & Mesh and Cloud Agents.
 A Sync & Mesh invitation does not guarantee Cloud Agents access. Cloud Agents
-pricing and availability are still to be confirmed.
+pricing and availability are TBC.
 
-Planned prices are £8.99 a month or £89.90 a year for one person, and £12 per
-team member a month. See [pricing](/pricing) for the current plans.
+Individual and Team pricing is TBC. See [pricing](/pricing) for the current plans.
 
 You can also [run the same backend in your own Cloudflare account](/docs/sync/self-deploy)
 without paying Mezair. Your infrastructure provider bills you directly.

@@ -67,13 +67,13 @@ export function BillingActions({
                 {complianceIntervals ? (
                   complianceIntervals.map((item) => (
                     <option key={item} value={item}>
-                      {item === "month" ? "£5.99 monthly" : "£59.90 annually"}
+                      {item === "month" ? "Monthly · TBC" : "Annual · TBC"}
                     </option>
                   ))
                 ) : (
                   <>
-                    <option value="month">£8.99 monthly</option>
-                    <option value="year">£89.90 annually</option>
+                    <option value="month">Monthly · TBC</option>
+                    <option value="year">Annual · TBC</option>
                   </>
                 )}
               </select>

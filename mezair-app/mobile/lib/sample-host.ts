@@ -419,6 +419,38 @@ function history(threadId: string): ChatMessage[] {
       timestamp: minutesAgo(start),
       threadId: thread.id,
     },
+    ...(threadId === 'thread-cdn-signer'
+      ? [
+          {
+            id: 'cdn-intro',
+            role: 'assistant' as const,
+            content:
+              'I’ll trace how the storefront builds image URLs, then check which callers still use the old signer.',
+            timestamp: minutesAgo(start - 1),
+          },
+          ...['src/lib/images.ts', 'src/components/ProductImage.tsx'].map((filePath, i) => ({
+            id: 'cdn-read-' + i,
+            role: 'system' as const,
+            content: filePath,
+            event: { type: 'file_read' as const, filePath },
+            timestamp: minutesAgo(start - 2),
+          })),
+          {
+            id: 'cdn-update',
+            role: 'assistant' as const,
+            content:
+              'The product grid already uses the new helper. The gallery still builds URLs inline, so I’ll switch it to the same helper and check the generated paths.',
+            timestamp: minutesAgo(start - 3),
+          },
+          ...['pnpm lint', 'pnpm typecheck', 'git diff --stat'].map((command, i) => ({
+            id: 'cdn-run-' + i,
+            role: 'system' as const,
+            content: command,
+            event: { type: 'command_exec' as const, command, exitCode: 0 },
+            timestamp: minutesAgo(start - 4),
+          })),
+        ]
+      : []),
     {
       id: `${thread.id}-latest`,
       role: 'assistant',

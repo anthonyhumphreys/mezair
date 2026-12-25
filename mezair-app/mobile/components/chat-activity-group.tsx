@@ -2,6 +2,7 @@ import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { memo, useState, type ComponentProps } from 'react';
 import { Text, TouchableOpacity, View, type TextStyle } from 'react-native';
 import { companionColors } from '@/components/companion-ui';
+import Animated, { FadeInDown, LinearTransition, ReduceMotion } from 'react-native-reanimated';
 import { sameMessages } from '@/lib/chat-timeline';
 import { messageTime } from '@/lib/time';
 import type { ChatMessage, CodexEvent } from '../../src/shared/types';
@@ -11,8 +12,10 @@ type IconName = ComponentProps<typeof MaterialIcons>['name'];
 export const ChatActivityGroup = memo(
   function ChatActivityGroup({ messages }: { messages: ChatMessage[] }) {
     const [expanded, setExpanded] = useState(false);
+    const [visible, setVisible] = useState(10);
+    const hidden = Math.max(0, messages.length - visible);
     const summary = summarizeActivity(messages);
-    const preview = describeActivity(messages[messages.length - 1]);
+
     const hasError = messages.some(
       (message) =>
         message.event?.type === 'error' ||
@@ -20,48 +23,55 @@ export const ChatActivityGroup = memo(
     );
 
     return (
-      <View style={[activityGroupStyle, hasError && activityGroupErrorStyle]}>
+      <Animated.View
+        layout={cardLayout}
+        style={[
+          activityGroupStyle,
+          expanded && expandedCardStyle,
+          hasError && activityGroupErrorStyle,
+        ]}
+      >
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={expanded ? 'Collapse activity details' : 'Expand activity details'}
+          accessibilityLabel={hasError ? 'Error in activity. ' + summary : summary}
           accessibilityState={{ expanded }}
           activeOpacity={0.72}
           onPress={() => setExpanded((current) => !current)}
           style={activityGroupHeaderStyle}
         >
           <MaterialIcons
-            name={expanded ? 'keyboard-arrow-down' : 'keyboard-arrow-right'}
+            name={hasError ? 'error-outline' : activityIcon(messages[0].event)}
+            size={18}
+            color={hasError ? companionColors.red : companionColors.subtle}
+          />
+          <Text numberOfLines={1} style={activitySummaryStyle}>
+            {summary}
+          </Text>
+          <MaterialIcons
+            name={expanded ? 'keyboard-arrow-down' : 'chevron-right'}
             size={18}
             color={companionColors.subtle}
           />
-          <MaterialIcons
-            name={hasError ? 'error-outline' : 'build'}
-            size={16}
-            color={hasError ? companionColors.red : companionColors.subtle}
-          />
-          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            <View style={activityTitleRowStyle}>
-              <Text style={activityTitleStyle}>Activity</Text>
-              <Text numberOfLines={1} style={activitySummaryStyle}>
-                {summary}
-              </Text>
-            </View>
-            {!expanded && (
-              <Text numberOfLines={1} style={activityPreviewStyle}>
-                {preview}
-              </Text>
-            )}
-          </View>
-          <Text style={timeStyle}>{messageTime(messages[messages.length - 1].timestamp)}</Text>
         </TouchableOpacity>
         {expanded && (
-          <View style={activityDetailListStyle}>
-            {messages.map((message) => (
+          <Animated.View entering={reveal} style={activityDetailListStyle}>
+            {hidden > 0 && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                onPress={() => setVisible((count) => count + 20)}
+                style={{ minHeight: 44, justifyContent: 'center', alignItems: 'center' }}
+              >
+                <Text style={{ color: companionColors.blue }}>
+                  Show {Math.min(hidden, 20)} earlier {hidden === 1 ? 'step' : 'steps'}
+                </Text>
+              </TouchableOpacity>
+            )}
+            {messages.slice(hidden).map((message) => (
               <ActivityDetail key={message.id} message={message} />
             ))}
-          </View>
+          </Animated.View>
         )}
-      </View>
+      </Animated.View>
     );
   },
   (previous, next) => sameMessages(previous.messages, next.messages),
@@ -70,14 +80,15 @@ export const ChatActivityGroup = memo(
 function ActivityDetail({ message }: { message: ChatMessage }) {
   const event = message.event;
   const detail = activityDetail(event, message.content);
+  const title = describeActivity(message);
   return (
     <View style={activityDetailStyle}>
       <View style={activityDetailHeaderStyle}>
         <MaterialIcons name={activityIcon(event)} size={15} color={activityColor(event)} />
-        <Text style={activityDetailTitleStyle}>{describeActivity(message)}</Text>
+        <Text style={activityDetailTitleStyle}>{title}</Text>
         <Text style={timeStyle}>{messageTime(message.timestamp)}</Text>
       </View>
-      {detail ? (
+      {detail && detail !== title ? (
         <Text selectable style={activityDetailTextStyle}>
           {detail}
         </Text>
@@ -93,11 +104,29 @@ function summarizeActivity(messages: ChatMessage[]): string {
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
 
-  const breakdown = [...counts.entries()]
-    .slice(0, 3)
-    .map(([label, count]) => `${count} ${label}${count === 1 ? '' : 's'}`)
+  if (messages.length === 1) {
+    const message = messages[0];
+    if (message.event?.type === 'command_exec')
+      return (
+        'Ran ' +
+        (message.event.command || message.content || 'a command').replace(/\s+/g, ' ').trim()
+      );
+    return describeActivity(message);
+  }
+  return [...counts.entries()]
+    .map(([label, count]) => {
+      const verb =
+        label === 'command'
+          ? 'Ran '
+          : label === 'read'
+            ? 'Read '
+            : label === 'edit'
+              ? 'Edited '
+              : '';
+      const noun = label === 'read' || label === 'edit' ? 'file' : label;
+      return verb + count + ' ' + noun + (count === 1 ? '' : 's');
+    })
     .join(' · ');
-  return `${messages.length} item${messages.length === 1 ? '' : 's'}${breakdown ? ` · ${breakdown}` : ''}`;
 }
 
 function activityCountLabel(event: CodexEvent | undefined): string {
@@ -198,35 +227,33 @@ function activityColor(event: CodexEvent | undefined) {
   return companionColors.subtle;
 }
 
+const cardLayout = LinearTransition.duration(180).reduceMotion(ReduceMotion.System);
+const reveal = FadeInDown.duration(160).reduceMotion(ReduceMotion.System);
 const activityGroupStyle = {
   alignSelf: 'stretch' as const,
   overflow: 'hidden' as const,
-  borderColor: companionColors.borderSubtle,
-  borderWidth: 1,
-  borderRadius: 10,
+  borderRadius: 16,
   borderCurve: 'continuous' as const,
-  backgroundColor: companionColors.surfaceMuted,
 };
-const activityGroupErrorStyle = { borderColor: companionColors.redBorder };
+const expandedCardStyle = {
+  backgroundColor: companionColors.surfaceMuted,
+  borderWidth: 1,
+  borderColor: companionColors.borderSubtle,
+  paddingHorizontal: 10,
+};
+const activityGroupErrorStyle = { backgroundColor: companionColors.redSoft, paddingHorizontal: 10 };
 const activityGroupHeaderStyle = {
   flexDirection: 'row' as const,
-  alignItems: 'flex-start' as const,
-  gap: 8,
-  paddingHorizontal: 11,
-  paddingVertical: 10,
-};
-const activityTitleRowStyle = {
-  flexDirection: 'row' as const,
   alignItems: 'center' as const,
-  gap: 7,
+  minHeight: 44,
+  gap: 8,
 };
-const activityTitleStyle = {
-  color: companionColors.muted,
-  fontWeight: '700' as const,
-  fontSize: 13,
+const activitySummaryStyle = {
+  flex: 1,
+  color: companionColors.subtle,
+  fontSize: 15,
+  lineHeight: 21,
 };
-const activitySummaryStyle = { flex: 1, color: companionColors.subtle, fontSize: 12 };
-const activityPreviewStyle = { color: companionColors.faint, fontSize: 12, lineHeight: 16 };
 const activityDetailListStyle = {
   borderTopColor: companionColors.borderSubtle,
   borderTopWidth: 1,

@@ -26,14 +26,15 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <View style={[messageBubbleStyle, user && userBubbleStyle]}>
-      <View style={messageHeaderStyle}>
-        <Text style={[messageRoleStyle, user && userRoleStyle]}>{user ? 'You' : 'Mezair'}</Text>
-        <Text style={messageTimeStyle}>{messageTime(message.timestamp)}</Text>
-      </View>
       <MarkdownBody content={message.content} />
       {message.attachments?.length ? (
         <MessageAttachmentGrid attachments={message.attachments} connection={connection} />
       ) : null}
+      {user && (
+        <Text style={[messageTimeStyle, { alignSelf: 'flex-end' }]}>
+          {messageTime(message.timestamp)}
+        </Text>
+      )}
       {hasMetadata && (
         <View style={messageMetaStyle}>
           {message.citations?.length ? (
@@ -292,36 +293,26 @@ function MessageAttachmentCard({
   );
 }
 
-const messageBubbleStyle = { gap: 10, paddingVertical: 6 };
+const messageBubbleStyle = { gap: 6, paddingVertical: 2 };
 const userBubbleStyle = {
   alignSelf: 'flex-end' as const,
   maxWidth: '92%' as const,
-  padding: 14,
-  borderRadius: 18,
-  borderBottomRightRadius: 5,
+  paddingHorizontal: 16,
+  paddingVertical: 12,
+  borderRadius: 22,
+  borderCurve: 'continuous' as const,
+  borderBottomRightRadius: 9,
   backgroundColor: companionColors.cyanSoft,
   borderWidth: 1,
   borderColor: companionColors.cyanBorder,
 };
 const failedBubbleStyle = { borderColor: companionColors.redBorder };
-const messageHeaderStyle = {
-  flexDirection: 'row' as const,
-  justifyContent: 'space-between' as const,
-  alignItems: 'center' as const,
-  gap: 10,
-};
-const messageRoleStyle = {
-  color: companionColors.subtle,
-  fontWeight: '600' as const,
-  fontSize: 12,
-};
-const userRoleStyle = { color: companionColors.blue };
 const messageTimeStyle = {
   color: companionColors.faint,
   fontSize: 12,
   fontVariant: ['tabular-nums'],
 } satisfies TextStyle;
-const messageTextStyle = { color: companionColors.ink, lineHeight: 23, fontSize: 16 };
+const messageTextStyle = { color: companionColors.ink, lineHeight: 25, fontSize: 17 };
 const markdownHeadingStyle = {
   color: companionColors.ink,
   fontSize: 19,

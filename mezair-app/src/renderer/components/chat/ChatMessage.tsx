@@ -178,7 +178,7 @@ function RoutineWorkSegment({
     .join(' · ');
 
   return (
-    <div className="border-y border-border-subtle/70">
+    <div className="chat-work-card" data-open={expanded}>
       <button
         type="button"
         onClick={() => setExpandedOverride(!expanded)}
@@ -186,12 +186,12 @@ function RoutineWorkSegment({
         aria-expanded={expanded}
         aria-controls={detailsId}
       >
-        <span className="shrink-0 text-text-tertiary">
-          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <Terminal size={15} className="shrink-0 text-text-tertiary" />
+        <span className="sr-only">Work</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-text-secondary">
+          {summary || 'Activity'}
         </span>
-        <Wrench size={12} className="shrink-0 text-text-tertiary" />
-        <span className="font-medium text-text-secondary">Work</span>
-        <span className="min-w-0 flex-1 truncate text-text-tertiary">{summary}</span>
+        <ChevronRight size={15} className="chat-work-chevron shrink-0 text-text-tertiary" />
       </button>
       {expanded && (
         <div id={detailsId} className="space-y-3 border-t border-border-subtle/70 px-2 py-3">
@@ -272,7 +272,12 @@ export function ActivityGroupMessage({
 
   return (
     <div className="message-bubble flex justify-start">
-      <div className="w-full border-y border-border-subtle bg-bg-secondary/25">
+      <div
+        className="chat-work-card w-full"
+        data-open={
+          expanded || hasApprovalHistory || surfaceEvents.length > 0 || fileEdits.length > 0
+        }
+      >
         {hasApprovalHistory ? (
           <div className="flex w-full items-start gap-2 px-3 py-2.5 text-left">
             <Wrench size={12} className="mt-0.5 shrink-0 text-text-tertiary" />
@@ -297,24 +302,18 @@ export function ActivityGroupMessage({
             aria-expanded={expanded}
             aria-controls={detailsId}
           >
-            <span className="mt-0.5 shrink-0 text-text-tertiary">
-              {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <Wrench size={15} className="mt-0.5 shrink-0 text-text-tertiary" />
+            <span className="sr-only">Activity</span>
+            <span className="min-w-0 flex-1 truncate text-[13px] text-text-secondary">
+              {events.length === 1 && preview ? preview : summary || 'Activity'}
             </span>
-            <Wrench size={12} className="mt-0.5 shrink-0 text-text-tertiary" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="text-xs font-medium text-text-secondary">Activity</span>
-                <span className="text-xs text-text-tertiary">{summary}</span>
-                {failedCommands.length > 0 && (
-                  <span className="rounded-full bg-error/10 px-2 py-0.5 text-eyebrow font-medium text-error">
-                    {failedCommands.length} failed
-                  </span>
-                )}
-              </div>
-              {!expanded && preview && (
-                <p className="truncate pt-1 text-xs text-text-tertiary">{preview}</p>
-              )}
-            </div>
+            {failedCommands.length > 0 && (
+              <span className="shrink-0 text-xs text-error">{failedCommands.length} failed</span>
+            )}
+            <ChevronRight
+              size={15}
+              className="chat-work-chevron mt-0.5 shrink-0 text-text-tertiary"
+            />
           </button>
         )}
         {surfaceEvents.length > 0 && (

@@ -7,6 +7,7 @@ import {
   Alert,
   FlatList,
   KeyboardAvoidingView,
+  useWindowDimensions,
   type ListRenderItem,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -54,6 +55,7 @@ export default function ChatThreadScreen() {
 
 function ChatThread() {
   const push = useRootPush();
+  const { width } = useWindowDimensions();
   const { threadId, model, mode, effort } = useLocalSearchParams<{
     threadId: string;
     model?: string;
@@ -86,6 +88,7 @@ function ChatThread() {
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
 
   const thread = threads.find((candidate) => candidate.id === threadId);
+  const workspace = overview?.workspaces.find((w) => w.id === thread?.workspaceId);
   const providers = overview?.providers;
   const provider = effectiveProvider(
     settings,
@@ -225,6 +228,7 @@ function ChatThread() {
   const picker = useMemo(
     () => (
       <ChatSettingsPicker
+        compact
         value={settings}
         onChange={setSettings}
         providers={providers}
@@ -274,6 +278,27 @@ function ChatThread() {
       <Stack.Screen
         options={{
           title: thread?.title ?? 'Thread',
+          headerShadowVisible: false,
+          headerStyle: { backgroundColor: colors.screen },
+          headerTitle: () => (
+            <View style={{ maxWidth: Math.max(120, width - 156), alignItems: 'flex-start' }}>
+              <Text
+                numberOfLines={1}
+                style={{ color: colors.ink, fontSize: 16, fontWeight: '600' }}
+              >
+                {thread?.title ?? 'Thread'}
+              </Text>
+              <Text numberOfLines={1} style={{ color: colors.subtle, fontSize: 12 }}>
+                {[
+                  workspace?.name,
+                  provider?.label ?? from,
+                  settings.collaborationMode === 'plan' ? 'Plan' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </View>
+          ),
           headerRight: () => (
             <Pressable
               accessibilityRole="button"
@@ -330,15 +355,11 @@ function ChatThread() {
             scrollEventThrottle={100}
             contentContainerStyle={styles.timeline}
             ListHeaderComponent={
-              busy ? (
+              busy && (approvals === 0 || stopping) ? (
                 <View accessibilityLiveRegion="polite" style={styles.working}>
                   <ActivityIndicator size="small" color={colors.subtle} />
                   <Text style={subtleStyle}>
-                    {stopping
-                      ? 'Stopping…'
-                      : approvals > 0
-                        ? 'Waiting for your approval'
-                        : `${from ?? 'The agent'} is working…`}
+                    {stopping ? 'Stopping…' : `${from ?? 'The agent'} is working…`}
                   </Text>
                 </View>
               ) : null
@@ -408,11 +429,11 @@ function timelineKey(item: TimelineMessage): string {
 }
 
 function Separator() {
-  return <View style={{ height: 14 }} />;
+  return <View style={{ height: 9 }} />;
 }
 
 const styles = StyleSheet.create({
-  timeline: { padding: 16, flexGrow: 1, justifyContent: 'flex-end' },
+  timeline: { paddingHorizontal: 20, paddingVertical: 16, flexGrow: 1, justifyContent: 'flex-end' },
   empty: { flex: 1, padding: 16, justifyContent: 'center' },
   working: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 14 },
   notice: {

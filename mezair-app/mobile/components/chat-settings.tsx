@@ -36,6 +36,7 @@ export function ChatSettingsPicker({
   defaultProvider,
   providerLock,
   prominent = false,
+  compact = false,
 }: {
   value: ChatSettings;
   onChange: (value: ChatSettings) => void;
@@ -45,6 +46,7 @@ export function ChatSettingsPicker({
   /** Why the agent cannot be changed right now. */
   providerLock?: string;
   prominent?: boolean;
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -113,20 +115,32 @@ export function ChatSettingsPicker({
         style={({ pressed }) => [
           styles.trigger,
           prominent && styles.prominent,
+          compact && { width: 44, justifyContent: 'center', flexShrink: 0 },
           pressed && { opacity: 0.7 },
         ]}
       >
-        <View style={{ flexShrink: 1, flexGrow: prominent ? 1 : 0 }}>
-          <Text numberOfLines={1} style={styles.triggerTitle}>
-            {agentLabel} · {modelLabel}
-          </Text>
-          {summary !== '' && (
-            <Text numberOfLines={1} style={styles.triggerDetail}>
-              {summary}
-            </Text>
-          )}
-        </View>
-        <MaterialIcons name="expand-more" size={18} color={colors.subtle} />
+        {compact ? (
+          <MaterialIcons
+            name="tune"
+            size={21}
+            color={value.collaborationMode === 'plan' ? colors.accentInk : colors.subtle}
+          />
+        ) : (
+          <>
+            {' '}
+            <View style={{ flexShrink: 1, flexGrow: prominent ? 1 : 0 }}>
+              <Text numberOfLines={1} style={styles.triggerTitle}>
+                {agentLabel} · {modelLabel}
+              </Text>
+              {summary !== '' && (
+                <Text numberOfLines={1} style={styles.triggerDetail}>
+                  {summary}
+                </Text>
+              )}
+            </View>
+            <MaterialIcons name="expand-more" size={18} color={colors.subtle} />
+          </>
+        )}
       </Pressable>
       <Modal
         visible={open}

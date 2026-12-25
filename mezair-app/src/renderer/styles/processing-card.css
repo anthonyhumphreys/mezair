@@ -13,7 +13,7 @@
   width: 100%;
   min-width: 0;
   border: 1px solid var(--color-border);
-  border-radius: 12px;
+  border-radius: 16px;
   background: color-mix(in srgb, var(--color-bg-secondary) 72%, var(--color-bg-primary));
   transition:
     border-color 700ms cubic-bezier(0.2, 0.8, 0.2, 1),
@@ -93,20 +93,26 @@
   transition: background-color 140ms ease-out;
 }
 /* Settled work recedes to a single disclosure row; live and failed states retain detail. */
-.processing-card[data-processing-compact] {
+.processing-card[data-processing-compact]:not([data-processing-expanded]) {
   border-color: transparent;
   background: transparent;
 }
 .processing-card[data-processing-compact] .processing-card-header {
   min-height: 36px;
   gap: 8px;
-  padding: 6px 2px;
+  padding: 6px 4px;
+  font-size: 13px;
 }
 .processing-card[data-processing-compact] .processing-card-header [role='status'] {
   color: var(--color-text-secondary);
 }
 .processing-card[data-processing-compact][data-processing-expanded] .processing-details {
   margin-top: 6px;
+}
+
+.processing-card[data-processing-compact][data-processing-expanded] .processing-card-header {
+  padding-inline: 14px;
+  min-height: 44px;
 }
 
 .processing-card-header:hover {

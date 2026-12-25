@@ -55,7 +55,7 @@ export function ChatComposerSurface({
     <div
       role="group"
       aria-label="Message composer"
-      className={`chat-composer-surface relative rounded-[24px] border ${
+      className={`chat-composer-surface relative rounded-[26px] border ${
         disabled ? 'is-disabled' : ''
       } ${
         draggingFiles
@@ -163,7 +163,7 @@ export function ChatAssistantMessageBody({
   return (
     <div
       {...props}
-      className={`max-w-[72ch] break-words px-1 text-sm leading-[1.7] text-text-primary/90 ${className}`.trim()}
+      className={`w-full min-w-0 break-words px-1 text-[15px] leading-[1.65] text-text-primary ${className}`.trim()}
     />
   );
 }
@@ -192,7 +192,12 @@ export type ChatUserMessageFrameProps = HTMLAttributes<HTMLDivElement>;
 
 /** The right-aligned width constraint inside a user message row. */
 export function ChatUserMessageFrame({ className = '', ...props }: ChatUserMessageFrameProps) {
-  return <div {...props} className={`relative w-fit min-w-0 max-w-[72ch] ${className}`.trim()} />;
+  return (
+    <div
+      {...props}
+      className={`relative w-fit min-w-0 max-w-[min(92%,72ch)] ${className}`.trim()}
+    />
+  );
 }
 
 export type ChatUserMessageHeaderProps = HTMLAttributes<HTMLParagraphElement>;
@@ -220,7 +225,7 @@ export function ChatUserMessageSurface({
   return (
     <div
       {...props}
-      className={`overflow-hidden rounded-xl border px-4 py-3 text-sm text-text-primary transition-colors ${
+      className={`chat-request-card overflow-hidden rounded-[20px] rounded-br-lg border px-4 py-3 text-[15px] leading-relaxed text-text-primary transition-colors ${
         collapsible
           ? 'border-border-subtle bg-bg-secondary/45 hover:border-border'
           : 'border-border bg-bg-secondary/70 hover:border-accent/30'

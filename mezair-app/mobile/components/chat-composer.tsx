@@ -340,6 +340,16 @@ export const ChatComposer = memo(function ChatComposer({
         </View>
       )}
       <View style={composerShellStyle}>
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Add attachment"
+          activeOpacity={0.72}
+          onPress={openComposerMenu}
+          disabled={pickingAttachment || attachments.length >= MAX_ATTACHMENT_COUNT}
+          style={[composerIconButtonStyle, pickingAttachment && disabledToolButtonStyle]}
+        >
+          <MaterialIcons name="add" size={22} color={companionColors.ink} />
+        </TouchableOpacity>
         <TextInput
           accessibilityLabel="Message"
           value={draft}
@@ -349,48 +359,35 @@ export const ChatComposer = memo(function ChatComposer({
           multiline
           style={composerInputStyle}
         />
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+        {settings}
+        {onStop && (
           <TouchableOpacity
             accessibilityRole="button"
-            accessibilityLabel="Add attachment"
+            accessibilityLabel="Stop run"
             activeOpacity={0.72}
-            onPress={openComposerMenu}
-            disabled={pickingAttachment || attachments.length >= MAX_ATTACHMENT_COUNT}
-            style={[composerIconButtonStyle, pickingAttachment && disabledToolButtonStyle]}
+            disabled={stopping}
+            onPress={onStop}
+            style={[composerIconButtonStyle, stopping && disabledToolButtonStyle]}
           >
-            <MaterialIcons name="add" size={22} color={companionColors.ink} />
+            <MaterialIcons name="stop" size={20} color={companionColors.red} />
           </TouchableOpacity>
-          {settings}
-          <View style={{ flex: 1 }} />
-          {onStop && (
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel="Stop run"
-              activeOpacity={0.72}
-              disabled={stopping}
-              onPress={onStop}
-              style={[composerIconButtonStyle, stopping && disabledToolButtonStyle]}
-            >
-              <MaterialIcons name="stop" size={20} color={companionColors.red} />
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="Send message"
-            accessibilityState={{
-              disabled: sending || (!draft.trim() && attachments.length === 0),
-            }}
-            activeOpacity={0.72}
-            onPress={submit}
-            disabled={sending || (!draft.trim() && attachments.length === 0)}
-            style={[
-              sendIconButtonStyle,
-              (sending || (!draft.trim() && !attachments.length)) && disabledToolButtonStyle,
-            ]}
-          >
-            <MaterialIcons name="arrow-upward" size={22} color={companionColors.dark} />
-          </TouchableOpacity>
-        </View>
+        )}
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Send message"
+          accessibilityState={{
+            disabled: sending || (!draft.trim() && attachments.length === 0),
+          }}
+          activeOpacity={0.72}
+          onPress={submit}
+          disabled={sending || (!draft.trim() && attachments.length === 0)}
+          style={[
+            sendIconButtonStyle,
+            (sending || (!draft.trim() && !attachments.length)) && disabledToolButtonStyle,
+          ]}
+        >
+          <MaterialIcons name="arrow-upward" size={22} color={companionColors.dark} />
+        </TouchableOpacity>
       </View>
     </View>
   );
@@ -467,9 +464,7 @@ export function formatBytes(bytes: number): string {
 }
 
 const composerBarStyle = {
-  backgroundColor: companionColors.surface,
-  borderTopColor: companionColors.borderSubtle,
-  borderTopWidth: 1,
+  backgroundColor: companionColors.screen,
   paddingHorizontal: 12,
   paddingTop: 10,
   gap: 8,
@@ -530,20 +525,23 @@ const suggestionHintStyle = {
 const composerInputStyle = {
   minHeight: 44,
   maxHeight: 112,
-  paddingHorizontal: 12,
-  paddingTop: 10,
-  paddingBottom: 2,
+  flex: 1,
+  paddingHorizontal: 2,
+  paddingVertical: 11,
   color: companionColors.ink,
-  fontSize: 16,
+  fontSize: 17,
   textAlignVertical: 'center' as const,
 };
 const composerShellStyle = {
+  flexDirection: 'row' as const,
+  alignItems: 'flex-end' as const,
+  boxShadow: '0 3px 12px rgba(0,0,0,0.12)',
   borderWidth: 1,
   borderColor: companionColors.border,
-  borderRadius: 22,
+  borderRadius: 28,
   borderCurve: 'continuous' as const,
-  padding: 5,
-  backgroundColor: companionColors.surfaceMuted,
+  padding: 4,
+  backgroundColor: companionColors.surface,
 };
 const composerIconButtonStyle = {
   width: 44,

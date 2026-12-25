@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Features } from "@/components/marketing/features";
 import { Close, CloudAgents, Hero, MarketingPage } from "@/components/marketing/page";
 import { Ride } from "@/components/marketing/ride";
+import { Shot } from "@/components/marketing/shot";
 import { Wall } from "@/components/marketing/wall";
 import { githubRepositoryUrl, individualMonthlyPrice } from "@/lib/site";
 
@@ -48,17 +49,37 @@ export default function Home() {
           </>
         }
       >
-        Run Codex, Claude Code, Grok Build, Devin and more from one free desktop app, on every computer you own.
+        Run Codex, Claude Code, Grok Build and Devin in one free desktop app. Connect your computers and iPhone with Sync &amp; Mesh.
       </Hero>
 
       <Ride />
 
+      <section className="wrap split band" id="handoff" aria-labelledby="handoff-title">
+        <div>
+          <h2 id="handoff-title">Pass the baton.</h2>
+          <p className="lead">Sync &amp; Mesh</p>
+          <ul className="points">
+            <li>
+              <strong>Session handoff.</strong> Commit and push your changes, then move the session to
+              another trusted computer. It resumes at the same commit from an encrypted checkpoint.
+            </li>
+            <li>
+              <strong>Multiplayer.</strong> Share a snapshot of the thread with a teammate. They can
+              review the context and continue in a private chat with their own agent.
+            </li>
+          </ul>
+          <div className="link-row">
+            <Link className="text-link" href="/sync">Explore Sync &amp; Mesh</Link>
+            <Link className="text-link" href="/waitlist">Join the hosted beta waitlist</Link>
+          </div>
+        </div>
+        <Shot id="mesh-session" caption={false} />
+      </section>
+
       <section className="orange band" id="everything">
         <div className="wrap">
           <h2>
-            That’s four tricks.
-            <br />
-            Here are the rest.
+            More under the hood.
           </h2>
           <Features />
           <ul className="tools">

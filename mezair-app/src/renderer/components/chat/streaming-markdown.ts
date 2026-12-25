@@ -1,9 +1,7 @@
-import { unified } from 'unified';
-import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import { parseChatMarkdown } from '../../../shared/chat-markdown-parser';
 
-const parser = unified().use(remarkParse).use(remarkGfm).freeze();
-export const parseChatMarkdown = (content: string) => parser.parse(content);
+export { parseChatMarkdown };
+
 const GLOBAL_DEFINITION = /^[ \t]*\[[^\]\n]+\]:/m;
 export interface MarkdownStreamBlock {
   key: number;

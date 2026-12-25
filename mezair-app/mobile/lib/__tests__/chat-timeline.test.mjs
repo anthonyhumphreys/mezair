@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildTimelineMessages, sameMessages } from '../chat-timeline.ts';
+import { activityStart, buildTimelineMessages, sameMessages } from '../chat-timeline.ts';
 
 const message = (id, role, event) => ({ id, role, content: id, event, timestamp: '' });
 
@@ -34,4 +34,15 @@ test('an activity group only counts as changed when a message in it changed', ()
   assert.equal(sameMessages([a], [a]), true);
   assert.equal(sameMessages([a], [a, a]), false);
   assert.equal(sameMessages([a], [{ ...a }]), false);
+});
+
+test('expanded activity keeps its first visible step across live updates and backfill', () => {
+  const steps = Array.from({ length: 35 }, (_, i) => message(String(i), 'system'));
+  assert.equal(activityStart(steps, null), 25);
+  const first = steps[5].id;
+  steps.push(message('next', 'system'));
+  assert.equal(activityStart(steps, first), 5);
+  steps.unshift(message('older', 'system'));
+  assert.equal(activityStart(steps, first), 6);
+  assert.equal(activityStart(steps.slice(-3), first), 0);
 });

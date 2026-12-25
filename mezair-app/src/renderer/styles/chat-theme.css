@@ -181,3 +181,59 @@
     outline-offset: -2px;
   }
 }
+
+/* Shared transcript surfaces on Desktop and the browser workspace. */
+.chat-request-card {
+  background: color-mix(
+    in srgb,
+    var(--color-info, var(--mezair-chat-info)) 9%,
+    var(--color-bg-secondary, var(--mezair-chat-bg-secondary))
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--color-info, var(--mezair-chat-info)) 27%,
+    var(--color-border, var(--mezair-chat-border))
+  );
+}
+
+.chat-work-card {
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 16px;
+}
+
+.chat-work-card[data-open='true'],
+.chat-work-card[open] {
+  background-color: var(--color-bg-secondary, var(--mezair-chat-bg-secondary));
+  border-color: var(--color-border-subtle, var(--mezair-chat-border-subtle));
+}
+
+.chat-work-card > button[aria-expanded='true'] > .chat-work-chevron,
+.chat-work-card[open] > summary > .chat-work-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-work-card {
+    transition:
+      background-color 180ms ease,
+      border-color 180ms ease;
+  }
+  .chat-work-chevron {
+    transition: transform 160ms ease;
+  }
+  .chat-work-card[open] > ol {
+    animation: chat-reveal 160ms ease-out;
+  }
+}
+
+@keyframes chat-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

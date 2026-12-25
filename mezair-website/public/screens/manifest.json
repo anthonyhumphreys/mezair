@@ -5,9 +5,9 @@
     "height": 1800,
     "source": "probe",
     "route": "agents-at-work.html?picker",
-    "fixture": "AgentsAtWorkProbe: production ChatView with synthetic Acme threads for Codex, Claude Code, Cursor and Devin; Cursor thread active with the model picker open",
-    "appCommit": "b79df3d4",
-    "capturedAt": "2026-11-11"
+    "fixture": "AgentsAtWorkProbe: production ChatView with synthetic Acme threads for Codex, Claude Code, Grok Build and Devin; Codex thread active with the model picker open",
+    "appCommit": "1166bdce",
+    "capturedAt": "2026-12-25"
   },
   "agents-at-work-picker": {
     "file": "/screens/agents-at-work-picker.webp",
@@ -21,8 +21,8 @@
       1160,
       910
     ],
-    "appCommit": "b79df3d4",
-    "capturedAt": "2026-11-11"
+    "appCommit": "1166bdce",
+    "capturedAt": "2026-12-25"
   },
   "agents-at-work-rail": {
     "file": "/screens/agents-at-work-rail.webp",
@@ -36,8 +36,18 @@
       560,
       1405
     ],
-    "appCommit": "b79df3d4",
-    "capturedAt": "2026-11-11"
+    "appCommit": "1166bdce",
+    "capturedAt": "2026-12-25"
+  },
+  "companion-chat": {
+    "file": "/screens/companion-chat.webp",
+    "width": 1206,
+    "height": 2622,
+    "source": "simulator",
+    "route": "/thread?threadId=thread-cdn-signer",
+    "fixture": "Companion with the synthetic Acme CDN signer thread and pending approval on iPhone 17 Pro",
+    "appCommit": "6ceca239",
+    "capturedAt": "2026-12-25"
   },
   "companion-home": {
     "file": "/screens/companion-home.webp",
@@ -56,9 +66,8 @@
     "source": "desktop",
     "route": "#/_dev/processing?showcase",
     "fixture": "Electron shell, Acme fixture workspace, ProcessingPreview showcase turn",
-    "appCommit": "cc5101c4",
-    "capturedAt": "2026-12-23",
-    "appWorkingTree": true
+    "appCommit": "6ceca239",
+    "capturedAt": "2026-12-25"
   },
   "desktop-run-steps": {
     "file": "/screens/desktop-run-steps.webp",
@@ -67,9 +76,8 @@
     "source": "desktop",
     "route": "#/_dev/processing?showcase",
     "fixture": "Electron shell, Acme fixture workspace, ProcessingPreview showcase turn expanded",
-    "appCommit": "cc5101c4",
-    "capturedAt": "2026-12-23",
-    "appWorkingTree": true
+    "appCommit": "6ceca239",
+    "capturedAt": "2026-12-25"
   },
   "factories-line": {
     "file": "/screens/factories-line.webp",
@@ -190,25 +198,23 @@
   },
   "retry-workflow": {
     "file": "/screens/retry-workflow.webp",
-    "width": 1100,
-    "height": 560,
+    "width": 2200,
+    "height": 1120,
     "source": "replay",
     "route": "?capture=retry-workflow",
     "fixture": "Retry workflow: production transcript and Review surface with synthetic task, commands, results and diff",
-    "appCommit": "8b4f9bd6",
-    "appWorkingTree": true,
-    "capturedAt": "2026-11-01"
+    "appCommit": "6ceca239",
+    "capturedAt": "2026-12-25"
   },
   "retry-workflow-mobile": {
     "file": "/screens/retry-workflow-mobile.webp",
-    "width": 390,
-    "height": 820,
+    "width": 780,
+    "height": 1640,
     "source": "replay",
     "route": "?capture=retry-workflow",
-    "fixture": "Retry workflow: production transcript and Review surface with synthetic task, commands, results and diff",
-    "appCommit": "8b4f9bd6",
-    "appWorkingTree": true,
-    "capturedAt": "2026-11-01"
+    "fixture": "The same retry workflow in the production narrow thread layout",
+    "appCommit": "6ceca239",
+    "capturedAt": "2026-12-25"
   },
   "surface-dependencies": {
     "file": "/screens/surface-dependencies.webp",

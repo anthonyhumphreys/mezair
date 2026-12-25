@@ -2442,7 +2442,10 @@ export type MeshCompanionChatMessage = Omit<
   ChatMessage,
   'attachments' | 'event' | 'repoContext'
 > & {
-  event?: Pick<NonNullable<ChatMessage['event']>, 'type' | 'turnOutcome' | 'exitCode'>;
+  event?: Pick<
+    NonNullable<ChatMessage['event']>,
+    'type' | 'turnOutcome' | 'exitCode' | 'toolStatus'
+  >;
   attachments?: Array<Omit<ChatAttachment, 'path'>>;
   citations?: Citation[];
 };
@@ -2489,7 +2492,16 @@ export function readMeshCompanionThreadHistory(threadId: string): MeshCompanionC
       return [
         {
           ...message,
-          ...(activity ? { event: { type: activity.type } } : {}),
+          ...(activity
+            ? {
+                event: {
+                  type: activity.type,
+                  ...(activity.type === 'tool_call' && activity.toolStatus === 'failed'
+                    ? { toolStatus: 'failed' as const }
+                    : {}),
+                },
+              }
+            : {}),
           ...(citations === undefined
             ? {}
             : {

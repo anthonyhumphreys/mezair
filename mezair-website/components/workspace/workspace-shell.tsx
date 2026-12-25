@@ -5,6 +5,7 @@ import {
   ArrowUp,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Circle,
   CircleDot,
   Clock3,
@@ -20,7 +21,6 @@ import {
   Plus,
   RotateCcw,
   Save,
-  Send,
   Square,
   TerminalSquare,
 } from "lucide-react";
@@ -32,6 +32,7 @@ import { MezairMark } from "@/components/site/mezair-mark";
 import { ChatComposerDock } from "../../../mezair-app/src/renderer/components/chat/shared/ChatComposerDock";
 import { appendComposerPrefill } from "../../../mezair-app/src/renderer/components/chat/shared/composer-prefill";
 import { ChatEmptyState } from "../../../mezair-app/src/renderer/components/chat/ChatEmptyState";
+import { groupActivity, activityTitle } from "./chat-activity";
 import { WorkspaceStart } from "@/components/workspace/workspace-start";
 import { WorkspaceMessageContent } from "@/components/workspace/workspace-message-content";
 import { cn } from "@/lib/utils";
@@ -480,14 +481,14 @@ function WorkspaceRail({
         )}
       </div>
 
-      <div className="grid gap-1 p-2">
+      <div className="grid min-w-0 grid-cols-1 gap-1 p-2">
         <p className="px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground">Chats</p>
         {sessions.length > 0 ? (
-          <ul className="grid gap-0.5" aria-label="Sessions">
+          <ul className="grid min-w-0 grid-cols-1 gap-0.5" aria-label="Sessions">
             {sessions.map((session) => {
               const active = session.id === model.activeSessionId;
               return (
-                <li key={session.id}>
+                <li className="min-w-0" key={session.id}>
                   <ChatThreadItemFrame active={active}>
                     <ChatThreadItemButton
                       type="button"
@@ -596,6 +597,7 @@ function ConversationPanel({
 }) {
   const activeSession = model.sessions.find((session) => session.id === model.activeSessionId);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const rows = useMemo(() => groupActivity(model.messages), [model.messages]);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const lastTranscriptKey = useRef<string | undefined>(undefined);
@@ -677,12 +679,35 @@ function ConversationPanel({
             />
           ) : (
             <ol className="mx-auto grid w-full max-w-[1040px] gap-5" aria-label="Conversation messages" aria-live="polite">
-              {model.messages.map((message) => (
-                <li key={message.id} className={cn(message.pending && "opacity-70")}>
+              {rows.map((message) => message.role === "activity" ? (
+                <li key={message.id} className="min-w-0">
+                  <details className="chat-work-card">
+                    <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-2xl px-3 text-sm text-text-secondary hover:bg-bg-tertiary/45 focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                      <TerminalSquare aria-hidden="true" className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{activityTitle(message.steps)}</span>
+                      {message.failed && <span className="text-destructive">Failed</span>}
+                      <ChevronRight aria-hidden="true" className="chat-work-chevron size-4 shrink-0" />
+                    </summary>
+                    <ol className="grid gap-2 border-t p-3">
+                      {message.steps.map((step) => (
+                        <li key={step.id} className="min-w-0 rounded-xl bg-bg-primary p-3">
+                          <div className="mb-1 flex items-center gap-2 text-xs text-text-tertiary">
+                            <span>{step.activity === "command" ? "Command" : activityTitle([step])}</span>
+                            {step.failed && <span className="text-destructive">Failed</span>}
+                            {step.createdAt && <time className="ml-auto" dateTime={step.createdAt}>{formatTimestamp(step.createdAt)}</time>}
+                          </div>
+                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs [overflow-wrap:anywhere]">{step.content}</pre>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                </li>
+              ) : (
+                <li key={message.id} className={cn("min-w-0", message.pending && "opacity-70")}>
                   {message.role !== "user" ? (
                     <ChatMessageRow align="start">
                       <ChatAssistantMessageFrame>
-                        <ChatAssistantMessageHeader>
+                        <ChatAssistantMessageHeader className={message.role === "assistant" ? "sr-only" : message.failed ? "text-destructive" : ""}>
                           <span className="size-1.5 rounded-full bg-text-tertiary" aria-hidden="true" />
                           <span>{message.role === "system" ? "Activity" : "Mezair"}</span>
                           {message.createdAt ? <time dateTime={message.createdAt}>{formatTimestamp(message.createdAt)}</time> : null}
@@ -731,7 +756,7 @@ function ConversationPanel({
             <ChatComposerFooter className="items-end">
               <div className="min-w-0 flex-1">
                 {ready && (execution || onboarding) ? <ExecutionControlsBar controls={execution} onboarding={onboarding} targetLabel={targetLabel} /> : null}
-                <p className="px-1 pt-1 text-[0.6875rem] text-text-tertiary">Cmd/Ctrl + Enter to send.</p>
+                <p className="hidden px-1 pt-1 text-[0.6875rem] text-text-tertiary sm:block">Cmd/Ctrl + Enter to send.</p>
               </div>
               <button
                 type="button"
@@ -741,7 +766,7 @@ function ConversationPanel({
             disabled={!canSend || draft.trim().length === 0}
                 onClick={() => void onSend()}
               >
-                <Send className="size-4" aria-hidden="true" />
+                <ArrowUp className="size-4" aria-hidden="true" />
               </button>
             </ChatComposerFooter>
           </ChatComposerSurface>

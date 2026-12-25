@@ -74,12 +74,14 @@ export function parseMarkdownBlocks(content: string): MarkdownBlock[] {
     if (heading || list || rule || !line.trim()) {
       flush();
       if (heading) blocks.push({ kind: 'heading', content: heading[1] });
-      if (list)
+      if (list) {
+        const task = list[2].match(/^\[([ xX])\]\s+(.+)/);
         blocks.push({
           kind: 'list',
-          marker: list[1].length === 1 ? '•' : list[1],
-          content: list[2],
+          marker: task ? (task[1] === ' ' ? '☐' : '☑') : list[1].length === 1 ? '•' : list[1],
+          content: task ? task[2] : list[2],
         });
+      }
       if (rule) blocks.push({ kind: 'rule', content: '' });
     } else paragraph.push(line);
   }

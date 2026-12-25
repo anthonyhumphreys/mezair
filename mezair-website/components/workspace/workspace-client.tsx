@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { activityHint } from "./chat-activity";
 import { approvalIdFor, approvalView, parseApproval, type RawApproval } from "./approval";
 import { LockKeyhole, Unplug } from "lucide-react";
 
@@ -63,6 +64,8 @@ interface RawThread {
 }
 
 interface RawMessage {
+  activity?: string;
+  failed?: boolean;
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
@@ -194,7 +197,8 @@ function parseMessage(value: unknown): RawMessage | null {
     ? "assistant"
     : item?.role === "user" || item?.role === "assistant" || item?.role === "system" ? item.role : undefined;
   if (!id || content === undefined || !role) return null;
-  return { id, role, content, timestamp: stringValue(item?.timestamp) };
+  const display = role === "system" ? activityHint(event, content) : { content };
+  return display && { id, role, ...display, timestamp: stringValue(item?.timestamp) };
 }
 
 function parseSession(value: unknown): RawSession | null {
@@ -1021,7 +1025,7 @@ export function BrowserWorkspaceClient({
     const workflowModels: WorkspaceWorkflow[] = (dataIsCurrent ? workflows : []).map((run) => ({ id: run.id, name: run.templateName ?? run.templateId ?? "Workflow", state: workflowState(run.status), detail: run.error, updatedAt: run.updatedAt ?? run.createdAt }));
     const activeThreadId = threadModels.some((thread) => thread.id === selectedThreadId) ? selectedThreadId : undefined;
     const activeRepositoryId = repoModels.some((repo) => repo.id === selectedRepositoryId) ? selectedRepositoryId : undefined;
-    const messageModels = activeThreadId ? (history[activeThreadId] ?? []).map((message) => ({ id: message.id, role: message.role, content: message.content, createdAt: message.timestamp })) : [];
+    const messageModels = activeThreadId ? (history[activeThreadId] ?? []).map((message) => ({ id: message.id, role: message.role, content: message.content, activity: message.activity, failed: message.failed, createdAt: message.timestamp })) : [];
     const hasTerminalScope = auth.scopes.includes("terminal");
     const hasPreviewScope = auth.scopes.includes("preview");
     const terminalModel: WorkspaceTerminal | undefined = dataIsCurrent

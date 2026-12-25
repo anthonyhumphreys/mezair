@@ -21,13 +21,13 @@ The source code labels all fixture content as synthetic. The Acme workspace, its
 
 ## Homepage captures
 
-The hero wall uses card-sized crops: `factories-line-mobile`, `mesh-jobs-stream`, `mesh-session-move`, `agents-at-work-rail` and the `surface-*-mobile` crops, plus `companion-home`. The feature scene uses `factories-line`, `mesh-jobs-stream`, `companion-home` and `surface-review`, with narrower crops on phones. The feature switcher uses `surface-findings`, `surface-pipeline`, `surface-dependencies` and `factories-workflows`. Check these images before publishing, including after running the replay harness.
+The hero wall uses card-sized crops: `factories-line-mobile`, `mesh-jobs-stream`, `mesh-session-move`, `agents-at-work-rail` and the `surface-*-mobile` crops, plus `companion-home`. The feature scene uses `factories-line`, `mesh-jobs-stream`, `companion-chat` and `surface-review`, with narrower crops on phones. The feature switcher uses `surface-findings`, `surface-pipeline`, `surface-dependencies` and `factories-workflows`. Check these images before publishing, including after running the replay harness.
 
 A manifest entry with `appWorkingTree: true` was captured from uncommitted source on top of `appCommit`; that commit alone does not reproduce the image.
 
 ## Companion captures
 
-`companion-home`, on the Sync & Mesh page, is the real Mezair Companion iPhone app (`mezair-app/mobile`) running in the iOS simulator. It isn't produced by `capture-screens.mjs`: its manifest entry has `source: "simulator"`, and full runs keep it.
+`companion-home` on the hero wall and `companion-chat` in the feature scene and on the Sync & Mesh page show the real Mezair Companion iPhone app (`mezair-app/mobile`) running in the iOS simulator. It isn't produced by `capture-screens.mjs`: its manifest entry has `source: "simulator"`, and full runs keep it.
 
 1. Build and install a development build once: `pnpm --dir mobile exec expo run:ios` from `mezair-app`.
 2. Serve it with the synthetic host. `mobile/lib/sample-host.ts` pairs a fake "Dana's MacBook Pro" and answers its companion routes. It only loads in development builds.
@@ -50,6 +50,8 @@ A manifest entry with `appWorkingTree: true` was captured from uncommitted sourc
    xcrun simctl io booted screenshot /tmp/companion-home.png
    cwebp -q 86 -crop 0 0 1206 1940 /tmp/companion-home.png -o public/screens/companion-home.webp
    ```
+
+For `companion-chat`, open the CDN signer thread in the sample workspace. Capture the full dark-mode screen with both activity groups collapsed and use `cwebp -q 90` without cropping.
 
 To reach another tab, send `xcrun simctl openurl booted mezair-companion:///approvals`. The simulator asks before opening the link, so press Open in DeviceHub.
 

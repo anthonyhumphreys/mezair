@@ -20,8 +20,8 @@ type Beat = {
 const beats: Beat[] = [
   {
     name: "Software factories",
-    title: "Label an issue. Get a pull request.",
-    body: "A software factory builds the change, runs the checks and waits for your approval to merge. In beta.",
+    title: "Pull requests that write themselves.",
+    body: "A software factory picks up new issues with your chosen label, builds the changes and runs the checks. You approve the merge. In beta.",
     link: ["Set up a factory", "/docs/desktop/software-factories"],
     wide: "factories-line",
     narrow: "factories-line-mobile",
@@ -30,8 +30,8 @@ const beats: Beat[] = [
   },
   {
     name: "Sync & Mesh",
-    title: "Harness the other machines.",
-    body: "Your laptop shouldn’t do all the pulling. Send jobs to the Mac in the office or the Linux box under the desk, and watch the output live.",
+    title: "Put every machine to work.",
+    body: "Sync your setup across computers. Send a job from your laptop to the Linux box under your desk and watch the output live.",
     link: ["Explore Sync & Mesh", "/sync"],
     wide: "mesh-jobs-stream",
     narrow: "mesh-jobs-stream",
@@ -40,11 +40,11 @@ const beats: Beat[] = [
   },
   {
     name: "iPhone companion",
-    title: "Approve it from the sofa.",
-    body: "See what’s running and what’s waiting for you, then give the next step a yes from your iPhone.",
+    title: "Pick up the thread.",
+    body: "Start on Desktop. From your iPhone, see what ran, ask a follow-up or approve the next step.",
     link: ["Meet the companion", "/docs/desktop/companion-surfaces"],
-    wide: "companion-home",
-    narrow: "companion-home",
+    wide: "companion-chat",
+    narrow: "companion-chat",
     zoom: [0.04, 0.04],
     focus: "50% 45%",
     kind: "phone"

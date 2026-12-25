@@ -335,3 +335,21 @@ test("browser approvals keep commands, policy and origin separate across session
   assert.ok(approvalView(parseApproval({ ...request, policy: { requiresFullReview: true } })).reviewInDesktop);
   assert.equal(parseApproval({ requestKey: "123" }), null);
 });
+
+test("activity groups keep replies, user text and failed outcomes visible", async () => {
+  const { activityHint, groupActivity, activityTitle } = await import("../components/workspace/chat-activity.ts");
+  const command = activityHint({type:"command_exec",exitCode:0}, "pnpm build");
+  const failure = activityHint({type:"command_exec",exitCode:1}, "pnpm test");
+  const rows = groupActivity([
+    {id:"1", role:"user", content:"turn_outcome"},
+    {id:"2", role:"system", ...command},
+    {id:"3", role:"system", ...failure},
+    {id:"4", role:"assistant", content:"One test failed."},
+    {id:"5", role:"system", ...activityHint({type:"turn_outcome",turnOutcome:"failed"}, "turn_outcome")},
+  ]);
+  assert.deepEqual(rows.map(row => row.role), ["user","activity","assistant","system"]);
+  assert.equal(rows[1].failed, true);
+  assert.equal(activityTitle(rows[1].steps), "Ran 2 commands");
+  assert.equal(rows[3].content, "Run failed");
+  assert.equal(activityHint({type:"turn_outcome",turnOutcome:"completed"}, "turn_outcome"), null);
+});

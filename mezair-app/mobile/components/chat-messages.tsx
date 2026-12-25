@@ -1,9 +1,20 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import { Image } from 'expo-image';
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ScrollView, Text, TouchableOpacity, View, type TextStyle } from 'react-native';
+import {
+  Alert,
+  Linking,
+  ScrollView,
+  Text,
+  TouchableOpacity,
+  View,
+  type TextStyle,
+} from 'react-native';
 import { attachmentIcon, formatBytes } from '@/components/chat-composer';
 import { companionColors } from '@/components/companion-ui';
+import { parseChatMarkdown } from '../../src/shared/chat-markdown-parser';
+import { parseWebLink } from '../../src/shared/markdown-link';
+import { inlineRuns } from '@/lib/chat-inline';
 import { parseMarkdownBlocks } from '@/lib/chat-markdown';
 import type { OptimisticMessage } from '@/lib/chat-timeline';
 import {
@@ -26,14 +37,15 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <View style={[messageBubbleStyle, user && userBubbleStyle]}>
-      <View style={messageHeaderStyle}>
-        <Text style={[messageRoleStyle, user && userRoleStyle]}>{user ? 'You' : 'Mezair'}</Text>
-        <Text style={messageTimeStyle}>{messageTime(message.timestamp)}</Text>
-      </View>
       <MarkdownBody content={message.content} />
       {message.attachments?.length ? (
         <MessageAttachmentGrid attachments={message.attachments} connection={connection} />
       ) : null}
+      {user && (
+        <Text style={[messageTimeStyle, { alignSelf: 'flex-end' }]}>
+          {messageTime(message.timestamp)}
+        </Text>
+      )}
       {hasMetadata && (
         <View style={messageMetaStyle}>
           {message.citations?.length ? (
@@ -179,22 +191,36 @@ function MarkdownBody({ content }: { content: string }) {
 }
 
 function renderInlineMarkdown(content: string) {
-  return content.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
-        <Text key={index} style={inlineCodeStyle}>
-          {part.slice(1, -1)}
-        </Text>
-      );
-    }
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <Text key={index} style={{ fontWeight: '600' }}>
-          {part.slice(2, -2)}
-        </Text>
-      );
-    }
-    return part;
+  if (!/[\\`*_~[<&:]/.test(content) && !content.includes('www.')) return content;
+  return inlineRuns(parseChatMarkdown(content), content).map((run, index) => {
+    const href = run.url && parseWebLink(run.url)?.href;
+    return (
+      <Text
+        key={index}
+        style={[
+          run.bold && { fontWeight: '600' },
+          run.italic && { fontStyle: 'italic' },
+          run.code && inlineCodeStyle,
+          href
+            ? {
+                color: companionColors.blue,
+                textDecorationLine: run.deleted ? 'underline line-through' : 'underline',
+              }
+            : run.deleted && { textDecorationLine: 'line-through' },
+        ]}
+        accessibilityRole={href ? 'link' : undefined}
+        accessibilityHint={href || undefined}
+        onPress={
+          href
+            ? () => {
+                void Linking.openURL(href).catch(() => Alert.alert('Could not open link', href));
+              }
+            : undefined
+        }
+      >
+        {run.text}
+      </Text>
+    );
   });
 }
 
@@ -292,36 +318,26 @@ function MessageAttachmentCard({
   );
 }
 
-const messageBubbleStyle = { gap: 10, paddingVertical: 6 };
+const messageBubbleStyle = { gap: 6, paddingVertical: 2 };
 const userBubbleStyle = {
   alignSelf: 'flex-end' as const,
   maxWidth: '92%' as const,
-  padding: 14,
-  borderRadius: 18,
-  borderBottomRightRadius: 5,
+  paddingHorizontal: 16,
+  paddingVertical: 12,
+  borderRadius: 22,
+  borderCurve: 'continuous' as const,
+  borderBottomRightRadius: 9,
   backgroundColor: companionColors.cyanSoft,
   borderWidth: 1,
   borderColor: companionColors.cyanBorder,
 };
 const failedBubbleStyle = { borderColor: companionColors.redBorder };
-const messageHeaderStyle = {
-  flexDirection: 'row' as const,
-  justifyContent: 'space-between' as const,
-  alignItems: 'center' as const,
-  gap: 10,
-};
-const messageRoleStyle = {
-  color: companionColors.subtle,
-  fontWeight: '600' as const,
-  fontSize: 12,
-};
-const userRoleStyle = { color: companionColors.blue };
 const messageTimeStyle = {
   color: companionColors.faint,
   fontSize: 12,
   fontVariant: ['tabular-nums'],
 } satisfies TextStyle;
-const messageTextStyle = { color: companionColors.ink, lineHeight: 23, fontSize: 16 };
+const messageTextStyle = { color: companionColors.ink, lineHeight: 25, fontSize: 17 };
 const markdownHeadingStyle = {
   color: companionColors.ink,
   fontSize: 19,

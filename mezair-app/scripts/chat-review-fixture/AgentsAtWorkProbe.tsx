@@ -27,14 +27,14 @@ import '../../src/renderer/styles/global.css';
  * Serve: pnpm exec vite --config scripts/chat-review.vite.config.ts --host 127.0.0.1 --port 4180
  * Open:  http://127.0.0.1:4180/agents-at-work.html   (add ?picker to open the model picker)
  *
- * The active thread uses Cursor; the other threads use Codex, Claude Code and
+ * The active thread uses Codex; the other threads use Codex, Claude Code and
  * Devin. The rail shows each thread's state but not its agent.
  */
 
 localStorage.clear();
 document.documentElement.dataset.theme = 'dark';
 // A natural mix of thread access. Badges and the composer chip name each level by
-// the mode the selected agent (Cursor) applies: Ask, Agent or Full access.
+// the mode the selected agent (Codex) applies: Ask, Agent or Full access.
 localStorage.setItem(
   'mezair:chat-thread-access:v1:ws-acme',
   JSON.stringify({
@@ -105,7 +105,7 @@ const SEEDS: ThreadSeed[] = [
   },
   {
     id: ACTIVE_THREAD,
-    agent: 'cursor',
+    agent: 'codex',
     title: 'Search input loses focus after filters update',
     attentionState: 'complete',
     attentionUpdatedAt: ago(6),
@@ -201,7 +201,7 @@ const EVENTS: CodexEvent[] = [
 
 const event = (value: CodexEvent): ChatEntry => ({
   kind: 'event',
-  event: { ...value, sessionId: 'fixture-cursor-session', agentLabel: 'Cursor' },
+  event: { ...value, sessionId: 'fixture-codex-session', agentLabel: 'Codex' },
 });
 
 const ENTRIES: ChatEntry[] = [
@@ -227,22 +227,22 @@ const ENTRIES: ChatEntry[] = [
 /** Synthetic model catalogs, built with the production option builder. */
 const MODEL_OPTIONS = buildChatModelOptions(
   ['codex', 'claude', 'cursor', 'devin'],
-  'cursor',
-  'composer-2',
+  'codex',
+  'gpt-6.3-astra',
   {
     installed: true,
     models: [
       {
-        id: 'gpt-6.1-sol',
-        displayName: 'GPT-6.1 Sol',
+        id: 'gpt-6.3-astra',
+        displayName: 'GPT-6.3 Astra',
         description: 'Frontier agentic coding model.',
-        supportedReasoningEfforts: ['medium', 'high', 'xhigh'],
-        defaultReasoningEffort: 'xhigh',
+        supportedReasoningEfforts: ['medium', 'high', 'xhigh', 'persistent'],
+        defaultReasoningEffort: 'persistent',
         serviceTiers: [],
       },
     ],
   } as never,
-  { installed: true, models: [{ id: 'composer-2', label: 'Composer 2' }] },
+  { installed: true, models: [] },
   null,
   { installed: true, authenticated: true, models: [{ id: 'swe-2', label: 'SWE-2' }] },
   { installed: true, models: [{ id: 'opus', label: 'Opus' }] } as never,
@@ -264,7 +264,7 @@ const api = (parts: string[] = []): unknown =>
           chatBusyEnter: 'guide',
           chatLayout: 'classic',
           enabledLlmProviders: ['codex', 'claude', 'cursor', 'devin'],
-          llmProvider: 'cursor',
+          llmProvider: 'codex',
           theme: 'dark',
         });
       if (path === 'syncRuntime.hasRemoteChatBinding') return Promise.resolve(false);
@@ -316,19 +316,19 @@ function Probe() {
     historyReady: true,
     historyHasEarlier: false,
     historyLoadingEarlier: false,
-    model: 'composer-2',
-    modelProvider: 'cursor',
+    model: 'gpt-6.3-astra',
+    modelProvider: 'codex',
     modelOptions: MODEL_OPTIONS,
     modelPickerPreferences: { style: 'dropdown', presets: [] },
-    reasoningLevel: 'medium',
+    reasoningLevel: 'persistent',
     reasoningOptions: [],
     collaborationMode: 'default',
     session: {
-      id: 'fixture-cursor-session',
+      id: 'fixture-codex-session',
       repoId: repo.id,
       appThreadId: threadId,
       personaId: 'coder',
-      provider: 'cursor',
+      provider: 'codex',
       status: 'ready',
       startedAt: ago(9),
       capabilities: { followUp: { queue: true, guide: false } },
@@ -382,7 +382,7 @@ window.setTimeout(expandThreads, 300);
 window.setTimeout(() => (document.activeElement as HTMLElement | null)?.blur(), 1500);
 
 // `?picker` opens the composer's model picker once the view has settled, then
-// scrolls its list past the selected Cursor models so the other agents show.
+// scrolls its list past the selected Codex models so the other agents show.
 if (new URLSearchParams(window.location.search).has('picker')) {
   const open = () => {
     const trigger = document.querySelector<HTMLButtonElement>(

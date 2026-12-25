@@ -28,7 +28,7 @@ const permissions = {
 const SHORTCUTS_FILE = `${GROUP_NAME}/MezairDriveShortcuts.swift`;
 
 function withMezairDriveModeCarPlay(config) {
-  const carPlayEnabled = process.env.MEZAIR_ENABLE_CARPLAY === 'true';
+  const carPlayEnabled = process.env.MEZAIR_ENABLE_CARPLAY !== 'false';
   const shortcutsEnabled = process.env.MEZAIR_ENABLE_SIRI_SHORTCUTS === 'true';
 
   // Expo can reuse an existing native project when a flag changes.
@@ -112,6 +112,15 @@ function withMezairDriveModeCarPlay(config) {
     )) {
       const settings = build.buildSettings;
       if (carPlayEnabled || shortcutsEnabled) settings.SWIFT_VERSION ??= '5.0';
+      // Preserve explicit distribution signing, but let Xcode pick the team
+      // profile when a fresh Expo project has no Release signing style.
+      if (
+        carPlayEnabled &&
+        build.name === 'Release' &&
+        !settings.PROVISIONING_PROFILE_SPECIFIER &&
+        !settings[DEVICE_PROFILE]
+      )
+        settings.CODE_SIGN_STYLE ??= 'Automatic';
       if (build.name !== 'Debug') continue;
       if (carPlayEnabled) {
         settings[DEVICE_SIGNING] = 'Manual';

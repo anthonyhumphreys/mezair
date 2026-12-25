@@ -78,7 +78,36 @@ export function interpretCall(
   return { tool: call.tool, text: call.text.trim(), sources: selected, proposals };
 }
 
-export async function coordinate(request: ConductorRequest): Promise<Briefing> {
+export function coordinate(request: ConductorRequest): Promise<Briefing> {
+  return briefing(request);
+}
+
+// Accept only explicit targets. Never interpret a missing or stale workspace as all workspaces.
+export async function voiceBriefing(input: unknown, allowed: string[] = []) {
+  if (!input || typeof input !== 'object') throw new Error('Invalid voice request.');
+  const { target, workspaceId, message, history } = input as Record<string, unknown>;
+  if (
+    !validText(message, 800) ||
+    !Array.isArray(history) ||
+    history.length > 6 ||
+    !history.every((line) => validText(line, 1000))
+  )
+    throw new Error('Invalid voice turn.');
+  let ids: string[];
+  if (
+    target === 'workspace' &&
+    validText(workspaceId, 256) &&
+    (!allowed.length || allowed.includes(workspaceId))
+  ) {
+    ids = [workspaceId];
+  } else if (target === 'conductor' && workspaceId === undefined) {
+    ids = allowed;
+  } else throw new Error('Invalid voice destination.');
+  const reply = await briefing({ message, history }, ids);
+  return { answer: reply.text.slice(0, 600) };
+}
+
+async function briefing(request: ConductorRequest, voiceScope?: string[]): Promise<Briefing> {
   if (
     !validText(request?.message, 3000) ||
     !Array.isArray(request.history) ||
@@ -86,17 +115,23 @@ export async function coordinate(request: ConductorRequest): Promise<Briefing> {
     !request.history.every((line) => validText(line, 2000))
   )
     throw new Error('Invalid Conductor request.');
-  const repos = destinations();
-  const workspaces = listWorkspaces();
+  const workspaces = listWorkspaces().filter(
+    (w) => !voiceScope?.length || voiceScope.includes(w.id),
+  );
+  if (voiceScope && !workspaces.length) throw new Error('Workspace unavailable.');
+  const visible = (id: string) => !voiceScope || workspaces.some((w) => w.id === id);
+  const repos = destinations().filter((repo) => visible(repo.workspaceId));
   const names = new Map(workspaces.map((w) => [w.id, w.name]));
-  const activity = getThreadActivity().map(({ workspaceId, route, title, status, detail }) => ({
-    workspaceId,
-    route,
-    title,
-    status,
-    detail,
-    workspace: names.get(workspaceId) ?? '',
-  }));
+  const activity = getThreadActivity()
+    .filter((item) => visible(item.workspaceId))
+    .map(({ workspaceId, route, title, status, detail }) => ({
+      workspaceId,
+      route,
+      title,
+      status,
+      detail,
+      workspace: names.get(workspaceId) ?? '',
+    }));
   const runs = getDb()
     .prepare(
       `SELECT id, workspace_id, template_name, status FROM workflow_runs
@@ -107,14 +142,16 @@ export async function coordinate(request: ConductorRequest): Promise<Briefing> {
     .all() as Array<{ id: string; workspace_id: string; template_name: string; status: string }>;
   const rows = [
     ...activity,
-    ...runs.map((run) => ({
-      workspaceId: run.workspace_id,
-      workspace: names.get(run.workspace_id) ?? '',
-      title: run.template_name,
-      status: run.status,
-      detail: 'Workflow',
-      route: '/workflows?run=' + encodeURIComponent(run.id),
-    })),
+    ...runs
+      .filter((run) => visible(run.workspace_id))
+      .map((run) => ({
+        workspaceId: run.workspace_id,
+        workspace: names.get(run.workspace_id) ?? '',
+        title: run.template_name,
+        status: run.status,
+        detail: 'Workflow',
+        route: '/workflows?run=' + encodeURIComponent(run.id),
+      })),
   ];
   const data = JSON.stringify({
     workspaces: workspaces.map((w) => w.name),
@@ -130,11 +167,15 @@ export async function coordinate(request: ConductorRequest): Promise<Briefing> {
     message: request.message,
   });
   if (data.length > 80000) throw new Error('Too much activity for one Conductor request.');
-  const raw = await callLlm(instructions + '\n' + data, 3000, 0.1, 0, {
+  const prompt = voiceScope
+    ? instructions +
+      ' Voice conversation. Answer the spoken question about only the supplied workspaces in two short sentences of plain speech. No proposals, Markdown, paths or commands. Do not claim to take actions.'
+    : instructions;
+  const raw = await callLlm(prompt + '\n' + data, 3000, 0.1, 0, {
     taskClass: 'simple-json',
     textOnly: true,
     priority: 'foreground',
-    timeoutMs: 90000,
+    timeoutMs: voiceScope ? 30000 : 90000,
   });
   return interpretCall(raw, rows, repos);
 }

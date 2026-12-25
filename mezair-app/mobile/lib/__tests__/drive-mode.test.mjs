@@ -239,13 +239,13 @@ test('reports all workspaces once, independently of the optional notes destinati
   await tick();
   assert.equal(f.scope.calls.at(-1).params.workspaceId, 'studio');
   assert.equal(f.scope.replies.at(-1).value.saved, true);
-  const removing = f.syncDriveWorkspaces(connection, ['home', 'other']);
+  const removing = syncRoster(f, connection, ['home', 'other']);
   // A Settings read started in the same render must wait for the roster write.
   const settings = await f.driveSetup();
   await removing;
   assert.equal(settings.notes, false);
   assert.equal(settings.workspaceId, undefined);
-  await f.syncDriveWorkspaces(connection, ['home', 'studio']);
+  await syncRoster(f, connection, ['home', 'studio']);
   assert.equal((await f.driveSetup()).notes, false);
   f.emit(write);
   await tick();
@@ -274,19 +274,81 @@ test('paired updates use the live workspace roster, never another host or an old
     workspaceId: new URL(url).searchParams.get('workspaceId'),
   });
   await f.enableDrive(paired, ['ws']);
-  await f.syncDriveWorkspaces({ ...paired, token: 'different' }, ['other']);
+  await syncRoster(f, { ...paired, token: 'different' }, ['other']);
   assert.deepEqual((await f.driveSetup()).workspaceIds, ['ws']);
-  await f.syncDriveWorkspaces(paired, ['ws', 'added']);
+  await syncRoster(f, paired, ['ws', 'added']);
   f.emit(turn);
   await tick();
   assert.equal(f.scope.replies[0].value.running, 6);
   const legacy = { ...(await f.driveSetup()), workspaceIds: undefined, workspaceId: 'ws' };
   f.scope.store.set('mezair.drive.setup.v2', JSON.stringify(legacy));
-  await f.syncDriveWorkspaces(paired, ['ws', 'added']);
+  await syncRoster(f, paired, ['ws', 'added']);
   f.emit(turn);
   await tick();
   assert.equal(f.scope.replies[1].value.running, 3);
+  assert.deepEqual(f.scope.settings.workspaces, [{ id: 'ws', name: 'ws' }]);
+  assert.equal(f.scope.settings.pinned, true);
+  f.emit({ ...turn, target: 'conductor', message: 'Update', history: [] });
+  await tick();
+  assert.equal(f.scope.replies.at(-1).value.failure, 'denied');
+  f.scope.direct = { answer: 'Scoped.' };
+  f.emit({ ...turn, target: 'workspace', workspaceId: 'ws', message: 'Update', history: [] });
+  await tick();
+  assert.equal(f.scope.replies.at(-1).value.answer, 'Scoped.');
   await f.checkDriveSelection({ ...paired, token: 'rotated' });
   assert.equal(await f.driveSetup(), null);
+  f.stop();
+});
+
+function syncRoster(f, host, ids) {
+  return f.connectDrive(
+    host,
+    ids.map((id) => ({ id, name: id })),
+  );
+}
+
+test('a live roster configures voice without setup and routes scoped follow-ups via Mesh', async () => {
+  const f = await fixture();
+  await f.connectDrive(connection, [{ id: 'ws', name: 'Studio', repos: ['private'] }]);
+  assert.deepEqual(f.scope.settings.workspaces, [{ id: 'ws', name: 'Studio' }]);
+  assert.equal(f.scope.settings.notes, false);
+  assert.equal(f.scope.calls.length, 0);
+  const chat = {
+    target: 'workspace',
+    workspaceId: 'ws',
+    message: 'What changed?',
+    history: ['You: Update', 'Mezair: Two tests failed'],
+  };
+  f.scope.result = { answer: 'The tests passed.', private: 'hidden' };
+  f.emit({ ...turn, ...chat });
+  await tick();
+  assert.deepEqual(f.scope.calls[0], {
+    op: 'read.carplay-snapshot',
+    params: { ...chat, voice: 2 },
+  });
+  assert.deepEqual(f.scope.replies[0].value, { answer: 'The tests passed.' });
+  await syncRoster(f, connection, ['other']);
+  f.emit({ ...turn, ...chat });
+  await tick();
+  assert.equal(f.scope.calls.length, 1);
+  assert.deepEqual(f.scope.replies.at(-1).value, { failure: 'denied' });
+  await syncRoster(f, connection, []);
+  assert.equal(await f.driveSetup(), null);
+  f.stop();
+});
+
+test('direct CarPlay sends only the selected conversation and does not replay cancelled turns', async () => {
+  const f = await fixture();
+  await syncRoster(f, { ...connection, authMode: 'paired', token: 'test' }, ['ws']);
+  f.scope.direct = { answer: 'Nothing pending.' };
+  const chat = { target: 'conductor', message: 'What needs me?', history: [] };
+  f.emit({ ...turn, ...chat });
+  await tick();
+  assert.equal(f.scope.calls[0].url, 'https://mac/api/carplay/chat');
+  assert.deepEqual(JSON.parse(f.scope.calls[0].options.body), chat);
+  f.emit({ ...turn, ...chat });
+  f.emit({ cancel: turn.requestId });
+  await tick();
+  assert.equal(f.scope.calls.length, 1);
   f.stop();
 });

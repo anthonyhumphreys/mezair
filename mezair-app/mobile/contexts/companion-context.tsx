@@ -58,7 +58,7 @@ import {
   checkDriveSelection,
   disableDrive,
   subscribeDrive,
-  syncDriveWorkspaces,
+  connectDrive,
 } from '@/lib/drive-mode-bridge';
 import { createRefreshQueue, sessionEnded } from '@/lib/mesh-refresh';
 import { shareStructure } from '@/lib/structural-share';
@@ -243,11 +243,13 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       try {
         const nextOverview = await fetchOverview(connection, workspaceId, refreshProviders);
         if (requestId !== overviewRequestIdRef.current) return;
-        const ids = nextOverview.workspaces.map((workspace) => workspace.id).sort();
-        const roster = JSON.stringify([connection.id, ids]);
+        const roster = JSON.stringify([
+          connection.id,
+          nextOverview.workspaces.map(({ id, name }) => [id, name]),
+        ]);
         if (lastDriveRoster.current !== roster) {
           lastDriveRoster.current = roster;
-          void syncDriveWorkspaces(connection, ids).catch(() => {
+          void connectDrive(connection, nextOverview.workspaces).catch(() => {
             if (lastDriveRoster.current === roster) lastDriveRoster.current = null;
           });
         }

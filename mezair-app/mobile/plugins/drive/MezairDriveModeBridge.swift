@@ -5,7 +5,7 @@ import Speech
 import UIKit
 
 // One in-flight turn for the whole app. Only the opaque setup revision and
-// display preferences are persisted here. The companion owns authentication.
+// workspace labels and preferences are persisted here. The companion owns authentication.
 @MainActor
 final class DriveChannel {
   static let shared = DriveChannel()
@@ -107,6 +107,7 @@ final class MezairDriveModeBridge: RCTEventEmitter {
         SFSpeechRecognizer.requestAuthorization { status in
           DispatchQueue.main.async {
             guard status == .authorized else { resolve("Allow speech recognition in Settings to use Drive Mode."); return }
+            NotificationCenter.default.post(name: DriveChannel.changed, object: nil)
             resolve(DriveVoiceCoordinator.ready ? nil : "On-device English recognition is unavailable. Check your language and speech downloads.")
           }
         }

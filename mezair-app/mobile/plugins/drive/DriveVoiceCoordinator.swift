@@ -15,6 +15,9 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     return recognizer.supportsOnDeviceRecognition && recognizer.isAvailable
   }
 
+  private let target: String
+  private let workspace: String?
+  private var history: [String] = []
   private let sample: Bool
   private let state: (String) -> Void
   private var finished: (() -> Void)?
@@ -33,7 +36,9 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
   private var cached: (DriveCounts, Date)?
   private var waiting = false
 
-  init(sample: Bool, state: @escaping (String) -> Void, finished: @escaping () -> Void) {
+  init(sample: Bool, target: String = "status", workspace: String? = nil, state: @escaping (String) -> Void, finished: @escaping () -> Void) {
+    self.target = target
+    self.workspace = workspace
     self.sample = sample
     self.state = state
     self.finished = finished
@@ -77,6 +82,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     afterSpeech = nil
     synth.stopSpeaking(at: .immediate)
     releaseAudio()
+    history.removeAll()
     cached = nil
     conversation = DriveConversation(alias: "", notes: false)
     done()
@@ -155,8 +161,9 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
         if result.isFinal {
           self.turn += 1
           self.stopInput()
-          let action = self.conversation.understand(result.bestTranscription.formattedString)
-          self.handle(action)
+          let words = result.bestTranscription.formattedString
+          if self.target == "status" { self.handle(self.conversation.understand(words)) }
+          else { self.ask(words) }
         } else if self.input != nil && !result.bestTranscription.formattedString.isEmpty {
           self.silence?.cancel()
           self.silence = self.later(0.9) { $0.finishInput() }
@@ -185,6 +192,30 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     recognition?.cancel()
     recognition = nil
     listener = nil
+  }
+
+  private func ask(_ words: String) {
+    let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+    let command = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+    if command.isEmpty || ["stop", "cancel", "goodbye", "end", "end conversation", "never mind"].contains(command) {
+      end()
+      return
+    }
+    if ["repeat", "say that again"].contains(command), let last = history.last {
+      handle(.speak(String(last.dropFirst("Mezair: ".count))))
+      return
+    }
+    guard text.utf16.count <= 800 else { handle(.speak("Please ask a shorter question.")); return }
+    var turn: [String: Any] = ["target": target, "message": text, "history": history]
+    if let workspace { turn["workspaceId"] = workspace }
+    request(turn) { owner, result in
+      guard let answer = result["answer"] as? String else {
+        owner.speak("I couldn’t get an answer. Check your Mac and device access when parked.") { [weak owner] in owner?.end() }
+        return
+      }
+      owner.history = Array((owner.history + ["You: " + text, "Mezair: " + answer]).suffix(6))
+      owner.handle(.speak(answer))
+    }
   }
 
   private func handle(_ action: DriveConversation.Action) {
@@ -243,7 +274,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
         owner?.state("Checking")
       }
     }
-    later(8) { owner in
+    later(payload["message"] == nil ? 8 : 40) { owner in
       guard owner.waiting else { return }
       DriveChannel.shared.cancel()
       complete(["failure": "offline"])

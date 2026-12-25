@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { coordinate, interpretCall, launchInvestigation } from '../conductor.service';
+import {
+  voiceBriefing,
+  coordinate,
+  interpretCall,
+  launchInvestigation,
+} from '../conductor.service';
 import { callLlm } from '../llm.service';
 import { startConductorRun } from '../workflow.service';
 
@@ -12,7 +17,12 @@ const report = {
 };
 vi.mock('../llm.service', () => ({ callLlm: vi.fn() }));
 vi.mock('../workflow.service', () => ({ startConductorRun: vi.fn(() => ({ id: 'run' })) }));
-vi.mock('../workspace.service', () => ({ listWorkspaces: () => [{ id: 'w', name: 'Site' }] }));
+vi.mock('../workspace.service', () => ({
+  listWorkspaces: () => [
+    { id: 'w', name: 'Site' },
+    { id: 'other', name: 'Unrelated' },
+  ],
+}));
 vi.mock('../workspace-activity.service', () => ({
   getThreadActivity: () => [
     {
@@ -72,5 +82,41 @@ describe('Conductor', () => {
   it('accepts a decision without work', () => {
     const question = { tool: 'ask', text: 'Which repo?', sources: [], proposals: [] };
     expect(interpretCall(JSON.stringify(question), [], [])).toEqual(question);
+  });
+});
+
+describe('voice scope', () => {
+  const question = {
+    target: 'workspace',
+    workspaceId: 'w',
+    message: 'What needs attention?',
+    history: ['You: Help'],
+  };
+  it('limits context to a workspace and returns speech without executable proposals', async () => {
+    vi.mocked(callLlm).mockResolvedValueOnce(JSON.stringify(report));
+    const answer = await voiceBriefing(question);
+    expect(answer).toEqual({ answer: report.text });
+    const [prompt, , , , options] = vi.mocked(callLlm).mock.calls.at(-1)!;
+    expect(prompt).not.toContain('Unrelated');
+    expect(prompt).toContain('Approval needed');
+    expect(options?.textOnly).toBe(true);
+  });
+  it('limits Conductor to the active grant, including sources and destinations', async () => {
+    vi.mocked(callLlm).mockResolvedValueOnce(
+      JSON.stringify({ tool: 'report', text: 'No updates.', sources: [], proposals: [] }),
+    );
+    await voiceBriefing({ target: 'conductor', message: 'Update', history: [] }, ['other']);
+    const [prompt] = vi.mocked(callLlm).mock.calls.at(-1)!;
+    expect(prompt).toContain('Unrelated');
+    expect(prompt).not.toContain('Approval needed');
+    expect(prompt).not.toContain('Site');
+  });
+  it('never broadens an expired, ambiguous or unauthorized destination', async () => {
+    const before = vi.mocked(callLlm).mock.calls.length;
+    await expect(voiceBriefing(question, ['other'])).rejects.toThrow();
+    await expect(voiceBriefing({ ...question, workspaceId: 'gone' })).rejects.toThrow();
+    await expect(voiceBriefing({ ...question, target: 'conductor' })).rejects.toThrow();
+    await expect(voiceBriefing({ ...question, history: Array(7).fill('x') })).rejects.toThrow();
+    expect(vi.mocked(callLlm).mock.calls.length).toBe(before);
   });
 });

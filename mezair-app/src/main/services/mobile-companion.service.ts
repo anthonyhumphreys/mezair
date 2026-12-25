@@ -1225,6 +1225,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   if (pathParts[0] === 'api' && pathParts[1] === 'carplay') {
+    if (req.method === 'POST' && url.pathname === '/api/carplay/chat') {
+      const { voiceBriefing } = await import('./conductor.service.js');
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, await voiceBriefing(await readJsonBody<unknown>(req)));
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/api/carplay/voice') {
       res.setHeader('Cache-Control', 'no-store');
       const canSave = authn.auth.kind === 'paired' || authn.auth.tier === 'steer';

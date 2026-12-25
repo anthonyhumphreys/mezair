@@ -1,14 +1,14 @@
 # Mezair Drive Mode voice experience
 
-**Proposed first release** · iPhone companion · CarPlay Voice Based Conversation
+**Original status and notes pilot** · iPhone companion · CarPlay Voice Based Conversation
 
 A driver should be able to ask what needs attention, ask a follow-up and leave a note for later
 without reading the screen or unlocking the phone. Use all workspaces on the active Mac for status.
-Choose a destination on the iPhone only for optional notes. Keep the feature opt-in behind `MEZAIR_ENABLE_CARPLAY`.
+Choose a destination on the iPhone only for optional notes. For the current default voice experience, see [CarPlay setup](mezair-drive-mode-carplay.md).
 
 ## A typical drive
 
-The first control on Mezair’s CarPlay screen is **Talk to Mezair**. Selecting it starts a short
+Choose **Status and notes** on the CarPlay screen for this example. Selecting it starts a short
 listening cue. The parked setup teaches the cue. In the car, Mezair listens immediately after it. In
 this example the driver has named the workspace “Studio.”
 
@@ -61,13 +61,13 @@ Follow the
 for the iOS 26.4 minimum, voice-first launch, microphone indicator and audio-session rules. Preserve
 the regular phone app on older iOS versions.
 
-1. **Set up while parked.** On the iPhone, connect to the Mac, enable Drive Mode,
+1. **Set up while parked.** On the iPhone, connect to the Mac,
    review what can be spoken aloud, grant microphone and speech permissions and try a sample
    question. Support
    [locked-phone operation](https://developer.apple.com/design/human-interface-guidelines/carplay)
    throughout. If setup is incomplete, leave the microphone off and show “Finish Drive Mode setup on
    your iPhone when parked.”
-2. **Start deliberately.** Use a minimal `CPListTemplate` with Talk to Mezair first. Present
+2. **Start deliberately.** Use a minimal `CPListTemplate` with Conductor first, then workspaces and Status and notes. Present
    [CPVoiceControlTemplate](https://developer.apple.com/documentation/carplay/cpvoicecontroltemplate)
    before capturing audio. Do not listen merely because a car connects. Use the system template for
    Listening, Checking, Speaking and Confirming. Speak answers without rendering transcripts,
@@ -91,15 +91,13 @@ with a visible state change. Let the system handle volume and routing.
 
 - **Nothing waiting** — “No requests need you. Two sessions are running.”
 - **Follow-up** — “And how many are blocked?” → “Three sessions are waiting on five requests.”
-- **Slow response** — “Checking your Mac.” Say it once after two seconds. End the wait after eight
-  seconds and use the offline response.
+- **Slow response** — “Checking your Mac.” Say it once after two seconds. Allow eight seconds for status or notes and up to forty seconds for chat.
 - **End** — On “stop” while listening or dismissal at any time, release audio immediately. No
   closing monologue.
 
 ## Data and action boundaries
 
-**Use the existing companion connection.** The generated Swift scene currently talks directly to
-`/api/carplay` and caches connection data in the App Group. The TypeScript client already selects
+**Use the existing companion connection.** The Swift scene asks the companion for each turn. The TypeScript client selects
 encrypted Mesh or direct pairing. Start with a locked-phone, cold-launch test of the
 native-to-companion request path. Route both modes through the existing authenticated client. Never
 fall back from account Mesh to a bearer-token request. If the client cannot wake, say the Mac is

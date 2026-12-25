@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Linking, Switch, Text, TextInput, View } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useCompanion } from '@/contexts/companion-context';
-import { disableDrive, driveBridge, driveSetup, enableDrive } from '@/lib/drive-mode-bridge';
+import { driveBridge, driveSetup, enableDrive } from '@/lib/drive-mode-bridge';
 import {
   ActionButton,
   Panel,
@@ -16,7 +16,7 @@ import {
 export function DriveModeSetup() {
   const { connection, overview, usingCachedOverview, error, hostStatus } = useCompanion();
   const [noteId, setNoteId] = useState<string>();
-  const [legacy, setLegacy] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [alias, setAlias] = useState('');
   const [notes, setNotes] = useState(false);
@@ -39,7 +39,7 @@ export function DriveModeSetup() {
         setMessage('');
         const ready = !!setup && setup.connection.id === connection?.id;
         setEnabled(ready);
-        setLegacy(ready && !setup.workspaceIds);
+        setPinned(ready && !setup.workspaceIds);
         setNoteId(ready ? setup.workspaceId : undefined);
         setChoosing(false);
         setAlias(ready ? setup.alias : '');
@@ -57,27 +57,23 @@ export function DriveModeSetup() {
     setBusy(true);
     setMessage('');
     try {
-      if (enabled) {
-        await disableDrive();
-        setNotes(false);
-        setAlias('');
-        setNoteId(undefined);
-        setLegacy(false);
-        setEnabled(false);
-      } else if (connection && available && (!notes || workspace)) {
+      if (connection && available && (!notes || workspace)) {
         await enableDrive(
           connection,
           workspaces.map((w) => w.id),
           notes && workspace ? { workspaceId: workspace.id, alias: alias.trim() } : undefined,
+          workspaces.map(({ id, name }) => ({ id, name })),
         );
         setEnabled(true);
+        setPinned(false);
+        setMessage('Saved CarPlay settings.');
       }
     } catch (error) {
       setMessage(
         error instanceof Error &&
           /^(Allow |Drive Mode needs|On-device |This host allows)/.test(error.message)
           ? error.message
-          : 'Check your connection and make sure your Mac is running Mezair 0.8.6 or later.',
+          : 'Check your connection and make sure your Mac is running Mezair 0.8.15 or later.',
       );
     } finally {
       setBusy(false);
@@ -99,107 +95,91 @@ export function DriveModeSetup() {
   return (
     <Panel>
       <Text style={titleStyle}>CarPlay Drive Mode</Text>
-      {enabled ? (
+      <Text style={bodyStyle}>
+        Tap Conductor on CarPlay to talk across workspaces, or tap a workspace to focus on it. Say
+        “stop” to finish. Voice chat can’t run commands or approve work.
+      </Text>
+      <Text style={subtleStyle}>
+        Your iPhone recognises English speech locally. Your Mac’s configured model receives the
+        transcript and relevant activity. Anyone in the car can hear replies. CarPlay can use this
+        connection while locked after the first unlock.
+      </Text>
+      {!available && <Text style={subtleStyle}>Connect to a Mac with at least one workspace.</Text>}
+      {enabled && (
+        <ActionButton
+          label={trying ? 'Stop sample' : 'Try a voice update'}
+          variant="secondary"
+          onPress={() => (trying ? driveBridge?.stopSample() : void sample())}
+        />
+      )}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <Text style={[bodyStyle, { flex: 1 }]}>Allow confirmed notes</Text>
+        <Switch
+          accessibilityLabel="Allow confirmed notes"
+          value={notes}
+          disabled={busy}
+          onValueChange={(value) => {
+            setNotes(value);
+            setChoosing(false);
+            setAlias('');
+            setNoteId(value && workspaces.length === 1 ? workspaces[0].id : undefined);
+          }}
+        />
+      </View>
+      {notes && (
         <>
-          <Text style={bodyStyle}>
-            {legacy ? (workspace?.name ?? 'One workspace') : 'All workspaces'} ·{' '}
-            {notes && workspace ? `Notes to ${workspace.name}` : 'Status only'}
-          </Text>
-          {legacy && (
-            <Text style={subtleStyle}>
-              Turn Drive Mode off and back on to include all workspaces.
-            </Text>
-          )}
           <Text style={subtleStyle}>
-            {trying
-              ? 'Ask “What needs my attention?” after the cue. Say “stop” to finish.'
-              : 'Try a spoken update while parked. The sample can’t save notes.'}
+            Choose where to save notes. Passengers can hear and confirm drafts.
           </Text>
           <ActionButton
-            label={trying ? 'Stop sample' : 'Try a voice update'}
+            label={
+              choosing
+                ? 'Close list'
+                : workspace
+                  ? `Save notes to ${workspace.name}`
+                  : 'Choose where to save notes'
+            }
             variant="secondary"
-            onPress={() => (trying ? driveBridge?.stopSample() : void sample())}
+            disabled={busy}
+            onPress={() => setChoosing(!choosing)}
           />
-        </>
-      ) : (
-        <>
-          <Text style={bodyStyle}>
-            Hear counts across all workspaces on this Mac. Switching workspaces on your phone won’t
-            interrupt Drive Mode.
-          </Text>
-          {!available && (
-            <Text style={subtleStyle}>
-              Connect to a Mac with at least one workspace to get started.
-            </Text>
-          )}
-          <Text style={subtleStyle}>
-            English speech stays on this iPhone. Anyone in the car can ask for counts. Enabling
-            Drive Mode lets Mezair use{' '}
-            {connection.authMode === 'account' ? 'your account session' : 'this pairing'} while
-            locked after the first unlock.
-          </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <Text style={[bodyStyle, { flex: 1 }]}>Allow confirmed notes</Text>
-            <Switch
-              accessibilityLabel="Allow confirmed notes"
-              value={notes}
-              disabled={busy}
-              onValueChange={(value) => {
-                setNotes(value);
-                setChoosing(false);
-                setAlias('');
-                setNoteId(value && workspaces.length === 1 ? workspaces[0].id : undefined);
-              }}
-            />
-          </View>
-          {notes && (
-            <>
-              <Text style={subtleStyle}>
-                Choose where to save notes. Passengers can hear and confirm drafts.
-              </Text>
+          {choosing &&
+            workspaces.map((w) => (
               <ActionButton
-                label={
-                  choosing
-                    ? 'Close list'
-                    : workspace
-                      ? `Save notes to ${workspace.name}`
-                      : 'Choose where to save notes'
-                }
-                variant="secondary"
-                disabled={busy}
-                onPress={() => setChoosing(!choosing)}
+                key={w.id}
+                label={w.name}
+                variant={w.id === noteId ? 'success' : 'secondary'}
+                onPress={() => {
+                  if (noteId !== w.id) setAlias('');
+                  setNoteId(w.id);
+                  setChoosing(false);
+                }}
               />
-              {choosing &&
-                workspaces.map((w) => (
-                  <ActionButton
-                    key={w.id}
-                    label={w.name}
-                    variant={w.id === noteId ? 'success' : 'secondary'}
-                    onPress={() => {
-                      if (noteId !== w.id) setAlias('');
-                      setNoteId(w.id);
-                      setChoosing(false);
-                    }}
-                  />
-                ))}
-              <TextInput
-                style={inputStyle}
-                value={alias}
-                maxLength={24}
-                editable={!busy}
-                accessibilityLabel="Spoken workspace name"
-                placeholder="Spoken name (optional)"
-                placeholderTextColor={companionColors.subtle}
-                onChangeText={(text) => setAlias(text.replace(/[^a-zA-Z0-9 '-]/g, ''))}
-              />
-            </>
-          )}
+            ))}
+          <TextInput
+            style={inputStyle}
+            value={alias}
+            maxLength={24}
+            editable={!busy}
+            accessibilityLabel="Spoken workspace name"
+            placeholder="Spoken name (optional)"
+            placeholderTextColor={companionColors.subtle}
+            onChangeText={(text) => setAlias(text.replace(/[^a-zA-Z0-9 '-]/g, ''))}
+          />
         </>
       )}
       <ActionButton
-        label={busy ? 'Updating…' : enabled ? 'Turn off Drive Mode' : 'Enable Drive Mode'}
+        label={
+          busy
+            ? 'Updating…'
+            : pinned
+              ? 'Include Conductor and all workspaces'
+              : enabled
+                ? 'Save note preferences'
+                : 'Check speech permissions'
+        }
         variant={enabled ? 'secondary' : 'primary'}
-        disabled={busy || (!enabled && (!available || (notes && !workspace) || choosing))}
+        disabled={busy || !available || (notes && !workspace) || choosing}
         onPress={() => void setup()}
       />
       {message ? (

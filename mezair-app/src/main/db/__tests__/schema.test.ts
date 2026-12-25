@@ -580,7 +580,7 @@ describe('fresh database schema', () => {
         ).map((column) => column.name),
       );
 
-      expect(SCHEMA_VERSION).toBe(129);
+      expect(SCHEMA_VERSION).toBe(130);
       for (const column of [
         'local_llm_mode',
         'local_llm_provider',

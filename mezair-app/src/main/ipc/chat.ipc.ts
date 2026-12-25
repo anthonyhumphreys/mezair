@@ -915,6 +915,7 @@ export function registerChatHandlers(): void {
     (
       _event,
       input: {
+        modelSelection?: import('../../shared/model-selection.js').ThreadModelSelection;
         pullRequest?: ChatThreadPullRequestInput;
         workspaceId?: string | null;
         personaId: string;
@@ -958,6 +959,7 @@ export function registerChatHandlers(): void {
       _event,
       threadId: string,
       updates: {
+        modelSelection?: import('../../shared/model-selection.js').ThreadModelSelection;
         title?: string;
         personaId?: string;
         workItemTitle?: string;

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  changedChoices,
   chatRequestOptions,
   chooseProvider,
   effectiveProvider,
   selectedRepoIds,
   sendRoute,
+  threadModel,
+  threadSettings,
 } from '../chat-options.ts';
 
 const option = (id, extra = {}) => ({
@@ -83,4 +86,40 @@ test('refresh drops stale model overrides for changed, unavailable and legacy ho
   ]) {
     assert.equal(chatRequestOptions(draft, provider).model, undefined);
   }
+});
+
+test('an opened thread shows and sends its own model and effort', () => {
+  const thread = { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' };
+  const host = { ...codex, models: [{ id: 'gpt-6.3-astra', label: 'Astra' }] };
+  const shown = threadSettings({ collaborationMode: 'default' }, thread);
+  assert.deepEqual(chatRequestOptions(shown, host), {
+    provider: 'codex',
+    collaborationMode: 'default',
+    model: 'gpt-6.3-astra',
+    reasoningEffort: 'high',
+  });
+});
+
+test('changing the mode leaves the thread free to follow a model change on Desktop', () => {
+  const thread = { provider: 'codex', model: 'a', reasoningEffort: 'high' };
+  const choices = { collaborationMode: 'default' };
+  const shown = threadSettings(choices, thread);
+  const planned = changedChoices(choices, shown, { ...shown, collaborationMode: 'plan' });
+  assert.deepEqual(threadSettings(planned, { ...thread, model: 'b', reasoningEffort: 'low' }), {
+    provider: undefined,
+    model: 'b',
+    collaborationMode: 'plan',
+    reasoningEffort: 'low',
+  });
+  const picked = changedChoices(planned, shown, { ...shown, model: 'c' });
+  assert.equal(threadSettings(picked, { ...thread, model: 'b' }).model, 'c');
+});
+
+test('handing a thread to another provider does not carry its model across', () => {
+  const thread = { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' };
+  const choices = { collaborationMode: 'default' };
+  const shown = threadSettings(choices, thread);
+  const next = changedChoices(choices, shown, chooseProvider(shown, 'claude'));
+  assert.equal(threadModel(next, thread), undefined);
+  assert.equal(threadSettings(next, thread).model, undefined);
 });

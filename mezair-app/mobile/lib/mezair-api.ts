@@ -896,6 +896,8 @@ function mapChatThreads(value: unknown): MobileChatThreadSummary[] {
         ? { activeSessionStatus: item.activeSessionStatus }
         : {}),
       ...(isAgentProvider(item.provider) ? { provider: item.provider } : {}),
+      ...(typeof item.model === 'string' ? { model: item.model } : {}),
+      ...(isReasoningEffort(item.reasoningEffort) ? { reasoningEffort: item.reasoningEffort } : {}),
       ...(item.external === true ? { external: true } : {}),
     };
   });

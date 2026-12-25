@@ -559,6 +559,7 @@ export interface MezairAPI {
     ) => Promise<import('./types').ChatCheckpointRestoreResult>;
     listWorkItemThreads: (workspaceId: string | null) => Promise<ChatThread[]>;
     createThread: (input: {
+      modelSelection?: import('./model-selection').ThreadModelSelection;
       pullRequest?: ChatThreadPullRequestInput;
       workspaceId?: string | null;
       personaId: string;
@@ -583,6 +584,7 @@ export interface MezairAPI {
     updateThread: (
       threadId: string,
       updates: {
+        modelSelection?: import('./model-selection').ThreadModelSelection;
         title?: string;
         personaId?: string;
         workItemTitle?: string;

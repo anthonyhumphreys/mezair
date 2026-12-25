@@ -341,9 +341,10 @@ export function handleCodexServerLine(
         }
       } else if (kind === 'agent_message_chunk') {
         const content = update?.content;
-        const text = isRecord(content) && content.type === 'resource_link'
-          ? renderAcpResourceLink(content)
-          : extractAcpText(content);
+        const text =
+          isRecord(content) && content.type === 'resource_link'
+            ? renderAcpResourceLink(content)
+            : extractAcpText(content);
         if (text) emitEvent(state, callbacks, { type: 'text', text });
       } else if (kind === 'agent_thought_chunk') {
         const text = extractAcpText(update?.content);
@@ -552,8 +553,7 @@ export function handleCodexServerLine(
         emitEvent(state, callbacks, {
           type: 'status',
           status: 'error',
-          errorMessage:
-            typeof error?.message === 'string' ? error.message : 'Codex turn failed to complete.',
+          errorMessage: readProviderError(error) ?? 'Codex turn failed to complete.',
         });
       } else {
         emitEvent(state, callbacks, { type: 'status', status: 'complete' });
@@ -785,7 +785,7 @@ export function handleCodexServerLine(
       const params = msg.params as Record<string, unknown>;
       emitEvent(state, callbacks, {
         type: 'error',
-        errorMessage: (params?.message as string) ?? 'Unknown error',
+        errorMessage: readProviderError(params) ?? 'Unknown error',
       });
       break;
     }
@@ -818,6 +818,27 @@ export function handleCodexServerLine(
   }
 }
 
+/** Codex nests the reason under `error`, and may pass an API response body through as its text. */
+function readProviderError(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text.startsWith('{')) {
+      try {
+        return readProviderError(JSON.parse(text)) ?? text;
+      } catch {
+        // Not JSON after all: show the text as it came.
+      }
+    }
+    return text || undefined;
+  }
+  if (!isRecord(value)) return undefined;
+  return (
+    readProviderError(value.error) ??
+    readProviderError(value.message) ??
+    readProviderError(value.detail)
+  );
+}
+
 function getItemId(
   params: Record<string, unknown>,
   item?: Record<string, unknown>,
@@ -848,7 +869,8 @@ function renderAcpResourceLink(content: Record<string, unknown>): string {
 
   const label = typeof title === 'string' && title.trim() ? title : name;
   const web = parseWebLink(uri);
-  const local = /^file:\/\//i.test(uri) && parseEditorFileLocation(uri, { requireFileSignal: false });
+  const local =
+    /^file:\/\//i.test(uri) && parseEditorFileLocation(uri, { requireFileSignal: false });
   const destination = web?.href ?? (local ? uri : null);
   return ` ${destination ? markdownLink(label, destination) : markdownLinkLabel(label)} `;
 }

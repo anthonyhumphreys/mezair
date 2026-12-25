@@ -40,9 +40,10 @@ import {
 import { getSettings } from '../settings.service.js';
 import { getWorkspace } from '../workspace.service.js';
 
+const desktopWindow = vi.hoisted(() => ({ send: vi.fn(), getURL: () => '' }));
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/mezair-mobile-companion-test-user-data') },
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [{ webContents: desktopWindow }] },
 }));
 
 const dbMock = vi.hoisted(() => ({ prepare: null as null | ((sql: string) => unknown) }));
@@ -101,6 +102,7 @@ vi.mock('../chat-persistence.service.js', () => ({
   getChatThreadProviderBinding: vi.fn(() => null),
   loadChatHistory: vi.fn(() => []),
   saveChatEntry: vi.fn(),
+  updateChatThread: vi.fn(),
 }));
 
 import {
@@ -604,6 +606,50 @@ describe('companion task start and continuation', () => {
       ['repo-1'],
       'coder',
       expect.objectContaining({ provider: 'codex', providerThreadId: 'native-1' }),
+    );
+  });
+
+  it('tells open windows about a companion turn before its output starts', async () => {
+    desktopWindow.send.mockClear();
+    let sentBeforeTurn: unknown[] = [];
+    vi.mocked(sendMessage).mockImplementationOnce(async () => {
+      sentBeforeTurn = desktopWindow.send.mock.calls.map(([, event]) => event);
+    });
+
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+
+    expect(sentBeforeTurn).toContainEqual(
+      expect.objectContaining({
+        type: 'companion_turn',
+        sessionId: 'new-session',
+        appThreadId: 'thread-1',
+        companionTurn: {
+          thread: expect.objectContaining({ id: 'thread-1' }),
+          session: expect.objectContaining({ id: 'new-session' }),
+          message: expect.objectContaining({ role: 'user', content: 'Carry on' }),
+        },
+      }),
+    );
+  });
+
+  it('continues a thread on its saved model instead of the desktop default', async () => {
+    vi.mocked(getChatThread).mockReturnValue({
+      ...thread,
+      modelSelection: { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' },
+    });
+    vi.mocked(getChatThreadProviderBinding).mockReturnValue({
+      provider: 'codex',
+      providerThreadId: 'native-1',
+    });
+
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Carry on' });
+
+    expect(vi.mocked(startSession).mock.calls[0]?.[3]).toMatchObject({ model: 'gpt-6.3-astra' });
+    expect(sendMessage).toHaveBeenCalledWith(
+      'new-session',
+      'Carry on',
+      [],
+      expect.objectContaining({ model: 'gpt-6.3-astra', reasoningEffort: 'high' }),
     );
   });
 

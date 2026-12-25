@@ -29,10 +29,14 @@ import {
 } from '@/components/companion-ui';
 import { useCompanion, useThreadHistory } from '@/contexts/companion-context';
 import {
+  changedChoices,
   chatRequestOptions,
   effectiveProvider,
   sendRoute,
+  threadModel,
+  threadSettings,
   type ChatSettings,
+  type ThreadChoices,
 } from '@/lib/chat-options';
 import {
   buildTimelineMessages,
@@ -80,14 +84,20 @@ function ChatThread() {
   const [away, setAway] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [settings, setSettings] = useState<ChatSettings>(() => ({
+  const [choices, setChoices] = useState<ThreadChoices>(() => ({
     model: model || undefined,
     collaborationMode: mode === 'plan' ? 'plan' : 'default',
-    reasoningEffort: resolveCodexReasoningEffort(model, effort),
+    reasoningEffort: effort ? resolveCodexReasoningEffort(model, effort) : undefined,
   }));
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
 
   const thread = threads.find((candidate) => candidate.id === threadId);
+  const settings = useMemo(() => threadSettings(choices, thread), [choices, thread]);
+  const currentModel = threadModel(choices, thread);
+  const changeSettings = useCallback(
+    (next: ChatSettings) => setChoices((current) => changedChoices(current, settings, next)),
+    [settings],
+  );
   const workspace = overview?.workspaces.find((w) => w.id === thread?.workspaceId);
   const providers = overview?.providers;
   const provider = effectiveProvider(
@@ -140,7 +150,7 @@ function ChatThread() {
       } else if (route === 'continue') {
         await startWorkflow({ ...input, threadId: thread.id });
         // The thread now belongs to this provider, so follow it from here on.
-        setSettings((current) =>
+        setChoices((current) =>
           current.provider === options.provider ? { ...current, provider: undefined } : current,
         );
       } else {
@@ -230,7 +240,8 @@ function ChatThread() {
       <ChatSettingsPicker
         compact
         value={settings}
-        onChange={setSettings}
+        onChange={changeSettings}
+        currentModel={currentModel}
         providers={providers}
         defaultProvider={thread?.provider ?? overview?.defaultProvider}
         providerLock={
@@ -238,7 +249,15 @@ function ChatThread() {
         }
       />
     ),
-    [busy, overview?.defaultProvider, providers, settings, thread?.provider],
+    [
+      busy,
+      changeSettings,
+      currentModel,
+      overview?.defaultProvider,
+      providers,
+      settings,
+      thread?.provider,
+    ],
   );
   const approvals = thread?.pendingApprovalCount ?? 0;
   const retryHistory = useCallback(() => void selectThread(threadId), [selectThread, threadId]);

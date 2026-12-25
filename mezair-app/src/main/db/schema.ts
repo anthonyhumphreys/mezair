@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 129;
+export const SCHEMA_VERSION = 130;
 
 const CHAT_RUN_INDEXES_SQL = `
 CREATE INDEX IF NOT EXISTS idx_chat_user_messages
@@ -223,7 +223,8 @@ CREATE TABLE IF NOT EXISTS chat_threads (
   title_locked INTEGER NOT NULL DEFAULT 0,
   ag_ui_connection_id TEXT,
   ag_ui_state_json TEXT,
-  access_mode TEXT
+  access_mode TEXT,
+  model_selection_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ag_ui_connections (
@@ -4333,6 +4334,7 @@ ALTER TABLE chat_threads ADD COLUMN access_mode TEXT;
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_thread ON chat_sessions(thread_id, started_at);
 `,
   129: CHAT_RUN_INDEXES_SQL,
+  130: `ALTER TABLE chat_threads ADD COLUMN model_selection_json TEXT;`,
 };
 
 // Development builds could stamp v68 or v69 without the sync table migration.

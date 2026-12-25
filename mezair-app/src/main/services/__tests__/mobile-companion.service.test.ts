@@ -28,6 +28,8 @@ import {
   hasDesktopReportedAccess,
   getChatThreadProviderBinding,
   loadChatHistory,
+  saveChatEntry,
+  updateChatThread,
 } from '../chat-persistence.service.js';
 import {
   followUpTurn,
@@ -786,6 +788,28 @@ describe('companion task start and continuation', () => {
       expect(sendMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('saves a queued message under the id its delivery receipts use', async () => {
+    sessions = [live({ status: 'busy', provider: 'claude' })];
+    vi.mocked(saveChatEntry).mockClear();
+    vi.mocked(followUpTurn).mockClear();
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Also do this' });
+    const savedId = vi.mocked(saveChatEntry).mock.calls[0]?.[3].id;
+    expect(savedId).toBeTruthy();
+    expect(vi.mocked(followUpTurn).mock.calls[0]?.[0].requestId).toBe(savedId);
+  });
+
+  it('saves an effort change that comes without a model', async () => {
+    sessions = [live()];
+    vi.mocked(getChatThread).mockReturnValue({
+      ...thread,
+      modelSelection: { provider: 'codex', model: 'gpt-retired', reasoningEffort: 'low' },
+    });
+    await startMobileWorkflow({ threadId: 'thread-1', message: 'Go on', reasoningEffort: 'high' });
+    expect(updateChatThread).toHaveBeenCalledWith('thread-1', {
+      modelSelection: { provider: 'codex', model: 'gpt-retired', reasoningEffort: 'high' },
+    });
+  });
 
   it('queues a plan as its own turn, with the chosen settings', async () => {
     sessions = [live({ status: 'busy', provider: 'codex', currentTurnId: 'turn-1' })];

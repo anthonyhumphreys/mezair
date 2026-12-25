@@ -5,6 +5,7 @@ import {
   chatRequestOptions,
   chooseProvider,
   effectiveProvider,
+  followThread,
   selectedRepoIds,
   sendRoute,
   threadModel,
@@ -122,4 +123,19 @@ test('handing a thread to another provider does not carry its model across', () 
   const next = changedChoices(choices, shown, chooseProvider(shown, 'claude'));
   assert.equal(threadModel(next, thread), undefined);
   assert.equal(threadSettings(next, thread).model, undefined);
+});
+
+test('a newer saved selection replaces the choice made on this screen', () => {
+  const choices = { collaborationMode: 'plan', model: 'gpt-5.5', reasoningEffort: 'low' };
+  const thread = { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' };
+  assert.deepEqual(threadSettings(followThread(choices, thread), thread), {
+    provider: undefined,
+    model: 'gpt-6.3-astra',
+    collaborationMode: 'plan',
+    reasoningEffort: 'high',
+  });
+  // Older hosts report neither, and an unsent handoff belongs to another provider.
+  assert.equal(followThread(choices, { provider: 'codex' }), choices);
+  const handoff = { ...choices, provider: 'claude', model: 'opus' };
+  assert.equal(followThread(handoff, thread), handoff);
 });

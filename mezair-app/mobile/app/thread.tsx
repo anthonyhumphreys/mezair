@@ -32,6 +32,7 @@ import {
   changedChoices,
   chatRequestOptions,
   effectiveProvider,
+  followThread,
   sendRoute,
   threadModel,
   threadSettings,
@@ -92,6 +93,12 @@ function ChatThread() {
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
 
   const thread = threads.find((candidate) => candidate.id === threadId);
+  const savedSettings = thread && [thread.provider, thread.model, thread.reasoningEffort].join('|');
+  const [followed, setFollowed] = useState(savedSettings);
+  if (thread && savedSettings !== followed) {
+    setFollowed(savedSettings);
+    setChoices((current) => followThread(current, thread));
+  }
   const settings = useMemo(() => threadSettings(choices, thread), [choices, thread]);
   const currentModel = threadModel(choices, thread);
   const changeSettings = useCallback(

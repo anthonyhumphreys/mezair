@@ -1359,9 +1359,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         applyThreadState({ ...thread, modelSelection: selection });
         void window.mezair.chat
           .updateThread(thread.id, { modelSelection: selection })
-          .catch((error) =>
-            setError(error instanceof Error ? error.message : 'Could not save the model.'),
-          );
+          .catch((error) => {
+            // Undo only this choice, so the next send does not treat it as saved.
+            const undo = <T extends ChatThread | null>(current: T): T =>
+              current?.id === thread.id && current.modelSelection === selection
+                ? { ...current, modelSelection: thread.modelSelection }
+                : current;
+            setThreads((current) => current.map(undo));
+            setTemporaryThread(undo);
+            setError(error instanceof Error ? error.message : 'Could not save the model.');
+          });
         return;
       }
       if (effortOnly) {

@@ -3291,11 +3291,13 @@ async function sendMobileMessage(
     return restarted.session.id;
   }
   const thread = getChatThread(threadId);
+  // Delivery receipts name the request, so the saved message must share its id.
+  const messageId = randomUUID();
   const timestamp = new Date().toISOString();
   const attachments = prepareChatAttachments(input.attachments ?? []);
   if (thread) {
     saveCompanionMessage(threadId, session.repoId ?? null, session, {
-      id: randomUUID(),
+      id: messageId,
       role: 'user',
       content: message.trim(),
       attachments,
@@ -3322,7 +3324,7 @@ async function sendMobileMessage(
     const result = await followUpTurn(
       {
         sessionId: targetSessionId,
-        requestId: randomUUID(),
+        requestId: messageId,
         intent: canGuide ? 'guide' : 'queue',
         message: message.trim(),
         attachments,
@@ -3335,10 +3337,15 @@ async function sendMobileMessage(
     await sendMessage(targetSessionId, message.trim(), attachments, options);
   }
   // Desktop reopens the thread on whatever the companion last chose for it.
-  if (thread && session.provider && input.model?.trim())
+  if (thread && session.provider && (input.model?.trim() || input.reasoningEffort))
     saveThreadModel(threadId, targetSessionId, {
       provider: session.provider,
-      model: input.model,
+      model:
+        input.model?.trim() ||
+        savedSelection(thread, session.provider)?.model ||
+        options.model ||
+        getCodexSessionModel(targetSessionId) ||
+        undefined,
       reasoningEffort: options.reasoningEffort,
     });
   pushCompanionNotification(

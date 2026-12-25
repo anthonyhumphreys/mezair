@@ -56,6 +56,17 @@ export function threadSettings(
   };
 }
 
+/**
+ * The thread's saved model or effort changed, because a send was saved or Desktop chose again.
+ * Drop the choice here so it cannot overwrite the newer one. Older hosts do not report either.
+ */
+export function followThread(choices: ThreadChoices, thread: ThreadModel): ThreadChoices {
+  const reported = thread.model !== undefined || thread.reasoningEffort !== undefined;
+  const handingOff = choices.provider !== undefined && choices.provider !== thread.provider;
+  if (!reported || handingOff) return choices;
+  return { ...choices, model: undefined, reasoningEffort: undefined };
+}
+
 /** Keep only what the user changed, so switching to Plan does not also pin the model. */
 export function changedChoices(
   choices: ThreadChoices,

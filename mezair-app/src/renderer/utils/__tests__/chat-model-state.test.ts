@@ -31,8 +31,17 @@ describe('resolveChatModelState', () => {
     expect(
       resolveChatModelState(
         { provider: 'codex', model: 'gpt-5.5', reasoningEffort: 'ultra' },
-        claudeDefault,
+        { ...claudeDefault, codexStatus: { installed: true, configuredForFoundry: false } },
       ).reasoningEffort,
     ).toBe('medium');
+  });
+
+  it('keeps a saved effort until the model catalogue has loaded', () => {
+    expect(
+      resolveChatModelState(
+        { provider: 'codex', model: 'my-deployment', reasoningEffort: 'persistent' },
+        claudeDefault,
+      ).reasoningEffort,
+    ).toBe('persistent');
   });
 });

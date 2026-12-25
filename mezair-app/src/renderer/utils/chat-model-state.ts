@@ -83,6 +83,10 @@ export function resolveChatModelState(
   );
   const option = options.find((item) => item.provider === provider && item.id === model);
   const effort = resolved.reasoningEffort ?? defaults.reasoningEffort;
+  // Until the catalogue arrives it is unknown what the model supports, so trust the saved effort.
+  const catalogue = provider === 'llmgateway' ? defaults.llmGatewayStatus : defaults.codexStatus;
+  const keepEffort =
+    isAcpAgentProvider(provider) || (!catalogue && resolved.reasoningEffort !== undefined);
   return {
     provider,
     model,
@@ -91,8 +95,6 @@ export function resolveChatModelState(
       defaults === INITIAL_CHAT_MODEL_DEFAULTS
         ? CODEX_REASONING_EFFORTS
         : (option?.supportedReasoningEfforts ?? []),
-    reasoningEffort: isAcpAgentProvider(provider)
-      ? effort
-      : resolveModelReasoningEffort(option, effort),
+    reasoningEffort: keepEffort ? effort : resolveModelReasoningEffort(option, effort),
   };
 }

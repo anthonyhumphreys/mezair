@@ -96,13 +96,13 @@ export function DriveModeSetup() {
     <Panel>
       <Text style={titleStyle}>CarPlay Drive Mode</Text>
       <Text style={bodyStyle}>
-        Tap Conductor on CarPlay to talk across workspaces, or tap a workspace to focus on it. Say
-        “stop” to finish. Voice chat can’t run commands or approve work.
+        Tap a workspace to talk to its agent, or tell Conductor “Ask Studio to run tests.” Say
+        “review approvals” to hear a request and “stop” to end voice chat.
       </Text>
       <Text style={subtleStyle}>
         Your iPhone recognises English speech locally. Your Mac’s configured model receives the
-        transcript and relevant activity. Anyone in the car can hear replies. CarPlay can use this
-        connection while locked after the first unlock.
+        transcript and relevant activity. Anyone in the car can hear replies, send tasks and confirm
+        approvals. CarPlay can use this connection while locked after the first unlock.
       </Text>
       {!available && <Text style={subtleStyle}>Connect to a Mac with at least one workspace.</Text>}
       {enabled && (

@@ -8,6 +8,13 @@ async function fixture() {
   const events = new Map();
   const replies = [];
   const scope = { store, events, replies, calls, result: null, direct: null };
+  scope.overview = {
+    activeWorkspace: { id: 'ws', repos: [{ id: 'repo' }] },
+    activeSessions: [{ id: 's', workspaceId: 'ws' }],
+    pendingApprovals: [],
+  };
+  scope.chat = [];
+  scope.history = [{ id: 'response', role: 'assistant', content: 'Scoped.' }];
   const result = await build({
     entryPoints: [new URL('../drive-mode-bridge.ts', import.meta.url).pathname],
     format: 'cjs',
@@ -56,6 +63,16 @@ async function fixture() {
       setDriveAccountAccess: async () => {},
     },
     './mezair-api': {
+      fetchOverview: async () => scope.overview,
+      fetchThreadHistory: async () => [
+        { id: 'prompt', role: 'user', content: scope.chat.at(-1)?.message },
+        ...scope.history,
+      ],
+      startWorkflow: async (_, input) => {
+        scope.chat.push(input);
+        return { thread: { workspaceId: input.workspaceId, id: 'thread' }, session: { id: 's' } };
+      },
+      resolveApproval: async (_, item, decision) => calls.push({ item, decision }),
       requestEncryptedCompanionOperation: async (_, op, params) => {
         calls.push({ op, params });
         return typeof scope.result === 'function' ? scope.result(params) : scope.result;
@@ -90,7 +107,7 @@ const connection = {
   enrollmentId: 'host',
 };
 const status = { workspaceId: 'ws', running: 3, desktop: 1, blocked: 2, pending: 4, canSave: true };
-const turn = { revision: 'revision', requestId: 'turn' };
+const turn = { conversationId: 'drive-1', revision: 'revision', requestId: 'turn' };
 const write = { ...turn, id: 'note', body: 'hello', expiresAt: Date.now() + 300000 };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -319,18 +336,17 @@ test('a live roster configures voice without setup and routes scoped follow-ups 
     message: 'What changed?',
     history: ['You: Update', 'Mezair: Two tests failed'],
   };
-  f.scope.result = { answer: 'The tests passed.', private: 'hidden' };
+  f.scope.history = [{ id: 'msg', role: 'assistant', content: 'The tests passed.' }];
   f.emit({ ...turn, ...chat });
   await tick();
-  assert.deepEqual(f.scope.calls[0], {
-    op: 'read.carplay-snapshot',
-    params: { ...chat, voice: 2 },
-  });
+  assert.deepEqual(f.scope.chat, [
+    { workspaceId: 'ws', repoIds: ['repo'], message: 'What changed?' },
+  ]);
   assert.deepEqual(f.scope.replies[0].value, { answer: 'The tests passed.' });
   await syncRoster(f, connection, ['other']);
   f.emit({ ...turn, ...chat });
   await tick();
-  assert.equal(f.scope.calls.length, 1);
+  assert.equal(f.scope.chat.length, 1);
   assert.deepEqual(f.scope.replies.at(-1).value, { failure: 'denied' });
   await syncRoster(f, connection, []);
   assert.equal(await f.driveSetup(), null);
@@ -391,5 +407,121 @@ test('missing pinned workspaces remain restricted through empty and unrelated ro
   await syncRoster(f, connection, ['other', 'ws']);
   assert.equal(f.scope.settings.pinned, true);
   assert.deepEqual(f.scope.settings.workspaces, [{ id: 'ws', name: 'ws' }]);
+  f.stop();
+});
+
+const voice = { ...turn, target: 'workspace', workspaceId: 'ws', history: [] };
+const review = {
+  sessionId: 's',
+  requestKey: 'request',
+  requestId: 3,
+  createdAt: 'now',
+  workspaceId: 'ws',
+  kind: 'command',
+  command: 'pnpm test',
+  policy: { risk: 'low', requiresFullReview: false, allowedSurfaces: ['carplay', 'mobile'] },
+};
+async function talk(f, message, overrides = {}) {
+  f.emit({ ...voice, message, ...overrides });
+  await tick();
+  return f.scope.replies.at(-1)?.value.answer;
+}
+test('workspace speech launches normal tasks and follows up on the same thread', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  assert.equal(await talk(f, 'Run the tests'), 'Scoped.');
+  f.scope.history = [...f.scope.history, { id: 'next', role: 'assistant', content: 'Passed.' }];
+  assert.equal(await talk(f, 'Now run lint'), 'Passed.');
+  assert.deepEqual(f.scope.chat[1], {
+    workspaceId: 'ws',
+    threadId: 'thread',
+    message: 'Now run lint',
+  });
+  await talk(f, 'New conversation', { conversationId: 'drive-2' });
+  assert.equal(f.scope.chat[2].threadId, undefined);
+  f.stop();
+});
+test('Conductor routes a named task only to a unique permitted workspace', async () => {
+  const f = await fixture();
+  await f.connectDrive(connection, [{ id: 'ws', name: 'Studio' }]);
+  const destination = { target: 'conductor', workspaceId: undefined };
+  await talk(f, 'Ask Unknown to deploy', destination);
+  assert.equal(f.scope.chat.length, 0);
+  await talk(f, 'Ask Studio to run tests', destination);
+  assert.deepEqual(f.scope.chat, [{ workspaceId: 'ws', repoIds: ['repo'], message: 'run tests' }]);
+  f.stop();
+});
+test('speech binds explicit decisions to a live command and consumes the read-back', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  f.scope.overview.pendingApprovals = [review];
+  f.scope.result = { ok: true };
+  assert.match(await talk(f, 'Run tests'), /pnpm test/);
+  await talk(f, 'yes');
+  assert.deepEqual(f.scope.calls, []);
+  assert.equal(await talk(f, 'Approve once.'), 'Approved once.');
+  assert.deepEqual(f.scope.calls, [
+    { op: 'command.carplay-approval', params: { approvalId: 's:request', decision: 'approve' } },
+  ]);
+  await talk(f, 'approve once');
+  assert.equal(f.scope.calls.length, 1);
+  await talk(f, 'decline');
+  assert.equal(f.scope.calls.at(-1).params.decision, 'decline');
+  f.stop();
+});
+test('changed requests, another conversation and desktop-only requests never grant authority', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  f.scope.overview.pendingApprovals = [review];
+  await talk(f, 'Review approvals');
+  f.scope.overview.pendingApprovals = [{ ...review, command: 'pnpm build' }];
+  assert.match(await talk(f, 'approve once'), /changed/);
+  await talk(f, 'Review approvals');
+  await talk(f, 'approve for session', { conversationId: 'next' });
+  f.scope.overview.pendingApprovals = [{ ...review, policy: { requiresFullReview: true } }];
+  assert.match(await talk(f, 'Review approvals'), /Mac/);
+  await talk(f, 'approve once');
+  assert.deepEqual(f.scope.calls, []);
+  assert.deepEqual(f.scope.chat, []);
+  f.stop();
+});
+
+test('session approval requires an explicit decision after read-back', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  f.scope.overview.pendingApprovals = [review];
+  await talk(f, 'approve for session');
+  assert.deepEqual(f.scope.calls, []);
+  await talk(f, 'approve for session');
+  assert.deepEqual(f.scope.calls, [{ item: review, decision: 'acceptForSession' }]);
+  f.stop();
+});
+
+test('thread checks do not reuse a previous reply or a prompt from another session', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  await talk(f, 'Run tests');
+  f.scope.history = [
+    { role: 'assistant', content: 'old' },
+    { role: 'user', content: 'another task' },
+  ];
+  assert.match(await talk(f, 'check progress'), /Sent to ws/);
+  f.scope.history = [{ role: 'assistant', content: 'different session', sessionId: 'other' }];
+  assert.match(await talk(f, 'check progress'), /Sent to ws/);
+  assert.equal(f.scope.chat.length, 1);
+  f.stop();
+});
+
+test('checking progress never starts work, and a queued prompt cannot claim an earlier reply', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  assert.match(await talk(f, 'Check progress.'), /No task/);
+  assert.equal(f.scope.chat.length, 0);
+  await talk(f, 'Run tests');
+  f.scope.overview.activeSessions[0].status = 'busy';
+  f.scope.history = [{ id: 'stale', role: 'assistant', content: 'First turn complete.' }];
+  assert.match(await talk(f, 'Now run lint'), /Sent your follow-up/);
+  assert.match(await talk(f, 'Check progress'), /Sent your follow-up/);
+  assert.equal(f.scope.chat.length, 2);
   f.stop();
 });

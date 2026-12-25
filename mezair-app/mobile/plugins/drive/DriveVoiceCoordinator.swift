@@ -15,6 +15,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     return recognizer.supportsOnDeviceRecognition && recognizer.isAvailable
   }
 
+  private let conversationID = UUID().uuidString
   private let target: String
   private let workspace: String?
   private var history: [String] = []
@@ -206,11 +207,11 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
       return
     }
     guard text.utf16.count <= 800 else { handle(.speak("Please ask a shorter question.")); return }
-    var turn: [String: Any] = ["target": target, "message": text, "history": history]
+    var turn: [String: Any] = ["target": target, "message": text, "history": history, "conversationId": conversationID]
     if let workspace { turn["workspaceId"] = workspace }
     request(turn) { owner, result in
       guard let answer = result["answer"] as? String else {
-        owner.speak("I couldn’t get an answer. Check your Mac and device access when parked.") { [weak owner] in owner?.end() }
+        owner.speak("I couldn’t confirm the result. Check Mezair before trying again.") { [weak owner] in owner?.end() }
         return
       }
       owner.history = Array((owner.history + ["You: " + text, "Mezair: " + answer]).suffix(6))

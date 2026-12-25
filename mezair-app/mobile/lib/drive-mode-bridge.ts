@@ -4,7 +4,8 @@ import * as Crypto from 'expo-crypto';
 import type { CompanionConnection } from './mezair-api';
 import { getAccountConnection, setDriveAccountAccess } from './mezair-account';
 import { mobileMeshAccountScope, onMobileMeshAccountInvalidated } from './mesh-account-lifecycle';
-import { askDrive, createDriveNote, fetchDriveVoiceStatus } from './drive-mode-api';
+import { voiceTurn } from './drive-chat';
+import { createDriveNote, fetchDriveVoiceStatus } from './drive-mode-api';
 
 type Workspace = { id: string; name: string };
 interface Setup {
@@ -22,6 +23,7 @@ interface Setup {
 interface Turn {
   revision: string;
   requestId: string;
+  conversationId?: string;
   target?: 'conductor' | 'workspace';
   workspaceId?: string;
   message?: string;
@@ -311,22 +313,22 @@ async function dispatch(turn: Turn, signal: AbortSignal) {
       !Array.isArray(turn.history)
     )
       return { failure: 'denied' };
-    const { target, message, history } = turn;
-    if (target === 'conductor' && setup.workspaceIds?.length && turn.workspaceId === undefined)
-      return askDrive(connection, { target, message, history }, signal);
-    if (
-      target === 'workspace' &&
-      (setup.workspaceIds
-        ? setup.workspaceIds.includes(turn.workspaceId ?? '')
-        : setup.workspaceId === turn.workspaceId) &&
-      setup.workspaces.some((w) => w.id === turn.workspaceId)
-    )
-      return askDrive(
-        connection,
-        { target, workspaceId: turn.workspaceId, message, history },
-        signal,
-      );
-    return { failure: 'denied' };
+    const { target, message, history, workspaceId: selected, conversationId } = turn;
+    if (!conversationId || (target !== 'workspace' && target !== 'conductor'))
+      return { failure: 'denied' };
+    if (target === 'conductor' && (!setup.workspaceIds?.length || selected !== undefined))
+      return { failure: 'denied' };
+    const permitted = setup.workspaces.filter((w) =>
+      setup.workspaceIds ? setup.workspaceIds.includes(w.id) : setup.workspaceId === w.id,
+    );
+    if (!permitted.length || (target === 'workspace' && !permitted.some((w) => w.id === selected)))
+      return { failure: 'denied' };
+    return voiceTurn(
+      connection,
+      permitted,
+      { revision: setup.revision, conversationId, target, workspaceId: selected, message, history },
+      signal,
+    );
   }
   if (turn.body === undefined) return readStatus(setup, signal);
   if (!setup.notes || !workspaceId || !turn.id || !turn.expiresAt || turn.expiresAt <= Date.now())

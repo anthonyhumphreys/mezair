@@ -262,6 +262,7 @@ interface LiveAssistantSegment {
   persistedContent?: string;
   persistedPhase?: ChatAssistantPhase;
   mainOwned?: boolean;
+  firstTextOffset?: number;
   createdAt: string;
 }
 
@@ -4882,7 +4883,7 @@ export function mergeLiveAssistantSegments(
     if (index === undefined && before && segment.createdAt <= before.timestamp) continue;
     const existing = index === undefined ? undefined : entries[index];
     // A window opened mid-turn may have only a suffix of the host's reply.
-    if (segment.mainOwned && existing) continue;
+    if (segment.firstTextOffset && existing) continue;
     const liveEntry: ChatEntry = {
       ...(existing?.kind === 'assistant' ? existing : {}),
       kind: 'assistant',
@@ -4924,6 +4925,7 @@ function appendLiveAssistantSegment(
   const segment: LiveAssistantSegment = {
     id: event.persistedBy === 'main' && itemId ? itemId : generateId(),
     mainOwned: event.persistedBy === 'main',
+    firstTextOffset: event.textOffset,
     itemId,
     phase: event.assistantPhase,
     content: event.text ?? '',

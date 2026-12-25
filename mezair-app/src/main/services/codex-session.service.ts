@@ -966,7 +966,11 @@ export async function sendMessage(
 ): Promise<void> {
   const session = sessions.get(sessionId);
   if (!session) throw new Error(`Session not found: ${sessionId}`);
-  if (session.preparingSend || (session.provider === 'agy' && session.agyPromptRequestId))
+  if (
+    session.companionReply ||
+    session.preparingSend ||
+    (session.provider === 'agy' && session.agyPromptRequestId)
+  )
     throw new Error('This session already has a send in progress. Queue a follow-up instead.');
   session.preparingSend = true;
   if (session.provider === 'agy') session.agyCancelling = false;
@@ -1897,6 +1901,7 @@ export function stopSession(sessionId: string): void {
   const session = sessions.get(sessionId);
   if (!session) return;
   session.stopping = true;
+  session.companionReply?.finish(false);
   cancelAgentQuestionsForSession(sessionId);
   revokeAgentMcpToken(sessionId);
   failPendingFollowUps(session, 'The session stopped before this queued task could start.');

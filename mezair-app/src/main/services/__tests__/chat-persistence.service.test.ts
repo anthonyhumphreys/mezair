@@ -486,6 +486,35 @@ describe('chat thread persistence', () => {
     );
   });
 
+  it('flushes the last throttled delta at teardown and retries transient locks', () => {
+    vi.useFakeTimers();
+    try {
+      const save = vi.fn();
+      const reply = new CompanionReply('coder', save);
+      const first = reply.receive({
+        type: 'text',
+        text: 'Hello ',
+        itemId: 'a',
+        assistantPhase: 'final',
+      });
+      const last = reply.receive({ type: 'text', text: 'there', itemId: 'a' });
+      expect([first.textOffset, last.textOffset]).toEqual([0, 6]);
+      expect(save).toHaveBeenCalledTimes(1);
+      save.mockImplementationOnce(() => {
+        throw Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' });
+      });
+      reply.finish(false);
+      expect(save).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(500);
+      expect(save).toHaveBeenCalledTimes(3);
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: first.itemId, content: 'Hello there' }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reloads streamed companion answers without a renderer, including a second turn', () => {
     const thread = createChatThread({
       workspaceId: 'ws-1',

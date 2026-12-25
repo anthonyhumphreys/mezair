@@ -28,12 +28,13 @@ export class CompanionReply {
         segment = { id: randomUUID(), timestamp: new Date().toISOString(), text: '', dirty: true };
         this.segments.set(key, segment);
       }
+      const textOffset = segment.text.length;
       segment.text += event.text;
       segment.phase = event.assistantPhase ?? segment.phase;
       segment.dirty = true;
       // Bound SQLite writes during streaming. Always flush before reporting completion.
       if (!segment.savedAt || Date.now() - segment.savedAt >= 250) this.write(segment);
-      return { ...event, itemId: segment.id, persistedBy: 'main' };
+      return { ...event, textOffset, itemId: segment.id, persistedBy: 'main' };
     }
 
     this.legacyKey = undefined;
@@ -41,24 +42,30 @@ export class CompanionReply {
       event.type === 'turn_outcome' ||
       (event.type === 'status' && (event.status === 'complete' || event.status === 'error'))
     ) {
-      const completed = event.turnOutcome === 'completed' || event.status === 'complete';
-      const segments = [...this.segments.values()];
-      const fallback =
-        completed && !segments.some((s) => s.phase === 'final')
-          ? segments.findLast((s) => !s.phase && s.text.trim())
-          : undefined;
-      for (const segment of segments) {
-        if (!segment.phase) {
-          segment.phase = segment === fallback ? 'final' : 'progress';
-          segment.dirty = true;
-        }
-        if (segment.dirty) this.write(segment);
-      }
+      this.finish(
+        event.turnOutcome === 'completed' || event.status === 'complete',
+        event.type === 'status',
+      );
     }
     return event;
   }
 
-  private write(segment: Segment): void {
+  finish(completed: boolean, terminal = true): void {
+    const segments = [...this.segments.values()];
+    const fallback =
+      completed && !segments.some((s) => s.phase === 'final')
+        ? segments.findLast((s) => !s.phase && s.text.trim())
+        : undefined;
+    for (const segment of segments) {
+      if (!segment.phase) {
+        segment.phase = segment === fallback ? 'final' : 'progress';
+        segment.dirty = true;
+      }
+      if (segment.dirty) this.write(segment, terminal ? 3 : 0);
+    }
+  }
+
+  private write(segment: Segment, retries = 0): void {
     const content = segment.text.trim();
     if (!content) return;
     const phase = segment.phase ?? 'progress';
@@ -80,6 +87,15 @@ export class CompanionReply {
       segment.savedAt = Date.now();
       segment.dirty = false;
     } catch (error) {
+      // A brief SQLite lock can outlast both back-to-back terminal notifications.
+      if (
+        retries &&
+        error instanceof Error &&
+        /^SQLITE_(BUSY|LOCKED)/.test(String('code' in error && error.code))
+      ) {
+        setTimeout(() => this.write(segment, retries - 1), 500).unref();
+        return;
+      }
       console.error('[Companion] Failed to persist reply:', error);
     }
   }

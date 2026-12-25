@@ -89,12 +89,21 @@ describe('mergeLiveAssistantSegments', () => {
     (content) => {
       const joined = mergeLiveAssistantSegments(
         page,
-        [{ ...latest, mainOwned: true, content }],
+        [{ ...latest, mainOwned: true, firstTextOffset: 7, content }],
         null,
       );
       expect(joined.at(-1)).toMatchObject({ id: 'answer', content: 'Latest cut' });
     },
   );
+
+  it('overlays a newer host stream received from the beginning', () => {
+    const joined = mergeLiveAssistantSegments(
+      page,
+      [{ ...latest, mainOwned: true, firstTextOffset: 0, content: 'Latest cut extended' }],
+      null,
+    );
+    expect(joined.at(-1)).toMatchObject({ id: 'answer', content: 'Latest cut extended' });
+  });
 
   it('updates a matching boundary row in place and appends fresh streaming text', () => {
     const cursor = { ...before, timestamp: latest.createdAt };

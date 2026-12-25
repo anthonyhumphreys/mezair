@@ -45,6 +45,8 @@ import {
   updateChatThread,
   updateChatThreadAttention,
 } from '../chat-persistence.service.js';
+import { CompanionReply } from '../companion-reply.js';
+import { handleCodexServerLine } from '../codex-protocol.service.js';
 import { saveChatEvent } from '../chat-evidence.service.js';
 import {
   listChatArtifacts,
@@ -482,6 +484,48 @@ describe('chat thread persistence', () => {
     expect(new Set(listWorkItemChatThreads('ws-1').map((thread) => thread.id))).toEqual(
       new Set([first.id, second.id]),
     );
+  });
+
+  it('reloads streamed companion answers without a renderer, including a second turn', () => {
+    const thread = createChatThread({
+      workspaceId: 'ws-1',
+      personaId: 'coder',
+      title: 'Phone',
+      repoIds: ['repo-1'],
+    });
+    const session = createChatSession(thread.id, 'repo-1', 'coder');
+    for (const turnId of ['first', 'second']) {
+      const reply = new CompanionReply('coder', (entry) =>
+        saveChatEntry(thread.id, 'repo-1', session, entry),
+      );
+      const state = { threadId: 'native', turnId, initialized: true };
+      const send = (method: string, params: object) =>
+        handleCodexServerLine(
+          state,
+          JSON.stringify({
+            method,
+            params: { threadId: 'native', turnId, ...params },
+          }),
+          {
+            onEvent: (event) => {
+              const delivered = reply.receive(event);
+              if (event.type === 'text') expect(delivered.persistedBy).toBe('main');
+            },
+          },
+        );
+      send('item/started', { item: { type: 'agentMessage', id: 'note', phase: 'commentary' } });
+      send('item/agentMessage/delta', { itemId: 'note', delta: 'Checking' });
+      send('item/started', { item: { type: 'agentMessage', id: 'answer', phase: 'final_answer' } });
+      send('item/agentMessage/delta', { itemId: 'answer', delta: 'Done ' });
+      send('item/agentMessage/delta', { itemId: 'answer', delta: turnId });
+      send('turn/completed', { turn: { id: turnId, status: 'completed' } });
+    }
+    expect(loadChatHistory(thread.id).map((m) => [m.role, m.content])).toEqual([
+      ['system', 'Checking'],
+      ['assistant', 'Done first'],
+      ['system', 'Checking'],
+      ['assistant', 'Done second'],
+    ]);
   });
 
   it('saves thread-scoped history and updates preview metadata', () => {

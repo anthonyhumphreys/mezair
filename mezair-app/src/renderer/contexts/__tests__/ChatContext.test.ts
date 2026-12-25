@@ -84,6 +84,18 @@ describe('mergeLiveAssistantSegments', () => {
     ]);
   });
 
+  it.each(['cut', 'Latest cut again'])(
+    'keeps a saved reply over a late renderer suffix %s',
+    (content) => {
+      const joined = mergeLiveAssistantSegments(
+        page,
+        [{ ...latest, mainOwned: true, content }],
+        null,
+      );
+      expect(joined.at(-1)).toMatchObject({ id: 'answer', content: 'Latest cut' });
+    },
+  );
+
   it('updates a matching boundary row in place and appends fresh streaming text', () => {
     const cursor = { ...before, timestamp: latest.createdAt };
     const current = mergeLiveAssistantSegments(

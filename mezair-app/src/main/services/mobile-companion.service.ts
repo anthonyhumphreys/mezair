@@ -3277,6 +3277,7 @@ async function sendMobileMessage(
   }
   const options = {
     collaborationMode: input.collaborationMode,
+    companion: true,
     reasoningEffort: input.reasoningEffort,
     model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
   };
@@ -3502,6 +3503,7 @@ async function runMobileTurn(turn: {
   });
   await sendMessage(session.id, message, attachments, {
     collaborationMode: input.collaborationMode,
+    companion: true,
     reasoningEffort: input.reasoningEffort,
     model: turn.model,
   });

@@ -4881,6 +4881,8 @@ export function mergeLiveAssistantSegments(
     // oldest loaded timestamp can belong to an earlier page, including ties.
     if (index === undefined && before && segment.createdAt <= before.timestamp) continue;
     const existing = index === undefined ? undefined : entries[index];
+    // A window opened mid-turn may have only a suffix of the host's reply.
+    if (segment.mainOwned && existing) continue;
     const liveEntry: ChatEntry = {
       ...(existing?.kind === 'assistant' ? existing : {}),
       kind: 'assistant',

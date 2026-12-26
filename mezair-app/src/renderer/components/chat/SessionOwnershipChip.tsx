@@ -6,7 +6,14 @@ import { SettingsLink } from '../shared/SettingsLink';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { pollWhileVisible } from '../../utils/visible-polling';
 import type { ReactNode } from 'react';
-import { ArrowRightLeft, Laptop, Loader2 } from 'lucide-react';
+import {
+  HandoffRoute,
+  HandoffTargets,
+  deviceLabel,
+  handoffLabel,
+  handoffTargets,
+} from './SessionHandoff';
+import { ArrowRightLeft, Laptop, ArrowRight, X, CheckCircle2, Monitor } from 'lucide-react';
 import type {
   HandoffRecord,
   HandoffState,
@@ -90,6 +97,17 @@ function SessionOwnership({
   const [blockers, setBlockers] = useState<SyncHandoffBlocker[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const stateRequest = useRef(0);
+  const latestHandoff: HandoffRecord | undefined = meshState?.handoffs[0];
+  const inFlight = latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state);
+  const close = () => {
+    setMoveOpen(false);
+    setReviewTarget(null);
+    setBlockers(null);
+    setError(null);
+    trigger.current?.focus();
+  };
 
   const devicesFreshUntil = useRef(0);
   const devicesRequest = useRef(0);
@@ -114,25 +132,32 @@ function SessionOwnership({
   }, []);
 
   const refresh = useCallback(async (): Promise<void> => {
+    const request = ++stateRequest.current;
     try {
       const state = await window.mezair.syncRuntime.getSessionMeshState(sessionId);
-      if (mounted.current) setMeshState(state);
+      if (mounted.current && request === stateRequest.current) setMeshState(state);
     } catch {
       // Local-only or signed-out: no mesh state — hide the chip entirely.
-      if (mounted.current) setMeshState(null);
+      if (mounted.current && request === stateRequest.current) setMeshState(null);
     }
     if (Date.now() >= devicesFreshUntil.current) await refreshDevices();
   }, [refreshDevices, sessionId]);
 
   useEffect(() => {
     mounted.current = true;
-    setReviewTarget(null);
-    const stop = pollWhileVisible(refresh, POLL_MS);
+    const stop = pollWhileVisible(refresh, inFlight ? 1500 : POLL_MS);
     return () => {
       mounted.current = false;
       stop();
     };
-  }, [refresh]);
+  }, [refresh, inFlight]);
+
+  useEffect(() => {
+    if (inFlight) {
+      setMoveOpen(false);
+      setReviewTarget(null);
+    }
+  }, [inFlight]);
 
   // Choosing a destination needs current trust and availability.
   useEffect(() => {
@@ -176,14 +201,12 @@ function SessionOwnership({
   if (unavailable) return null;
   if (pending) return previouslyVisible ? <PendingOwnership /> : null;
 
-  const selfEnrollmentId = devices?.find((d) => d.self === true)?.enrollmentId;
-  const latestHandoff: HandoffRecord | undefined = meshState.handoffs[0];
-  const inFlight = latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state);
-
+  const self = devices.find((d) => d.self);
+  const selfEnrollmentId = self?.enrollmentId;
   const deviceName = (enrollmentId: string | undefined): string => {
     if (enrollmentId === undefined) return 'another device';
     const device = devices?.find((d) => d.enrollmentId === enrollmentId);
-    const base = device?.displayName ?? `device ${enrollmentId.slice(0, 8)}`;
+    const base = device ? deviceLabel(device, devices) : `device ${enrollmentId.slice(-8)}`;
     return device?.self === true ? `${base} (this device)` : base;
   };
 
@@ -197,57 +220,50 @@ function SessionOwnership({
       selfEnrollmentId !== undefined &&
       ownership.ownerEnrollmentId === selfEnrollmentId);
 
-  let ownerLabel: string;
-  if (inFlight) {
-    ownerLabel = `moving to ${deviceName(latestHandoff.targetEnrollmentId)}`;
-  } else if (ownership === null) {
-    ownerLabel = 'this device';
-  } else if (ownership.state === 'owned') {
-    ownerLabel = deviceName(ownership.ownerEnrollmentId);
-  } else {
-    // Relinquished — the mirror row keeps this device's id; the newest
-    // completed handoff names the real owner.
-    const completed = meshState.handoffs.find((h) => h.state === 'completed');
-    ownerLabel =
-      completed === undefined ? 'another device' : deviceName(completed.targetEnrollmentId);
-  }
-
-  const targets = (devices ?? []).filter(
-    (d) =>
-      !d.self &&
-      !d.revoked &&
-      (d.enrollmentClass === 'ephemeral'
-        ? d.customerWorker === true && provider !== 'devin' && provider !== 'claude'
-        : d.trustState === 'trusted'),
-  );
+  const completed = meshState.handoffs.find((h) => h.state === 'completed');
+  const ownerLabel = ownedHere
+    ? 'this device'
+    : deviceName(
+        ownership?.state === 'owned' ? ownership.ownerEnrollmentId : completed?.targetEnrollmentId,
+      );
+  const targets = handoffTargets(devices, provider);
   const canMove = ownedHere && !inFlight && !moving && targets.length > 0;
   const cloudProviderStatus = cloudProviders.find((item) => item.provider === provider);
   const cloudProviderReady =
+    cloudProvidersLoaded &&
     cloudProviderStatus?.enabled === true &&
     (provider === 'codex'
       ? cloudAuthChoice !== 'codex-host-auth' || cloudProviderStatus.codexAuth?.hostLogin === true
       : cloudProviderStatus.connected);
   const hasCloudTargets = targets.some((device) => device.enrollmentClass === 'ephemeral');
-  const needsCloudConnection = hasCloudTargets && cloudProvidersLoaded && !cloudProviderReady;
+  const needsCloudConnection =
+    moveOpen && hasCloudTargets && cloudProvidersLoaded && !cloudProviderReady;
 
-  const targetKey = (id: string) =>
-    JSON.stringify([sessionId, id, provider, cloudAuthChoice, selfEnrollmentId]);
+  // A different machine, session, provider or authentication method requires a new selection.
+  const targetKey = (device: SyncDevice) =>
+    JSON.stringify([
+      sessionId,
+      device.enrollmentId,
+      device.enrollmentClass,
+      provider,
+      cloudAuthChoice,
+      selfEnrollmentId,
+    ]);
+  const selected = targets.find((d) => targetKey(d) === reviewTarget);
+  const worker = selected?.enrollmentClass === 'ephemeral';
+  const source = self ? deviceLabel(self, devices) : 'This device';
+  const moved = latestHandoff?.state === 'completed' && !ownedHere;
+  const interrupted = latestHandoff?.state === 'failed' || latestHandoff?.state === 'cancelled';
+  const active = inFlight ? latestHandoff : undefined;
   const copiesLogin = provider === 'codex' && cloudAuthChoice === 'codex-host-auth';
   const credentialName = copiesLogin
     ? 'a reusable copy of your Codex login'
     : provider === 'cursor'
       ? 'your Grok Build SDK credential'
       : 'your saved ' + provider + ' credential';
-  const handleMove = async (targetEnrollmentId: string): Promise<void> => {
-    const device = targets.find((d) => d.enrollmentId === targetEnrollmentId);
-    if (!device || !canMove) return;
-    const cloud = device.enrollmentClass === 'ephemeral';
-    if (cloud && !cloudProviderReady) return;
-    if (cloud && reviewTarget !== targetKey(targetEnrollmentId)) {
-      setReviewTarget(targetKey(targetEnrollmentId));
-      return;
-    }
-    setReviewTarget(null);
+  const handleMove = async (): Promise<void> => {
+    if (!selected || !canMove || (worker && !cloudProviderReady)) return;
+    const targetEnrollmentId = selected.enrollmentId;
     setMoving(true);
     setBlockers(null);
     setError(null);
@@ -255,11 +271,12 @@ function SessionOwnership({
       const result = await window.mezair.syncRuntime.initiateSessionHandoff(
         sessionId,
         targetEnrollmentId,
-        cloud && provider === 'codex' ? cloudAuthChoice : undefined,
-        cloud && (provider !== 'codex' || copiesLogin),
+        worker && provider === 'codex' ? cloudAuthChoice : undefined,
+        worker && (provider !== 'codex' || copiesLogin),
       );
       if (result.ok) {
         setMoveOpen(false);
+        setReviewTarget(null);
       } else {
         setBlockers(result.blockers);
       }
@@ -281,48 +298,103 @@ function SessionOwnership({
           terminal={false}
         />
       )}
-      <div className={rowClass}>
-        <p className="flex min-w-0 items-center gap-1.5 text-xs text-text-tertiary">
-          <Laptop size={11} className="shrink-0" />
-          <span className="truncate">
-            Session on <span className="text-text-secondary">{ownerLabel}</span>
-            {inFlight && latestHandoff !== undefined
-              ? ` — ${latestHandoff.state.replaceAll('-', ' ')}`
-              : ''}
-          </span>
-          {(inFlight || moving) && (
-            <Loader2 size={11} className="shrink-0 animate-spin motion-reduce:animate-none" />
-          )}
-        </p>
-        {ownedHere && !inFlight && targets.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setBlockers(null);
-              setError(null);
-              setReviewTarget(null);
-              setMoveOpen((open) => !open);
-            }}
-            aria-expanded={moveOpen}
-            disabled={moving}
-            className="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
-          >
-            <ArrowRightLeft size={10} />
-            Move session
-          </button>
-        )}
-        {ownedHere && !inFlight && targets.length === 0 && (
-          <p
-            className="truncate text-xs text-text-tertiary"
-            title="Connect another device to move this session."
-          >
-            Connect another device to move this session.
+      {active || moving ? (
+        <HandoffRoute
+          source={
+            active && active.sourceEnrollmentId !== selfEnrollmentId
+              ? deviceName(active.sourceEnrollmentId)
+              : source
+          }
+          destination={{
+            name: active
+              ? deviceName(active.targetEnrollmentId)
+              : selected
+                ? deviceLabel(selected, devices)
+                : 'Destination',
+            worker: active
+              ? devices.find((d) => d.enrollmentId === active.targetEnrollmentId)
+                  ?.enrollmentClass === 'ephemeral'
+              : worker,
+          }}
+          status={active ? handoffLabel(active.state) : 'Requesting handoff'}
+        />
+      ) : (
+        <div className={rowClass}>
+          <p role="status" className="flex min-w-0 items-center gap-1.5 text-xs text-text-tertiary">
+            {moved ? (
+              <CheckCircle2 size={14} aria-hidden="true" className="shrink-0 text-success" />
+            ) : ownedHere ? (
+              <Laptop size={14} aria-hidden="true" className="shrink-0" />
+            ) : (
+              <Monitor size={14} aria-hidden="true" className="shrink-0" />
+            )}
+            <span title={ownerLabel} className="truncate">
+              {interrupted && (
+                <span className="text-warning">{handoffLabel(latestHandoff.state)} · </span>
+              )}
+              Session on <span className="font-medium text-text-secondary">{ownerLabel}</span>
+            </span>
           </p>
-        )}
-      </div>
-
+          {canMove && (
+            <button
+              type="button"
+              ref={trigger}
+              aria-expanded={moveOpen}
+              onClick={() => {
+                if (moveOpen) {
+                  close();
+                  return;
+                }
+                setReviewTarget(null);
+                setBlockers(null);
+                setError(null);
+                setMoveOpen(true);
+              }}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-accent"
+            >
+              <ArrowRightLeft aria-hidden="true" size={13} className="text-accent" />
+              Move session
+            </button>
+          )}
+          {ownedHere && targets.length === 0 && (
+            <span
+              className="truncate text-xs text-text-tertiary"
+              title="Connect another device to move this session."
+            >
+              Connect another device to move this session.
+            </span>
+          )}
+        </div>
+      )}
       {moveOpen && canMove && (
-        <div className="mt-1.5 space-y-1">
+        <section
+          aria-label="Move session"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              close();
+            }
+          }}
+          className="mt-2 max-h-[50vh] space-y-3 overflow-y-auto rounded-2xl border border-border bg-bg-secondary p-3 shadow-lg"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
+              <ArrowRightLeft aria-hidden="true" size={16} className="text-accent" />
+              Move session
+            </h3>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Close move session"
+              className="rounded-md p-1 text-text-secondary hover:bg-bg-hover focus-visible:outline-accent"
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+          <HandoffRoute
+            source={source}
+            destination={selected ? { name: deviceLabel(selected, devices), worker } : undefined}
+          />
           {hasCloudTargets && provider !== 'codex' && (
             <p className="text-xs text-text-secondary">
               Cloud uses your configured {provider === 'cursor' ? 'Grok Build SDK' : provider}{' '}
@@ -353,59 +425,59 @@ function SessionOwnership({
                 </select>
               </label>
             )}
-          <ul className="space-y-1">
-            {targets.map((device) => (
-              <li key={device.enrollmentId}>
-                {device.enrollmentClass === 'ephemeral' &&
-                  reviewTarget === targetKey(device.enrollmentId) && (
-                    <div
-                      role="group"
-                      aria-label="Review worker access"
-                      className="my-1 space-y-2 rounded-md border border-border bg-bg-secondary p-3 text-xs text-text-secondary"
-                    >
-                      <p>
-                        {provider === 'codex' && !copiesLogin
-                          ? 'Sign in to Codex on ' + deviceName(device.enrollmentId) + '.'
-                          : 'Allow ' +
-                            deviceName(device.enrollmentId) +
-                            ' to receive ' +
-                            credentialName +
-                            ' for this session?'}{' '}
-                        Your cloud account covers compute. Your provider account covers inference.
-                        {copiesLogin &&
-                          ' Use a dedicated login. Other copies can still access your account.'}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setReviewTarget(null)}
-                        className="underline"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  )}
-                <button
-                  type="button"
-                  onClick={() => void handleMove(device.enrollmentId)}
-                  disabled={
-                    moving || (device.enrollmentClass === 'ephemeral' && !cloudProviderReady)
-                  }
-                  className="w-full rounded-md border border-border px-2 py-1 text-left text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
-                >
-                  {device.enrollmentClass === 'ephemeral' &&
-                    reviewTarget === targetKey(device.enrollmentId) &&
-                    'Confirm move to '}
-                  {device.displayName} · {device.enrollmentId.slice(0, 8)}…
-                  {device.enrollmentClass === 'ephemeral' && !cloudProvidersLoaded
-                    ? ' (checking access)'
-                    : ''}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+          <HandoffTargets
+            devices={devices}
+            targets={targets}
+            selected={selected}
+            checking={!cloudProvidersLoaded}
+            workerReady={cloudProviderReady}
+            onSelect={(device) => {
+              setReviewTarget(targetKey(device));
+              setBlockers(null);
+              setError(null);
+            }}
+          />
+          {selected && worker && (
+            <div
+              role="group"
+              aria-label="Review worker access"
+              className="rounded-xl border border-warning/40 bg-warning/5 p-3 text-xs text-text-secondary"
+            >
+              {provider === 'codex' && !copiesLogin
+                ? 'Sign in to Codex on ' + deviceName(selected.enrollmentId) + '.'
+                : 'Allow ' +
+                  deviceName(selected.enrollmentId) +
+                  ' to receive ' +
+                  credentialName +
+                  ' for this session?'}{' '}
+              Your cloud account covers compute. Your provider account covers inference.
+              {copiesLogin && ' Use a dedicated login. Other copies can still access your account.'}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              className="rounded-lg px-3 py-2 text-xs font-medium text-text-secondary hover:bg-bg-hover focus-visible:outline-accent"
+              onClick={close}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleMove()}
+              disabled={!selected || (worker && !cloudProviderReady)}
+              className="inline-flex min-w-0 max-w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-accent-foreground hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:bg-bg-elevated disabled:text-text-tertiary"
+            >
+              <span className="truncate">
+                {selected
+                  ? (worker ? 'Confirm move to ' : 'Move to ') + deviceLabel(selected, devices)
+                  : 'Select a destination'}
+              </span>
+              <ArrowRight size={15} className="shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+        </section>
       )}
-
       {hasCloudTargets && !cloudProvidersLoaded && moveOpen && (
         <p className="mt-1 text-xs text-text-secondary">Checking cloud provider access…</p>
       )}
@@ -421,7 +493,7 @@ function SessionOwnership({
         </p>
       )}
       {blockers !== null && blockers.length > 0 && (
-        <ul className="mt-1.5 space-y-0.5">
+        <ul role="alert" className="mt-1.5 space-y-0.5">
           {blockers.map((blocker, index) => (
             <li key={index} className="text-xs text-warning">
               {blocker.remediation}

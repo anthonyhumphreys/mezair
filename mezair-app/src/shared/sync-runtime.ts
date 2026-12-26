@@ -292,7 +292,8 @@ export interface SessionMeshState {
     generation: number;
     ownerEnrollmentId: string;
   } | null;
-  handoffs: HandoffRecord[];
+  /** Never substitute history when the current journal entry cannot be verified. */
+  handoff: HandoffRecord | 'unavailable' | null;
 }
 
 /**

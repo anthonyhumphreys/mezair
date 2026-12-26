@@ -218,10 +218,10 @@ const handoff = (state: HandoffRecord['state']): HandoffRecord => ({
 });
 
 const sessionStates: Record<string, SessionMeshState> = {
-  'session-idle': { ownership: null, handoffs: [] },
+  'session-idle': { ownership: null, handoff: null },
   'session-moving': {
     ownership: { state: 'owned', generation: 4, ownerEnrollmentId: SELF },
-    handoffs: [handoff('source-quiescing')],
+    handoff: handoff('source-quiescing'),
   },
 };
 

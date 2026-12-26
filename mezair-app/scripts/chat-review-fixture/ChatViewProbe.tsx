@@ -13,6 +13,9 @@ import '../../src/renderer/styles/global.css';
 localStorage.clear();
 let copied = '';
 let finishOwnershipRead: (() => void) | undefined;
+const duplicateName = 'Studio'.repeat(18);
+let handoffPhase: 'source-quiescing' | 'unavailable' | undefined;
+let finishMove: (() => void) | undefined;
 Object.defineProperty(navigator, 'clipboard', {
   configurable: true,
   value: {
@@ -127,17 +130,40 @@ const api = (parts: string[] = []): unknown =>
           },
         });
       if (parts.join('.') === 'syncRuntime.getSessionMeshState') {
-        const local = { ownership: null, handoffs: [] };
+        const local = { ownership: null, handoff: null };
         if (args[0] === 'pending-session')
           return new Promise((resolve) => {
             finishOwnershipRead = () =>
-              resolve({ ownership: { state: 'owned', ownerEnrollmentId: 'worker' }, handoffs: [] });
+              resolve({
+                ownership: { state: 'owned', generation: 1, ownerEnrollmentId: 'worker' },
+                handoff: null,
+              });
           });
+        if (handoffPhase) {
+          return Promise.resolve({
+            ownership: { state: 'relinquished', generation: 1, ownerEnrollmentId: 'this-device' },
+            handoff:
+              handoffPhase === 'unavailable'
+                ? 'unavailable'
+                : {
+                    state: handoffPhase,
+                    sourceEnrollmentId: 'this-device',
+                    targetEnrollmentId: 'enr_123456',
+                  },
+          });
+        }
         return Promise.resolve(local);
+      }
+      if (parts.join('.') === 'syncRuntime.initiateSessionHandoff') {
+        return new Promise((resolve) => {
+          finishMove = () => resolve({ ok: true });
+        });
       }
       if (parts.join('.') === 'syncRuntime.listDevices')
         return Promise.resolve([
           { enrollmentId: 'worker', displayName: 'Studio', trustState: 'trusted' },
+          { enrollmentId: 'enr_123456', displayName: duplicateName, trustState: 'trusted' },
+          { enrollmentId: 'enr_654321', displayName: duplicateName, trustState: 'trusted' },
         ]);
       if (parts.join('.') === 'cloudAgentSettings.get') return Promise.resolve({ providers: [] });
       if (parts.join('.') === 'syncRuntime.listRemoteChats')
@@ -422,6 +448,32 @@ Object.assign(window, {
       document.querySelector('[data-chat-scroll-container]')!.getBoundingClientRect().top;
     await until(() => button('Move session'));
     const originalTop = transcriptTop();
+    // Exercise the real picker, including a lost status read while initiation is pending.
+    button('Move session').click();
+    const destination = duplicateName + ' · 123456';
+    const target = () => document.querySelector<HTMLButtonElement>('button[title$="enr_123456"]');
+    await until(target);
+    const fits = (element: Element) => element.scrollWidth <= element.clientWidth + 1;
+    check(fits(target()!.querySelector('span > span')!), 'Keep duplicate device suffixes visible');
+    target()!.click();
+    await until(() => button('Move to ' + destination));
+    const confirm = button('Move to ' + destination);
+    check(fits(confirm.querySelector('span')!), 'Show the complete confirmation label');
+    confirm.click();
+    await until(() => finishMove);
+    handoffPhase = 'source-quiescing';
+    document.dispatchEvent(new Event('visibilitychange'));
+    await until(() => document.body.innerText.includes('Pausing session'));
+    handoffPhase = 'unavailable';
+    document.dispatchEvent(new Event('visibilitychange'));
+    await until(() => document.body.innerText.includes('Waiting for handoff status'));
+    const route = document.querySelector<HTMLElement>('span[title="' + destination + '"]');
+    check(!!route && fits(route), 'Keep the submitted destination while the move is pending');
+    finishMove!();
+    await until(() => document.body.innerText.includes('Session location unavailable'));
+    handoffPhase = undefined;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await until(() => button('Move session'));
     await openThread('resolving');
     await frame();
     check(transcriptTop() === originalTop, 'Keep the row while the new session ID resolves');

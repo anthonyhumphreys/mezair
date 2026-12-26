@@ -5,6 +5,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as Crypto from 'expo-crypto';
 import {
+  MESH_MACHINE_ACK_DELAY_MS,
   MESH_MACHINE_MAX_FRAME_BYTES,
   MESH_MACHINE_PROTOCOL_VERSION,
   MESH_MACHINE_ROUTE_PATHS,
@@ -718,6 +719,7 @@ export class MeshMachineSessionConnection {
   private closed = false;
   private streamComplete = false;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly eventHandlers = new Set<MeshMachineEventHandlers>();
   private resolveReady!: () => void;
@@ -1001,9 +1003,8 @@ export class MeshMachineSessionConnection {
             eventKind: payload.eventKind,
             payload: payload.payload,
           });
-        void this.control({ kind: 'ack', requestId: randomId(), cursor: this.cursor }).catch(() =>
-          this.terminate('machine-ack-failed'),
-        );
+        // A consumer may have closed this session from its event callback.
+        if (!this.closed) this.scheduleAck();
         return;
       }
       case 'resnapshot-required':
@@ -1028,6 +1029,17 @@ export class MeshMachineSessionConnection {
       default:
         throw new MeshMachineRequestError('machine-payload-unsupported');
     }
+  }
+
+  private scheduleAck(): void {
+    if (this.ackTimer !== null) return;
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = null;
+      if (this.cursor === null) return;
+      void this.control({ kind: 'ack', requestId: randomId(), cursor: this.cursor }).catch(() =>
+        this.terminate('machine-ack-failed'),
+      );
+    }, MESH_MACHINE_ACK_DELAY_MS);
   }
 
   async request(
@@ -1149,6 +1161,8 @@ export class MeshMachineSessionConnection {
     this.rejectReady(error);
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
+    if (this.ackTimer !== null) clearTimeout(this.ackTimer);
+    this.ackTimer = null;
     this.inbound.close();
     this.outbound.close();
     for (const pending of this.pending.values()) {

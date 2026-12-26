@@ -11,7 +11,7 @@ import {
   MAX_ATTACHMENT_BYTES as MAX_CHAT_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_COUNT as MAX_CHAT_ATTACHMENTS,
 } from './pasted-image';
-import { createConditionalReads } from './mesh-conditional-reads';
+import { createConditionalReads, type ConditionalParams } from './mesh-conditional-reads';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import { Platform } from 'react-native';
@@ -325,6 +325,17 @@ const readsByConnection = new WeakMap<
   ReturnType<typeof createConditionalReads<MobileOverview, ChatMessage>>
 >();
 
+/** Hosts that predate conditional reads ignore these parameters and reply in full. */
+function conditionalQuery(
+  params: ConditionalParams,
+  extra: Record<string, string | number | undefined> = {},
+): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries({ ...params, ...extra }))
+    if (value !== undefined) query.set(name, String(value));
+  return `?${query}`;
+}
+
 function readsFor(connection: CompanionConnection) {
   let reads = readsByConnection.get(connection);
   if (!reads) {
@@ -352,11 +363,18 @@ export async function fetchOverview(
       (raw) => normalizeMobileOverview(raw, true),
     );
   }
-  const params = new URLSearchParams();
-  if (workspaceId) params.set('workspaceId', workspaceId);
-  if (refreshProviders) params.set('refreshProviders', '1');
-  const query = params.toString() ? `?${params}` : '';
-  return normalizeMobileOverview(await fetchJson(connection, `/api/overview${query}`));
+  return readsFor(connection).overview(
+    workspaceId ?? null,
+    (conditional) =>
+      fetchJson(
+        connection,
+        `/api/overview${conditionalQuery(conditional, {
+          workspaceId: workspaceId || undefined,
+          refreshProviders: refreshProviders ? 1 : undefined,
+        })}`,
+      ),
+    normalizeMobileOverview,
+  );
 }
 
 export async function fetchWorkspaceSignalDetail(
@@ -396,7 +414,16 @@ export async function fetchThreadHistory(
       mapChatHistory,
     );
   }
-  return fetchJson(connection, `/api/chat/threads/${encodeURIComponent(threadId)}/history`);
+  return readsFor(connection).thread(
+    threadId,
+    (conditional) =>
+      fetchJson(
+        connection,
+        `/api/chat/threads/${encodeURIComponent(threadId)}/history${conditionalQuery(conditional)}`,
+      ),
+    // Local network history keeps full activity details, so it needs no Mesh projection.
+    (raw) => raw as ChatMessage[],
+  );
 }
 
 export function chatAttachmentUrl(connection: CompanionConnection, attachmentId: string): string {

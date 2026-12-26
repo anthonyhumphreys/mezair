@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Globe,
@@ -68,22 +69,23 @@ function WorkspacePreview({
 
   // Poll for targets
   useEffect(() => {
-    const refresh = () => {
-      window.mezair.browser
-        .listTargets()
-        .then(setTargets)
-        .catch(() => {});
-      window.mezair.browser
-        .getBridgeStatus()
-        .then(setBridgeStatus)
-        .catch(() => {});
-      window.mezair.simulatorPreview
-        .getStatus()
-        .then(setSimStatus)
-        .catch(() => {});
+    const refresh = async () => {
+      await Promise.all([
+        window.mezair.browser
+          .listTargets()
+          .then(setTargets)
+          .catch(() => {}),
+        window.mezair.browser
+          .getBridgeStatus()
+          .then(setBridgeStatus)
+          .catch(() => {}),
+        window.mezair.simulatorPreview
+          .getStatus()
+          .then(setSimStatus)
+          .catch(() => {}),
+      ]);
     };
-    refresh();
-    const interval = setInterval(refresh, 3000);
+    const stop = pollWhileVisible(refresh, 3000);
 
     const cleanup = window.mezair.browser.onTargetDetected((target) => {
       setTargets((prev) => {
@@ -93,7 +95,7 @@ function WorkspacePreview({
     });
 
     return () => {
-      clearInterval(interval);
+      stop();
       cleanup();
     };
   }, []);

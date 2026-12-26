@@ -263,8 +263,8 @@ test('paired host refresh preserves the workspace and leaves normal reads cached
   await f.fetchOverview(connection);
   await f.fetchOverview(connection, 'a&b', true);
   assert.deepEqual(paths, [
-    url + '/api/overview',
-    url + '/api/overview?workspaceId=a%26b&refreshProviders=1',
+    url + '/api/overview?conditional=1&delta=1',
+    url + '/api/overview?conditional=1&delta=1&workspaceId=a%26b&refreshProviders=1',
   ]);
 });
 

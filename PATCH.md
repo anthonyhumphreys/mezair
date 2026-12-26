@@ -771,7 +771,12 @@ advertising these operations from Desktop. Keep account requests on Mesh.
 Companion reads can opt into conditional snapshots and thread history. Compare
 only the authorized, path-filtered projection on each read. Reuse a history
 prefix only when its digest still matches, and keep legacy full responses for
-clients without the opt-in. Project conversational previews and compact activity
+clients without the opt-in. Clients that also request deltas may receive the
+longest matching history prefix, or an overview patch against the revision they
+named. The host keeps only digests of recent revisions, never content; an unknown
+revision always gets a full response. Local network reads use the same options and
+compress for clients that accept gzip, but keep full activity details. Event
+acknowledgements are cumulative and batched. Project conversational previews and compact activity
 without raw event metadata. Page large conditional histories for clients that
 request pages, checking authorization and prefix integrity on each continuation.
 Keep thread read errors local to the conversation. Coalesce mobile activity refreshes while retaining

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import { FileDiff, GitPullRequest, Loader2 } from 'lucide-react';
 import type {
   GitPullRequestCreateResult,
@@ -49,8 +50,7 @@ export function WorkspaceGitActions({
   }, [refresh]);
 
   useEffect(() => {
-    const interval = window.setInterval(refresh, 5000);
-    return () => window.clearInterval(interval);
+    return pollWhileVisible(refresh, 5000, { immediate: false });
   }, [refresh]);
 
   const targetRepo =

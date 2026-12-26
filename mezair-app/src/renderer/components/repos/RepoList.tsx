@@ -1,5 +1,6 @@
 import { plural } from '../../utils/plural';
 import { useEffect, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import {
   AlertTriangle,
   Copy,
@@ -43,25 +44,19 @@ export function RepoList({ repos, selectedRepoId, onSelect }: RepoListProps) {
       return;
     }
     let cancelled = false;
-    window.mezair.git
-      .workspaceStatus(repos.map((repo) => repo.id))
-      .then((status) => {
+    let loaded = false;
+    const stop = pollWhileVisible(async () => {
+      try {
+        const status = await window.mezair.git.workspaceStatus(repos.map((repo) => repo.id));
         if (!cancelled) setGitStatus(status);
-      })
-      .catch(() => {
-        if (!cancelled) setGitStatus(null);
-      });
-    const interval = window.setInterval(() => {
-      window.mezair.git
-        .workspaceStatus(repos.map((repo) => repo.id))
-        .then((status) => {
-          if (!cancelled) setGitStatus(status);
-        })
-        .catch(() => undefined);
+      } catch {
+        if (!cancelled && !loaded) setGitStatus(null);
+      }
+      loaded = true;
     }, 30_000);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      stop();
     };
   }, [repos]);
 

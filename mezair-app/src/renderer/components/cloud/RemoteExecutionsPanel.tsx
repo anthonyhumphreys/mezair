@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -257,11 +258,9 @@ export function RemoteExecutionsPanel({ repo }: { repo: RepoInfo | undefined }) 
 
   useEffect(() => {
     if (!selected || TERMINAL_STATUSES.has(selected.status)) return;
-    const timer = window.setInterval(() => {
-      void loadExecution(selected.id).catch(() => undefined);
-    }, 4_000);
-
-    return () => window.clearInterval(timer);
+    return pollWhileVisible(() => loadExecution(selected.id).catch(() => undefined), 4_000, {
+      immediate: false,
+    });
   }, [loadExecution, selected]);
 
   function selectExecution(lease: MezairCloudExecutionLease | null) {

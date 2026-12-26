@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import {
   Activity,
   ArrowDownToLine,
@@ -57,9 +58,7 @@ export function RepositoryTwin({
   }, [activeWorkspace?.id, repoId]);
 
   useEffect(() => {
-    void refresh();
-    const interval = window.setInterval(() => void refresh(), 15_000);
-    return () => window.clearInterval(interval);
+    return pollWhileVisible(refresh, 15_000);
   }, [refresh]);
 
   const snapshot = useMemo(

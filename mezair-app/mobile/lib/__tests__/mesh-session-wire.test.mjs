@@ -387,3 +387,32 @@ test('a timeout during async encryption does not consume an unsent frame sequenc
     connection.close();
   }
 });
+
+test('a burst of events shares one cumulative acknowledgement and closing cancels it', async (context) => {
+  const server = peer();
+  const opening = MeshMachineSessionConnection.open(server.input);
+  server.challenge();
+  const connection = await opening;
+  const event = (sequence) =>
+    server.send({
+      kind: 'event',
+      epoch: 'epoch',
+      sequence,
+      workspaceId: 'workspace',
+      eventKind: 'activity',
+      payload: {},
+    });
+  const acks = () => server.commands.filter((command) => command.kind === 'ack');
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 1_300));
+  for (let sequence = 50; sequence < 70; sequence++) event(sequence);
+  await settle();
+  assert.deepEqual(
+    acks().map((ack) => ack.cursor.sequence),
+    [69],
+  );
+  event(70);
+  await connection.request('read.snapshot', {});
+  connection.close();
+  await settle();
+  assert.equal(acks().length, 1);
+});

@@ -4,6 +4,7 @@ import type { AgentProvider } from '../../../shared/types';
 import type { CloudAgentProviderStatus } from '../../../shared/cloud-agent';
 import { SettingsLink } from '../shared/SettingsLink';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import type { ReactNode } from 'react';
 import { ArrowRightLeft, Laptop, Loader2 } from 'lucide-react';
 import type {
@@ -17,6 +18,8 @@ import type {
 const HANDOFF_TERMINAL: ReadonlySet<HandoffState> = new Set(['completed', 'cancelled', 'failed']);
 
 const POLL_MS = 10_000;
+/** The device list rarely changes once there is somewhere to move a session. */
+const DEVICES_MAX_AGE_MS = 60_000;
 
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -48,6 +51,23 @@ export function SessionOwnershipChip({
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
 
+  const devicesFreshUntil = useRef(0);
+
+  const refreshDevices = useCallback(async (): Promise<void> => {
+    try {
+      const list = await window.mezair.syncRuntime.listDevices();
+      if (mounted.current) setDevices(list);
+      // Keep checking at the normal rate while waiting for another device to connect.
+      devicesFreshUntil.current = list.some((device) => !device.self && !device.revoked)
+        ? Date.now() + DEVICES_MAX_AGE_MS
+        : 0;
+    } catch {
+      // Device names degrade to enrollment ids; Move requires the list.
+      if (mounted.current) setDevices(null);
+      devicesFreshUntil.current = 0;
+    }
+  }, []);
+
   const refresh = useCallback(async (): Promise<void> => {
     try {
       const state = await window.mezair.syncRuntime.getSessionMeshState(sessionId);
@@ -56,25 +76,23 @@ export function SessionOwnershipChip({
       // Local-only or signed-out: no mesh state — hide the chip entirely.
       if (mounted.current) setMeshState(null);
     }
-    try {
-      const list = await window.mezair.syncRuntime.listDevices();
-      if (mounted.current) setDevices(list);
-    } catch {
-      // Device names degrade to enrollment ids; Move requires the list.
-      if (mounted.current) setDevices(null);
-    }
-  }, [sessionId]);
+    if (Date.now() >= devicesFreshUntil.current) await refreshDevices();
+  }, [refreshDevices, sessionId]);
 
   useEffect(() => {
     mounted.current = true;
     setReviewTarget(null);
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), POLL_MS);
+    const stop = pollWhileVisible(refresh, POLL_MS);
     return () => {
       mounted.current = false;
-      window.clearInterval(timer);
+      stop();
     };
   }, [refresh]);
+
+  // Choosing a destination needs current trust and availability.
+  useEffect(() => {
+    if (moveOpen) void refreshDevices();
+  }, [moveOpen, refreshDevices]);
 
   useEffect(() => {
     if (!moveOpen || !devices?.some((device) => device.enrollmentClass === 'ephemeral')) {

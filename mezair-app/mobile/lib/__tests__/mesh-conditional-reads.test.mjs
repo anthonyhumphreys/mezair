@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  conditionalQuery,
   historyResponse,
   snapshotResponse,
 } from '../../../src/main/services/mesh-companion-reads.ts';
@@ -64,7 +65,7 @@ test('reuse only matching prefixes across appends, edits, deletion, selection an
   assert.equal(response.keep, 0);
   rows.pop();
   assert.deepEqual(await read('one'), rows);
-  assert.equal(response.keep, 0);
+  assert.equal(response.keep, 2);
   await read('two');
   assert.equal(response.keep, 0);
   assert.deepEqual(await reads.thread('two', async () => rows, normalize), rows);
@@ -168,7 +169,7 @@ test('failed continuations leave the last complete history intact for retry', as
       'a',
       async ({ count }) => {
         if (count === 1) return { keep: 1, tag: 'two', messages: [2], more: true };
-        return { keep: 1, tag: 'wrong', messages: [3] };
+        return { keep: 3, tag: 'wrong', messages: [3] };
       },
       normalize,
     ),
@@ -220,4 +221,134 @@ test('pages by UTF-8 bytes, rechecks edited prefixes and never caches partial hi
     reads.thread('b', async () => ({ tag: 'x', keep: 0, messages: [], more: true }), normalize),
     /Invalid Mesh history page/,
   );
+});
+
+const bytes = (data) => Buffer.byteLength(JSON.stringify(data));
+
+test('a growing reply resends only the messages from the first change', async () => {
+  const reads = createConditionalReads();
+  const rows = Array.from({ length: 200 }, (_, id) => ({ id, content: 'abcdef '.repeat(80) }));
+  let response;
+  const read = () =>
+    reads.thread(
+      'thread',
+      async (params) => (response = wire(historyResponse(rows, wire(params)))),
+      normalize,
+    );
+  await read();
+  rows.push({ id: 'reply', content: 'Hel' }, { id: 'tool', content: 'running' });
+  await read();
+  assert.equal(response.keep, 200);
+  const before = await read();
+  // The reply grows in place while a later row stays put.
+  rows[200] = { id: 'reply', content: 'Hello there' };
+  const after = await read();
+  assert.deepEqual(after, rows);
+  assert.equal(response.keep, 200);
+  assert.ok(bytes(response) < 1024);
+  assert.equal(before[200].content, 'Hel');
+  // Rows can also disappear or move without losing the shared prefix.
+  rows.splice(150, 1);
+  assert.deepEqual(await read(), rows);
+  assert.equal(response.keep, 150);
+  rows.length = 20;
+  assert.deepEqual(await read(), rows);
+  assert.equal(response.keep, 20);
+  assert.deepEqual(response.messages, []);
+});
+
+test('phones without delta support never receive a shorter prefix', () => {
+  const rows = [{ id: 'a' }, { id: 'b' }];
+  const first = historyResponse(rows, { conditional: 1, delta: 1 });
+  const request = { conditional: 1, tag: first.tag, count: 2 };
+  const changed = [{ id: 'a' }, { id: 'changed' }];
+  assert.equal(historyResponse(changed, request).keep, 0);
+  assert.equal(historyResponse(changed, { ...request, delta: 1 }).keep, 1);
+  // A restarted host no longer knows the revision, so it sends everything.
+  assert.equal(historyResponse(changed, { ...request, delta: 1, tag: 'unknown' }).keep, 0);
+});
+
+test('a changed thread patches the overview instead of resending every list', async () => {
+  const reads = createConditionalReads();
+  const thread = (id, preview) => ({ id, preview, padding: 'x'.repeat(600) });
+  let snapshot = {
+    generatedAt: '1',
+    threads: Array.from({ length: 40 }, (_, id) => thread(id, 'old')),
+    workflow: { health: 'busy' },
+    providers: ['codex'],
+    defaultProvider: 'codex',
+  };
+  let response;
+  const read = () =>
+    reads.overview(
+      null,
+      async (params) => (response = wire(snapshotResponse(snapshot, wire(params)))),
+      ({ tag, ...content }) => content,
+    );
+  const first = await read();
+  const full = bytes(response);
+  const [a, b, ...rest] = snapshot.threads;
+  // Activity moves a thread to the top; another section changes and one goes away.
+  const { defaultProvider, ...kept } = snapshot;
+  snapshot = {
+    ...kept,
+    generatedAt: '2',
+    threads: [thread(b.id, 'new'), a, ...rest.slice(0, -1), thread(99, 'added')],
+    workflow: { health: 'idle' },
+    providers: ['codex', 'claude'],
+  };
+  assert.deepEqual(await read(), snapshot);
+  assert.ok(bytes(response) < full / 10, `${bytes(response)} of ${full}`);
+  assert.equal(first.threads[0].preview, 'old');
+  snapshot = { ...snapshot, generatedAt: '3' };
+  assert.deepEqual(await read(), snapshot);
+  assert.equal(response.unchanged, true);
+  snapshot = { ...snapshot, generatedAt: '4', threads: [] };
+  assert.deepEqual(await read(), snapshot);
+});
+
+test('phones without delta support still receive a complete overview', () => {
+  const first = snapshotResponse({ generatedAt: '1', threads: [{ id: 1 }] }, { conditional: 1 });
+  const next = { generatedAt: '2', threads: [{ id: 2 }] };
+  assert.deepEqual(snapshotResponse(next, { conditional: 1, tag: first.tag }).threads, next.threads);
+});
+
+test('an overview patch for another revision is rejected', async () => {
+  const reads = createConditionalReads();
+  await reads.overview(null, async () => ({ generatedAt: '1', tag: 'a', threads: [] }), normalize);
+  await assert.rejects(
+    reads.overview(null, async () => ({ generatedAt: '2', tag: 'c', base: 'b', set: {} }), normalize),
+    /Invalid Mesh snapshot revision/,
+  );
+  await assert.rejects(
+    reads.overview(
+      null,
+      async () => ({ generatedAt: '2', tag: 'c', base: 'a', items: { threads: [4] } }),
+      normalize,
+    ),
+    /Invalid Mesh snapshot revision/,
+  );
+});
+
+test('local network reads round trip as query parameters without a page limit', async () => {
+  const reads = createConditionalReads();
+  const rows = [{ id: 'a', content: 'x'.repeat(800_000) }, { id: 'b', content: '1' }];
+  let response;
+  const read = () =>
+    reads.thread(
+      'a',
+      async (params) => {
+        const query = new URLSearchParams();
+        for (const [name, value] of Object.entries(params))
+          if (value !== undefined) query.set(name, String(value));
+        return (response = wire(historyResponse(rows, conditionalQuery(query), Infinity)));
+      },
+      normalize,
+    );
+  assert.deepEqual(await read(), rows);
+  rows[1] = { id: 'b', content: '12' };
+  assert.deepEqual(await read(), rows);
+  assert.equal(response.keep, 1);
+  // Older phones send no parameters and keep the original array.
+  assert.equal(historyResponse(rows, conditionalQuery(new URLSearchParams()), Infinity), rows);
 });

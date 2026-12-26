@@ -1922,11 +1922,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       )}
 
       {!scaffoldModeActive && visibleSessionId && (
-        <SessionOwnershipChip
-          key={visibleSessionId}
-          sessionId={visibleSessionId}
-          provider={agentProvider}
-        />
+        <SessionOwnershipChip sessionId={visibleSessionId} provider={agentProvider} />
       )}
 
       <div className="flex flex-1 overflow-hidden">

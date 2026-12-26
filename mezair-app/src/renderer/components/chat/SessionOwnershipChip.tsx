@@ -3,7 +3,7 @@ import type { RemoteCodexAccountAuthChoice } from '../../../shared/remote-chat';
 import type { AgentProvider } from '../../../shared/types';
 import type { CloudAgentProviderStatus } from '../../../shared/cloud-agent';
 import { SettingsLink } from '../shared/SettingsLink';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { pollWhileVisible } from '../../utils/visible-polling';
 import type { ReactNode } from 'react';
 import { ArrowRightLeft, Laptop, Loader2 } from 'lucide-react';
@@ -31,15 +31,38 @@ function toErrorMessage(error: unknown): string {
  * device — shown as "this device", not guessed. Mid-flight handoffs render
  * their real state rather than a spinner.
  */
-export function SessionOwnershipChip({
-  sessionId,
-  provider = 'codex',
-}: {
+interface SessionOwnershipProps {
   sessionId: string;
   provider?: AgentProvider;
+}
+
+type RowLayout = 'hidden' | 'label' | 'move' | 'hint';
+
+export function SessionOwnershipChip(props: SessionOwnershipProps): ReactNode {
+  // Keep only the collapsed row's shape across switches. Ownership, requests
+  // and all handoff controls belong to the keyed session.
+  const [layout, setLayout] = useState<RowLayout>('hidden');
+  return (
+    <SessionOwnership
+      key={props.sessionId}
+      {...props}
+      previousLayout={layout}
+      onLayout={setLayout}
+    />
+  );
+}
+
+function SessionOwnership({
+  sessionId,
+  provider = 'codex',
+  previousLayout,
+  onLayout,
+}: SessionOwnershipProps & {
+  previousLayout: RowLayout;
+  onLayout: (layout: RowLayout) => void;
 }): ReactNode {
-  const [meshState, setMeshState] = useState<SessionMeshState | null>(null);
-  const [devices, setDevices] = useState<SyncDevice[] | null>(null);
+  const [meshState, setMeshState] = useState<SessionMeshState | null>();
+  const [devices, setDevices] = useState<SyncDevice[] | null>();
   const [cloudProviders, setCloudProviders] = useState<CloudAgentProviderStatus[]>([]);
   const [cloudProvidersLoaded, setCloudProvidersLoaded] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -126,12 +149,8 @@ export function SessionOwnershipChip({
     };
   }, [moveOpen, devices, provider]);
 
-  // The device roster is available only after sign-in. A local-only chat has
-  // no destination to show and should not display a misleading Move control.
-  if (meshState === null || devices === null) return null;
-
   const selfEnrollmentId = devices?.find((d) => d.self === true)?.enrollmentId;
-  const latestHandoff: HandoffRecord | undefined = meshState.handoffs[0];
+  const latestHandoff: HandoffRecord | undefined = meshState?.handoffs[0];
   const inFlight = latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state);
 
   const deviceName = (enrollmentId: string | undefined): string => {
@@ -141,18 +160,42 @@ export function SessionOwnershipChip({
     return device?.self === true ? `${base} (this device)` : base;
   };
 
-  const ownership = meshState.ownership;
+  const ownership = meshState?.ownership;
   // Null row = never handed off = implicitly local. An 'owned' row only
   // counts when the owner resolves to this device — with the device list
   // unavailable we cannot verify, so claim nothing.
   const ownedHere =
     ownership === null ||
-    (ownership.state === 'owned' &&
+    (ownership?.state === 'owned' &&
       selfEnrollmentId !== undefined &&
       ownership.ownerEnrollmentId === selfEnrollmentId);
 
+  const targets = (devices ?? []).filter(
+    (d) =>
+      !d.self &&
+      !d.revoked &&
+      (d.enrollmentClass === 'ephemeral'
+        ? d.customerWorker === true && provider !== 'devin' && provider !== 'claude'
+        : d.trustState === 'trusted'),
+  );
+  // Undefined means the initial read is pending. Null means unavailable
+  // (including signed out), so leave no empty space in local-only chats.
+  const pending = meshState === undefined || devices === undefined;
+  let layout: RowLayout = previousLayout;
+  if (meshState === null || devices === null) layout = 'hidden';
+  else if (!pending) {
+    layout = !ownedHere || inFlight ? 'label' : targets.length > 0 ? 'move' : 'hint';
+  }
+  useLayoutEffect(() => {
+    onLayout(layout);
+  }, [layout, onLayout]);
+
+  if (layout === 'hidden') return null;
+
   let ownerLabel: string;
-  if (inFlight) {
+  if (pending || !meshState || ownership === undefined) {
+    ownerLabel = '…';
+  } else if (inFlight) {
     ownerLabel = `moving to ${deviceName(latestHandoff.targetEnrollmentId)}`;
   } else if (ownership === null) {
     ownerLabel = 'this device';
@@ -166,14 +209,6 @@ export function SessionOwnershipChip({
       completed === undefined ? 'another device' : deviceName(completed.targetEnrollmentId);
   }
 
-  const targets = (devices ?? []).filter(
-    (d) =>
-      !d.self &&
-      !d.revoked &&
-      (d.enrollmentClass === 'ephemeral'
-        ? d.customerWorker === true && provider !== 'devin' && provider !== 'claude'
-        : d.trustState === 'trusted'),
-  );
   const canMove = ownedHere && !inFlight && !moving && targets.length > 0;
   const cloudProviderStatus = cloudProviders.find((item) => item.provider === provider);
   const cloudProviderReady =
@@ -227,7 +262,7 @@ export function SessionOwnershipChip({
 
   return (
     <div className="shrink-0 border-t border-border-subtle px-3 py-2">
-      {meshState.signInAttemptId && (
+      {!pending && meshState?.signInAttemptId && (
         <CloudSessionLive
           key={meshState.signInAttemptId}
           chatId={'handoff:' + sessionId}
@@ -235,7 +270,7 @@ export function SessionOwnershipChip({
           terminal={false}
         />
       )}
-      <div className="flex items-center justify-between gap-2">
+      <div aria-busy={pending} className="flex items-center justify-between gap-2">
         <p className="flex min-w-0 items-center gap-1.5 text-xs text-text-tertiary">
           <Laptop size={11} className="shrink-0" />
           <span className="truncate">
@@ -248,7 +283,7 @@ export function SessionOwnershipChip({
             <Loader2 size={11} className="shrink-0 animate-spin motion-reduce:animate-none" />
           )}
         </p>
-        {ownedHere && !inFlight && targets.length > 0 && (
+        {layout === 'move' && (
           <button
             type="button"
             onClick={() => {
@@ -258,7 +293,7 @@ export function SessionOwnershipChip({
               setMoveOpen((open) => !open);
             }}
             aria-expanded={moveOpen}
-            disabled={moving}
+            disabled={pending || moving}
             className="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
           >
             <ArrowRightLeft size={10} />
@@ -267,8 +302,8 @@ export function SessionOwnershipChip({
         )}
       </div>
 
-      {ownedHere && !inFlight && targets.length === 0 && (
-        <p className="mt-1 text-xs text-text-tertiary">
+      {layout === 'hint' && (
+        <p className={`mt-1 text-xs text-text-tertiary ${pending ? 'invisible' : ''}`}>
           Connect another device to move this session.
         </p>
       )}

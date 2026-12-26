@@ -72,6 +72,7 @@ import {
   appendComposerPrefill,
   getFollowUpFeedback,
   isCurrentComposerDraft,
+  matchesSubmittedDraft,
   type ComposerDraftVersion,
 } from './chat-composer-intent';
 import { useComposerAutosize, type ComposerAutosizeBounds } from './composer-autosize';
@@ -514,7 +515,16 @@ function ChatInputImpl({
         trimmed,
         attachments.length ? copyAttachments(attachments) : undefined,
       );
-      if (draftKeyRef.current !== submittedVersion.draftKey) return;
+      const key = submittedVersion.draftKey;
+      if (draftKeyRef.current !== key) {
+        if (
+          accepted !== false &&
+          key &&
+          matchesSubmittedDraft(value, attachments, loadDraft(key), loadAttachmentDraft(key))
+        )
+          clearDraft(key);
+        return;
+      }
       if (accepted === false) {
         setStandardFeedback({
           kind: 'error',
@@ -522,7 +532,14 @@ function ChatInputImpl({
         });
         return;
       }
-      if (isCurrentComposerDraft(submittedVersion, currentDraftVersion())) clearComposer();
+      // Returning to the source thread reloads its draft and resets the pending id.
+      if (
+        isCurrentComposerDraft(submittedVersion, currentDraftVersion()) ||
+        (key &&
+          standardSendPendingRef.current === null &&
+          matchesSubmittedDraft(value, attachments, valueRef.current, attachmentsRef.current))
+      )
+        clearComposer();
     } catch {
       if (draftKeyRef.current === submittedVersion.draftKey) {
         setStandardFeedback({

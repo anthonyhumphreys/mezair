@@ -951,7 +951,7 @@ async function startManagedSession(
     if (session.continuationContext) session.continuity = 'transcript-seeded';
   }
   session.status = 'ready';
-  broadcastEvent(id, { type: 'status', status: 'executing' });
+  // Connection readiness is not a turn. sendMessage announces work when it starts.
 
   return sessionToPublic(session);
 }

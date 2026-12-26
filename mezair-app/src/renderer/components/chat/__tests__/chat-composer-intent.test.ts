@@ -4,6 +4,7 @@ import {
   appendComposerPrefill,
   getFollowUpFeedback,
   isCurrentComposerDraft,
+  matchesSubmittedDraft,
 } from '../chat-composer-intent';
 
 describe('isCurrentComposerDraft', () => {
@@ -56,4 +57,20 @@ describe('getFollowUpFeedback', () => {
       message: 'The agent could not accept that message.',
     });
   });
+});
+
+it('clears a reloaded draft only when the text and attachments still match', () => {
+  const file = {
+    id: 'a',
+    kind: 'file' as const,
+    name: 'a',
+    path: '/a',
+    size: 1,
+    mimeType: 'text/plain',
+    createdAt: '2026-12-26T16:00:00Z',
+  };
+  expect(matchesSubmittedDraft('send', [file], 'send', [{ ...file }])).toBe(true);
+  expect(matchesSubmittedDraft('send', [file], 'edited', [file])).toBe(false);
+  expect(matchesSubmittedDraft('send', [file], 'send', [])).toBe(false);
+  expect(matchesSubmittedDraft('send', [], 'send', [file])).toBe(false);
 });

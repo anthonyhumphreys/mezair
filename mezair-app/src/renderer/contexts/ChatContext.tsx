@@ -323,6 +323,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [temporaryThread, setTemporaryThread] = useState<ChatThread | null>(null);
   const [isTemporaryChat, setIsTemporaryChat] = useState(false);
   const [historyReady, setHistoryReady] = useState(true);
+  const pendingFirstMessages = useRef(new Map<string, ChatMessage>());
   const historyResolutionsRef = useRef<{
     threadId: string;
     loadVersion: number;
@@ -748,7 +749,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       );
       // Include resolutions received while the reads were pending, then hydrate once.
       const resolutions = historyResolutionsRef.current?.messages;
-      const messages = [...page.messages];
+      // A fast reply can already be streaming while the first prompt is being saved.
+      const messages = mergePendingFirstMessage(
+        page.messages,
+        pendingFirstMessages.current.get(threadId),
+      );
       for (const [key, message] of resolutions ?? []) {
         if (message.role !== 'user') continue;
         resolutions?.delete(key);
@@ -888,6 +893,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       applyThreadState(created);
       if (opts?.isCurrent && !opts.isCurrent()) return null;
       threadLoadVersionRef.current += 1;
+      activeThreadRef.current = created;
       setActiveThreadId(created.id);
       setHistoryReady(true);
       setThreadViewSnapshot({ threadId: created.id, lastViewedAt: null });
@@ -2655,17 +2661,38 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }
 
         if (!startedSession) return false;
-        if (!selectionIsCurrent()) {
+        // Navigation during a slow provider launch must not cancel the submitted turn.
+        // Only continue in the background for the unchanged, pinned source thread.
+        const foreground = activeThreadRef.current?.id === thread.id;
+        const valid = foreground
+          ? selectionIsCurrent()
+          : !isTemporaryChat &&
+            !scaffoldModeActive &&
+            canFinishBackgroundStart(thread, threadsRef.current, modelProvider, model);
+        if (!valid || threadSessionStops.current.has(thread.id)) {
           await window.mezair.chat.stopSession(startedSession.id).catch(console.error);
           return false;
         }
 
+        const messageRecord: ChatMessage = {
+          id: userEntry.id!,
+          role: 'user',
+          content: displayMessage,
+          timestamp,
+          personaId: activePersona.id,
+          threadId: thread.id,
+          attachments,
+        };
+        pendingFirstMessages.current.set(thread.id, messageRecord);
         rememberLiveSession(thread.id, startedSession);
-        setSession(startedSession);
-        setEntries((prev) => [...prev, userEntry]);
-        setBusy(true);
         setLiveThreadStatus(thread.id, 'busy');
-        setError(null);
+        if (foreground) {
+          sessionRef.current = startedSession;
+          setSession(startedSession);
+          setEntries((prev) => [...prev, userEntry]);
+          setBusy(true);
+          setError(null);
+        }
 
         // H2 — the provider must accept the message before it is persisted;
         // on rejection the entry stays visible but marked as not sent.
@@ -2681,10 +2708,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             visibleUserMessage: { id: userEntry.id!, content: displayMessage, timestamp },
           });
         } catch (err) {
-          markUserEntryDelivery(userEntry.id!, 'failed');
+          pendingFirstMessages.current.delete(thread.id);
           setLiveThreadStatus(thread.id, null);
-          setBusy(false);
-          setError(err instanceof Error ? err.message : 'Send failed');
+          if (activeThreadRef.current?.id === thread.id) {
+            markUserEntryDelivery(userEntry.id!, 'failed');
+            setBusy(false);
+            setError(err instanceof Error ? err.message : 'Send failed');
+          }
           return false;
         }
 
@@ -2693,21 +2723,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             thread.id,
             startedSession.repoId ?? null,
             startedSession.id,
-            {
-              id: userEntry.id!,
-              role: 'user',
-              content: displayMessage,
-              timestamp,
-              personaId: activePersona.id,
-              threadId: thread.id,
-              attachments,
-            },
+            messageRecord,
           );
+          // The user may have reopened this thread before persistence finished.
+          if (!historyPageRef.current && historyResolutionsRef.current?.threadId === thread.id)
+            historyResolutionsRef.current.messages.set(messageRecord.id, messageRecord);
           bumpThreadSummary(thread.id, buildThreadPreview(displayMessage, attachments), timestamp);
         } catch (err) {
           // Delivery already succeeded — a local persistence failure must not
           // mark the accepted message as unsent.
           console.error('[Chat] Failed to persist user message:', err);
+        } finally {
+          pendingFirstMessages.current.delete(thread.id);
         }
         return true;
       }
@@ -5258,6 +5285,36 @@ function getThreadAttentionUpdate(
     }
   }
   return null;
+}
+
+export function mergePendingFirstMessage(
+  history: ChatMessage[],
+  pending?: ChatMessage,
+): ChatMessage[] {
+  const messages = [...history];
+  if (pending && !messages.some((message) => message.id === pending.id)) {
+    const next = messages.findIndex((message) => message.timestamp > pending.timestamp);
+    messages.splice(next < 0 ? messages.length : next, 0, pending);
+  }
+  return messages;
+}
+
+export function canFinishBackgroundStart(
+  source: ChatThread,
+  threads: ChatThread[],
+  provider: AgentProvider,
+  model: string,
+): boolean {
+  const current = threads.find((thread) => thread.id === source.id);
+  return Boolean(
+    current &&
+    current.workspaceId === source.workspaceId &&
+    current.personaId === source.personaId &&
+    current.activeRepoId === source.activeRepoId &&
+    sameIdList(current.repoIds, source.repoIds) &&
+    current.modelSelection?.provider === provider &&
+    current.modelSelection.model === model,
+  );
 }
 
 export function reusableChatSession(

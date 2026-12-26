@@ -350,7 +350,7 @@ function SessionOwnership({
                 setError(null);
                 setMoveOpen(true);
               }}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-accent"
+              className="flex h-6 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-2.5 py-0.5 text-xs font-medium text-text-primary transition-colors hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-accent"
             >
               <ArrowRightLeft aria-hidden="true" size={13} className="text-accent" />
               Move session

@@ -63,7 +63,11 @@ async function fixture() {
       setDriveAccountAccess: async () => {},
     },
     './mezair-api': {
-      fetchOverview: async () => scope.overview,
+      fetchThreads: async () => scope.overview.threads,
+      fetchOverview: async () => {
+        if (scope.noSnapshot) throw new Error('machine-request-timeout');
+        return scope.overview;
+      },
       fetchThreadHistory: async () => [
         { id: 'prompt', role: 'user', content: scope.chat.at(-1)?.message },
         ...scope.history,
@@ -531,11 +535,13 @@ test('recent selection filters scope and never starts a replacement on stale sel
   await syncRoster(f, connection, ['ws']);
   const t = { id: 'thread', title: 'Website', workspaceId: 'ws', updatedAt: '2026-01-01' };
   f.scope.overview.threads = [{ ...t, workspaceId: 'other' }, { ...t, external: true }, t];
+  f.scope.noSnapshot = true;
   f.emit({ ...turn, recent: true });
   await tick();
   assert.deepEqual(f.scope.replies.at(-1).value.threads, [
     { id: 'thread', title: 'Website', workspaceId: 'ws' },
   ]);
+  f.scope.noSnapshot = false;
   assert.match(await talk(f, 'Run tests', { threadId: 'gone' }), /unavailable/);
   assert.equal(f.scope.chat.length, 0);
   await talk(f, 'Run tests', { threadId: 'thread' });

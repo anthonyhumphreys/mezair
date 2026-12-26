@@ -60,7 +60,7 @@ import {
   getChatThread,
   getChatThreadProviderBinding,
   listChatThreads,
-  loadChatHistory,
+  loadConversationHistory,
   saveChatEntry,
   saveChatThreadGoal,
   saveChatThreadPlan,
@@ -1033,7 +1033,7 @@ function writeBrowserFile(
 }
 
 function boundedChatHistory(threadId: string) {
-  const messages = loadChatHistory(threadId);
+  const messages = loadConversationHistory(threadId);
   const selected: ChatMessage[] = [];
   let bytes = 0;
   let truncated = false;

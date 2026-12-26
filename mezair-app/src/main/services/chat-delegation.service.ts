@@ -437,6 +437,13 @@ export async function proposeChatDelegation(
       }
       if (hasPendingAgentQuestion(ctx.sessionId))
         throw new AgentToolError('Answer the current question first.', 'conflict');
+      if (canStartLocally(ctx, prepared)) {
+        try {
+          return await approveAndStart(ctx, input, digest, prepared);
+        } finally {
+          pending.delete(key);
+        }
+      }
       // Approval belongs to the chat, not the lifetime of an MCP request. ACP
       // clients may time out tools long before a person has finished reading.
       void approveAndStart(ctx, input, digest, prepared)
@@ -753,6 +760,13 @@ async function captureCurrentTrackedCandidates(
   return { candidates, baseCommits };
 }
 
+function canStartLocally(ctx: AgentToolSessionContext, prepared: PreparedProposal) {
+  return (
+    (ctx.mode === 'workspace-auto' || ctx.mode === 'full-access') &&
+    prepared.nodes.every((node) => node.target?.kind === 'local')
+  );
+}
+
 async function approveAndStart(
   ctx: AgentToolSessionContext,
   input: ChatDelegationInput,
@@ -760,24 +774,27 @@ async function approveAndStart(
   prepared: PreparedProposal,
 ): Promise<ChatDelegationRun | { status: 'cancelled' }> {
   const { nodes, edges, names, detail } = prepared;
-  const approved = await requestUserApproval(
-    ctx,
-    {
-      title: `Delegate ${nodes.length === 1 ? 'this task' : `${nodes.length} tasks`}?`,
-      detail,
-      consequences:
-        'Only these tasks and destinations will start. You can stop them in this chat.' +
-        (nodes.some(
-          (node) =>
-            node.target?.kind === 'existing-environment' ||
-            node.target?.kind === 'provisioned-environment',
-        )
-          ? ' Cloud environments may use your configured resources for up to 30 minutes.'
-          : ''),
-    },
-    undefined,
-    { keepAcrossTurns: true },
-  );
+  const automatic = canStartLocally(ctx, prepared);
+  const approved =
+    automatic ||
+    (await requestUserApproval(
+      ctx,
+      {
+        title: `Delegate ${nodes.length === 1 ? 'this task' : `${nodes.length} tasks`}?`,
+        detail,
+        consequences:
+          'Only these tasks and destinations will start. You can stop them in this chat.' +
+          (nodes.some(
+            (node) =>
+              node.target?.kind === 'existing-environment' ||
+              node.target?.kind === 'provisioned-environment',
+          )
+            ? ' Cloud environments may use your configured resources for up to 30 minutes.'
+            : ''),
+      },
+      undefined,
+      { keepAcrossTurns: true },
+    ));
   if (prepared.remoteReviewBackend) {
     try {
       await assertRemoteReviewBackendBinding(prepared.remoteReviewBackend);
@@ -817,6 +834,11 @@ async function approveAndStart(
   if ((ctx.accessRevision ?? 0) !== (liveScope.accessRevision ?? 0))
     throw new AgentToolError(
       'The chat access changed while approval was pending. Propose the work again.',
+      'conflict',
+    );
+  if (automatic && !canStartLocally(liveScope, prepared))
+    throw new AgentToolError(
+      'Chat access now requires approval. Propose the work again.',
       'conflict',
     );
   const permissionCeiling = constrainPermissionMode(ctx.mode, liveScope.mode);

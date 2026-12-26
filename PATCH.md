@@ -1140,7 +1140,9 @@ Keep requested approval profiles separate from temporary Plan clamps and from
 provider-confirmed access. Apply effective changes only after acknowledgement;
 rejected controls retain the prior effective authority. The composer identifies
 the next-turn selection separately from confirmed provider access.
-Reviewed local delegations inherit the coordinator's access unless the task
+Local-only proposals in workspace-auto and full-access start directly after
+live scope checks. Other modes and all remote destinations require inline review.
+Local delegations inherit the coordinator's access unless the task
 explicitly requests read-only. Freeze the originating ceiling, recheck it at
 approval, preserve persona restrictions, and inherit it for expanded children.
 Revalidate worker support after the live ceiling and persona clamps. Reject
@@ -1222,7 +1224,10 @@ Owner project: `mezair-app`
 Pre-turn checkpoints are best effort and never run a provider or mutate the
 user's index, branches or stash. Normal, prepared and queued turns use their
 stable user-message/request identity; queued captures happen at delivery, after
-the previous turn. Use main-process delivery time when associating delegated
+the previous turn. Keep commentary and delegated runs in transcript order, anchored to launch time.
+Show completed command attempts inside their work disclosure. Companion and browser
+history may include display-only delegation receipts, never worker prompts or reports.
+Use main-process delivery time when associating delegated
 work with queued turns, including after history hydration.
 
 Rewind validates every target and requires a durable undo checkpoint for every

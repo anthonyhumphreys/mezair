@@ -2,7 +2,7 @@ import { CloudTurnChanges } from './CloudTurnChanges';
 import { useEffect, useRef } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { AssistantMessage, TurnWorkMessage, UserMessage } from './ChatMessage';
-import type { ComposedChatTurn } from './chat-turns';
+import { buildChatTurnTimeline, type ComposedChatTurn } from './chat-turns';
 import { QuestionIntentSurface } from './AgentUIIntentSurface';
 import { SurfaceDigest } from '../surfaces/SurfaceDigest';
 import { agentProviderLabel } from '../../utils/agent-display';
@@ -95,24 +95,39 @@ export function RemoteThreadTranscript({
                 onEdit={() => onReuseMessage(turn.user!.sourceIndex, turn.user!.content)}
               />
             )}
-            {turn.work.length > 0 && <TurnWorkMessage items={turn.work} active={false} />}
-            {turn.questionReceipts?.map((intent) => (
-              <QuestionIntentSurface key={intent.id} intent={intent} />
-            ))}
-            {turn.answer && (
-              <AssistantMessage
-                content={turn.answer.content}
-                label={personaName}
-                colour={personaColour}
-                active={false}
-              />
-            )}
-            {turn.surfaces.map((surface) => (
-              <SurfaceDigest key={surface.intent.id} intent={surface.intent} />
-            ))}
-            {turn.trailingWork.length > 0 && (
-              <TurnWorkMessage items={turn.trailingWork} active={false} />
-            )}
+            {buildChatTurnTimeline(turn).map((item) => {
+              switch (item.kind) {
+                case 'work':
+                  return (
+                    <TurnWorkMessage key={item.key} disclosureId={item.key} items={item.items} />
+                  );
+                case 'receipt':
+                  return <QuestionIntentSurface key={item.key} intent={item.intent} />;
+                case 'surface':
+                  return <SurfaceDigest key={item.key} intent={item.intent} />;
+                case 'answer':
+                  return (
+                    <AssistantMessage
+                      key={item.key}
+                      content={item.entry.content}
+                      label={personaName}
+                      colour={personaColour}
+                      active={false}
+                    />
+                  );
+                case 'pending-message':
+                  return (
+                    <UserMessage
+                      key={item.key}
+                      content={item.entry.content}
+                      delivery={item.entry.delivery}
+                      onEdit={() => onReuseMessage(item.entry.sourceIndex, item.entry.content)}
+                    />
+                  );
+                default:
+                  return null;
+              }
+            })}
           </section>
         ))}
         {record.turns.map((turn) => (

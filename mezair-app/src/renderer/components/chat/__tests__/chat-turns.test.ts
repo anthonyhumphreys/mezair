@@ -8,6 +8,27 @@ import {
 } from '../chat-turns';
 
 describe('composeChatTurns', () => {
+  it('interleaves launches and commentary in source order even with newest-first runs', () => {
+    const time = (second: number) => new Date(1000 * second).toISOString();
+    const [turn] = composeChatTurns([
+      { kind: 'user', content: 'Check', timestamp: time(1) },
+      { kind: 'assistant', content: 'Starting.', phase: 'progress', timestamp: time(2) },
+      { kind: 'event', event: { type: 'tool_call' }, timestamp: time(4) },
+      { kind: 'assistant', content: 'Done.', phase: 'final', timestamp: time(6) },
+    ]);
+    const runs = [7, 5, 3].map((id) => ({ id: String(id), createdAt: time(id) })) as NonNullable<
+      Parameters<typeof buildChatTurnTimeline>[1]
+    >;
+    expect(buildChatTurnTimeline(turn, runs).map((item) => item.key)).toEqual([
+      'progress-1',
+      'delegation-3',
+      'work-2',
+      'delegation-5',
+      'answer',
+      'delegation-7',
+    ]);
+  });
+
   it('keeps progress and activity subordinate to the final answer', () => {
     const turns = composeChatTurns([
       { kind: 'user', content: 'Ship it' },
@@ -223,7 +244,7 @@ describe('composeChatTurns', () => {
       delivery: 'queued',
     });
     expect(buildChatTurnTimeline(turns[0]).map((item) => item.kind)).toEqual([
-      'work',
+      'answer',
       'pending-message',
     ]);
   });

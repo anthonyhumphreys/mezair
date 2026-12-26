@@ -7,7 +7,16 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Check, ChevronRight, Circle, OctagonX, Pause } from 'lucide-react';
+import {
+  ChevronRight,
+  OctagonX,
+  Pause,
+  Terminal,
+  Wrench,
+  FilePenLine,
+  GitFork,
+  Sparkles,
+} from 'lucide-react';
 import { formatProcessingElapsed, type ProcessingState } from './processing-state';
 
 const ProcessingActiveContext = createContext(false);
@@ -22,13 +31,12 @@ const labels: Record<ProcessingState, string> = {
   stopped: 'Work stopped',
   ended: 'Activity ended',
 };
-const icons = {
-  waiting: Pause,
-  answering: Check,
-  completed: Check,
-  failed: OctagonX,
-  stopped: Pause,
-  ended: Circle,
+const activityIcons = {
+  command_exec: Terminal,
+  tool_call: Wrench,
+  file_edit: FilePenLine,
+  subagent_update: GitFork,
+  thinking: Sparkles,
 };
 
 /**
@@ -60,7 +68,7 @@ function StepTicker({ text }: { text: string }) {
     );
   }, [text]);
   return (
-    <span className="processing-ticker mt-1 block text-text-secondary">
+    <span className="processing-ticker min-w-0 block text-text-secondary">
       {lines.previous !== null && (
         <span
           key={`out-${lines.key}`}
@@ -81,13 +89,13 @@ function StepTicker({ text }: { text: string }) {
   );
 }
 
-/** How long the heat animation keeps running after the last visible change. */
+/** How long the live indicator keeps running after the last visible change. */
 const AMBIENT_MOTION_QUIET_MS = 12_000;
 
 export function ProcessingCard({
   state,
   detail,
-  actions,
+  activity,
   failed,
   expanded,
   onToggle,
@@ -97,7 +105,7 @@ export function ProcessingCard({
 }: {
   state: ProcessingState;
   detail: string;
-  actions: number;
+  activity?: string;
   failed: number;
   expanded: boolean;
   onToggle: () => void;
@@ -109,36 +117,22 @@ export function ProcessingCard({
   const detailsId = useId();
   const active = state === 'working';
   const successful = state === 'completed';
-  const compact = successful || state === 'answering' || state === 'ended' || state === 'stopped';
+  const compact =
+    active || successful || state === 'answering' || state === 'ended' || state === 'stopped';
   const [visible, setVisible] = useState(false);
   const [pageVisible, setPageVisible] = useState(true);
-  const fallbackStart = useRef<number | null>(null);
-  const stoppedAt = useRef<number | null>(null);
-  const [elapsed, setElapsed] = useState<number | null>(null);
-  // Motion is earned by change seen in this mount; replayed history stays still.
-  const mountedState = useRef(state);
-  const [settled, setSettled] = useState(false);
-  const previousActions = useRef(actions);
-  const [strike, setStrike] = useState(0);
-
-  useEffect(() => {
-    if (state !== mountedState.current) setSettled(true);
-  }, [state]);
-
-  useEffect(() => {
-    if (actions > previousActions.current && active) setStrike((value) => value + 1);
-    previousActions.current = actions;
-  }, [actions, active]);
-
-  // Ambient heat follows activity: it runs while actions keep arriving and
-  // settles after a quiet spell, so a long run is not one endless loop.
+  const duration = startedAt && endedAt ? Date.parse(endedAt) - Date.parse(startedAt) : NaN;
+  const summary =
+    Number.isFinite(duration) && duration >= 1000
+      ? 'Worked for ' + formatProcessingElapsed(duration)
+      : 'Worked';
   const [recentlyActive, setRecentlyActive] = useState(true);
   useEffect(() => {
     if (!active) return;
     setRecentlyActive(true);
     const timer = window.setTimeout(() => setRecentlyActive(false), AMBIENT_MOTION_QUIET_MS);
     return () => window.clearTimeout(timer);
-  }, [active, strike, detail]);
+  }, [active, detail]);
 
   useEffect(() => {
     if (!active) return;
@@ -153,42 +147,29 @@ export function ProcessingCard({
     };
   }, [active]);
 
-  useEffect(() => {
-    if (active && fallbackStart.current === null) fallbackStart.current = Date.now();
-    const parsedStart = startedAt ? Date.parse(startedAt) : NaN;
-    const start = Number.isFinite(parsedStart) ? parsedStart : fallbackStart.current;
-    const parsedEnd = endedAt ? Date.parse(endedAt) : NaN;
-    if (start === null) return;
-    if (active) stoppedAt.current = null;
-    else if (stoppedAt.current === null) stoppedAt.current = Date.now();
-    // Never invent a duration for old history without an end timestamp.
-    if (!active && fallbackStart.current === null && !Number.isFinite(parsedEnd)) return;
-    const update = () =>
-      setElapsed(
-        (Number.isFinite(parsedEnd) ? parsedEnd : (stoppedAt.current ?? Date.now())) - start,
-      );
-    update();
-    if (!active || !pageVisible || !visible) return;
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [active, startedAt, endedAt, pageVisible, visible]);
-
-  const Icon = state === 'working' ? null : icons[state];
+  const Icon =
+    state === 'waiting'
+      ? Pause
+      : state === 'failed'
+        ? OctagonX
+        : active && activity
+          ? (activityIcons[activity as keyof typeof activityIcons] ?? Wrench)
+          : null;
+  const title = active ? detail : state === 'stopped' || !compact ? labels[state] : summary;
   return (
     <ProcessingActiveContext.Provider value={active}>
       <div className="message-bubble flex min-w-0 justify-start">
         <div
           ref={cardRef}
-          className="processing-card"
+          className="processing-card chat-work-card"
+          data-open={expanded}
           data-processing-state={state}
           data-processing-compact={compact ? 'true' : undefined}
           data-processing-motion={
             active && visible && pageVisible && recentlyActive ? 'running' : 'paused'
           }
-          data-processing-settled={settled ? 'true' : undefined}
           data-processing-expanded={expanded ? 'true' : undefined}
         >
-          {strike > 0 && <span key={strike} className="processing-card-flare" aria-hidden="true" />}
           {/* Announced outside the button so its accessible name does not mask the change. */}
           <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
             {labels[state]}
@@ -199,48 +180,23 @@ export function ProcessingCard({
             onClick={onToggle}
             aria-expanded={expanded}
             aria-controls={detailsId}
-            aria-label={`${expanded ? 'Collapse' : 'Expand'} processing details. ${labels[state]}${failed > 0 ? `. ${failed} failed attempt${failed === 1 ? '' : 's'}` : ''}`}
+            aria-label={`${expanded ? 'Collapse' : 'Expand'} processing details. ${labels[state]}. ${title}${failed > 0 ? `. ${failed} failed attempt${failed === 1 ? '' : 's'}` : ''}`}
           >
-            <span className="processing-state-mark">
-              {Icon ? (
-                <Icon
-                  key={state}
-                  size={15}
-                  className="processing-state-icon shrink-0"
-                  aria-hidden="true"
-                />
+            {Icon && (
+              <Icon size={15} className="processing-state-icon shrink-0" aria-hidden="true" />
+            )}
+            <span className="min-w-0">
+              {active ? (
+                <StepTicker text={title} />
               ) : (
-                <LiveGlyph strike={strike} />
+                <span className="block truncate text-text-secondary">{title}</span>
+              )}
+              {!active && (
+                <span className={compact ? 'sr-only' : 'mt-1 block truncate text-text-secondary'}>
+                  {detail}
+                </span>
               )}
             </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span
-                  className={`font-medium ${compact ? 'text-text-secondary' : 'text-text-primary'}`}
-                >
-                  {labels[state]}
-                </span>
-                {actions > 0 && (
-                  <span className="text-text-secondary">
-                    <span key={actions} className="processing-count tabular-nums">
-                      {actions}
-                    </span>{' '}
-                    action{actions === 1 ? '' : 's'}
-                  </span>
-                )}
-                {failed > 0 && (
-                  <span className={successful ? 'text-warning' : 'text-error'}>
-                    {failed} failed attempt{failed === 1 ? '' : 's'}
-                  </span>
-                )}
-              </span>
-              {compact ? <span className="sr-only">{detail}</span> : <StepTicker text={detail} />}
-            </span>
-            {elapsed !== null && (
-              <span className="shrink-0 tabular-nums text-text-secondary" aria-label="Elapsed time">
-                {formatProcessingElapsed(elapsed)}
-              </span>
-            )}
             <ChevronRight size={13} className="processing-chevron shrink-0" aria-hidden="true" />
           </button>
           <div id={detailsId} className="processing-details">

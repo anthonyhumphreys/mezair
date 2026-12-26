@@ -34,6 +34,11 @@ test('groups consecutive activity, shows failed outcomes and puts unsent message
   );
 });
 
+test('keeps commentary and delegated outcomes between tool groups', () => {
+  const rows = buildTimelineMessages(['command_exec','text','tool_call','subagent_update','file_edit'].map(type => message(type,'system',{type})), []);
+  assert.deepEqual(rows.map(row => row.kind), ['activity','persisted','activity','persisted','activity']);
+});
+
 test('an activity group only counts as changed when a message in it changed', () => {
   const a = message('a', 'system');
   assert.equal(sameMessages([a], [a]), true);

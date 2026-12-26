@@ -1,78 +1,9 @@
-/*
- * Turn processing card. Motion follows events, not a loop: the live mark
- * breathes while work continues and strikes once per new action, the latest
- * step rolls into place, and the edge cools from heat to neutral when the
- * turn settles. Replayed history renders still.
- *
- * Keep the masked gradients static. Moving their stops forces style and
- * paint work every frame. The glyph and one-shot flare signal activity.
- */
-
+/* Keep routine activity inline until the reader opens its history. */
 .processing-card {
-  position: relative;
   width: 100%;
-  min-width: 0;
-  border: 1px solid var(--color-border);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--color-bg-secondary) 72%, var(--color-bg-primary));
-  transition:
-    border-color 700ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    background-color 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.processing-card[data-processing-state='working'] {
-  border-color: color-mix(in srgb, var(--color-accent) 34%, var(--color-border));
-  background: color-mix(
-    in srgb,
-    var(--color-accent) 3%,
-    color-mix(in srgb, var(--color-bg-secondary) 72%, var(--color-bg-primary))
-  );
 }
 .processing-card[data-processing-state='waiting'] {
   border-color: color-mix(in srgb, var(--color-warning) 38%, var(--color-border));
-}
-
-/* Heat edge ------------------------------------------------------------ */
-/* Both layers paint only the 1px rim, sitting exactly over the border. */
-.processing-card::before,
-.processing-card-flare {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: calc(12px + 1px);
-  padding: 1px;
-  pointer-events: none;
-  mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-}
-.processing-card::before {
-  background:
-    radial-gradient(
-      32% 150% at 18% 0%,
-      color-mix(in srgb, var(--color-accent) 92%, var(--color-text-primary)),
-      color-mix(in srgb, var(--color-accent) 50%, transparent) 50%,
-      transparent 76%
-    ),
-    radial-gradient(
-      24% 150% at 78% 100%,
-      color-mix(in srgb, var(--color-accent) 75%, transparent),
-      transparent 70%
-    );
-  opacity: 0;
-  /* Cools at the same pace as the border settles to neutral. */
-  transition: opacity 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.processing-card[data-processing-state='working']::before {
-  opacity: 1;
-  transition-duration: 420ms;
-}
-.processing-card-flare {
-  background: color-mix(in srgb, var(--color-accent) 85%, var(--color-text-primary));
-  animation: processing-flare 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-.processing-card:not([data-processing-state='working']) .processing-card-flare {
-  display: none;
 }
 .processing-card[data-processing-state='failed'] {
   border-color: color-mix(in srgb, var(--color-error) 28%, var(--color-border));
@@ -92,19 +23,12 @@
   color: var(--color-text-secondary);
   transition: background-color 140ms ease-out;
 }
-/* Settled work recedes to a single disclosure row; live and failed states retain detail. */
-.processing-card[data-processing-compact]:not([data-processing-expanded]) {
-  border-color: transparent;
-  background: transparent;
-}
+/* Waiting and failed turns keep a second line for the reason. */
 .processing-card[data-processing-compact] .processing-card-header {
   min-height: 36px;
   gap: 8px;
   padding: 6px 4px;
   font-size: 13px;
-}
-.processing-card[data-processing-compact] .processing-card-header [role='status'] {
-  color: var(--color-text-secondary);
 }
 .processing-card[data-processing-compact][data-processing-expanded] .processing-details {
   margin-top: 6px;
@@ -123,13 +47,6 @@
   outline-offset: 3px;
 }
 
-.processing-state-mark {
-  display: inline-grid;
-  width: 18px;
-  height: 18px;
-  flex: none;
-  place-items: center;
-}
 .processing-state-icon {
   color: var(--color-text-secondary);
 }
@@ -139,14 +56,6 @@
 [data-processing-state='failed'] .processing-state-icon {
   color: var(--color-error);
 }
-[data-processing-state='completed'] .processing-state-icon {
-  color: var(--color-success);
-}
-/* The outcome mark lands once, only when this mount saw the turn change. */
-[data-processing-settled] .processing-state-icon {
-  animation: processing-mark-land 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
 .processing-chevron {
   color: var(--color-text-tertiary);
   transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -219,11 +128,6 @@
   inset: 0;
   animation: processing-ticker-out 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
-[data-processing-state='working'] .processing-count {
-  display: inline-block;
-  animation: processing-count-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
 /* Step timeline -------------------------------------------------------- */
 .processing-item {
   position: relative;
@@ -296,14 +200,6 @@
   animation: spin 1.4s linear infinite;
 }
 
-@keyframes processing-flare {
-  from {
-    opacity: 0.95;
-  }
-  to {
-    opacity: 0;
-  }
-}
 @keyframes live-glyph-breathe {
   0%,
   100% {
@@ -325,30 +221,10 @@
     transform: scale(2.2);
   }
 }
-@keyframes processing-mark-land {
-  from {
-    opacity: 0;
-    transform: scale(0.55);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
 @keyframes processing-ticker-in {
   from {
     opacity: 0;
     transform: translateY(100%);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes processing-count-in {
-  from {
-    opacity: 0;
-    transform: translateY(40%);
   }
   to {
     opacity: 1;
@@ -377,7 +253,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .processing-card,
-  .processing-card::before,
   .processing-card-header,
   .processing-chevron {
     transition: none;
@@ -385,10 +260,8 @@
   .live-glyph-ring,
   .live-glyph-strike,
   .processing-ticker-line,
-  .processing-count,
   .processing-item,
   .processing-item::after,
-  [data-processing-settled] .processing-state-icon,
   .processing-card .processing-details .animate-spin {
     animation: none !important;
   }

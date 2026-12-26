@@ -53,7 +53,7 @@ final class DriveChannel {
     let id = UUID().uuidString
     event["requestId"] = id
     if payload["recent"] as? Bool == true {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+      DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
         guard let self, self.request?["requestId"] as? String == id else { return }
         self.cancelRecent()
       }

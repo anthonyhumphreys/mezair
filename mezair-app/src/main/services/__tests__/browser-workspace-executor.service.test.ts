@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   getWorkspace: vi.fn(),
   getChatThread: vi.fn(),
   listChatThreads: vi.fn(() => []),
-  loadChatHistory: vi.fn(() => []),
+  loadConversationHistory: vi.fn(() => []),
   createChatThread: vi.fn(),
   createChatSession: vi.fn(),
   endChatSession: vi.fn(),
@@ -94,7 +94,7 @@ vi.mock('../chat-persistence.service.js', () => ({
   getChatThread: mocks.getChatThread,
   getChatThreadProviderBinding: mocks.getChatThreadProviderBinding,
   listChatThreads: mocks.listChatThreads,
-  loadChatHistory: mocks.loadChatHistory,
+  loadConversationHistory: mocks.loadConversationHistory,
   saveChatEntry: mocks.saveChatEntry,
   saveChatThreadGoal: mocks.saveChatThreadGoal,
   saveChatThreadPlan: mocks.saveChatThreadPlan,
@@ -899,7 +899,7 @@ describe('browser workspace chat lifecycle', () => {
   });
 
   it('returns the newest history window and marks omitted older messages', async () => {
-    mocks.loadChatHistory.mockReturnValue(
+    mocks.loadConversationHistory.mockReturnValue(
       Array.from({ length: 205 }, (_, index) => ({
         id: `message-${index}`,
         role: 'user' as const,

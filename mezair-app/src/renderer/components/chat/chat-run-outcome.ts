@@ -19,12 +19,7 @@ export interface ChatCommandEvidence {
 }
 
 export type ChatRunSummaryState =
-  | 'completed'
-  | 'failed'
-  | 'stopped'
-  | 'awaiting-user'
-  | 'running'
-  | 'response-ended';
+  'completed' | 'failed' | 'stopped' | 'awaiting-user' | 'running' | 'response-ended';
 
 export interface ChatRunSummary {
   state: ChatRunSummaryState;
@@ -227,12 +222,8 @@ export function summarizeChatTurnRun(
  * for every other state, and for completions that hide a failed command.
  */
 export function shouldShowRunOutcomeFooter(summary: ChatRunSummary): boolean {
-  // Live status and pending decisions already have their own controls in the turn.
-  if (summary.state === 'running' || summary.state === 'awaiting-user') return false;
-  if (summary.state !== 'completed') return true;
-  return summary.commands.some(
-    (command) => typeof command.exitCode === 'number' && command.exitCode !== 0,
-  );
+  // Completed command attempts already appear inside their chronological work disclosure.
+  return !['running', 'awaiting-user', 'completed'].includes(summary.state);
 }
 
 export function collectChatCommandEvidence(workItems: ChatTurnWorkItem[]): ChatCommandEvidence[] {

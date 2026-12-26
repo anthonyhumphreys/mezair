@@ -69,9 +69,11 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   @objc private func routeChanged(_ notification: Notification) {
-    guard let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-          reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue else { return }
-    end()
+    guard let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt else { return }
+    // Activating/deactivating duplex audio also posts route configuration changes.
+    // Only stop for a lost route, never for our own switch to speech output.
+    if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue ||
+       reason == AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue { end() }
   }
 
   @objc func end() {
@@ -155,16 +157,21 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     listener = recognizer
     node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
     let current = turn
-    silence = later(5) { $0.end() }
+    silence = later(8) { $0.retryRecognition() }
     later(20) { $0.finishInput() }
     recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
       DispatchQueue.main.async {
         guard let self, self.turn == current, self.finished != nil else { return }
-        guard let result, error == nil else { self.end(); return }
+        guard let result, result.isFinal || error == nil else { self.retryRecognition(); return }
         if result.isFinal {
           self.turn += 1
           self.stopInput()
           let words = result.bestTranscription.formattedString
+          guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            self.retryRecognition()
+            return
+          }
+          self.retried = false
           if self.target == "status" { self.handle(self.conversation.understand(words)) }
           else { self.ask(words) }
         } else if self.input != nil && !result.bestTranscription.formattedString.isEmpty {
@@ -181,7 +188,17 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     engine?.stop()
     input = nil
     request.endAudio()
-    later(2) { $0.end() }
+    later(5) { $0.retryRecognition() }
+  }
+
+  private var retried = false
+  private func retryRecognition() {
+    turn += 1
+    stopInput()
+    // Never dispatch partial speech or replay an ambiguous command.
+    guard !retried else { end(); return }
+    retried = true
+    speak("I didn’t catch that. Please try again.") { [weak self] in self?.listen() }
   }
 
   private func stopInput() {
@@ -214,7 +231,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     if let workspace { turn["workspaceId"] = workspace }
     request(turn) { owner, result in
       guard let answer = result["answer"] as? String else {
-        owner.speak("I couldn’t confirm the result. Check Mezair before trying again.") { [weak owner] in owner?.end() }
+        owner.handle(.speak("I couldn’t confirm the result. Check Mezair before trying again."))
         return
       }
       owner.history = Array((owner.history + ["You: " + text, "Mezair: " + answer]).suffix(6))
@@ -258,7 +275,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
 
   private func request(_ payload: [String: Any], receive: @escaping (DriveVoiceCoordinator, [String: Any]) -> Void) {
     state("Checking")
-    releaseAudio()
+    if sample { releaseAudio() }
     waiting = true
     let current = turn
     let complete: ([String: Any]) -> Void = { [weak self] result in
@@ -274,7 +291,7 @@ final class DriveVoiceCoordinator: NSObject, AVSpeechSynthesizerDelegate {
     later(2) { owner in
       guard owner.waiting else { return }
       owner.speak("Checking your Mac.") { [weak owner] in
-        owner?.releaseAudio()
+        if owner?.sample == true { owner?.releaseAudio() }
         owner?.state("Checking")
       }
     }

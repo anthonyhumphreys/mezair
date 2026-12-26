@@ -27,7 +27,7 @@ import {
   getWorkspaceAccessLimit,
   hasDesktopReportedAccess,
   getChatThreadProviderBinding,
-  loadChatHistory,
+  loadConversationHistory,
   saveChatEntry,
   updateChatThread,
 } from '../chat-persistence.service.js';
@@ -102,7 +102,7 @@ vi.mock('../chat-persistence.service.js', () => ({
   getWorkspaceAccessLimit: vi.fn(),
   hasDesktopReportedAccess: vi.fn(() => true),
   getChatThreadProviderBinding: vi.fn(() => null),
-  loadChatHistory: vi.fn(() => []),
+  loadConversationHistory: vi.fn(() => []),
   saveChatEntry: vi.fn(),
   updateChatThread: vi.fn(),
 }));
@@ -267,7 +267,7 @@ describe('mesh companion history projection', () => {
   it('keeps conversation text and safe activity hints within the iPhone socket limit', () => {
     const base = { timestamp: '2026-05-26T10:00:00.000Z', role: 'system' } as const;
     const content = 'Long reply'.repeat(1000);
-    vi.mocked(loadChatHistory).mockReturnValue([
+    vi.mocked(loadConversationHistory).mockReturnValue([
       ...Array.from({ length: 210 }, (_, i) => ({
         ...base,
         id: String(i),
@@ -303,7 +303,7 @@ describe('mesh companion history projection', () => {
   });
 
   it('does not expose host paths through event, repo, citation, or attachment metadata', () => {
-    vi.mocked(loadChatHistory).mockReturnValue([
+    vi.mocked(loadConversationHistory).mockReturnValue([
       {
         id: 'message-1',
         role: 'assistant',

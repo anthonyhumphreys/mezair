@@ -167,8 +167,8 @@ async function follow(
   return { answer: 'Sent to ' + agent.workspace.name + '. Say check progress for an update.' };
 }
 
-export function recentVoiceThreads(overview: MobileOverview, roster: Workspace[]) {
-  return overview.threads
+export function recentVoiceThreads(overview: Pick<MobileOverview, 'threads'>, roster: Workspace[]) {
+  return (overview.threads ?? [])
     .filter((t) => !t.external && t.id && roster.some((w) => w.id === t.workspaceId))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 }

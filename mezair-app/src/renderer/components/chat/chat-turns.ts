@@ -1,3 +1,4 @@
+import type { ChatDelegationRun } from '../../../shared/chat-delegation';
 import type { AgentUIQuestionIntent, AgentUISurfaceIntent } from '../../../shared/agent-ui-intents';
 import type { CodexEvent } from '../../../shared/types';
 import type { ChatEntry } from '../../contexts/ChatContext';
@@ -52,6 +53,7 @@ export interface ChatTurnSurface {
 
 export interface ComposedChatTurn {
   key: string;
+  sourceTimes?: Map<number, number>;
   startedAt?: string;
   endedAt?: string;
   user: IndexedChatEntry<Extract<ChatEntry, { kind: 'user' }>> | null;
@@ -342,6 +344,11 @@ function composeTurn(entries: Array<IndexedChatEntry>, active: boolean): Compose
 
   return {
     key: userEntry?.id ?? answerSegment?.entry.id ?? `turn-${entries[0]?.sourceIndex ?? 0}`,
+    sourceTimes: new Map(
+      entries
+        .filter((entry) => entry.timestamp)
+        .map((entry) => [entry.sourceIndex, Date.parse(entry.timestamp!)]),
+    ),
     startedAt: userEntry?.timestamp ?? entries[0]?.timestamp,
     endedAt: active
       ? undefined
@@ -454,6 +461,7 @@ function coalesceAssistantSegments(entries: Array<IndexedChatEntry>): AssistantS
 }
 
 export type ChatTurnTimelineItem =
+  | { kind: 'delegation'; key: string; sourceIndex: number; run: ChatDelegationRun }
   | { kind: 'work'; key: string; sourceIndex: number; items: ChatTurnWorkItem[] }
   | {
       kind: 'answer';
@@ -471,7 +479,10 @@ export type ChatTurnTimelineItem =
     };
 
 /** Group routine work between conversation content, retaining first-appearance order. */
-export function buildChatTurnTimeline(turn: ComposedChatTurn): ChatTurnTimelineItem[] {
+export function buildChatTurnTimeline(
+  turn: ComposedChatTurn,
+  runs: ChatDelegationRun[] = [],
+): ChatTurnTimelineItem[] {
   const content: ChatTurnTimelineItem[] = turn.surfaces.map(({ intent, sourceIndex }) => ({
     kind: 'surface',
     key: `surface-${intent.id}`,
@@ -493,8 +504,36 @@ export function buildChatTurnTimeline(turn: ComposedChatTurn): ChatTurnTimelineI
       intent,
     });
   }
+  const work = [...turn.work, ...turn.trailingWork].filter((item) => {
+    if (item.kind !== 'progress') return true;
+    content.push({
+      kind: 'answer',
+      key: 'progress-' + item.sourceIndex,
+      sourceIndex: item.sourceIndex,
+      entry: {
+        kind: 'assistant',
+        content: item.content,
+        phase: 'progress',
+        sourceIndex: item.sourceIndex,
+      },
+    });
+    return false;
+  });
+  // External runs have wall times, but the transcript's source order is authoritative.
+  for (const run of [...runs].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
+    const created = Date.parse(run.createdAt);
+    let sourceIndex = turn.answer ? turn.answer.sourceIndex - 0.5 : Number.MAX_SAFE_INTEGER;
+    for (const [index, time] of turn.sourceTimes ?? []) {
+      if (!Number.isFinite(time) || index === turn.user?.sourceIndex) continue;
+      if (time > created) {
+        sourceIndex = index - 0.5;
+        break;
+      }
+      sourceIndex = index + 0.5;
+    }
+    content.push({ kind: 'delegation', key: 'delegation-' + run.id, sourceIndex, run });
+  }
   content.sort((left, right) => left.sourceIndex - right.sourceIndex);
-  const work = [...turn.work, ...turn.trailingWork];
   const timeline: ChatTurnTimelineItem[] = [];
   let position = 0;
   const flushWork = (before: number) => {
@@ -531,6 +570,7 @@ export function shouldJoinAssistantSegments(
   previous: Pick<AssistantEntry, 'content' | 'itemId' | 'phase'>,
   next: Pick<AssistantEntry, 'content' | 'itemId' | 'phase'>,
 ): boolean {
+  if (previous.phase && next.phase && previous.phase !== next.phase) return false;
   if (previous.itemId && next.itemId) return previous.itemId === next.itemId;
   if (previous.itemId || next.itemId) return false;
   // Providers tag phases inconsistently (some tag every item, some none). Only

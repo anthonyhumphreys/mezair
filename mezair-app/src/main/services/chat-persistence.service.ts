@@ -1255,6 +1255,44 @@ export function saveLocalChatExchange(
   })();
 }
 
+/** Display-only projection for remote readers. Never feed workflow receipts back to agents. */
+export function loadConversationHistory(threadId: string): ChatMessage[] {
+  const messages = loadChatHistory(threadId);
+  if (!messages.length || temporaryChats.has(threadId)) return messages;
+  const runs = getDb()
+    .prepare(
+      `
+    SELECT id, template_name, status, created_at FROM workflow_runs
+    WHERE supervisor_thread_id = ? AND json_extract(graph_json, '$.chatOrigin.threadId') = ?
+    ORDER BY created_at, rowid
+  `,
+    )
+    .all(threadId, threadId) as Array<{
+    id: string;
+    template_name: string;
+    status: string;
+    created_at: string;
+  }>;
+  if (!runs.length) return messages;
+  const rows: ChatMessage[] = [];
+  let cursor = 0;
+  for (const run of runs) {
+    while (
+      cursor < messages.length &&
+      Date.parse(messages[cursor].timestamp) <= Date.parse(run.created_at)
+    )
+      rows.push(messages[cursor++]);
+    rows.push({
+      id: 'delegation:' + run.id,
+      role: 'system',
+      timestamp: run.created_at,
+      content: 'Delegated work · ' + run.status + ' · ' + run.template_name.slice(0, 160),
+      event: { type: 'subagent_update' },
+    });
+  }
+  return rows.concat(messages.slice(cursor));
+}
+
 export function loadChatHistory(threadId: string): ChatMessage[] {
   const temporary = temporaryChats.get(threadId);
   if (temporary) return [...temporary.history];

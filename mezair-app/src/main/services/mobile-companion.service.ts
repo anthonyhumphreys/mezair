@@ -116,7 +116,7 @@ import {
   getWorkspaceAccessLimit,
   hasDesktopReportedAccess,
   getChatThreadProviderBinding,
-  loadChatHistory,
+  loadConversationHistory,
   saveChatEntry,
   updateChatThread,
 } from './chat-persistence.service.js';
@@ -1286,7 +1286,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     if (pathParts[2] === 'threads' && threadId && pathParts[4] === 'history') {
       // HTTP has no frame limit, so a local network phone always gets one page.
       const request = conditionalQuery(url.searchParams);
-      sendJson(res, 200, historyResponse(loadChatHistory(threadId), request, Infinity), req);
+      sendJson(
+        res,
+        200,
+        historyResponse(loadConversationHistory(threadId), request, Infinity),
+        req,
+      );
       return;
     }
     if (isChatAttachmentRoute(pathParts)) {
@@ -2519,7 +2524,7 @@ export type MeshCompanionChatMessage = Omit<
 
 export function readMeshCompanionThreadHistory(threadId: string): MeshCompanionChatMessage[] {
   if (!threadId.trim() || threadId.length > 256) throw new Error('A valid thread id is required.');
-  return loadChatHistory(threadId).flatMap<MeshCompanionChatMessage>(
+  return loadConversationHistory(threadId).flatMap<MeshCompanionChatMessage>(
     ({ attachments, event, repoContext: _repoContext, citations, ...message }) => {
       // Only project display hints. Never forward raw events, tool inputs or host paths.
       const activity = message.role === 'system' ? event : undefined;
@@ -2546,6 +2551,9 @@ export function readMeshCompanionThreadHistory(threadId: string): MeshCompanionC
                 event: { type: activity.type, exitCode: activity.exitCode },
               },
             ];
+          case 'subagent_update':
+            if (!message.id.startsWith('delegation:')) return [];
+            break;
           case 'file_read':
           case 'file_edit':
           case 'tool_call':

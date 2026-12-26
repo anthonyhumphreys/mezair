@@ -337,7 +337,7 @@ test("browser approvals keep commands, policy and origin separate across session
 });
 
 test("activity groups keep replies, user text and failed outcomes visible", async () => {
-  const { activityHint, groupActivity, activityTitle } = await import("../components/workspace/chat-activity.ts");
+  const { activityHint, groupActivity, activityTitle, workLabel } = await import("../components/workspace/chat-activity.ts");
   const command = activityHint({type:"command_exec",exitCode:0}, "pnpm build");
   const failure = activityHint({type:"command_exec",exitCode:1}, "pnpm test");
   const rows = groupActivity([
@@ -350,6 +350,9 @@ test("activity groups keep replies, user text and failed outcomes visible", asyn
   assert.deepEqual(rows.map(row => row.role), ["user","activity","assistant","system"]);
   assert.equal(rows[1].failed, true);
   assert.equal(activityTitle(rows[1].steps), "Ran 2 commands");
+  const step = {content:"Checking files",createdAt:"2026-12-26T12:00:00Z"};
+  assert.equal(workLabel([step], true), "Checking files");
+  assert.equal(workLabel([step], false, "2026-12-26T12:10:56Z"), "Worked for 10m 56s");
   assert.equal(rows[3].content, "Run failed");
   assert.equal(activityHint({type:"turn_outcome",turnOutcome:"completed"}, "turn_outcome"), null);
 });

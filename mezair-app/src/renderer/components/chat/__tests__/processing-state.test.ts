@@ -99,11 +99,35 @@ describe('processing evidence and rendering', () => {
     expect(getProcessingState({ items, busy: true, outcome: 'interrupted' })).toBe('stopped');
     expect(getProcessingState({ items: [], busy: false, outcome: 'inProgress' })).toBe('ended');
   });
+  it('keeps live work in a compact disclosure with a visible latest step', () => {
+    for (const expanded of [false, true]) {
+      const html = renderToStaticMarkup(
+        createElement(ProcessingCard, {
+          state: 'working',
+          detail: 'Running pnpm test',
+          activity: 'command_exec',
+          failed: 0,
+          expanded,
+          onToggle: () => undefined,
+          children: null,
+        }),
+      );
+      expect(html).toContain('chat-work-card');
+      expect(html).toContain(`data-open="${expanded}"`);
+      expect(html).toContain(`aria-expanded="${expanded}"`);
+      expect(html).toContain('data-processing-compact="true"');
+      expect(html).toContain('lucide-terminal');
+      expect(html).not.toContain('2 actions');
+      expect(html).toContain('>Running pnpm test</span>');
+    }
+  });
+
   it('shows failed attempts alongside a successful outcome without presenting a failed turn', () => {
     const props = {
       state: 'completed' as const,
       detail: 'Completed pnpm test',
-      actions: 6,
+      startedAt: '2026-12-26T00:00:00Z',
+      endedAt: '2026-12-26T00:10:56Z',
       failed: 1,
       onToggle: () => undefined,
       children: 'command history',
@@ -111,7 +135,7 @@ describe('processing evidence and rendering', () => {
     const collapsed = renderToStaticMarkup(
       createElement(ProcessingCard, { ...props, expanded: false }),
     );
-    expect(collapsed).toContain('Work completed');
+    expect(collapsed).toContain('Worked for 10m 56s');
     expect(collapsed).toContain('1 failed attempt');
     const expanded = renderToStaticMarkup(
       createElement(ProcessingCard, { ...props, expanded: true }),
@@ -283,12 +307,12 @@ describe('processing evidence and rendering', () => {
       },
     ];
     const html = renderToStaticMarkup(createElement(TurnWorkMessage, { items, active: true }));
-    expect(html.match(/class="processing-card"/g)).toHaveLength(1);
+    expect(html.match(/data-processing-state=/g)).toHaveLength(1);
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('large output');
     expect(
       renderToStaticMarkup(createElement(TurnWorkMessage, { items: [], active: true })),
-    ).toContain('Preparing the next step');
+    ).toContain('Thinking');
   });
 
   it('restores measured turn bounds instead of starting a new timer on replay', () => {

@@ -65,6 +65,14 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
     let list = CPListTemplate(title: "Recent conversations", sections: [CPListSection(items: [loading])])
     recentList = list
     controller.pushTemplate(list, animated: true, completion: nil)
+    loadRecent(list, revision, workspaces)
+  }
+
+  @available(iOS 26.4, *)
+  private func loadRecent(_ list: CPListTemplate, _ revision: String, _ workspaces: [[String:String]]) {
+    let loading = CPListItem(text: "Loading conversations…", detailText: nil)
+    loading.isEnabled = false
+    list.updateSections([CPListSection(items: [loading])])
     DriveChannel.shared.send(["recent": true]) { [weak self, weak list] result in
       guard let self, let list, DriveChannel.shared.revision == revision else { return }
       var rows = (result["threads"] as? [[String:String]] ?? []).compactMap { row -> CPListItem? in
@@ -78,8 +86,17 @@ final class MezairDriveSceneDelegate: UIResponder, CPTemplateApplicationSceneDel
         return item
       }
       if rows.isEmpty {
-        let empty = CPListItem(text: result["failure"] == nil ? "No recent conversations" : "Couldn’t load conversations", detailText: nil)
-        empty.isEnabled = false
+        let failed = result["failure"] != nil
+        let empty = CPListItem(text: failed ? "Retry loading conversations" : "No recent conversations",
+                               detailText: failed ? "Check your Mezair connection" : nil)
+        empty.isEnabled = failed
+        if failed {
+          empty.handler = { [weak self, weak list] _, done in
+            done()
+            guard let self, let list, self.recentList === list, DriveChannel.shared.revision == revision else { return }
+            self.loadRecent(list, revision, workspaces)
+          }
+        }
         rows = [empty]
       }
       list.updateSections([CPListSection(items: rows)])

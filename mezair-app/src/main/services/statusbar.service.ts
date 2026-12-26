@@ -22,7 +22,7 @@ import {
 import { onCompanionEvent } from './companion-events.service.js';
 import { getSettings } from './settings.service.js';
 import { getWorkspace } from './workspace.service.js';
-import { hasDownloadedUpdate, installDownloadedUpdate } from './app-updater.service.js';
+import { canRestart, restartDesktop } from './desktop-restart.js';
 
 let quitAndStop: (() => void) | undefined;
 let tray: Tray | null = null;
@@ -56,13 +56,7 @@ export function cleanupStatusBar(): void {
   tray = null;
 }
 
-function hasActiveChat(sessions: ReturnType<typeof listActiveCodexSessions>) {
-  return sessions.some(
-    (session) => session.status !== 'ready' || (session.queuedSendCount ?? 0) > 0,
-  );
-}
-
-export async function rebuildStatusBarMenu(): Promise<void> {
+async function rebuildStatusBarMenu(): Promise<void> {
   if (!tray) return;
 
   const approvals = listPendingApprovalRequests();
@@ -105,14 +99,14 @@ export async function rebuildStatusBarMenu(): Promise<void> {
     { type: 'separator' },
     ...sessionItems(sessions),
     { type: 'separator' },
-    ...(hasDownloadedUpdate()
+    ...(app.isPackaged
       ? [
           {
-            label: hasActiveChat(sessions)
-              ? 'Finish active chats to restart and update'
-              : 'Restart and install update',
-            enabled: !hasActiveChat(sessions),
-            click: () => installDownloadedUpdate(hasActiveChat(listActiveCodexSessions())),
+            label: canRestart(sessions)
+              ? `Restart ${statusBrand.appName}`
+              : 'Finish active chats to restart',
+            enabled: canRestart(sessions),
+            click: () => restartDesktop(listActiveCodexSessions()),
           },
         ]
       : []),

@@ -488,6 +488,24 @@ describe('browser workspace chat lifecycle', () => {
     mocks.startSession.mockResolvedValue(session);
   });
 
+  it('does not save a rejected overlapping message after session selection', async () => {
+    mocks.getCodexSession
+      .mockReturnValueOnce(session)
+      .mockReturnValue({ ...session, status: 'busy' });
+    const result = await executeBrowserWorkspaceCommand(
+      command({
+        operation: 'chat.send',
+        threadId: thread.id,
+        sessionId: session.id,
+        message: 'another',
+      }),
+      context(['submit-task']),
+    );
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(mocks.saveChatEntry).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('persists a browser user message before sending it to the existing session', async () => {
     const result = await executeBrowserWorkspaceCommand(
       command({

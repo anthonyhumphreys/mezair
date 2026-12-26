@@ -2051,7 +2051,8 @@ export function stopAllSessions(): void {
 }
 
 export function getSessionStatus(sessionId: string): CodexSession['status'] {
-  return sessions.get(sessionId)?.status ?? 'error';
+  const session = sessions.get(sessionId);
+  return session?.preparingSend ? 'busy' : (session?.status ?? 'error');
 }
 
 export function getSessionForRepo(repoId: string): CodexSession | null {

@@ -1772,10 +1772,15 @@ function CommandExecEvent({
               success ? 'text-success' : status === 'failed' ? 'text-error' : 'text-text-secondary'
             }
           />
-          <span
-            className={`min-w-0 truncate font-mono text-sm ${command ? 'text-text-primary' : 'text-text-tertiary'}`}
-          >
-            {shown}
+          <span className="min-w-0 text-left">
+            <span
+              className={`block truncate font-mono text-sm ${command ? 'text-text-primary' : 'text-text-tertiary'}`}
+            >
+              {shown}
+            </span>
+            {observation && (
+              <span className="block text-xs text-text-secondary">{observation}</span>
+            )}
           </span>
         </button>
         <span
@@ -1787,7 +1792,6 @@ function CommandExecEvent({
                 : 'text-error'
           }`}
         >
-          {observation && observation + ' · '}
           {exitCode === undefined ? status : `exit ${exitCode}`}
         </span>
         <button

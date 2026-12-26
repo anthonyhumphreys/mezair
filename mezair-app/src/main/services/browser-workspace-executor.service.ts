@@ -1587,6 +1587,14 @@ async function executeBrowserWorkspaceCommandInternal(
           threadId: thread.id,
           repoContext: session.repoId,
         };
+        // Selection can yield to another send. Recheck synchronously before recording
+        // a message or changing the active turn's grant.
+        if (getCodexSession(session.id)?.status === 'busy') {
+          throw new BrowserWorkspaceCommandError(
+            'conflict',
+            'This chat is already working. Wait for the current turn to finish.',
+          );
+        }
         saveChatEntry(thread.id, session.repoId ?? null, session.id, message);
         beginBrowserWorkspaceTurn({
           sessionId: session.id,

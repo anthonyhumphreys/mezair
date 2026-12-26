@@ -5,24 +5,6 @@ const INITIAL_UPDATE_CHECK_DELAY_MS = 15 * 1000;
 const UPDATE_FEED_PATH = '/v1/macos/arm64/feed.json';
 
 let initialized = false;
-let downloaded = false;
-let installing = false;
-
-export function hasDownloadedUpdate(): boolean {
-  return downloaded && !installing;
-}
-
-/** Recheck at click time. The menu may have been built before a turn started. */
-export function installDownloadedUpdate(chatActive: boolean): void {
-  if (chatActive || !hasDownloadedUpdate()) return;
-  installing = true;
-  try {
-    autoUpdater.quitAndInstall();
-  } catch (error) {
-    installing = false;
-    console.error('[Updater] Could not install update:', error);
-  }
-}
 
 function checkForUpdates(): void {
   try {
@@ -54,7 +36,7 @@ export function resolveUpdateFeedUrl(rawOrigin: string | undefined): string | nu
   }
 }
 
-export function initializeAppUpdater(onChange?: () => void): void {
+export function initializeAppUpdater(): void {
   if (initialized || !app.isPackaged || process.platform !== 'darwin' || process.arch !== 'arm64') {
     return;
   }
@@ -72,18 +54,12 @@ export function initializeAppUpdater(onChange?: () => void): void {
   });
 
   autoUpdater.on('error', (error) => {
-    if (installing) {
-      installing = false;
-      onChange?.();
-    }
     console.error('[Updater] Auto-update error:', error);
   });
   autoUpdater.on('update-available', () => {
     console.info('[Updater] Update available; downloading in the background.');
   });
   autoUpdater.on('update-downloaded', (_event, _releaseNotes, releaseName) => {
-    downloaded = true;
-    onChange?.();
     console.info(`[Updater] ${releaseName || 'Update'} downloaded; it will install on quit.`);
   });
 

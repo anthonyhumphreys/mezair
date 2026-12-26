@@ -192,6 +192,7 @@ import {
   startSession,
   getAgentToolSessionContext,
   getCodexSession,
+  getSessionStatus,
   resolveApproval,
   resolveInputRequest,
   resolveAgentUIQuestion,
@@ -516,6 +517,7 @@ describe('ACP session parity (cursor/devin)', () => {
           }),
       );
       await vi.waitFor(() => expect(finish).toBeDefined());
+      expect(getSessionStatus(session.id)).toBe('busy');
       const request = {
         sessionId: session.id,
         requestId: 'during-preparation',

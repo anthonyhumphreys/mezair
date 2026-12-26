@@ -55,6 +55,49 @@ async function checkComposerGlass(cdp, sessionId) {
   assert.ok(steepest < throughGlass / 3, 'The glass must blur sharp transcript edges');
 }
 
+// The queued pill floats over the transcript: only the pill itself may cover it.
+async function checkQueuedPill(cdp, sessionId) {
+  const { pill, beside, behind } = await cdp.evaluate(
+    sessionId,
+    `(async () => {
+    const viewport = document.querySelector('[data-chat-scroll-container]');
+    viewport.style.backgroundImage = 'repeating-linear-gradient(90deg, black 0 14px, white 14px 28px)';
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const pill = [...document.querySelectorAll('[data-testid="chat-attention-slot"] [role="status"]')]
+      .find((node) => node.textContent.includes('queued for the next turn'));
+    const { left, right, top, height } = pill.getBoundingClientRect();
+    const y = top + height / 2;
+    return {
+      pill: { x: Math.ceil(left) + 12, y: Math.ceil(top) + 2 },
+      beside: { x: Math.ceil(right) + 40, y: Math.ceil(top) + 2 },
+      behind: viewport.contains(document.elementFromPoint(right + 40, y)),
+    };
+  })()`,
+  );
+  const contrastAt = async ({ x, y }) => {
+    const clip = { x, y, width: 56, height: 2, scale: 1 };
+    const { data } = await cdp.command('Page.captureScreenshot', { clip }, sessionId);
+    const pixels = await sharp(Buffer.from(data, 'base64'))
+      .removeAlpha()
+      .greyscale()
+      .raw()
+      .toBuffer();
+    return Math.max(...pixels) - Math.min(...pixels);
+  };
+  const besideContrast = await contrastAt(beside);
+  const pillContrast = await contrastAt(pill);
+  await cdp.evaluate(
+    sessionId,
+    `document.querySelector('[data-chat-scroll-container]').style.removeProperty('background-image')`,
+  );
+  console.log(
+    `Transcript contrast beside the queued pill ${besideContrast}, inside ${pillContrast}`,
+  );
+  assert.ok(besideContrast > 220, 'The transcript must stay visible beside the queued pill');
+  assert.ok(pillContrast < 20, 'The queued pill must keep its own opaque backing');
+  assert.ok(behind, 'The transcript must stay clickable beside the queued pill');
+}
+
 async function checkMessageActions(cdp, sessionId) {
   const evaluate = (expression) => cdp.evaluate(sessionId, expression);
   const advance = `(async () => {
@@ -64,6 +107,7 @@ async function checkMessageActions(cdp, sessionId) {
   })()`;
   await evaluate(advance);
   await evaluate(advance);
+  await checkQueuedPill(cdp, sessionId);
 
   for (const message of ['Original request', 'Original answer.']) {
     const row = `[...document.querySelectorAll('.message-bubble')]

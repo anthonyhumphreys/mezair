@@ -310,6 +310,7 @@ function Probe() {
             personaId: 'coder',
             provider: 'codex',
             status: busy ? 'busy' : 'ready',
+            queuedSendCount: followUpStage === 1 || followUpStage === 2 ? 1 : 0,
             capabilities: { followUp: { queue: true, guide: true } },
           },
     busy,

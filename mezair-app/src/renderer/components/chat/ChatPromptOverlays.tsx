@@ -128,7 +128,7 @@ export function PlanChip({
           type="button"
           onClick={() => setExpanded((current) => !current)}
           aria-expanded={expanded}
-          className={`flex items-center gap-2 rounded-full border border-border-subtle px-2.5 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${expanded ? 'm-2' : ''}`}
+          className={`flex items-center gap-2 rounded-full border border-border-subtle px-2.5 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${expanded ? 'm-2' : 'bg-bg-primary'}`}
         >
           <ListChecks size={13} aria-hidden="true" className="text-info" />
           <span className="max-w-64 truncate font-medium text-text-primary">{title}</span>

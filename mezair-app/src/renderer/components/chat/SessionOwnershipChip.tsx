@@ -52,16 +52,21 @@ export function SessionOwnershipChip({
   const mounted = useRef(true);
 
   const devicesFreshUntil = useRef(0);
+  const devicesRequest = useRef(0);
 
   const refreshDevices = useCallback(async (): Promise<void> => {
+    // Opening Move can overlap a poll. Only the latest read may replace the list.
+    const request = ++devicesRequest.current;
     try {
       const list = await window.mezair.syncRuntime.listDevices();
+      if (request !== devicesRequest.current) return;
       if (mounted.current) setDevices(list);
       // Keep checking at the normal rate while waiting for another device to connect.
       devicesFreshUntil.current = list.some((device) => !device.self && !device.revoked)
         ? Date.now() + DEVICES_MAX_AGE_MS
         : 0;
     } catch {
+      if (request !== devicesRequest.current) return;
       // Device names degrade to enrollment ids; Move requires the list.
       if (mounted.current) setDevices(null);
       devicesFreshUntil.current = 0;

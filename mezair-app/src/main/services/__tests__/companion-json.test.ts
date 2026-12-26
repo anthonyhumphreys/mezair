@@ -27,7 +27,7 @@ async function read(body: unknown, acceptEncoding?: string) {
 const large = { messages: Array.from({ length: 200 }, (_, id) => ({ id, content: 'hello 😀' })) };
 
 it('compresses a large body only for clients that accept gzip', async () => {
-  const compressed = await read(large, 'br, gzip');
+  const compressed = await read(large, 'br, gzip;q=0.5');
   expect(compressed.headers['content-encoding']).toBe('gzip');
   expect(compressed.headers.vary).toBe('Origin, Accept-Encoding');
   expect(JSON.parse(gunzipSync(compressed.raw).toString())).toEqual(large);
@@ -37,6 +37,15 @@ it('compresses a large body only for clients that accept gzip', async () => {
   expect(plain.headers['content-encoding']).toBeUndefined();
   expect(JSON.parse(plain.raw.toString())).toEqual(large);
 });
+
+it.each(['gzip;q=0', 'br, gzip; q=0.0'])(
+  'honours a client that refuses gzip: %s',
+  async (header) => {
+    const plain = await read(large, header);
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(JSON.parse(plain.raw.toString())).toEqual(large);
+  },
+);
 
 it('leaves small bodies uncompressed', async () => {
   const small = await read({ ok: true }, 'gzip');

@@ -74,6 +74,7 @@ async function fixture() {
       ],
       startWorkflow: async (_, input) => {
         scope.chat.push(input);
+        if (scope.failAfterSend) scope.noSnapshot = true;
         return { thread: { workspaceId: input.workspaceId, id: 'thread' }, session: { id: 's' } };
       },
       resolveApproval: async (_, item, decision) => calls.push({ item, decision }),
@@ -430,6 +431,16 @@ async function talk(f, message, overrides = {}) {
   await tick();
   return f.scope.replies.at(-1)?.value.answer;
 }
+test('a missed progress read after acceptance never resubmits a voice task', async () => {
+  const f = await fixture();
+  await syncRoster(f, connection, ['ws']);
+  f.scope.failAfterSend = true;
+  assert.match(await talk(f,'Run tests'), /Sent to .*check progress/);
+  f.scope.noSnapshot = false;
+  assert.equal(await talk(f,'Check progress'), 'Scoped.');
+  assert.equal(f.scope.chat.length,1);
+  f.stop();
+});
 test('workspace speech launches normal tasks and follows up on the same thread', async () => {
   const f = await fixture();
   await syncRoster(f, connection, ['ws']);

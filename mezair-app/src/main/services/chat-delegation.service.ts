@@ -761,9 +761,17 @@ async function captureCurrentTrackedCandidates(
 }
 
 function canStartLocally(ctx: AgentToolSessionContext, prepared: PreparedProposal) {
-  return (
-    (ctx.mode === 'workspace-auto' || ctx.mode === 'full-access') &&
-    prepared.nodes.every((node) => node.target?.kind === 'local')
+  if (!prepared.nodes.every((node) => node.target?.kind === 'local')) return false;
+  if (ctx.mode === 'workspace-auto' || ctx.mode === 'full-access') return true;
+  // ACP translates native automatic access into an on-request transport profile.
+  if (
+    ctx.mode !== 'on-request' ||
+    (ctx.permissionProfile !== 'accept-edits' && ctx.permissionProfile !== 'auto-review')
+  )
+    return false;
+  return prepared.nodes.every(
+    (node) =>
+      node.permissionMode === 'read-only' || node.permissionProfile === ctx.permissionProfile,
   );
 }
 

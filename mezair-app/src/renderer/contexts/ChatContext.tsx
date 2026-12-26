@@ -451,6 +451,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const threadLoadVersionRef = useRef(0);
   const pendingStreamEntryRef = useRef<{
     kind: LiveStreamEntryKind;
+    timestamp: string;
     content: string;
     itemId?: string;
     phase?: ChatAssistantPhase;
@@ -489,7 +490,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     (
       kind: LiveStreamEntryKind,
       content: string,
-      metadata?: { itemId?: string; phase?: ChatAssistantPhase },
+      metadata?: { itemId?: string; phase?: ChatAssistantPhase; timestamp?: string },
     ) => {
       if (!content) return;
 
@@ -502,7 +503,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         pending.content += content;
       } else {
         flushPendingStreamEntry();
-        pendingStreamEntryRef.current = { kind, content, ...metadata };
+        pendingStreamEntryRef.current = {
+          kind,
+          content,
+          timestamp: metadata?.timestamp ?? new Date().toISOString(),
+          ...metadata,
+        };
       }
 
       schedulePendingStreamFlush();
@@ -1943,6 +1949,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       if (eventSessionId && !isActiveSession && !eventThreadId) return;
 
+      const receivedAt = new Date().toISOString();
       if (eventThreadId && shouldPersistEvidenceEvent(event) && !mainPersistsEvent) {
         window.mezair.chat
           .saveEvent(
@@ -1950,7 +1957,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             eventSession?.repoId ?? null,
             eventSessionId ?? null,
             event,
-            new Date().toISOString(),
+            receivedAt,
           )
           .catch(console.error);
       }
@@ -1975,7 +1982,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setAgentUIIntents((previous) =>
           previous.map((intent) =>
             intent.id === event.agentUIIntentId
-              ? { ...intent, lifecycle: 'resolved' as const, resolvedAt: new Date().toISOString() }
+              ? { ...intent, lifecycle: 'resolved' as const, resolvedAt: receivedAt }
               : intent,
           ),
         );
@@ -2051,6 +2058,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           liveOutputBySessionIdRef.current[eventSessionId] = appendLiveAssistantSegment(
             liveOutput,
             event,
+            receivedAt,
           );
         } else if (event.type === 'queue_update') {
           // H2 — keep queue depth truthful on the session objects so the
@@ -2124,9 +2132,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         // A companion can start this turn, so the composer has not marked it busy.
         if (event.status === 'thinking') setBusy(true);
       } else if (event.type === 'thinking' && event.text) {
-        queueStreamEntry('thinking', event.text);
+        queueStreamEntry('thinking', event.text, { timestamp: receivedAt });
       } else if (event.type === 'text' && event.text) {
         queueStreamEntry('assistant', event.text, {
+          timestamp: receivedAt,
           itemId: event.itemId,
           phase: event.assistantPhase,
         });
@@ -2134,10 +2143,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         flushPendingStreamEntry();
         const targetThreadId = eventThreadId ?? activeThreadRef.current?.id;
         if (targetThreadId && !mainPersistsEvent) persistThreadPlan(targetThreadId, event.plan);
-        setEntries((prev) => [...prev, { kind: 'event', event }]);
+        setEntries((prev) => [...prev, { kind: 'event', event, timestamp: receivedAt }]);
       } else if (event.type === 'agent_ui_intent' && event.agentUIIntent) {
         flushPendingStreamEntry();
-        setEntries((previous) => upsertAgentUIIntentEntry(previous, event));
+        setEntries((previous) => upsertAgentUIIntentEntry(previous, event, receivedAt));
       } else if (event.type === 'agent_ui_intent_resolved' && event.agentUIIntentId) {
         flushPendingStreamEntry();
         setEntries((previous) =>
@@ -2147,18 +2156,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         flushPendingStreamEntry();
         const targetThreadId = eventThreadId ?? activeThreadRef.current?.id;
         if (targetThreadId && !mainPersistsEvent) persistThreadGoal(targetThreadId, event.goal);
-        setEntries((prev) => [...prev, { kind: 'event', event }]);
+        setEntries((prev) => [...prev, { kind: 'event', event, timestamp: receivedAt }]);
       } else if (event.type === 'goal_cleared') {
         flushPendingStreamEntry();
         const targetThreadId = eventThreadId ?? activeThreadRef.current?.id;
         if (targetThreadId && !mainPersistsEvent) persistThreadGoal(targetThreadId, null);
-        setEntries((prev) => [...prev, { kind: 'event', event }]);
+        setEntries((prev) => [...prev, { kind: 'event', event, timestamp: receivedAt }]);
       } else if (event.type === 'command_exec') {
         flushPendingStreamEntry();
-        setEntries((prev) => upsertCommandEntry(prev, event));
+        setEntries((prev) => upsertCommandEntry(prev, event, receivedAt));
       } else if (event.type === 'tool_call') {
         flushPendingStreamEntry();
-        setEntries((prev) => upsertToolCallEntry(prev, event));
+        setEntries((prev) => upsertToolCallEntry(prev, event, receivedAt));
       } else if (event.type === 'file_edit') {
         flushPendingStreamEntry();
         setEntries((prev) => {
@@ -2169,17 +2178,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             last.event.filePath === event.filePath
           ) {
             const updated = [...prev];
-            updated[updated.length - 1] = { kind: 'event', event };
+            updated[updated.length - 1] = { ...last, event };
             return updated;
           }
-          return [...prev, { kind: 'event', event }];
+          return [...prev, { kind: 'event', event, timestamp: receivedAt }];
         });
       } else if (event.type === 'subagent_update' && event.subagent) {
         flushPendingStreamEntry();
-        setEntries((prev) => upsertSubagentEntry(prev, event));
+        setEntries((prev) => upsertSubagentEntry(prev, event, receivedAt));
       } else if (event.type === 'thread_status') {
         flushPendingStreamEntry();
-        setEntries((prev) => upsertThreadStatusEntry(prev, event));
+        setEntries((prev) => upsertThreadStatusEntry(prev, event, receivedAt));
       } else if (event.type === 'request_resolved' && event.resolvedRequestId !== undefined) {
         flushPendingStreamEntry();
         const resolvedRequestId = event.resolvedRequestId;
@@ -2212,16 +2221,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         // H5 — collect usage events as turn data; composeChatTurns folds them
         // into the per-turn footer instead of rendering a work row.
         flushPendingStreamEntry();
-        setEntries((prev) => [...prev, { kind: 'event', event }]);
+        setEntries((prev) => [...prev, { kind: 'event', event, timestamp: receivedAt }]);
       } else if (event.type === 'thread_metadata') {
         // Title/summary refreshes land after the turn settles; they update the
         // thread list above and are not turn activity.
       } else {
         flushPendingStreamEntry();
-        setEntries((prev) => [
-          ...prev,
-          { kind: 'event', event, timestamp: new Date().toISOString() },
-        ]);
+        setEntries((prev) => [...prev, { kind: 'event', event, timestamp: receivedAt }]);
       }
     });
     return cleanup;
@@ -4482,23 +4488,28 @@ function upsertAgentUIIntentState(
   return next.toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 }
 
-function upsertAgentUIIntentEntry(entries: ChatEntry[], event: CodexEvent): ChatEntry[] {
+function upsertAgentUIIntentEntry(
+  entries: ChatEntry[],
+  event: CodexEvent,
+  timestamp?: string,
+): ChatEntry[] {
   const intentId = event.agentUIIntent?.id;
-  if (!intentId) return [...entries, { kind: 'event', event }];
+  if (!intentId) return [...entries, { kind: 'event', event, timestamp }];
   const index = entries.findIndex(
     (entry) =>
       entry.kind === 'event' &&
       entry.event.type === 'agent_ui_intent' &&
       entry.event.agentUIIntent?.id === intentId,
   );
-  if (index < 0) return [...entries, { kind: 'event', event }];
+  if (index < 0) return [...entries, { kind: 'event', event, timestamp }];
   const existing = entries[index];
   const current = existing.kind === 'event' ? existing.event.agentUIIntent : undefined;
   if (current && event.agentUIIntent && !shouldReplaceIntent(current, event.agentUIIntent)) {
     return entries;
   }
   const updated = [...entries];
-  updated[index] = existing.kind === 'event' ? { ...existing, event } : { kind: 'event', event };
+  updated[index] =
+    existing.kind === 'event' ? { ...existing, event } : { kind: 'event', event, timestamp };
   return updated;
 }
 
@@ -4563,7 +4574,7 @@ export function upsertCommandEntry(
   const updated = [...entries];
   updated[index] = {
     ...existing,
-    timestamp: timestamp ?? existing.timestamp,
+    timestamp: existing.timestamp ?? timestamp,
     event: {
       ...existing.event,
       ...event,
@@ -4593,7 +4604,11 @@ function findRunningCommandIndex(
 }
 
 /** Merge tool lifecycle snapshots so each operation keeps one row as it updates. */
-function upsertToolCallEntry(entries: ChatEntry[], event: CodexEvent): ChatEntry[] {
+function upsertToolCallEntry(
+  entries: ChatEntry[],
+  event: CodexEvent,
+  timestamp?: string,
+): ChatEntry[] {
   const itemId = event.itemId;
   if (!itemId) {
     const last = entries[entries.length - 1];
@@ -4607,7 +4622,7 @@ function upsertToolCallEntry(entries: ChatEntry[], event: CodexEvent): ChatEntry
     ) {
       return entries;
     }
-    return [...entries, { kind: 'event', event }];
+    return [...entries, { kind: 'event', event, timestamp }];
   }
   const existingIndex = entries.findIndex(
     (entry) =>
@@ -4616,12 +4631,12 @@ function upsertToolCallEntry(entries: ChatEntry[], event: CodexEvent): ChatEntry
       entry.event.itemId === itemId &&
       (entry.event.sessionId ?? entry.event.appThreadId) === (event.sessionId ?? event.appThreadId),
   );
-  if (existingIndex < 0) return [...entries, { kind: 'event', event }];
+  if (existingIndex < 0) return [...entries, { kind: 'event', event, timestamp }];
   const existing = entries[existingIndex];
   if (existing.kind !== 'event') return entries;
   const updated = [...entries];
   updated[existingIndex] = {
-    kind: 'event',
+    ...existing,
     event: {
       ...existing.event,
       ...event,
@@ -4638,22 +4653,34 @@ function upsertToolCallEntry(entries: ChatEntry[], event: CodexEvent): ChatEntry
   return updated;
 }
 
-function upsertSubagentEntry(entries: ChatEntry[], event: CodexEvent): ChatEntry[] {
+function upsertSubagentEntry(
+  entries: ChatEntry[],
+  event: CodexEvent,
+  timestamp?: string,
+): ChatEntry[] {
   const subagentId = event.subagent?.id;
-  if (!subagentId) return [...entries, { kind: 'event', event }];
+  if (!subagentId) return [...entries, { kind: 'event', event, timestamp }];
   const existingIndex = entries.findIndex(
     (entry) =>
       entry.kind === 'event' &&
       entry.event.type === 'subagent_update' &&
       entry.event.subagent?.id === subagentId,
   );
-  if (existingIndex < 0) return [...entries, { kind: 'event', event }];
+  if (existingIndex < 0) return [...entries, { kind: 'event', event, timestamp }];
   const updated = [...entries];
-  updated[existingIndex] = { kind: 'event', event };
+  updated[existingIndex] = {
+    kind: 'event',
+    event,
+    timestamp: entries[existingIndex].timestamp ?? timestamp,
+  };
   return updated;
 }
 
-function upsertThreadStatusEntry(entries: ChatEntry[], event: CodexEvent): ChatEntry[] {
+function upsertThreadStatusEntry(
+  entries: ChatEntry[],
+  event: CodexEvent,
+  timestamp?: string,
+): ChatEntry[] {
   const filtered = entries.filter(
     (entry) =>
       !(
@@ -4663,7 +4690,7 @@ function upsertThreadStatusEntry(entries: ChatEntry[], event: CodexEvent): ChatE
       ),
   );
   if (!event.threadActiveFlags || event.threadActiveFlags.length === 0) return filtered;
-  return [...filtered, { kind: 'event', event }];
+  return [...filtered, { kind: 'event', event, timestamp }];
 }
 
 function getCompletedSubagentResult(event: CodexEvent): string | null {
@@ -4917,7 +4944,9 @@ export function chatMessagesToEntries(history: ChatMessage[]): ChatEntry[] {
       if (event?.type === 'thinking' && event.text) {
         // Persisted reasoning reloads as the same coalescing 'thinking' entry
         // kind the live stream produces.
-        const next = appendLiveStreamEntry(entries, 'thinking', event.text);
+        const next = appendLiveStreamEntry(entries, 'thinking', event.text, {
+          timestamp: message.timestamp,
+        });
         const last = next.length - 1;
         next[last] = {
           ...next[last],
@@ -4935,19 +4964,19 @@ export function chatMessagesToEntries(history: ChatMessage[]): ChatEntry[] {
       }
 
       if (event?.type === 'tool_call') {
-        const next = upsertToolCallEntry(entries, event);
+        const next = upsertToolCallEntry(entries, event, message.timestamp);
         entries.splice(0, entries.length, ...next);
         continue;
       }
 
       if (event?.type === 'subagent_update') {
-        const next = upsertSubagentEntry(entries, event);
+        const next = upsertSubagentEntry(entries, event, message.timestamp);
         entries.splice(0, entries.length, ...next);
         continue;
       }
 
       if (event?.type === 'agent_ui_intent') {
-        const next = upsertAgentUIIntentEntry(entries, event);
+        const next = upsertAgentUIIntentEntry(entries, event, message.timestamp);
         entries.splice(0, entries.length, ...next);
         continue;
       }
@@ -4983,7 +5012,7 @@ function appendLiveStreamEntry(
   entries: ChatEntry[],
   kind: LiveStreamEntryKind,
   content: string,
-  metadata?: { itemId?: string; phase?: ChatAssistantPhase },
+  metadata?: { itemId?: string; phase?: ChatAssistantPhase; timestamp?: string },
 ): ChatEntry[] {
   const last = entries[entries.length - 1];
   if (
@@ -5001,8 +5030,14 @@ function appendLiveStreamEntry(
   return [
     ...entries,
     kind === 'assistant'
-      ? { kind, content, itemId: metadata?.itemId, phase: metadata?.phase }
-      : { kind, content },
+      ? {
+          kind,
+          content,
+          itemId: metadata?.itemId,
+          phase: metadata?.phase,
+          timestamp: metadata?.timestamp,
+        }
+      : { kind, content, timestamp: metadata?.timestamp },
   ];
 }
 
@@ -5031,6 +5066,7 @@ export function mergeLiveAssistantSegments(
       kind: 'assistant',
       content: segment.content,
       id: segment.id,
+      timestamp: existing?.timestamp ?? segment.createdAt,
       itemId: segment.itemId,
       phase: segment.phase,
     };
@@ -5045,6 +5081,7 @@ export function mergeLiveAssistantSegments(
 function appendLiveAssistantSegment(
   output: LiveAssistantOutput,
   event: CodexEvent,
+  receivedAt: string,
 ): LiveAssistantOutput {
   const itemId = event.itemId;
   const existingIndex = itemId
@@ -5071,7 +5108,7 @@ function appendLiveAssistantSegment(
     itemId,
     phase: event.assistantPhase,
     content: event.text ?? '',
-    createdAt: new Date().toISOString(),
+    createdAt: receivedAt,
   };
   return {
     ...output,

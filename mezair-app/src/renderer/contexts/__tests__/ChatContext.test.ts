@@ -17,8 +17,39 @@ import {
   updateFollowUpEntry,
 } from '../ChatContext';
 
-import { composeChatTurns } from '../../components/chat/chat-turns';
+import { composeChatTurns, buildChatTurnTimeline } from '../../components/chat/chat-turns';
 import { mergeHydratedHistory } from '../../utils/merge-hydrated-history';
+
+it('keeps a launch between updates in both streaming and restored history', () => {
+  const at = (n: number) => new Date(n * 1000).toISOString();
+  const segments = [1, 3].map((n) => ({
+    id: String(n),
+    content: 'Update ' + n,
+    createdAt: at(n),
+    phase: 'progress' as const,
+  }));
+  const live = mergeLiveAssistantSegments([], segments, null);
+  const restored = chatMessagesToEntries(
+    segments.map((segment) => ({
+      id: segment.id,
+      role: 'system',
+      content: segment.content,
+      timestamp: segment.createdAt,
+      event: { type: 'text', assistantPhase: segment.phase },
+    })),
+  );
+  const runs = [{ id: 'run', createdAt: at(2) }] as NonNullable<
+    Parameters<typeof buildChatTurnTimeline>[1]
+  >;
+  for (const entries of [live, restored]) {
+    const [turn] = composeChatTurns(entries, { active: true });
+    expect(buildChatTurnTimeline(turn, runs).map((row) => row.kind)).toEqual([
+      'answer',
+      'delegation',
+      'answer',
+    ]);
+  }
+});
 
 const personas: Persona[] = [
   {

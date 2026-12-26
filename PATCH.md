@@ -1141,7 +1141,9 @@ provider-confirmed access. Apply effective changes only after acknowledgement;
 rejected controls retain the prior effective authority. The composer identifies
 the next-turn selection separately from confirmed provider access.
 Local-only proposals in workspace-auto and full-access start directly after
-live scope checks. Other modes and all remote destinations require inline review.
+live scope checks. Native Accept Edits and Auto Review also allow local workers
+preserving that profile or running strictly read-only. Other modes and remote
+destinations require inline review.
 Local delegations inherit the coordinator's access unless the task
 explicitly requests read-only. Freeze the originating ceiling, recheck it at
 approval, preserve persona restrictions, and inherit it for expanded children.

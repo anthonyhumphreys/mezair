@@ -329,7 +329,21 @@ describe('chat-native delegation', () => {
       );
     },
   );
-  it('rejects a pending proposal after the approval profile changes', async () => {
+  it('inherits Claude automatic edits only for a worker preserving the profile', async () => {
+    const session = {
+      ...ctx,
+      provider: 'claude' as const,
+      permissionProfile: 'accept-edits' as const,
+    };
+    mocks.scope.mockReturnValue(session);
+    const input = proposal();
+    input.tasks[0].provider = 'claude';
+    delete input.tasks[0].access;
+    await callAgentTool(session, 'delegation_propose', input);
+    expect(mocks.approval).not.toHaveBeenCalled();
+    expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionProfile).toBe('accept-edits');
+  });
+  it('rejects an automatic proposal after the approval profile changes', async () => {
     const input = proposal();
     input.tasks[0].access = 'inherit';
     const session = { ...ctx, permissionProfile: 'auto-review' as const };
@@ -337,8 +351,9 @@ describe('chat-native delegation', () => {
     mocks.sessions.mockReturnValue([
       { id: ctx.sessionId, appThreadId: ctx.appThreadId, workspaceId: ctx.workspaceId },
     ]);
-    await callAgentTool(session, 'delegation_propose', input);
-    await vi.waitFor(() => expect(mocks.feedback).toHaveBeenCalled());
+    await expect(callAgentTool(session, 'delegation_propose', input)).rejects.toThrow(
+      'approval settings changed',
+    );
     expect(mocks.start).not.toHaveBeenCalled();
   });
   it.each(['claude', 'cursor', 'devin'] as const)(

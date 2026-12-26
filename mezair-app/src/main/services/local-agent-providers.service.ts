@@ -67,7 +67,7 @@ export async function discoverLocalAgentProviders(force = false): Promise<LocalA
     enabled.includes('claude') ? getClaudeCliStatus(force).catch(() => null) : null,
   ]);
   return enabled.map((id) => {
-    const models =
+    const models: MobileProviderOption['models'] =
       id === 'claude'
         ? (claude?.models ?? []).map((m) => ({ id: m.id, label: m.label }))
         : id === 'cursor'
@@ -95,6 +95,14 @@ export async function discoverLocalAgentProviders(force = false): Promise<LocalA
         : id === 'llmgateway'
           ? (models.find((m) => m.id === preferred)?.id ?? models[0]?.id ?? '')
           : preferred;
+    if (
+      id === 'codex' &&
+      !codex?.models?.length &&
+      defaultModel &&
+      !models.some((m) => m.id === defaultModel)
+    ) {
+      models.unshift({ id: defaultModel, label: defaultModel });
+    }
     const localAvailable =
       id === 'claude'
         ? claude?.installed === true && claude.authenticated === true
@@ -234,6 +242,7 @@ function toCompanionProvider(
     id,
     label: companionProviderLabel(id),
     available: !reason,
+    ...(provider.localAvailable && reason ? { existingThreadsOnly: true } : {}),
     ...(reason ? { unavailableReason: reason } : {}),
     defaultModel,
     models,

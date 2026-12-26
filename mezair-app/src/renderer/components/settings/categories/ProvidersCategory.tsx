@@ -364,8 +364,9 @@ export function ProvidersCategory() {
   };
 
   const updateReasoning = (effort: ReasoningEffort) => {
-    draft.update('reasoningLevel', effort);
-    announceSelection({ reasoningLevel: effort });
+    const patch = { openaiModel: selectedModelId, reasoningLevel: effort };
+    draft.updateMany(patch);
+    announceSelection(patch);
   };
 
   const setPrimaryProvider = (nextProvider: AgentProvider) => {

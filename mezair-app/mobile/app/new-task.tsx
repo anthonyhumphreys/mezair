@@ -40,6 +40,7 @@ export default function NewTaskScreen() {
   const [settings, setSettings] = useState(() => loadNewTaskDraft().settings);
   const [chosenWorkspaceId, setChosenWorkspaceId] = useState(params.workspaceId);
   const [reposOff, setReposOff] = useState<{ workspaceId?: string; ids: string[] }>({ ids: [] });
+  const [pasting, setPasting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -94,7 +95,7 @@ export default function NewTaskScreen() {
     const message =
       draft.trim() ||
       (images.length ? (images.length === 1 ? 'Review this image.' : 'Review these images.') : '');
-    if (!message || !workspaceId || !detail || blocked || submitting) return;
+    if (!message || !workspaceId || !detail || blocked || submitting || pasting) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -150,8 +151,9 @@ export default function NewTaskScreen() {
           style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
         >
           <Text style={labelStyle}>What should Mezair do?</Text>
-          {!submitting && images.length < MAX_ATTACHMENT_COUNT && (
+          {!submitting && !pasting && images.length < MAX_ATTACHMENT_COUNT && (
             <PasteImage
+              onPendingChange={setPasting}
               onError={setError}
               onImage={(image) => {
                 setError(null);
@@ -319,7 +321,11 @@ export default function NewTaskScreen() {
       <ActionButton
         label={submitting ? 'Starting…' : `Start${provider ? ` with ${provider.label}` : ' task'}`}
         disabled={
-          submitting || (!draft.trim() && images.length === 0) || !detail || Boolean(blocked)
+          submitting ||
+          pasting ||
+          (!draft.trim() && images.length === 0) ||
+          !detail ||
+          Boolean(blocked)
         }
         onPress={() => void submit()}
         style={{

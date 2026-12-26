@@ -251,7 +251,7 @@ export function ChatSettingsPicker({
                         checked={modelId === option.id}
                         onPress={() => {
                           toggle(null);
-                          if (option.id === modelId) return;
+                          if (option.id === value.model) return;
                           const next = { ...value, provider: provider.id, model: option.id };
                           update({
                             ...next,

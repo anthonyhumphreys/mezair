@@ -1506,6 +1506,10 @@ function normalizeProviders(raw: unknown): MobileOverview['providers'] {
         id: item.id,
         label: item.label,
         available: item.available === true && !noCurrentModels,
+        ...(codex &&
+        (item.existingThreadsOnly === true || (item.available === true && noCurrentModels))
+          ? { existingThreadsOnly: true }
+          : {}),
         ...(typeof item.unavailableReason === 'string'
           ? { unavailableReason: item.unavailableReason }
           : noCurrentModels

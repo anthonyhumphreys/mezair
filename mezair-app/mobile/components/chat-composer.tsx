@@ -105,8 +105,9 @@ export const ChatComposer = memo(function ChatComposer({
     };
   }, [activeTrigger, repoIds, searchFiles, searchSkills]);
 
+  const sendDisabled = sending || pickingAttachment || (!draft.trim() && attachments.length === 0);
   const submit = () => {
-    if (sending || (!draft.trim() && attachments.length === 0)) return;
+    if (sendDisabled) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const fileMentions = accountMode
       ? attachments.flatMap((attachment) =>
@@ -360,6 +361,7 @@ export const ChatComposer = memo(function ChatComposer({
         </TouchableOpacity>
         {!pickingAttachment && attachments.length < MAX_ATTACHMENT_COUNT && (
           <PasteImage
+            onPendingChange={setPickingAttachment}
             onError={setAttachmentError}
             onImage={(image) => {
               setAttachmentError(null);
@@ -393,15 +395,12 @@ export const ChatComposer = memo(function ChatComposer({
           accessibilityRole="button"
           accessibilityLabel="Send message"
           accessibilityState={{
-            disabled: sending || (!draft.trim() && attachments.length === 0),
+            disabled: sendDisabled,
           }}
           activeOpacity={0.72}
           onPress={submit}
-          disabled={sending || (!draft.trim() && attachments.length === 0)}
-          style={[
-            sendIconButtonStyle,
-            (sending || (!draft.trim() && !attachments.length)) && disabledToolButtonStyle,
-          ]}
+          disabled={sendDisabled}
+          style={[sendIconButtonStyle, sendDisabled && disabledToolButtonStyle]}
         >
           <MaterialIcons name="arrow-upward" size={22} color={companionColors.dark} />
         </TouchableOpacity>

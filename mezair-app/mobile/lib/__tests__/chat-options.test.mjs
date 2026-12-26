@@ -3,6 +3,7 @@ import test from 'node:test';
 import { loadNewTaskDraft, saveNewTaskDraft, clearNewTaskDraft } from '../new-task-draft.ts';
 import {
   changedChoices,
+  canSendToThread,
   chatReasoning,
   chatRequestOptions,
   chooseProvider,
@@ -159,12 +160,24 @@ test('dismissing a draft keeps the screenshot until the task starts', () => {
   });
 });
 
+test('only existing threads can keep an agent whose catalogue was filtered', () => {
+  const filtered = { ...codex, available: false, existingThreadsOnly: true };
+  assert.equal(canSendToThread(filtered, 'codex'), true);
+  assert.equal(canSendToThread(filtered, 'claude'), false);
+  assert.equal(canSendToThread({ ...codex, available: false }, 'codex'), false);
+  assert.equal(canSendToThread(undefined, 'codex'), false);
+});
+
 test('a removed model falls back only on a new task, never on an existing thread', () => {
   const host = {
     ...codex,
     defaultModel: 'current',
     models: [{ id: 'current', supportedReasoningEfforts: ['low'] }],
   };
+  assert.equal(
+    chatRequestOptions({ ...settings, model: 'current' }, host, 'thread').model,
+    'current',
+  );
   const stale = { ...settings, model: 'removed' };
   assert.deepEqual(chatRequestOptions(stale, host), {
     provider: 'codex',

@@ -23,3 +23,27 @@ export function pastedImage(input: string): ChatAttachmentInput {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   return { id: 'mobile:' + id, name: `Screenshot-${id}.png`, mimeType: 'image/png', size, dataUrl };
 }
+
+// The iOS native paste control only reports completion. Start the read on the tap
+// so both platforms can block Send during clipboard access and PNG conversion.
+export async function readPastedImage(
+  read: () => Promise<{ data: string } | null>,
+  onPendingChange: (pending: boolean) => void,
+  onImage: (image: ChatAttachmentInput) => void,
+  onError: (message: string) => void,
+) {
+  onPendingChange(true);
+  try {
+    const image = await read();
+    if (!image) return onError('Copy an image first or allow clipboard access.');
+    try {
+      onImage(pastedImage(image.data));
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not paste the image.');
+    }
+  } catch {
+    onError('Could not paste the image. Check clipboard access or choose a photo.');
+  } finally {
+    onPendingChange(false);
+  }
+}

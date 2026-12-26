@@ -275,34 +275,33 @@ test('normalizes old and new desktop catalogues without leaking Codex levels int
   const models = ['gpt-5.6-luna', 'gpt-reserve', 'codex-auto-review', 'gpt-6.3-astra'].map(
     (id) => ({ id, label: id }),
   );
-  f.scope.connect = async () => ({
-    request: async () => ({
-      providers: [
-        {
-          id: 'codex',
-          label: 'Codex',
-          available: true,
-          defaultModel: 'gpt-5.6-luna',
-          models: [
-            ...models,
-            { id: 'secret', label: 'Hidden', hidden: true },
-            {
-              id: 'custom',
-              label: 'Custom',
-              supportedReasoningEfforts: ['high', 'bad', 'high'],
-              defaultReasoningEffort: 'high',
-            },
-          ],
-        },
-        {
-          id: 'llmgateway',
-          label: 'Gateway',
-          available: true,
-          models: [{ ...models[3], supportedReasoningEfforts: [] }],
-        },
-      ],
-    }),
-  });
+  const response = {
+    providers: [
+      {
+        id: 'codex',
+        label: 'Codex',
+        available: true,
+        defaultModel: 'gpt-5.6-luna',
+        models: [
+          ...models,
+          { id: 'secret', label: 'Hidden', hidden: true },
+          {
+            id: 'custom',
+            label: 'Custom',
+            supportedReasoningEfforts: ['high', 'bad', 'high'],
+            defaultReasoningEffort: 'high',
+          },
+        ],
+      },
+      {
+        id: 'llmgateway',
+        label: 'Gateway',
+        available: true,
+        models: [{ ...models[3], supportedReasoningEfforts: [] }],
+      },
+    ],
+  };
+  f.scope.connect = async () => ({ request: async () => response });
   const [codex, gateway] = (await f.fetchOverview(connection, 'workspace', true)).providers;
   assert.equal(codex.defaultModel, 'gpt-6.3-astra');
   assert.equal(codex.models.length, 2);
@@ -313,6 +312,10 @@ test('normalizes old and new desktop catalogues without leaking Codex levels int
       .supportedReasoningEfforts.includes('persistent'),
   );
   assert.deepEqual(gateway.models[0].supportedReasoningEfforts, []);
+  response.providers[0].models = models.slice(0, 3);
+  const [legacy] = (await f.fetchOverview(connection, 'workspace', true)).providers;
+  assert.equal(legacy.available, false);
+  assert.equal(legacy.existingThreadsOnly, true);
 });
 
 test('a pasted screenshot is staged in chunks and sent with the selected model and effort', async () => {

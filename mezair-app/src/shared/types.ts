@@ -1791,6 +1791,8 @@ export interface MobileProviderOption {
   label: string;
   available: boolean;
   unavailableReason?: string;
+  /** Installed, but no current models can start a task or take a handoff. */
+  existingThreadsOnly?: boolean;
   defaultModel: string;
   models: Array<{
     id: string;

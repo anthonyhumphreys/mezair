@@ -65,6 +65,15 @@ describe('companion providers', () => {
     expect(mocks.codex).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves a custom default when Codex discovery has no model data', async () => {
+    mocks.settings.mockReturnValue({ ...mocks.settings(), openaiModel: 'custom-codex' });
+    mocks.codex.mockResolvedValue({ installed: true, models: [] });
+    await service.refreshCompanionProviders();
+    const [provider] = service.listCompanionProviders();
+    expect(provider.defaultModel).toBe('custom-codex');
+    expect(provider.models[0]).toMatchObject({ id: 'custom-codex' });
+  });
+
   it('does not advertise a Codex provider with only retired or hidden models', async () => {
     mocks.codex.mockResolvedValue({
       installed: true,
@@ -73,6 +82,7 @@ describe('companion providers', () => {
     await service.refreshCompanionProviders();
     expect(service.listCompanionProviders()[0]).toMatchObject({
       available: false,
+      existingThreadsOnly: true,
       models: [],
       defaultModel: '',
       unavailableReason: expect.stringContaining('No current Codex models'),

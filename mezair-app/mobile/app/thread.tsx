@@ -30,6 +30,7 @@ import {
 import { useCompanion, useThreadHistory } from '@/contexts/companion-context';
 import {
   changedChoices,
+  canSendToThread,
   chatRequestOptions,
   settingsForStart,
   effectiveProvider,
@@ -148,7 +149,7 @@ function ChatThread() {
       { ...message, options, state: 'sending', error: undefined },
     ]);
     try {
-      if ((providers || options.provider) && !target?.available) {
+      if ((providers || options.provider) && !canSendToThread(target, thread.provider)) {
         throw new Error('Choose an available agent before sending.');
       }
       if (options.model && !target?.models.some(({ id }) => id === options.model)) {

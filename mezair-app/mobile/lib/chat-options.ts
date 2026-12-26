@@ -163,6 +163,11 @@ export function chatRequestOptions(
 
 export type ChatRequestOptions = ReturnType<typeof chatRequestOptions>;
 
+/** A filtered catalogue only blocks new tasks and handoffs, never the thread's own agent. */
+export function canSendToThread(target: MobileProviderOption | undefined, owner?: AgentProvider) {
+  return Boolean(target?.available || (target?.existingThreadsOnly && target.id === owner));
+}
+
 export type SendRoute = 'message' | 'continue' | 'new-thread';
 
 /**

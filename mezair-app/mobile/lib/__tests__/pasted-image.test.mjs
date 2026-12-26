@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pastedImage, MAX_ATTACHMENT_BYTES } from '../pasted-image.ts';
+import { pastedImage, readPastedImage, MAX_ATTACHMENT_BYTES } from '../pasted-image.ts';
 
 test('uses the actual byte count and keeps the clipboard data URL intact', () => {
   for (const bytes of [1, 2, 3, 4, 512 * 1024]) {
@@ -37,4 +37,22 @@ test('rejects empty, malformed and oversize pastes before adding them', () => {
       ),
     /25 MiB/,
   );
+});
+
+test('paste locks submission until the attachment or an error has been delivered', async () => {
+  for (const result of [null, { data: 'data:image/png;base64,YQ==' }, new Error('denied')]) {
+    const events = [];
+    const pending = readPastedImage(
+      async () => {
+        if (result instanceof Error) throw result;
+        return result;
+      },
+      (state) => events.push(state),
+      () => events.push('attached'),
+      () => events.push('error'),
+    );
+    assert.deepEqual(events, [true]);
+    await pending;
+    assert.deepEqual(events, [true, result?.data ? 'attached' : 'error', false]);
+  }
 });

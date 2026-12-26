@@ -1,9 +1,11 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import * as Haptics from 'expo-haptics';
 import { memo, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { Alert, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { companionColors, subtleStyle } from '@/components/companion-ui';
+import { PasteImage } from './paste-image';
+import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_BYTES } from '@/lib/pasted-image';
 import type { OutgoingMessage } from '@/lib/chat-timeline';
 import type {
   ChatAttachmentInput,
@@ -13,9 +15,6 @@ import type {
 } from '../../src/shared/types';
 
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
-
-const MAX_ATTACHMENT_COUNT = 10;
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 interface ComposerAttachment extends ChatAttachmentInput {
   fileMention?: MobileCompanionFileMentionReference;
@@ -106,8 +105,9 @@ export const ChatComposer = memo(function ChatComposer({
     };
   }, [activeTrigger, repoIds, searchFiles, searchSkills]);
 
+  const sendDisabled = sending || pickingAttachment || (!draft.trim() && attachments.length === 0);
   const submit = () => {
-    if (sending || (!draft.trim() && attachments.length === 0)) return;
+    if (sendDisabled) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const fileMentions = accountMode
       ? attachments.flatMap((attachment) =>
@@ -267,6 +267,8 @@ export const ChatComposer = memo(function ChatComposer({
           {attachments.map((attachment) => (
             <TouchableOpacity
               key={attachmentKey(attachment)}
+              accessibilityRole="button"
+              accessibilityLabel={`Remove ${attachment.name}`}
               activeOpacity={0.72}
               onPress={() =>
                 setAttachments((current) =>
@@ -277,11 +279,18 @@ export const ChatComposer = memo(function ChatComposer({
               }
               style={attachmentChipStyle}
             >
-              <MaterialIcons
-                name={attachmentIcon(attachment)}
-                size={14}
-                color={companionColors.blue}
-              />
+              {attachment.dataUrl && attachment.mimeType?.startsWith('image/') ? (
+                <Image
+                  source={{ uri: attachment.dataUrl }}
+                  style={{ width: 30, height: 30, borderRadius: 4 }}
+                />
+              ) : (
+                <MaterialIcons
+                  name={attachmentIcon(attachment)}
+                  size={14}
+                  color={companionColors.blue}
+                />
+              )}
               <Text numberOfLines={1} style={attachmentChipTextStyle}>
                 {attachment.name}
               </Text>
@@ -350,6 +359,16 @@ export const ChatComposer = memo(function ChatComposer({
         >
           <MaterialIcons name="add" size={22} color={companionColors.ink} />
         </TouchableOpacity>
+        {!pickingAttachment && attachments.length < MAX_ATTACHMENT_COUNT && (
+          <PasteImage
+            onPendingChange={setPickingAttachment}
+            onError={setAttachmentError}
+            onImage={(image) => {
+              setAttachmentError(null);
+              appendAttachments([image]);
+            }}
+          />
+        )}
         <TextInput
           accessibilityLabel="Message"
           value={draft}
@@ -376,15 +395,12 @@ export const ChatComposer = memo(function ChatComposer({
           accessibilityRole="button"
           accessibilityLabel="Send message"
           accessibilityState={{
-            disabled: sending || (!draft.trim() && attachments.length === 0),
+            disabled: sendDisabled,
           }}
           activeOpacity={0.72}
           onPress={submit}
-          disabled={sending || (!draft.trim() && attachments.length === 0)}
-          style={[
-            sendIconButtonStyle,
-            (sending || (!draft.trim() && !attachments.length)) && disabledToolButtonStyle,
-          ]}
+          disabled={sendDisabled}
+          style={[sendIconButtonStyle, sendDisabled && disabledToolButtonStyle]}
         >
           <MaterialIcons name="arrow-upward" size={22} color={companionColors.dark} />
         </TouchableOpacity>
@@ -526,7 +542,7 @@ const composerInputStyle = {
   minHeight: 44,
   maxHeight: 112,
   flex: 1,
-  paddingHorizontal: 2,
+  paddingHorizontal: 6,
   paddingVertical: 11,
   color: companionColors.ink,
   fontSize: 17,

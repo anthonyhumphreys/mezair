@@ -17,7 +17,7 @@ describe('selectPrimaryAgentProvider', () => {
     expect(
       selectPrimaryAgentProvider({ llmProvider: 'claude', openaiModel: 'opus' }, 'codex')
         .openaiModel,
-    ).toBe('gpt-5.6-sol');
+    ).toBe('gpt-6.3-astra');
   });
   it('makes Cursor primary, enables it, and selects its automatic model', () => {
     expect(
@@ -66,6 +66,6 @@ describe('selectPrimaryAgentProvider', () => {
         { llmProvider: 'cursor', enabledLlmProviders: ['cursor', 'codex'], openaiModel: 'auto' },
         'codex',
       ).openaiModel,
-    ).toBe('gpt-5.6-sol');
+    ).toBe('gpt-6.3-astra');
   });
 });

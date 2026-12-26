@@ -1,10 +1,21 @@
-import type { AgentProvider, MobileProviderOption } from '../../shared/types.js';
+import type {
+  AgentProvider,
+  CodexDetectedModel,
+  MobileProviderOption,
+} from '../../shared/types.js';
 import {
   AGENT_PROVIDERS,
   WORKER_AGENT_PROVIDERS,
   isAcpAgentProvider,
 } from '../../shared/agent-providers.js';
-import { CODEX_REASONING_EFFORTS, DEFAULT_CODEX_MODEL } from '../../shared/codex-models.js';
+import { defaultModelForProvider } from '../../shared/model-selection.js';
+import {
+  codexChatDefault,
+  visibleCodexModels,
+  providerReasoning,
+  CODEX_MODEL_OPTIONS,
+  NO_CODEX_MODELS,
+} from '../../shared/codex-models.js';
 import { getSettings } from './settings.service.js';
 import { detectCodexCli } from './codex-bridge.service.js';
 import { detectCursorCli } from './cursor-bridge.service.js';
@@ -19,7 +30,7 @@ export interface LocalAgentProvider {
   id: AgentProvider;
   localAvailable: boolean;
   defaultModel: string;
-  models: Array<{ id: string; label: string }>;
+  models: MobileProviderOption['models'];
 }
 
 /** The overview is polled, so a long provider catalogue must not dominate it. */
@@ -32,6 +43,14 @@ export function enabledWorkerProviders(settings: Settings = getSettings()): Agen
     ? settings.enabledLlmProviders
     : [settings.llmProvider];
   return enabled.filter((provider) => WORKER_AGENT_PROVIDERS.includes(provider));
+}
+
+function companionModel(provider: AgentProvider, model: CodexDetectedModel) {
+  return {
+    id: model.id,
+    label: model.displayName,
+    ...providerReasoning(provider, model),
+  };
 }
 
 /** Probe installed agents. Returns public metadata only, never configuration or credentials. */
@@ -48,7 +67,7 @@ export async function discoverLocalAgentProviders(force = false): Promise<LocalA
     enabled.includes('claude') ? getClaudeCliStatus(force).catch(() => null) : null,
   ]);
   return enabled.map((id) => {
-    const models =
+    const models: MobileProviderOption['models'] =
       id === 'claude'
         ? (claude?.models ?? []).map((m) => ({ id: m.id, label: m.label }))
         : id === 'cursor'
@@ -56,19 +75,34 @@ export async function discoverLocalAgentProviders(force = false): Promise<LocalA
           : id === 'devin'
             ? (devin?.models.map((m) => ({ id: m.id, label: m.label })) ?? [])
             : id === 'llmgateway'
-              ? (gateway?.models
+              ? (gateway?.models ?? [])
                   .filter((m) => !m.hidden)
-                  .map((m) => ({ id: m.id, label: m.displayName })) ?? [])
-              : (codex?.models
-                  ?.filter((m) => !m.hidden)
-                  .map((m) => ({ id: m.id, label: m.displayName })) ?? []);
-    const defaultModel = isAcpAgentProvider(id)
-      ? 'auto'
-      : id === 'llmgateway'
-        ? (models[0]?.id ?? '')
-        : settings.llmProvider === id || models.some((model) => model.id === settings.openaiModel)
-          ? settings.openaiModel
-          : (codex?.configuredModel ?? DEFAULT_CODEX_MODEL);
+                  .map((model) => companionModel(id, model))
+              : id === 'codex' && !codex?.models?.length
+                ? CODEX_MODEL_OPTIONS.map(
+                    ({ id, label, supportedReasoningEfforts, defaultReasoningEffort }) => ({
+                      id,
+                      label,
+                      supportedReasoningEfforts,
+                      defaultReasoningEffort,
+                    }),
+                  )
+                : visibleCodexModels(codex?.models ?? []).map((model) => companionModel(id, model));
+    const preferred = defaultModelForProvider(id, settings);
+    const defaultModel =
+      id === 'codex'
+        ? codexChatDefault(preferred, codex?.models)
+        : id === 'llmgateway'
+          ? (models.find((m) => m.id === preferred)?.id ?? models[0]?.id ?? '')
+          : preferred;
+    if (
+      id === 'codex' &&
+      !codex?.models?.length &&
+      defaultModel &&
+      !models.some((m) => m.id === defaultModel)
+    ) {
+      models.unshift({ id: defaultModel, label: defaultModel });
+    }
     const localAvailable =
       id === 'claude'
         ? claude?.installed === true && claude.authenticated === true
@@ -111,7 +145,7 @@ export function listCompanionProviders(): MobileProviderOption[] {
   const key = settingsKey(settings);
   if (cache?.key !== key || Date.now() - cache.at > REFRESH_AFTER_MS) void refresh(key);
   const known = cache?.key === key ? cache.providers : null;
-  if (known) return known.map(toCompanionProvider);
+  if (known) return known.map((provider) => toCompanionProvider(provider, settings));
   return enabledWorkerProviders(settings).map((id) => ({
     id,
     label: companionProviderLabel(id),
@@ -186,25 +220,35 @@ function refresh(key: string, force = false): Promise<void> {
   return task;
 }
 
-function toCompanionProvider(provider: LocalAgentProvider): MobileProviderOption {
+function toCompanionProvider(
+  provider: LocalAgentProvider,
+  settings: Settings,
+): MobileProviderOption {
   const { id, defaultModel } = provider;
   const catalogue = provider.localAvailable ? provider.models : [];
   const models = catalogue.slice(0, MAX_COMPANION_MODELS);
   // Keep a real default beyond the snapshot limit, but never resurrect a hidden model.
   const known = catalogue.find((model) => model.id === defaultModel);
   if (known && !models.includes(known)) models.unshift(known);
-  if (provider.localAvailable && isAcpAgentProvider(id) && !known) {
+  if (provider.localAvailable && isAcpAgentProvider(id) && !models.some((m) => m.id === 'auto')) {
     models.unshift({ id: 'auto', label: 'Use CLI default' });
   }
+  const reason = !provider.localAvailable
+    ? unavailableReason(id)
+    : id === 'codex' && !models.length
+      ? NO_CODEX_MODELS
+      : undefined;
   return {
     id,
     label: companionProviderLabel(id),
-    available: provider.localAvailable,
-    ...(provider.localAvailable ? {} : { unavailableReason: unavailableReason(id) }),
+    available: !reason,
+    ...(provider.localAvailable && reason ? { existingThreadsOnly: true } : {}),
+    ...(reason ? { unavailableReason: reason } : {}),
     defaultModel,
     models,
-    // Only Codex runtimes accept an effort per turn; others use their own configuration.
-    reasoningEfforts: isAcpAgentProvider(id) ? [] : CODEX_REASONING_EFFORTS,
+    // Older clients only understand provider-wide levels. Limit them to the default.
+    reasoningEfforts: known?.supportedReasoningEfforts ?? [],
+    ...(!isAcpAgentProvider(id) ? { defaultReasoningEffort: settings.reasoningLevel } : {}),
   };
 }
 

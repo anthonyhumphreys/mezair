@@ -2,7 +2,17 @@ import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import * as Haptics from 'expo-haptics';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { PasteImage } from '@/components/paste-image';
+import { MAX_ATTACHMENT_COUNT } from '@/lib/pasted-image';
 import { ChatSettingsPicker, Choices } from '@/components/chat-settings';
 import {
   ActionButton,
@@ -11,8 +21,13 @@ import {
   screenStyle,
 } from '@/components/companion-ui';
 import { useCompanion } from '@/contexts/companion-context';
-import { chatRequestOptions, effectiveProvider, selectedRepoIds } from '@/lib/chat-options';
-import { loadNewTaskDraft, saveNewTaskDraft } from '@/lib/new-task-draft';
+import {
+  chatRequestOptions,
+  effectiveProvider,
+  selectedRepoIds,
+  settingsForStart,
+} from '@/lib/chat-options';
+import { clearNewTaskDraft, loadNewTaskDraft, saveNewTaskDraft } from '@/lib/new-task-draft';
 import { threadHref } from '@/lib/routes';
 import { needsWorkspaceSelection } from '@/lib/workspace-selection';
 
@@ -21,15 +36,17 @@ export default function NewTaskScreen() {
   const { overview, startWorkflow, selectWorkspace, selectedWorkspaceId } = useCompanion();
   const inputRef = useRef<TextInput>(null);
   const [draft, setDraft] = useState(() => loadNewTaskDraft().text);
+  const [images, setImages] = useState(() => loadNewTaskDraft().images);
   const [settings, setSettings] = useState(() => loadNewTaskDraft().settings);
   const [chosenWorkspaceId, setChosenWorkspaceId] = useState(params.workspaceId);
   const [reposOff, setReposOff] = useState<{ workspaceId?: string; ids: string[] }>({ ids: [] });
+  const [pasting, setPasting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    saveNewTaskDraft({ text: draft, settings });
-  }, [draft, settings]);
+    saveNewTaskDraft({ text: draft, images, settings });
+  }, [draft, images, settings]);
 
   // Focusing during the opening transition scrolls the field under its header.
   useEffect(() => {
@@ -75,21 +92,29 @@ export default function NewTaskScreen() {
   };
 
   const submit = async () => {
-    const message = draft.trim();
-    if (!message || !workspaceId || !detail || blocked || submitting) return;
+    const message =
+      draft.trim() ||
+      (images.length ? (images.length === 1 ? 'Review this image.' : 'Review these images.') : '');
+    if (!message || !workspaceId || !detail || blocked || submitting || pasting) return;
     setSubmitting(true);
     setError(null);
     try {
+      const options = chatRequestOptions(settings, provider);
       const result = await startWorkflow({
         message,
+        attachments: images,
         workspaceId,
         repoIds,
-        ...chatRequestOptions(settings, provider),
+        ...options,
       });
       setDraft('');
-      saveNewTaskDraft({ text: '', settings });
+      setSettings({ collaborationMode: 'default' });
+      setImages([]);
+      clearNewTaskDraft();
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      router.replace(threadHref(result.thread.id, settings));
+      router.replace(
+        threadHref(result.thread.id, { ...options, collaborationMode: settings.collaborationMode }),
+      );
     } catch (err) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setError(err instanceof Error ? err.message : 'Could not start this task. Try again.');
@@ -122,7 +147,53 @@ export default function NewTaskScreen() {
         }}
       />
       <View style={{ gap: 8 }}>
-        <Text style={labelStyle}>What should Mezair do?</Text>
+        <View
+          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+        >
+          <Text style={labelStyle}>What should Mezair do?</Text>
+          {!submitting && !pasting && images.length < MAX_ATTACHMENT_COUNT && (
+            <PasteImage
+              onPendingChange={setPasting}
+              onError={setError}
+              onImage={(image) => {
+                setError(null);
+                setImages((current) => [...current, image].slice(0, MAX_ATTACHMENT_COUNT));
+              }}
+            />
+          )}
+        </View>
+        {images.length > 0 && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {images.map((image, i) => (
+              <Pressable
+                key={image.id}
+                disabled={submitting}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove image ${i + 1}`}
+                onPress={() =>
+                  setImages((current) => current.filter((item) => item.id !== image.id))
+                }
+              >
+                <Image
+                  source={{ uri: image.dataUrl }}
+                  style={{ width: 60, height: 60, borderRadius: 8 }}
+                />
+                <MaterialIcons
+                  name="cancel"
+                  size={20}
+                  color={colors.ink}
+                  style={{
+                    position: 'absolute',
+                    right: 0,
+                    top: 0,
+                    backgroundColor: colors.surface,
+                    borderRadius: 10,
+                  }}
+                />
+              </Pressable>
+            ))}
+          </View>
+        )}
         <TextInput
           ref={inputRef}
           accessibilityLabel="Task instructions"
@@ -143,7 +214,7 @@ export default function NewTaskScreen() {
             },
           ]}
         />
-        {!draft.trim() && (overview?.quickActions.length ?? 0) > 0 && (
+        {!draft.trim() && !images.length && (overview?.quickActions.length ?? 0) > 0 && (
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -214,7 +285,7 @@ export default function NewTaskScreen() {
         <Text style={labelStyle}>Agent</Text>
         <ChatSettingsPicker
           prominent
-          value={settings}
+          value={settingsForStart(settings, provider)}
           onChange={setSettings}
           providers={overview?.providers}
           defaultProvider={overview?.defaultProvider}
@@ -223,7 +294,7 @@ export default function NewTaskScreen() {
 
       <Choices
         title="Mode"
-        choices={['Plan', 'Build']}
+        choices={['Build', 'Plan']}
         selected={settings.collaborationMode === 'plan' ? 'Plan' : 'Build'}
         select={(choice) =>
           setSettings((current) => ({
@@ -238,7 +309,7 @@ export default function NewTaskScreen() {
         }
       />
 
-      {(error || (blocked && draft.trim())) && (
+      {(error || (blocked && (draft.trim() || images.length > 0))) && (
         <Text
           accessibilityLiveRegion="polite"
           selectable
@@ -249,7 +320,13 @@ export default function NewTaskScreen() {
       )}
       <ActionButton
         label={submitting ? 'Starting…' : `Start${provider ? ` with ${provider.label}` : ' task'}`}
-        disabled={submitting || !draft.trim() || !detail || Boolean(blocked)}
+        disabled={
+          submitting ||
+          pasting ||
+          (!draft.trim() && images.length === 0) ||
+          !detail ||
+          Boolean(blocked)
+        }
         onPress={() => void submit()}
         style={{
           minHeight: 52,

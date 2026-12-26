@@ -40,7 +40,11 @@ import type {
   CodexMode,
   ReasoningEffort,
 } from '../../../shared/types';
-import { CODEX_REASONING_EFFORTS, REASONING_EFFORTS } from '../../../shared/codex-models';
+import {
+  DEFAULT_CODEX_MODEL,
+  CODEX_REASONING_EFFORTS,
+  REASONING_EFFORTS,
+} from '../../../shared/codex-models';
 import { ProviderCloudDialog } from './ProviderCloudDialog';
 import { VoiceInputButton } from './VoiceInputButton';
 import { ContextMeter, type ChatContextUsage } from './ContextMeter';
@@ -237,7 +241,7 @@ function ChatInputImpl({
   onFollowUp,
   sideQuestionAvailable = false,
   onSideQuestion,
-  model = 'gpt-5.6-sol',
+  model = DEFAULT_CODEX_MODEL,
   modelProvider = 'codex',
   modelOptions = [],
   modelPickerPreferences,

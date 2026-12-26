@@ -27,10 +27,23 @@ describe('resolveChatModelState', () => {
     });
   });
 
+  it('keeps a retired thread model and effort without offering it in new chats', () => {
+    const state = resolveChatModelState(
+      { provider: 'codex', model: 'gpt-5.6-sol', reasoningEffort: 'high' },
+      { ...claudeDefault, codexStatus: { installed: true, configuredForFoundry: false } },
+    );
+    expect(state).toMatchObject({
+      model: 'gpt-5.6-sol',
+      reasoningEffort: 'high',
+      reasoningOptions: [],
+    });
+    expect(state.options.some((m) => m.id === state.model)).toBe(false);
+  });
+
   it('replaces an effort the model does not support', () => {
     expect(
       resolveChatModelState(
-        { provider: 'codex', model: 'gpt-5.5', reasoningEffort: 'ultra' },
+        { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'minimal' },
         { ...claudeDefault, codexStatus: { installed: true, configuredForFoundry: false } },
       ).reasoningEffort,
     ).toBe('medium');

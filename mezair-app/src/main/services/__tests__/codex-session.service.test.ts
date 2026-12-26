@@ -179,7 +179,7 @@ describe('codex session service', () => {
       'claude-fable-5-thinking-high',
     );
     expect(resolveSessionModel('cursor', '  ')).toBe('auto');
-    expect(resolveSessionModel('codex', '')).toBe('gpt-5.6-sol');
+    expect(resolveSessionModel('codex', '')).toBe('gpt-6.3-astra');
   });
 
   it('keeps Devin model ids instead of coercing them into the Codex catalog', () => {

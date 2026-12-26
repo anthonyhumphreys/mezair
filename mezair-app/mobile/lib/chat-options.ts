@@ -10,7 +10,7 @@ export interface ChatSettings {
   provider?: AgentProvider;
   model?: string;
   collaborationMode: ChatCollaborationMode;
-  reasoningEffort: ReasoningEffort;
+  reasoningEffort?: ReasoningEffort;
 }
 
 /** The provider these settings will use. Undefined when the host does not report any. */
@@ -52,7 +52,11 @@ export function threadSettings(
     provider: choices.provider,
     model: choices.model ?? threadModel(choices, thread),
     collaborationMode: choices.collaborationMode,
-    reasoningEffort: choices.reasoningEffort ?? thread?.reasoningEffort ?? 'medium',
+    reasoningEffort:
+      choices.reasoningEffort ??
+      (!choices.provider || choices.provider === thread?.provider
+        ? thread?.reasoningEffort
+        : undefined),
   };
 }
 
@@ -77,9 +81,9 @@ export function changedChoices(
   const modelChanged = next.model !== shown.model;
   return {
     provider: switched ? next.provider : choices.provider,
-    model: modelChanged ? next.model : choices.model,
+    model: switched || modelChanged ? next.model : choices.model,
     reasoningEffort:
-      next.reasoningEffort !== shown.reasoningEffort
+      switched || modelChanged || next.reasoningEffort !== shown.reasoningEffort
         ? next.reasoningEffort
         : choices.reasoningEffort,
     collaborationMode: next.collaborationMode,
@@ -89,7 +93,7 @@ export function changedChoices(
 /** A model belongs to one provider, so choosing another provider clears it. */
 export function chooseProvider(settings: ChatSettings, provider: AgentProvider): ChatSettings {
   if (settings.provider === provider) return settings;
-  return { ...settings, provider, model: undefined };
+  return { ...settings, provider, model: undefined, reasoningEffort: undefined };
 }
 
 /** A saved draft or open thread can outlive the host's model catalogue. */
@@ -99,23 +103,70 @@ export function selectedModel(settings: ChatSettings, provider?: MobileProviderO
     : undefined;
 }
 
+// A refreshed catalogue can retire a draft's choice. A running thread owns its selection.
+export function settingsForStart(
+  settings: ChatSettings,
+  provider?: MobileProviderOption,
+): ChatSettings {
+  return settings.model && provider?.available && !selectedModel(settings, provider)
+    ? { ...settings, model: undefined, reasoningEffort: undefined }
+    : settings;
+}
+
+// The sheet and the outgoing request must agree even if discovery changed mid-draft.
+export function chatReasoning(settings: ChatSettings, provider?: MobileProviderOption) {
+  // An existing unlisted thread must not inherit a different model's controls.
+  if (settings.model && !selectedModel(settings, provider))
+    return { efforts: [], selected: undefined };
+  const id = settings.model ?? provider?.defaultModel;
+  const model = provider?.models.find((m) => m.id === id);
+  const efforts = provider?.available
+    ? (model?.supportedReasoningEfforts ?? provider.reasoningEfforts)
+    : [];
+  const selected =
+    [
+      settings.reasoningEffort ?? provider?.defaultReasoningEffort,
+      model?.defaultReasoningEffort,
+      'medium' as const,
+    ].find((level) => level !== undefined && efforts.includes(level)) ?? efforts[0];
+  return { efforts, selected };
+}
+
 /** What to send: hosts without a provider list keep the original request shape. */
 export function chatRequestOptions(
   settings: ChatSettings,
   provider: MobileProviderOption | undefined,
+  context: 'start' | 'thread' = 'start',
 ): Partial<ChatSettings> {
+  if (context === 'start') settings = settingsForStart(settings, provider);
   const { collaborationMode, reasoningEffort } = settings;
   if (!provider) return { collaborationMode, reasoningEffort };
-  const model = selectedModel(settings, provider);
+  // A legacy host may omit an active thread's model. Don't silently switch it.
+  if (context === 'thread' && !settings.model && !settings.reasoningEffort)
+    return { provider: provider.id, collaborationMode };
+  const model =
+    selectedModel(settings, provider) ??
+    (context === 'start' &&
+    !settings.model &&
+    provider.available &&
+    provider.models.some((m) => m.id === provider.defaultModel)
+      ? provider.defaultModel
+      : undefined);
+  const { selected } = chatReasoning(settings, provider);
   return {
     provider: provider.id,
     collaborationMode,
-    ...(provider.reasoningEfforts.length ? { reasoningEffort } : {}),
+    ...(selected ? { reasoningEffort: selected } : {}),
     ...(model ? { model } : {}),
   };
 }
 
 export type ChatRequestOptions = ReturnType<typeof chatRequestOptions>;
+
+/** A filtered catalogue only blocks new tasks and handoffs, never the thread's own agent. */
+export function canSendToThread(target: MobileProviderOption | undefined, owner?: AgentProvider) {
+  return Boolean(target?.available || (target?.existingThreadsOnly && target.id === owner));
+}
 
 export type SendRoute = 'message' | 'continue' | 'new-thread';
 

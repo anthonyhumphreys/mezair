@@ -1,14 +1,23 @@
+import type { ChatAttachmentInput } from '../../src/shared/types';
 import type { ChatSettings } from './chat-options';
 
 export interface NewTaskDraft {
   text: string;
+  images: ChatAttachmentInput[];
   settings: ChatSettings;
 }
 
-let saved: NewTaskDraft = {
+const emptyDraft = (): NewTaskDraft => ({
+  images: [],
   text: '',
-  settings: { collaborationMode: 'plan', reasoningEffort: 'medium' },
-};
+  settings: { collaborationMode: 'default' },
+});
+
+let saved = emptyDraft();
+
+export function clearNewTaskDraft() {
+  saved = emptyDraft();
+}
 
 /** Closing the sheet by accident must not lose the instructions or the chosen agent. */
 export function loadNewTaskDraft(): NewTaskDraft {

@@ -76,10 +76,10 @@ const PROVIDERS: MobileProviderOption[] = [
     id: 'codex',
     label: 'Codex',
     available: true,
-    defaultModel: 'gpt-5.6-sol',
+    defaultModel: 'gpt-6.3-astra',
     models: [
-      { id: 'gpt-5.6-sol', label: '5.6 Sol' },
-      { id: 'gpt-5.6-terra', label: '5.6 Terra' },
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
     ],
     reasoningEfforts: EFFORTS,
   },

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { pastedImage } from '../pasted-image.ts';
 import { build } from 'esbuild';
 
 const result = await build({
@@ -50,7 +52,7 @@ function fixture(hosts = [host]) {
       deleteItemAsync: async (key) => store.delete(key),
     },
     'react-native': { Platform: { OS: 'ios' } },
-    'expo-crypto': {},
+    'expo-crypto': { randomUUID },
     './mezair-account': { listMeshMachineHosts: async () => hosts },
     './mesh-session': {
       MeshMachineRequestError,
@@ -264,4 +266,121 @@ test('paired host refresh preserves the workspace and leaves normal reads cached
     url + '/api/overview',
     url + '/api/overview?workspaceId=a%26b&refreshProviders=1',
   ]);
+});
+
+test('normalizes old and new desktop catalogues without leaking Codex levels into other providers', async () => {
+  const f = fixture();
+  await f.discover();
+  const connection = await f.loadConnection();
+  const models = ['gpt-5.6-luna', 'gpt-reserve', 'codex-auto-review', 'gpt-6.3-astra'].map(
+    (id) => ({ id, label: id }),
+  );
+  const response = {
+    providers: [
+      {
+        id: 'codex',
+        label: 'Codex',
+        available: true,
+        defaultModel: 'gpt-5.6-luna',
+        models: [
+          ...models,
+          { id: 'secret', label: 'Hidden', hidden: true },
+          {
+            id: 'custom',
+            label: 'Custom',
+            supportedReasoningEfforts: ['high', 'bad', 'high'],
+            defaultReasoningEffort: 'high',
+          },
+        ],
+      },
+      {
+        id: 'llmgateway',
+        label: 'Gateway',
+        available: true,
+        models: [{ ...models[3], supportedReasoningEfforts: [] }],
+      },
+    ],
+  };
+  f.scope.connect = async () => ({ request: async () => response });
+  const [codex, gateway] = (await f.fetchOverview(connection, 'workspace', true)).providers;
+  assert.equal(codex.defaultModel, 'gpt-6.3-astra');
+  assert.equal(codex.models.length, 2);
+  assert.deepEqual(codex.models.find((m) => m.id === 'custom').supportedReasoningEfforts, ['high']);
+  assert.ok(
+    codex.models
+      .find((m) => m.id === codex.defaultModel)
+      .supportedReasoningEfforts.includes('persistent'),
+  );
+  assert.deepEqual(gateway.models[0].supportedReasoningEfforts, []);
+  response.providers[0].models = models.slice(0, 3);
+  const [legacy] = (await f.fetchOverview(connection, 'workspace', true)).providers;
+  assert.equal(legacy.available, false);
+  assert.equal(legacy.existingThreadsOnly, true);
+});
+
+test('a pasted screenshot is staged in chunks and sent with the selected model and effort', async () => {
+  const f = fixture();
+  await f.discover();
+  const connection = await f.loadConnection();
+  const bytes = Buffer.alloc(360000, 37);
+  const attachment = pastedImage('data:image/png;base64,' + bytes.toString('base64'));
+  const chunks = [];
+  let batch;
+  let sent;
+  f.scope.connect = async () => ({
+    host: {
+      operations: [
+        'command.attachment.begin',
+        'command.attachment.chunk',
+        'command.attachment.finish',
+        'command.steer',
+      ],
+    },
+    request: async (operation, input) => {
+      switch (operation) {
+        case 'command.attachment.begin':
+          assert.equal(input.totalBytes, bytes.length);
+          assert.equal(input.mimeType, 'image/png');
+          batch = input.batchId;
+          return { ...input, nextOffset: 0, chunkBytes: 128 * 1024 };
+        case 'command.attachment.chunk': {
+          const part = Buffer.from(input.bytesBase64, 'base64');
+          chunks.push(part);
+          return { uploadId: input.uploadId, nextOffset: input.offset + part.length };
+        }
+        case 'command.attachment.finish':
+          return {
+            id: 'prepared',
+            name: attachment.name,
+            kind: 'image',
+            mimeType: 'image/png',
+            size: bytes.length,
+            createdAt: 'now',
+          };
+        case 'command.steer':
+          sent = input;
+          return { accepted: true, sessionId: input.sessionId };
+        default:
+          assert.fail(operation);
+      }
+    },
+  });
+  await f.sendThreadMessage(connection, 'thread', 'session', {
+    message: 'Check screenshot',
+    attachments: [attachment],
+    collaborationMode: 'default',
+    model: 'gpt-6.3-astra',
+    reasoningEffort: 'persistent',
+  });
+  assert.equal(chunks.length, 3);
+  assert.deepEqual(Buffer.concat(chunks), bytes);
+  assert.deepEqual(sent, {
+    sessionId: 'session',
+    message: 'Check screenshot',
+    batchId: batch,
+    attachmentIds: ['prepared'],
+    collaborationMode: 'default',
+    model: 'gpt-6.3-astra',
+    reasoningEffort: 'persistent',
+  });
 });

@@ -1,6 +1,6 @@
 import { isAcpAgentProvider } from '../../shared/agent-providers';
 import {
-  CODEX_REASONING_EFFORTS,
+  codexChatDefault,
   DEFAULT_CODEX_MODEL,
   DEFAULT_CODEX_REASONING_EFFORT,
   resolveModelReasoningEffort,
@@ -70,7 +70,12 @@ export function resolveChatModelState(
     defaults.enabledProviders,
   );
   const { provider } = resolved;
-  const model = provider === 'agy' ? 'auto' : resolved.model;
+  const model =
+    provider === 'agy'
+      ? 'auto'
+      : provider === 'codex' && !(selection?.provider === provider && selection.model)
+        ? codexChatDefault(resolved.model, defaults.codexStatus?.models)
+        : resolved.model;
   const options = buildChatModelOptions(
     defaults.enabledProviders,
     provider,
@@ -83,18 +88,16 @@ export function resolveChatModelState(
   );
   const option = options.find((item) => item.provider === provider && item.id === model);
   const effort = resolved.reasoningEffort ?? defaults.reasoningEffort;
-  // Until the catalogue arrives it is unknown what the model supports, so trust the saved effort.
+  // Discovery can hide an existing Codex model. Keep the thread's saved effort in that case too.
   const catalogue = provider === 'llmgateway' ? defaults.llmGatewayStatus : defaults.codexStatus;
   const keepEffort =
-    isAcpAgentProvider(provider) || (!catalogue && resolved.reasoningEffort !== undefined);
+    isAcpAgentProvider(provider) ||
+    (resolved.reasoningEffort !== undefined && (!catalogue || (provider === 'codex' && !option)));
   return {
     provider,
     model,
     options,
-    reasoningOptions:
-      defaults === INITIAL_CHAT_MODEL_DEFAULTS
-        ? CODEX_REASONING_EFFORTS
-        : (option?.supportedReasoningEfforts ?? []),
+    reasoningOptions: option?.supportedReasoningEfforts ?? [],
     reasoningEffort: keepEffort ? effort : resolveModelReasoningEffort(option, effort),
   };
 }

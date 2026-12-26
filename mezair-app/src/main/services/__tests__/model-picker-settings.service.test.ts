@@ -35,12 +35,20 @@ it('resumes onboarding without a workspace and resets the role and tool visibili
   expect(getSettings().userRole).toBeUndefined();
 });
 
+it('replaces an obsolete Codex default without rewriting user configuration', () => {
+  updateSettings({ llmProvider: 'codex', openaiModel: 'gpt-5.6-terra' });
+  expect(getSettings().openaiModel).toBe('gpt-6.3-astra');
+  expect(db.prepare('SELECT openai_model FROM settings WHERE id = 1').get()).toEqual({
+    openai_model: 'gpt-5.6-terra',
+  });
+});
+
 describe('persisted Antigravity settings', () => {
   it('enables Antigravity without changing the configured primary provider or model', () => {
     updateSettings({
       llmProvider: 'codex',
       enabledLlmProviders: ['codex', 'agy'],
-      openaiModel: 'gpt-5.6-terra',
+      openaiModel: 'gpt-6.1-terra',
     });
     expect(() => updateSettings({ llmProvider: 'agy', openaiModel: 'auto' })).toThrow(
       'Enable Antigravity as an additional provider',
@@ -48,7 +56,7 @@ describe('persisted Antigravity settings', () => {
     expect(getSettings()).toMatchObject({
       llmProvider: 'codex',
       enabledLlmProviders: ['codex', 'agy'],
-      openaiModel: 'gpt-5.6-terra',
+      openaiModel: 'gpt-6.1-terra',
     });
   });
 });

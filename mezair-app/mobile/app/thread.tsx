@@ -30,7 +30,9 @@ import {
 import { useCompanion, useThreadHistory } from '@/contexts/companion-context';
 import {
   changedChoices,
+  canSendToThread,
   chatRequestOptions,
+  settingsForStart,
   effectiveProvider,
   followThread,
   sendRoute,
@@ -47,7 +49,7 @@ import {
 } from '@/lib/chat-timeline';
 import { threadHref, useRootPush } from '@/lib/routes';
 import { agentProviderLabel } from '../../src/shared/agent-providers';
-import { resolveCodexReasoningEffort } from '../../src/shared/codex-models';
+import { isReasoningEffort } from '../../src/shared/codex-models';
 
 const AWAY_FROM_LATEST = 320;
 const NO_REPOS: string[] = [];
@@ -88,7 +90,7 @@ function ChatThread() {
   const [choices, setChoices] = useState<ThreadChoices>(() => ({
     model: model || undefined,
     collaborationMode: mode === 'plan' ? 'plan' : 'default',
-    reasoningEffort: effort ? resolveCodexReasoningEffort(model, effort) : undefined,
+    reasoningEffort: isReasoningEffort(effort) ? effort : undefined,
   }));
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
 
@@ -132,7 +134,8 @@ function ChatThread() {
 
   const deliver = async (message: OptimisticMessage) => {
     if (!thread) return;
-    const options = message.options ?? chatRequestOptions(settings, provider);
+    const options =
+      message.options ?? chatRequestOptions(settings, provider, handoff ? 'start' : 'thread');
     const input = { ...message.input, ...options };
     const target = providers?.find((candidate) => candidate.id === options.provider);
     const route = sendRoute({
@@ -146,7 +149,7 @@ function ChatThread() {
       { ...message, options, state: 'sending', error: undefined },
     ]);
     try {
-      if ((providers || options.provider) && !target?.available) {
+      if ((providers || options.provider) && !canSendToThread(target, thread.provider)) {
         throw new Error('Choose an available agent before sending.');
       }
       if (options.model && !target?.models.some(({ id }) => id === options.model)) {
@@ -246,7 +249,7 @@ function ChatThread() {
     () => (
       <ChatSettingsPicker
         compact
-        value={settings}
+        value={handoff ? settingsForStart(settings, provider) : settings}
         onChange={changeSettings}
         currentModel={currentModel}
         providers={providers}
@@ -260,6 +263,8 @@ function ChatThread() {
       busy,
       changeSettings,
       currentModel,
+      handoff,
+      provider,
       overview?.defaultProvider,
       providers,
       settings,

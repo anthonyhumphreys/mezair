@@ -438,6 +438,11 @@ function acpProcessLabel(provider: ManagedSession['provider']): string {
  * Protocol: initialize → thread/start → turn/start for each message.
  */
 const startingThreads = new Map<string, Promise<void>>();
+let startingSessions = 0;
+
+export function hasPendingSessionStarts(): boolean {
+  return startingSessions > 0;
+}
 
 export function hasActiveThreadSession(threadId: string): boolean {
   return (
@@ -469,6 +474,7 @@ export async function startSession(
   }
   const startup = threadId ? Promise.withResolvers<void>() : null;
   if (threadId && startup) startingThreads.set(threadId, startup.promise);
+  startingSessions++;
   try {
     // Temporary chats have no stored thread or repositories, so there is no checkout to check.
     if (threadId && !options?.temporaryChat) await validateThreadCheckouts(threadId, repoIds);
@@ -481,6 +487,7 @@ export async function startSession(
       runtime,
     );
   } finally {
+    startingSessions--;
     if (threadId) startingThreads.delete(threadId);
     startup?.resolve();
   }
@@ -973,6 +980,9 @@ export async function sendMessage(
   const session = sessions.get(sessionId);
   if (!session) throw new Error(`Session not found: ${sessionId}`);
   if (
+    // A stale renderer may send directly while Claude is still executing. A second
+    // session/prompt would be rejected and incorrectly settle the active turn.
+    (session.provider === 'claude' && session.status === 'busy') ||
     session.companionReply ||
     session.preparingSend ||
     (session.provider === 'agy' && session.agyPromptRequestId)
@@ -2048,7 +2058,8 @@ export function stopAllSessions(): void {
 }
 
 export function getSessionStatus(sessionId: string): CodexSession['status'] {
-  return sessions.get(sessionId)?.status ?? 'error';
+  const session = sessions.get(sessionId);
+  return session?.preparingSend ? 'busy' : (session?.status ?? 'error');
 }
 
 export function getSessionForRepo(repoId: string): CodexSession | null {

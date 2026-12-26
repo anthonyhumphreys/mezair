@@ -22,6 +22,7 @@ import {
 import { onCompanionEvent } from './companion-events.service.js';
 import { getSettings } from './settings.service.js';
 import { getWorkspace } from './workspace.service.js';
+import { canRestart, restartDesktop } from './desktop-restart.js';
 
 let quitAndStop: (() => void) | undefined;
 let tray: Tray | null = null;
@@ -61,6 +62,7 @@ async function rebuildStatusBarMenu(): Promise<void> {
   const approvals = listPendingApprovalRequests();
   const sessions = listActiveCodexSessions();
   const companion = await getMobileCompanionStatus();
+  if (!tray) return;
   const activeWorkspace = getActiveWorkspaceName();
 
   tray.setTitle(approvals.length > 0 ? String(approvals.length) : '');
@@ -97,6 +99,17 @@ async function rebuildStatusBarMenu(): Promise<void> {
     { type: 'separator' },
     ...sessionItems(sessions),
     { type: 'separator' },
+    ...(app.isPackaged
+      ? [
+          {
+            label: canRestart(sessions)
+              ? `Restart ${statusBrand.appName}`
+              : 'Finish active chats to restart',
+            enabled: canRestart(sessions),
+            click: () => restartDesktop(listActiveCodexSessions()),
+          },
+        ]
+      : []),
     ...(quitAndStop
       ? [{ label: `Quit ${statusBrand.appName} and stop background work`, click: quitAndStop }]
       : []),

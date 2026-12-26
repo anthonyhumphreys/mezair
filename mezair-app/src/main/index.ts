@@ -103,11 +103,14 @@ import {
   stopMobileCompanionServer,
   syncMobileCompanionServer,
 } from './services/mobile-companion.service.js';
+import { listActiveCodexSessions } from './services/codex-session.service.js';
+import { cancelDesktopRestart, cancelIfChatStarted } from './services/desktop-restart.js';
 import { cleanupStatusBar, initializeStatusBar } from './services/statusbar.service.js';
 import { cleanupSimulatorPreview } from './services/simulator-preview.service.js';
 import { isTelemetryEnabled, isUsageStatisticsEnabled } from './services/settings.service.js';
 import {
   initializeUsageStatistics,
+  resumeUsageStatistics,
   shutdownUsageStatistics,
 } from './services/usage-statistics.service.js';
 import { initializeTelemetry } from './services/telemetry.service.js';
@@ -270,6 +273,7 @@ function createWindow(
     });
     // Electron uses preventDefault here to allow the blocked unload to proceed.
     if (response === 1) event.preventDefault();
+    else cancelDesktopRestart();
   });
 
   // BILL-05: returning from the hosted account page re-checks hosted access
@@ -580,6 +584,14 @@ app.on('will-quit', (event) => {
       // Electron ignores a reentrant quit while dispatching the cancelled will-quit.
       setImmediate(() => app.quit());
     });
+    return;
+  }
+  // A phone may have submitted a task while usage statistics drained.
+  if (cancelIfChatStarted(listActiveCodexSessions())) {
+    event.preventDefault();
+    usageStatisticsStopped = false;
+    resumeUsageStatistics();
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
     return;
   }
   shutdownAutomationRuntime();

@@ -1,3 +1,4 @@
+import { commandObservation } from '../../utils/command-display';
 import type { CodexEvent } from '../../../shared/types';
 import type { ChatTurnWorkItem } from './chat-turns';
 
@@ -6,6 +7,7 @@ export type ProcessingState =
 export type OperationStatus = 'running' | 'completed' | 'failed' | 'recorded';
 
 export function getOperationStatus(event: CodexEvent, active: boolean): OperationStatus {
+  if (event.type === 'command_exec' && commandObservation(event)) return 'recorded';
   if (event.toolStatus === 'failed') return 'failed';
   if (event.type === 'command_exec' && typeof event.exitCode === 'number') {
     return event.exitCode === 0 ? 'completed' : 'failed';

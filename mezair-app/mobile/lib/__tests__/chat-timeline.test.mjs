@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activityStart, buildTimelineMessages, sameMessages } from '../chat-timeline.ts';
+import {
+  activityStart,
+  failedAttempt,
+  buildTimelineMessages,
+  sameMessages,
+} from '../chat-timeline.ts';
 
 const message = (id, role, event) => ({ id, role, content: id, event, timestamp: '' });
 
@@ -45,4 +50,12 @@ test('expanded activity keeps its first visible step across live updates and bac
   steps.unshift(message('older', 'system'));
   assert.equal(activityStart(steps, first), 6);
   assert.equal(activityStart(steps.slice(-3), first), 0);
+});
+
+test('command and tool failures are attempts, distinct from a failed turn', () => {
+  assert.equal(failedAttempt({ type: 'command_exec', exitCode: 1 }), true);
+  assert.equal(failedAttempt({ type: 'command_exec', toolStatus: 'failed' }), true);
+  assert.equal(failedAttempt({ type: 'tool_call', toolStatus: 'failed' }), true);
+  assert.equal(failedAttempt({ type: 'command_exec', exitCode: 0 }), false);
+  assert.equal(failedAttempt({ type: 'turn_outcome', turnOutcome: 'failed' }), false);
 });

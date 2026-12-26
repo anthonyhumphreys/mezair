@@ -22,6 +22,7 @@ vi.mock('posthog-node', () => ({ PostHog: mocks.construct }));
 import {
   captureUsageStatistic,
   initializeUsageStatistics,
+  resumeUsageStatistics,
   setUsageStatisticsEnabled,
   shutdownUsageStatistics,
 } from '../usage-statistics.service.js';
@@ -96,6 +97,22 @@ describe('anonymous usage statistics', () => {
     fetchMock.mockRestore();
     await shutdownUsageStatistics();
     expect(mocks.client.shutdown).toHaveBeenLastCalledWith(1500);
+  });
+
+  it('resumes after a cancelled quit without recording another launch or ignoring opt-out', async () => {
+    initializeUsageStatistics({ ...config });
+    await shutdownUsageStatistics();
+    resumeUsageStatistics();
+    captureUsageStatistic('change_applied');
+    await shutdownUsageStatistics();
+    expect(mocks.client.shutdown).toHaveBeenCalledTimes(2);
+    setUsageStatisticsEnabled(false);
+    resumeUsageStatistics();
+    captureUsageStatistic('change_applied');
+    expect(mocks.client.capture.mock.calls.map(([event]) => event.event)).toEqual([
+      'app_opened',
+      'change_applied',
+    ]);
   });
 
   it('does not let analytics failures interrupt feature use', () => {

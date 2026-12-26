@@ -47,6 +47,14 @@ export function setUsageStatisticsEnabled(enabled: boolean): void {
     runId = undefined;
     return;
   }
+  startCollector(true);
+}
+
+export function resumeUsageStatistics(): void {
+  if (options?.enabled) startCollector(false);
+}
+
+function startCollector(recordOpen: boolean): void {
   if (client || !options?.packaged || !options.token || !options.host) return;
   try {
     controller = new AbortController();
@@ -70,7 +78,7 @@ export function setUsageStatisticsEnabled(enabled: boolean): void {
     });
     client.on('error', () => {});
     runId = randomUUID();
-    captureUsageStatistic('app_opened');
+    if (recordOpen) captureUsageStatistic('app_opened');
   } catch {
     client = undefined;
     runId = undefined;

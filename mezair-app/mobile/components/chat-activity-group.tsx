@@ -3,7 +3,7 @@ import { memo, useState, type ComponentProps } from 'react';
 import { Text, TouchableOpacity, View, type TextStyle } from 'react-native';
 import { companionColors } from '@/components/companion-ui';
 import Animated, { FadeInDown, LinearTransition, ReduceMotion } from 'react-native-reanimated';
-import { activityStart, sameMessages } from '@/lib/chat-timeline';
+import { activityStart, failedAttempt, sameMessages } from '@/lib/chat-timeline';
 import { messageTime } from '@/lib/time';
 import type { ChatMessage, CodexEvent } from '../../src/shared/types';
 
@@ -14,14 +14,11 @@ export const ChatActivityGroup = memo(
     const [firstId, setFirstId] = useState<ChatMessage['id'] | null>(null);
     const expanded = firstId !== null;
     const hidden = activityStart(messages, firstId);
-    const summary = summarizeActivity(messages);
-
-    const hasError = messages.some(
-      (message) =>
-        message.event?.type === 'error' ||
-        (message.event?.type === 'tool_call' && message.event.toolStatus === 'failed') ||
-        (message.event?.type === 'command_exec' && (message.event.exitCode ?? 0) !== 0),
-    );
+    const attempts = messages.filter(({ event }) => failedAttempt(event)).length;
+    const summary =
+      (attempts ? `${attempts} failed attempt${attempts === 1 ? '' : 's'} · ` : '') +
+      summarizeActivity(messages);
+    const hasError = messages.some(({ event }) => event?.type === 'error');
 
     return (
       <Animated.View
@@ -155,7 +152,10 @@ function describeActivity(message: ChatMessage): string {
   const event = message.event;
   switch (event?.type) {
     case 'command_exec':
-      return event.command?.trim() || (event.exitCode ? 'Command failed' : 'Ran command');
+      if (failedAttempt(event)) {
+        return event.exitCode ? `Command exited with code ${event.exitCode}` : 'Command failed';
+      }
+      return event.command?.trim() || 'Ran command';
     case 'file_edit':
       return event.filePath ? `Edited ${event.filePath}` : 'File edited';
     case 'file_read':
@@ -225,7 +225,7 @@ function activityIcon(event: CodexEvent | undefined): IconName {
 }
 
 function activityColor(event: CodexEvent | undefined) {
-  if (event?.type === 'error' || event?.toolStatus === 'failed') return companionColors.red;
+  if (event?.type === 'error' || failedAttempt(event)) return companionColors.red;
   if (event?.type === 'file_edit' || event?.type === 'file_read') return companionColors.blue;
   if (event?.type === 'thinking') return companionColors.accent;
   return companionColors.subtle;

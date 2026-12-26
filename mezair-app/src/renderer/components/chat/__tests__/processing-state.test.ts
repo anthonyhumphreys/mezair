@@ -14,6 +14,8 @@ import {
 describe('processing evidence and rendering', () => {
   it.each([
     ['gh pr checks 13 --watch --interval 15', true],
+    ['for r in 12 13; do gh run watch $r --exit-status >/dev/null & done; wait', true],
+    ['echo gh run watch 13', false],
     ['gh pr checks 13 --watch=true;', true],
     ['gh pr checks 13 --watch=false', false],
     ["/bin/zsh -lc 'gh pr checks 13 --watch'", true],
@@ -57,6 +59,30 @@ describe('processing evidence and rendering', () => {
       { kind: 'event', event: { type: 'status', status: 'complete' }, sourceIndex: 3 },
     ];
     expect(countProcessingActions(items)).toEqual({ actions: 2, failed: 1 });
+  });
+  it('distinguishes empty searches from command failures', () => {
+    const miss = {
+      type: 'command_exec',
+      exitCode: 1,
+      toolStatus: 'failed',
+      output: '',
+      command: "/bin/zsh -lc 'rg -n missing src'",
+    } as const;
+    expect(getOperationStatus(miss, false)).toBe('recorded');
+    expect(getOperationStatus({ ...miss, output: undefined }, false)).toBe('failed');
+    const release = { ...miss, command: 'gh release view v1', output: 'release not found\n' };
+    expect(getOperationStatus(release, false)).toBe('recorded');
+    expect(getOperationStatus({ ...release, output: 'unauthorized' }, false)).toBe('failed');
+    for (const command of [
+      'rg foo && pnpm test',
+      'rg foo | grep bar',
+      'pnpm test',
+      'git grep foo && false',
+    ]) {
+      expect(getOperationStatus({ ...miss, command }, false)).toBe('failed');
+    }
+    expect(getOperationStatus({ ...miss, output: 'permission denied' }, false)).toBe('failed');
+    expect(getOperationStatus({ ...miss, exitCode: 2 }, false)).toBe('failed');
   });
   it('lets terminal outcomes override stale waiting flags and busy state', () => {
     const items: ChatTurnWorkItem[] = [

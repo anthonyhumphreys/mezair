@@ -100,6 +100,10 @@ export function stopExternalAgentRun(threadId: string): void {
   activeRuns.get(threadId)?.abort();
 }
 
+export function hasActiveExternalAgentRuns(): boolean {
+  return activeRuns.size > 0;
+}
+
 export function stopExternalAgentRuns(): void {
   for (const run of activeRuns.values()) run.abort();
 }

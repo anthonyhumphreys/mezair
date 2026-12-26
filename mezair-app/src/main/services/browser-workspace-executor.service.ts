@@ -1549,6 +1549,8 @@ async function executeBrowserWorkspaceCommandInternal(
           session.origin !== 'browser' ||
           session.appThreadId !== thread.id ||
           session.status !== previous.status ||
+          (session.status === 'busy' &&
+            (!session.currentTurnId || session.currentTurnId !== previous.currentTurnId)) ||
           session.status === 'error' ||
           session.status === 'starting'
         ) {

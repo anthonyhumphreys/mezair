@@ -657,8 +657,38 @@ describe('browser workspace chat lifecycle', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['turn-a', 'turn-b'],
+    ['turn-a', undefined],
+    [undefined, undefined],
+  ])('does not interrupt an unverified turn after discovery (%s to %s)', async (before, after) => {
+    const busy = { ...session, status: 'busy' as const, mode: 'on-request' as const };
+    mocks.getCodexSession
+      .mockReturnValueOnce({ ...busy, currentTurnId: before })
+      .mockReturnValue({ ...busy, currentTurnId: after });
+    const result = await executeBrowserWorkspaceCommand(
+      command({
+        operation: 'chat.send',
+        threadId: thread.id,
+        sessionId: session.id,
+        message: 'Inspect only',
+        permissionMode: 'read-only',
+      }),
+      context(['submit-task']),
+    );
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    expect(mocks.stopSessionAndWait).not.toHaveBeenCalled();
+    expect(mocks.saveChatEntry).not.toHaveBeenCalled();
+  });
+
   it('interrupts a busy session before applying a different permission mode', async () => {
-    const busySession = { ...session, status: 'busy' as const, mode: 'on-request' as const };
+    const busySession = {
+      ...session,
+      status: 'busy' as const,
+      mode: 'on-request' as const,
+      currentTurnId: 'turn-a',
+    };
     mocks.getCodexSession.mockReturnValue(busySession);
 
     const result = await executeBrowserWorkspaceCommand(

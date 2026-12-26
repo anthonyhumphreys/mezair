@@ -181,6 +181,14 @@ describe('chat thread persistence', () => {
       'assistant',
     ]);
     expect(loadChatHistory(thread.id)).toHaveLength(2);
+    clearChatHistory(thread.id);
+    saveChatEntry(thread.id, null, null, {
+      id: 'new',
+      role: 'user',
+      content: 'After',
+      timestamp: new Date(5000).toISOString(),
+    });
+    expect(loadConversationHistory(thread.id).map((row) => row.content)).toEqual(['After']);
   });
 
   it.each(['cursor', 'agy'] as const)('keeps %s with its resumable thread id', (provider) => {

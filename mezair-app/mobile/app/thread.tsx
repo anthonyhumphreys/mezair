@@ -123,6 +123,7 @@ function ChatThread() {
     () => buildTimelineMessages(history ?? [], optimistic).reverse(),
     [history, optimistic],
   );
+  const latestReceived = timeline.find((item) => item.kind !== 'optimistic');
 
   useFocusEffect(
     useCallback(() => {
@@ -232,7 +233,7 @@ function ChatThread() {
         return (
           <ChatActivityGroup
             messages={item.messages}
-            live={busy && index === 0}
+            live={busy && item === latestReceived}
             endedAt={
               next?.kind === 'persisted' && next.message.role === 'assistant'
                 ? next.message.timestamp
@@ -247,7 +248,7 @@ function ChatThread() {
         <OptimisticBubble message={item.message} onRetry={retry} />
       );
     },
-    [connection, retry, busy, timeline],
+    [connection, retry, busy, timeline, latestReceived],
   );
   const trackScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     setAway(event.nativeEvent.contentOffset.y > AWAY_FROM_LATEST);
@@ -399,7 +400,7 @@ function ChatThread() {
             scrollEventThrottle={100}
             contentContainerStyle={styles.timeline}
             ListHeaderComponent={
-              busy && (stopping || (approvals === 0 && timeline[0]?.kind !== 'activity')) ? (
+              busy && (stopping || (approvals === 0 && latestReceived?.kind !== 'activity')) ? (
                 <View accessibilityLiveRegion="polite" style={styles.working}>
                   <Text style={subtleStyle}>{stopping ? 'Stopping…' : 'Thinking'}</Text>
                 </View>

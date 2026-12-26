@@ -381,6 +381,16 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
   const turnComplete = liveState === null;
   const timeline = buildChatTurnTimeline(turn, delegationRuns);
   const lastWorkIndex = timeline.findLastIndex((item) => item.kind === 'work');
+  const runningWorkIndex = timeline.findLastIndex(
+    (item) =>
+      item.kind === 'work' &&
+      item.items.some(
+        (step) =>
+          step.kind === 'event' &&
+          step.event.toolStatus === 'running' &&
+          step.event.exitCode === undefined,
+      ),
+  );
   const lastContent = timeline.findLastIndex((item) => item.kind !== 'pending-message');
   const runSummary = summarizeChatTurnRun(turn, {
     busy,
@@ -390,6 +400,7 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
     liveState &&
     !turn.answer &&
     runSummary?.state !== 'awaiting-user' &&
+    runningWorkIndex < 0 &&
     (lastWorkIndex < 0 || lastWorkIndex < lastContent);
   const turnChanges = turnComplete
     ? summarizeTurnChanges([...turn.work, ...turn.trailingWork])
@@ -455,7 +466,9 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
             />
           ) : null;
         if (item.kind === 'work') {
-          const currentWork = index === lastWorkIndex;
+          const currentWork =
+            index === (liveState && runningWorkIndex >= 0 ? runningWorkIndex : lastWorkIndex);
+          const next = timeline[index + 1];
           return (
             <TurnWorkMessage
               key={item.key}
@@ -467,8 +480,9 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
               answering={currentWork && liveState === 'responding'}
               startedAt={index === 0 ? turn.startedAt : sourceTime(turn, item.sourceIndex)}
               endedAt={
-                sourceTime(turn, timeline[index + 1]?.sourceIndex) ??
-                (currentWork ? turn.endedAt : undefined)
+                (next?.kind === 'delegation'
+                  ? next.run.createdAt
+                  : sourceTime(turn, next?.sourceIndex)) ?? (currentWork ? turn.endedAt : undefined)
               }
             />
           );

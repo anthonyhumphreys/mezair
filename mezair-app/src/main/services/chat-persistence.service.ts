@@ -1264,10 +1264,11 @@ export function loadConversationHistory(threadId: string): ChatMessage[] {
       `
     SELECT id, template_name, status, created_at FROM workflow_runs
     WHERE supervisor_thread_id = ? AND json_extract(graph_json, '$.chatOrigin.threadId') = ?
+      AND created_at >= ?
     ORDER BY created_at, rowid
   `,
     )
-    .all(threadId, threadId) as Array<{
+    .all(threadId, threadId, messages[0].timestamp) as Array<{
     id: string;
     template_name: string;
     status: string;

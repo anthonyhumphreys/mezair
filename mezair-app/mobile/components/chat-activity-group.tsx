@@ -179,7 +179,7 @@ function describeActivity(message: ChatMessage): string {
       if (failedAttempt(event)) {
         return event.exitCode ? `Command exited with code ${event.exitCode}` : 'Command failed';
       }
-      return event.command?.trim() || 'Ran command';
+      return event.command?.trim() || message.content.trim() || 'Ran command';
     case 'file_edit':
       return event.filePath ? `Edited ${event.filePath}` : 'File edited';
     case 'file_read':

@@ -55,7 +55,11 @@ import {
   getProcessingState,
   type ProcessingState,
 } from './processing-state';
-import { displayCommand, watchesPullRequestChecks } from '../../utils/command-display';
+import {
+  commandObservation,
+  displayCommand,
+  watchesPullRequestChecks,
+} from '../../utils/command-display';
 import { buildChatRequestTargetDomId, getChatQuestionTargetId } from './chat-run-outcome';
 import {
   ChatRequestEvidence,
@@ -106,7 +110,7 @@ function ChatEventContent({ event }: ChatEventProps) {
       return (
         <CommandExecEvent
           command={event.command ?? ''}
-          output={event.output ?? ''}
+          output={event.output}
           exitCode={event.exitCode}
           toolStatus={event.toolStatus}
         />
@@ -258,10 +262,8 @@ export function ActivityGroupMessage({
   const fileEdits = events.filter((event) => event.type === 'file_edit' && event.filePath);
   const failedCommands = events.filter(
     (event) =>
-      (event.type === 'command_exec' &&
-        typeof event.exitCode === 'number' &&
-        event.exitCode !== 0) ||
-      (event.type === 'tool_call' && event.toolStatus === 'failed') ||
+      (['command_exec', 'tool_call'].includes(event.type) &&
+        getOperationStatus(event, false) === 'failed') ||
       event.type === 'error',
   );
   const preview = events
@@ -571,7 +573,9 @@ export function formatTurnWorkItemSummary(
   if (item.kind === 'thinking') return 'Reasoning through the next step';
 
   switch (item.event.type) {
-    case 'command_exec':
+    case 'command_exec': {
+      const observation = commandObservation(item.event);
+      if (observation) return observation;
       if (item.event.command && typeof item.event.exitCode === 'number') {
         return item.event.exitCode === 0
           ? `Completed ${compactWorkValue(displayCommand(item.event.command), 84)}`
@@ -580,6 +584,7 @@ export function formatTurnWorkItemSummary(
       return item.event.command
         ? `${active ? 'Running' : 'Command:'} ${compactWorkValue(displayCommand(item.event.command), 84)}`
         : 'Reading command output';
+    }
     case 'file_edit':
       return item.event.filePath
         ? `Edited ${compactWorkValue(item.event.filePath, 84)}`
@@ -1715,7 +1720,7 @@ function CommandExecEvent({
   toolStatus,
 }: {
   command: string;
-  output: string;
+  output?: string;
   exitCode?: number;
   toolStatus?: CodexEvent['toolStatus'];
 }) {
@@ -1724,7 +1729,11 @@ function CommandExecEvent({
   const [copiedOutput, setCopiedOutput] = useState(false);
   const detailsId = useId();
   const active = useProcessingActive();
-  const status = getOperationStatus({ type: 'command_exec', exitCode, toolStatus }, active);
+  const observation = commandObservation({ command, output, exitCode });
+  const status = getOperationStatus(
+    { type: 'command_exec', command, output, exitCode, toolStatus },
+    active,
+  );
   const success = status === 'completed';
 
   const copyCommand = useCallback(() => {
@@ -1770,10 +1779,15 @@ function CommandExecEvent({
           </span>
         </button>
         <span
-          className={`w-16 shrink-0 text-right text-xs ${
-            exitCode === undefined ? 'text-text-secondary' : success ? 'text-success' : 'text-error'
+          className={`min-w-16 shrink-0 text-right text-xs ${
+            exitCode === undefined || observation
+              ? 'text-text-secondary'
+              : success
+                ? 'text-success'
+                : 'text-error'
           }`}
         >
+          {observation && observation + ' · '}
           {exitCode === undefined ? status : `exit ${exitCode}`}
         </span>
         <button
@@ -2397,7 +2411,7 @@ export function UserMessage({
               className="inline-flex items-center gap-1 rounded-full bg-info/10 px-1.5 py-0.5 text-eyebrow font-medium text-info"
               title="The agent is mid-turn; this message will be sent next"
             >
-              Queued
+              Queued after current run
             </span>
           )}
           {delivery === 'uncertain' && (

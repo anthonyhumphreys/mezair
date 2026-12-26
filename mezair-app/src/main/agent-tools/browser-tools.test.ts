@@ -118,9 +118,12 @@ describe('browser agent tools', () => {
     expect(await provider.call(ctx, 'review_publish', {})).toBeUndefined();
   });
 
-  it('refuses when the bridge is not running or belongs to another workspace', async () => {
+  it('reports a stopped bridge without granting access to browser operations', async () => {
     const stopped = setup({ getScope: () => null });
-    await expect(stopped.provider.call(ctx, 'browser_status', {})).rejects.toMatchObject({
+    expect(await stopped.provider.call(ctx, 'browser_status', {})).toEqual({
+      content: [{ type: 'text', text: expect.stringContaining('Open the Browser panel') }],
+    });
+    await expect(stopped.provider.call(ctx, 'browser_screenshot', {})).rejects.toMatchObject({
       code: 'unavailable',
     });
     const other = setup();

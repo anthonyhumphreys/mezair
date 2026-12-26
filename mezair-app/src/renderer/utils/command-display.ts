@@ -43,7 +43,7 @@ const COMMAND_PREFIX =
 /** `env` and `timeout` options whose value is the next word. */
 const PREFIX_OPTION_WITH_VALUE = /^(?:-[uCks]|--(?:unset|chdir|kill-after|signal))$/;
 
-/** Whether a command actually runs `gh pr checks --watch`, rather than mentioning it. */
+/** Whether a command watches GitHub checks or workflow runs, rather than mentioning it. */
 export function watchesPullRequestChecks(command: string): boolean {
   return shellCommands(displayCommand(command)).some((words) => {
     let start = 0;
@@ -56,9 +56,24 @@ export function watchesPullRequestChecks(command: string): boolean {
     }
     return (
       /(?:^|\/)gh$/.test(program) &&
-      args[0] === 'pr' &&
-      args[1] === 'checks' &&
-      args.some((arg) => arg === '--watch' || arg === '--watch=true')
+      ((args[0] === 'run' && args[1] === 'watch') ||
+        (args[0] === 'pr' &&
+          args[1] === 'checks' &&
+          args.some((arg) => arg === '--watch' || arg === '--watch=true')))
     );
   });
+}
+
+/** Keep the raw exit visible. Only classify standalone probes with explicit evidence. */
+export function commandObservation(event: {
+  command?: string;
+  output?: string;
+  exitCode?: number;
+}): string | undefined {
+  if (event.exitCode !== 1 || !event.command || event.output === undefined) return;
+  const command = displayCommand(event.command).trim();
+  if (/[;&|`$<>\n\r()]/.test(command)) return;
+  if (/^(?:rg|grep|git\s+grep)\s/.test(command) && event.output === '') return 'No matches';
+  if (/^gh\s+release\s+view\s/.test(command) && event.output.trim() === 'release not found')
+    return 'Release not found';
 }

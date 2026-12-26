@@ -298,6 +298,7 @@ export function createBrowserToolProvider(deps: BrowserToolDeps = defaultDeps): 
           return textResult(typeof value === 'string' ? value : 'Type executed');
         }
         default: {
+          if (!deps.getScope()) return textResult('Browser attached: false\n' + NO_BRIDGE);
           const result = await bridge(ctx, '/status');
           if (result.error) return errorResult(result.error);
           const url = typeof result.url === 'string' ? result.url : 'none';

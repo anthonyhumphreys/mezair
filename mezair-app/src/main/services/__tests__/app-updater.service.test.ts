@@ -5,6 +5,7 @@ const electronMocks = vi.hoisted(() => ({
   autoUpdater: {
     checkForUpdates: vi.fn<() => void>(),
     on: vi.fn(),
+    quitAndInstall: vi.fn(),
     setFeedURL: vi.fn(),
   },
 }));
@@ -48,6 +49,26 @@ describe('initializeAppUpdater', () => {
 
     await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1000 - 15_000);
     expect(electronMocks.autoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
+  });
+
+  it('only installs a downloaded update once, on an explicit idle request', async () => {
+    const { initializeAppUpdater, installDownloadedUpdate, hasDownloadedUpdate } =
+      await import('../app-updater.service.js');
+    const refresh = vi.fn();
+    initializeAppUpdater(refresh);
+    installDownloadedUpdate(false);
+    const downloaded = electronMocks.autoUpdater.on.mock.calls.find(
+      ([name]) => name === 'update-downloaded',
+    )![1];
+    downloaded({}, '', 'example');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(hasDownloadedUpdate()).toBe(true);
+    installDownloadedUpdate(true);
+    expect(electronMocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    installDownloadedUpdate(false);
+    installDownloadedUpdate(false);
+    expect(electronMocks.autoUpdater.quitAndInstall).toHaveBeenCalledOnce();
+    expect(hasDownloadedUpdate()).toBe(false);
   });
 
   it('initializes only once', async () => {

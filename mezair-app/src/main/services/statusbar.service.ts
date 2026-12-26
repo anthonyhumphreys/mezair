@@ -22,6 +22,7 @@ import {
 import { onCompanionEvent } from './companion-events.service.js';
 import { getSettings } from './settings.service.js';
 import { getWorkspace } from './workspace.service.js';
+import { hasDownloadedUpdate, installDownloadedUpdate } from './app-updater.service.js';
 
 let quitAndStop: (() => void) | undefined;
 let tray: Tray | null = null;
@@ -55,12 +56,19 @@ export function cleanupStatusBar(): void {
   tray = null;
 }
 
-async function rebuildStatusBarMenu(): Promise<void> {
+function hasActiveChat(sessions: ReturnType<typeof listActiveCodexSessions>) {
+  return sessions.some(
+    (session) => session.status !== 'ready' || (session.queuedSendCount ?? 0) > 0,
+  );
+}
+
+export async function rebuildStatusBarMenu(): Promise<void> {
   if (!tray) return;
 
   const approvals = listPendingApprovalRequests();
   const sessions = listActiveCodexSessions();
   const companion = await getMobileCompanionStatus();
+  if (!tray) return;
   const activeWorkspace = getActiveWorkspaceName();
 
   tray.setTitle(approvals.length > 0 ? String(approvals.length) : '');
@@ -97,6 +105,17 @@ async function rebuildStatusBarMenu(): Promise<void> {
     { type: 'separator' },
     ...sessionItems(sessions),
     { type: 'separator' },
+    ...(hasDownloadedUpdate()
+      ? [
+          {
+            label: hasActiveChat(sessions)
+              ? 'Finish active chats to restart and update'
+              : 'Restart and install update',
+            enabled: !hasActiveChat(sessions),
+            click: () => installDownloadedUpdate(hasActiveChat(listActiveCodexSessions())),
+          },
+        ]
+      : []),
     ...(quitAndStop
       ? [{ label: `Quit ${statusBrand.appName} and stop background work`, click: quitAndStop }]
       : []),

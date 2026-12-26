@@ -1336,6 +1336,21 @@ describe('ACP session parity (cursor/devin)', () => {
     expect(writtenRequests(proc, 'session/prompt')).toHaveLength(1);
   });
 
+  it('keeps Claude busy when a stale composer attempts a second direct send', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await startAcpSession(proc, { provider: 'claude', model: 'opus' });
+    const sending = sendMessage(session.id, 'watch CI', [], { model: 'opus' });
+    await acknowledgeLastRequest(proc, 'session/set_mode');
+    await acknowledgeLastRequest(proc, 'session/set_config_option');
+    await sending;
+    await expect(sendMessage(session.id, 'also check this')).rejects.toThrow('Queue a follow-up');
+    expect(getCodexSession(session.id)?.status).toBe('busy');
+    expect(writtenRequests(proc, 'session/prompt')).toHaveLength(1);
+    expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(1);
+    expect(await steerTurn(session.id, 'also check this')).toMatchObject({ disposition: 'queued' });
+    expect(events.some(({ event }) => event.turnOutcome === 'failed')).toBe(false);
+  });
+
   it('selects Claude’s eligible model before enabling Auto review', async () => {
     const proc = createFakeAcpProcess();
     const session = await startAcpSession(proc, {

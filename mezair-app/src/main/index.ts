@@ -103,7 +103,11 @@ import {
   stopMobileCompanionServer,
   syncMobileCompanionServer,
 } from './services/mobile-companion.service.js';
-import { cleanupStatusBar, initializeStatusBar } from './services/statusbar.service.js';
+import {
+  cleanupStatusBar,
+  initializeStatusBar,
+  rebuildStatusBarMenu,
+} from './services/statusbar.service.js';
 import { cleanupSimulatorPreview } from './services/simulator-preview.service.js';
 import { isTelemetryEnabled, isUsageStatisticsEnabled } from './services/settings.service.js';
 import {
@@ -450,7 +454,7 @@ app.whenReady().then(() => {
     }
   };
   initializeStatusBar(brand, previewBuild || isolatedDevProfileActive ? undefined : quitAndStop);
-  if (!previewBuild) initializeAppUpdater();
+  if (!previewBuild) initializeAppUpdater(() => void rebuildStatusBarMenu());
 
   registerSettingsHandlers();
   registerSyncBackendHandlers();

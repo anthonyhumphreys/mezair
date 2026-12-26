@@ -973,6 +973,9 @@ export async function sendMessage(
   const session = sessions.get(sessionId);
   if (!session) throw new Error(`Session not found: ${sessionId}`);
   if (
+    // A stale renderer may send directly while Claude is still executing. A second
+    // session/prompt would be rejected and incorrectly settle the active turn.
+    (session.provider === 'claude' && session.status === 'busy') ||
     session.companionReply ||
     session.preparingSend ||
     (session.provider === 'agy' && session.agyPromptRequestId)

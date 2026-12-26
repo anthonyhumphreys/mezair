@@ -222,6 +222,17 @@ function TranscriptContent({
                 {loadingEarlier ? 'Loading earlier messages…' : 'Load earlier messages'}
               </button>
             )}
+            {activeThreadId && paneKind === 'transcript' && (
+              <div className="mt-6">
+                <ChatDelegationList
+                  threadId={activeThreadId}
+                  runs={placedDelegations.unplaced}
+                  error={delegations.error}
+                  onRefresh={delegations.refresh}
+                  label={turns.length > 0 ? 'Earlier delegated work' : 'Delegated work'}
+                />
+              </div>
+            )}
             {turns.length > 0 && (
               <VirtualChatTurns
                 key={`turns:${activeThreadId ?? 'new'}`}
@@ -269,17 +280,6 @@ function TranscriptContent({
               />
             )}
 
-            {activeThreadId && paneKind === 'transcript' && (
-              <div className="mt-6">
-                <ChatDelegationList
-                  threadId={activeThreadId}
-                  runs={placedDelegations.unplaced}
-                  error={delegations.error}
-                  onRefresh={delegations.refresh}
-                  label={turns.length > 0 ? 'Earlier delegated work' : 'Delegated work'}
-                />
-              </div>
-            )}
             {error && (
               <ChatErrorNotice
                 error={error}
@@ -306,6 +306,11 @@ function TranscriptContent({
       </div>
     </DelegationViewState>
   );
+}
+
+function sourceTime(turn: ComposedChatTurn, index?: number) {
+  const time = index === undefined ? undefined : turn.sourceTimes?.get(index);
+  return time !== undefined && Number.isFinite(time) ? new Date(time).toISOString() : undefined;
 }
 
 type ChatTranscriptTurnProps = Pick<
@@ -374,12 +379,29 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
     hasTrailingWork: turn.trailingWork.length > 0,
   });
   const turnComplete = liveState === null;
-  const timeline = buildChatTurnTimeline(turn);
+  const timeline = buildChatTurnTimeline(turn, delegationRuns);
   const lastWorkIndex = timeline.findLastIndex((item) => item.kind === 'work');
+  const runningWorkIndex = timeline.findLastIndex(
+    (item) =>
+      item.kind === 'work' &&
+      item.items.some(
+        (step) =>
+          step.kind === 'event' &&
+          step.event.toolStatus === 'running' &&
+          step.event.exitCode === undefined,
+      ),
+  );
+  const lastContent = timeline.findLastIndex((item) => item.kind !== 'pending-message');
   const runSummary = summarizeChatTurnRun(turn, {
     busy,
     pendingTarget: pendingQuestionTarget,
   });
+  const showThinking =
+    liveState &&
+    !turn.answer &&
+    runSummary?.state !== 'awaiting-user' &&
+    runningWorkIndex < 0 &&
+    (lastWorkIndex < 0 || lastWorkIndex < lastContent);
   const turnChanges = turnComplete
     ? summarizeTurnChanges([...turn.work, ...turn.trailingWork])
     : null;
@@ -434,19 +456,34 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
         />
       )}
       {timeline.map((item, index) => {
+        if (item.kind === 'delegation')
+          return activeThreadId ? (
+            <ChatDelegationList
+              key={item.key}
+              threadId={activeThreadId}
+              runs={[item.run]}
+              onRefresh={onRefreshDelegations}
+            />
+          ) : null;
         if (item.kind === 'work') {
-          const currentWork = index === lastWorkIndex;
+          const currentWork =
+            index === (liveState && runningWorkIndex >= 0 ? runningWorkIndex : lastWorkIndex);
+          const next = timeline[index + 1];
           return (
             <TurnWorkMessage
               key={item.key}
               items={item.items}
               disclosureId={`work-${item.sourceIndex - (turn.user?.sourceIndex ?? 0)}`}
-              active={currentWork && liveState !== null}
-              outcome={turnComplete ? turn.runOutcome : undefined}
+              active={currentWork && liveState !== null && !showThinking}
+              outcome={currentWork && turnComplete ? turn.runOutcome : undefined}
               waiting={currentWork && runSummary?.state === 'awaiting-user'}
-              answering={liveState === 'responding'}
-              startedAt={turn.startedAt}
-              endedAt={turn.endedAt}
+              answering={currentWork && liveState === 'responding'}
+              startedAt={index === 0 ? turn.startedAt : sourceTime(turn, item.sourceIndex)}
+              endedAt={
+                (next?.kind === 'delegation'
+                  ? next.run.createdAt
+                  : sourceTime(turn, next?.sourceIndex)) ?? (currentWork ? turn.endedAt : undefined)
+              }
             />
           );
         }
@@ -477,7 +514,7 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
               transformContent={isBaPersona ? stripFindingMarkers : undefined}
               label={personaName}
               colour={personaColour}
-              active={liveState === 'responding'}
+              active={item.entry === turn.answer && liveState === 'responding'}
               timestamp={item.entry.timestamp}
               onBranch={onBranch ? () => onBranch(item.entry.sourceIndex) : undefined}
               onRegenerate={
@@ -489,16 +526,7 @@ const ChatTranscriptTurn = memo(function ChatTranscriptTurn({
           </TranscriptViewScope>
         );
       })}
-      {lastWorkIndex < 0 && !turn.answer && liveState && (
-        <TurnWorkMessage items={[]} active startedAt={turn.startedAt} />
-      )}
-      {activeThreadId && delegationRuns && delegationRuns.length > 0 && (
-        <ChatDelegationList
-          threadId={activeThreadId}
-          runs={delegationRuns}
-          onRefresh={onRefreshDelegations}
-        />
-      )}
+      {showThinking && <TurnWorkMessage items={[]} active startedAt={turn.startedAt} />}
       {runSummary && shouldShowRunOutcomeFooter(runSummary) && (
         <ChatRunOutcomeFooter
           summary={runSummary}

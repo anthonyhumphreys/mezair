@@ -29,10 +29,8 @@ const tools: AgentToolDefinition[] = [
     name: 'delegation_propose',
     title: 'Propose delegated work',
     feature: 'chat',
-    // Proposals are available in read-only chats. Only the user's inline
-    // approval starts work, and every child is capped to the chat's access.
     description:
-      'Propose 1–8 bounded tasks directly in this chat, without a saved workflow. Use when explicitly requested or when a discovered capability, isolation or independent review materially helps. Explain that benefit in reason. The user reviews task instructions, provider/model and destinations before anything starts. Returns promptly with awaiting-approval; end your turn and let the user answer in the chat. Mezair notifies you of the decision and results. Do not retry or poll a pending proposal. Reuse requestId for this exact proposal if a response is lost. Results and Stop controls stay in the chat. Dependencies transfer reports, not code changes. Do not propose delegation for trivial work, invent destinations or delegate recursively.',
+      'Propose 1–8 bounded tasks directly in this chat, without a saved workflow. Use when explicitly requested or when a discovered capability, isolation or independent review materially helps. Explain that benefit in reason. Local tasks inherit chat access and start immediately in Workspace Auto or Full Access, or when workers preserve automatic review or accept-edits permissions. Remote destinations and other modes require review. Only when awaiting-approval is returned, end your turn and let the user answer in the chat. Mezair notifies you of the decision and results. Do not retry or poll a pending proposal. Reuse requestId for this exact proposal if a response is lost. Results and Stop controls stay in the chat. Dependencies transfer reports, not code changes. Do not propose delegation for trivial work, invent destinations or delegate recursively.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -132,7 +130,7 @@ export const delegationToolProvider: AgentToolProvider = {
       );
       return textResult(
         'id' in result
-          ? `Delegation ${result.id} is ${result.status}. This proposal was approved. Read its saved status and task reports with delegation_read; do not describe it as awaiting approval.\n${JSON.stringify(result)}`
+          ? `Delegation ${result.id} is ${result.status}. This proposal was authorized. Read its saved status and task reports with delegation_read; do not describe it as awaiting approval.\n${JSON.stringify(result)}`
           : result.status === 'awaiting-approval'
             ? `Proposal ${result.requestId} is awaiting the user's inline decision. No tasks have started. End this turn; Mezair will notify you of the decision and results. Do not retry or poll this pending proposal.`
             : 'Delegation was declined or cancelled. No tasks started.',

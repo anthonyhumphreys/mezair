@@ -10,16 +10,34 @@ import type { ChatMessage, CodexEvent } from '../../src/shared/types';
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
 export const ChatActivityGroup = memo(
-  function ChatActivityGroup({ messages }: { messages: ChatMessage[] }) {
+  function ChatActivityGroup({
+    messages,
+    live,
+    endedAt,
+  }: {
+    messages: ChatMessage[];
+    live?: boolean;
+    endedAt?: string;
+  }) {
     const [firstId, setFirstId] = useState<ChatMessage['id'] | null>(null);
     const expanded = firstId !== null;
     const hidden = activityStart(messages, firstId);
     const attempts = messages.filter(({ event }) => failedAttempt(event)).length;
-    const summary =
-      (attempts ? `${attempts} failed attempt${attempts === 1 ? '' : 's'} · ` : '') +
-      summarizeActivity(messages);
+    const latest = messages[messages.length - 1];
+    const seconds = Math.floor(
+      (Date.parse(endedAt ?? latest.timestamp) - Date.parse(messages[0].timestamp)) / 1000,
+    );
+    const duration =
+      seconds >= 60 ? Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's' : seconds + 's';
     const hasError = messages.some(({ event }) => event?.type === 'error');
 
+    const summary = hasError
+      ? 'Error in activity'
+      : live
+        ? describeActivity(latest)
+        : seconds > 0
+          ? 'Worked for ' + duration
+          : 'Worked';
     return (
       <Animated.View
         layout={cardLayout}
@@ -31,17 +49,19 @@ export const ChatActivityGroup = memo(
       >
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={hasError ? 'Error in activity. ' + summary : summary}
+          accessibilityLabel={summary + (attempts ? ' · ' + attempts + ' failed attempts' : '')}
           accessibilityState={{ expanded }}
           activeOpacity={0.72}
           onPress={() => setFirstId(expanded ? null : messages[hidden].id)}
           style={activityGroupHeaderStyle}
         >
-          <MaterialIcons
-            name={hasError ? 'error-outline' : activityIcon(messages[0].event)}
-            size={18}
-            color={hasError ? companionColors.red : companionColors.subtle}
-          />
+          {(live || hasError) && (
+            <MaterialIcons
+              name={hasError ? 'error-outline' : activityIcon(latest.event)}
+              size={18}
+              color={hasError ? companionColors.red : companionColors.subtle}
+            />
+          )}
           <Text numberOfLines={1} style={activitySummaryStyle}>
             {summary}
           </Text>
@@ -53,6 +73,7 @@ export const ChatActivityGroup = memo(
         </TouchableOpacity>
         {expanded && (
           <Animated.View entering={reveal} style={activityDetailListStyle}>
+            <Text style={activityDetailTitleStyle}>{summarizeActivity(messages)}</Text>
             {hidden > 0 && (
               <TouchableOpacity
                 accessibilityRole="button"
@@ -72,7 +93,10 @@ export const ChatActivityGroup = memo(
       </Animated.View>
     );
   },
-  (previous, next) => sameMessages(previous.messages, next.messages),
+  (previous, next) =>
+    previous.live === next.live &&
+    previous.endedAt === next.endedAt &&
+    sameMessages(previous.messages, next.messages),
 );
 
 function ActivityDetail({ message }: { message: ChatMessage }) {
@@ -155,7 +179,7 @@ function describeActivity(message: ChatMessage): string {
       if (failedAttempt(event)) {
         return event.exitCode ? `Command exited with code ${event.exitCode}` : 'Command failed';
       }
-      return event.command?.trim() || 'Ran command';
+      return event.command?.trim() || message.content.trim() || 'Ran command';
     case 'file_edit':
       return event.filePath ? `Edited ${event.filePath}` : 'File edited';
     case 'file_read':
@@ -253,7 +277,7 @@ const activityGroupHeaderStyle = {
   gap: 8,
 };
 const activitySummaryStyle = {
-  flex: 1,
+  flexShrink: 1,
   color: companionColors.subtle,
   fontSize: 15,
   lineHeight: 21,

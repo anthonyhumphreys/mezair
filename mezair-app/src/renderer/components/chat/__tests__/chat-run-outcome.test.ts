@@ -49,7 +49,7 @@ describe('chat run outcome', () => {
     });
   });
 
-  it('drops the footer for a clean completion but keeps it when a command failed', () => {
+  it('keeps command attempts in place without repeating them after a successful answer', () => {
     const summarize = (exitCode: number) =>
       summarizeChatTurnRun(
         composeChatTurns([
@@ -59,7 +59,8 @@ describe('chat run outcome', () => {
         ])[0],
       )!;
     expect(shouldShowRunOutcomeFooter(summarize(0))).toBe(false);
-    expect(shouldShowRunOutcomeFooter(summarize(1))).toBe(true);
+    expect(shouldShowRunOutcomeFooter(summarize(1))).toBe(false);
+    expect(summarize(1).commands[0].exitCode).toBe(1);
     const [stopped] = composeChatTurns([
       { kind: 'user', content: 'Make the change' },
       event({ type: 'turn_outcome', turnOutcome: 'interrupted' }),

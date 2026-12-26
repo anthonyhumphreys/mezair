@@ -32,7 +32,8 @@ import { MezairMark } from "@/components/site/mezair-mark";
 import { ChatComposerDock } from "../../../mezair-app/src/renderer/components/chat/shared/ChatComposerDock";
 import { appendComposerPrefill } from "../../../mezair-app/src/renderer/components/chat/shared/composer-prefill";
 import { ChatEmptyState } from "../../../mezair-app/src/renderer/components/chat/ChatEmptyState";
-import { groupActivity, activityTitle } from "./chat-activity";
+import type { WorkspaceMessage } from "./types";
+import { groupActivity, activityTitle, workLabel } from "./chat-activity";
 import { WorkspaceStart } from "@/components/workspace/workspace-start";
 import { WorkspaceMessageContent } from "@/components/workspace/workspace-message-content";
 import { cn } from "@/lib/utils";
@@ -679,16 +680,16 @@ function ConversationPanel({
             />
           ) : (
             <ol className="mx-auto grid w-full max-w-[1040px] gap-5" aria-label="Conversation messages" aria-live="polite">
-              {rows.map((message) => message.role === "activity" ? (
+              {rows.map((message, index) => message.role === "activity" ? (
                 <li key={message.id} className="min-w-0">
                   <details className="chat-work-card">
                     <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-2xl px-3 text-sm text-text-secondary hover:bg-bg-tertiary/45 focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                      <TerminalSquare aria-hidden="true" className="size-4 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{activityTitle(message.steps)}</span>
-                      {message.failed && <span className="text-destructive">Failed</span>}
+                      {activeSession.state === "running" && index === rows.length - 1 && <TerminalSquare aria-hidden="true" className="size-4 shrink-0" />}
+                      <span className="min-w-0 truncate">{workLabel(message.steps, activeSession.state === "running" && index === rows.length - 1, rows[index + 1]?.role === "assistant" ? (rows[index + 1] as WorkspaceMessage).createdAt : undefined)}</span>
                       <ChevronRight aria-hidden="true" className="chat-work-chevron size-4 shrink-0" />
                     </summary>
                     <ol className="grid gap-2 border-t p-3">
+                      {message.failed && <li className="text-xs text-destructive">Includes failed attempts</li>}
                       {message.steps.map((step) => (
                         <li key={step.id} className="min-w-0 rounded-xl bg-bg-primary p-3">
                           <div className="mb-1 flex items-center gap-2 text-xs text-text-tertiary">
@@ -732,6 +733,7 @@ function ConversationPanel({
                   )}
                 </li>
               ))}
+              {activeSession.state === "running" && rows.at(-1)?.role !== "activity" && <li className="text-sm text-text-secondary">Thinking</li>}
             </ol>
           )}
         </div>

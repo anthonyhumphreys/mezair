@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import {
-  ChevronRight,
   AlertTriangle,
   CheckCircle2,
   CircleDashed,
@@ -63,29 +62,6 @@ export function ChatRunOutcomeFooter({
         : file.filePath,
     }));
   }, [preferredRepoId, repos, summary.changes]);
-
-  if (summary.state === 'completed') {
-    const failed = summary.commands.filter(
-      (command) => typeof command.exitCode === 'number' && command.exitCode !== 0,
-    ).length;
-    return (
-      <details
-        className="message-bubble group/command-history text-xs text-text-secondary"
-        aria-label="Observed command results"
-      >
-        <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-sm py-1 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 [&::-webkit-details-marker]:hidden">
-          <ChevronRight
-            size={13}
-            aria-hidden="true"
-            className="transition-transform group-open/command-history:rotate-90 motion-reduce:transition-none"
-          />
-          Command history · {failed} failed command{failed === 1 ? '' : 's'}
-        </summary>
-        <p className="mt-2">{summary.nextAction}</p>
-        <CommandResults commands={summary.commands} />
-      </details>
-    );
-  }
 
   return (
     <section

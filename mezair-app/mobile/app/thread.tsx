@@ -123,6 +123,7 @@ function ChatThread() {
     () => buildTimelineMessages(history ?? [], optimistic).reverse(),
     [history, optimistic],
   );
+  const latestReceived = timeline.find((item) => item.kind !== 'optimistic');
 
   useFocusEffect(
     useCallback(() => {
@@ -215,7 +216,7 @@ function ChatThread() {
   }, [activeSessionId, interrupt]);
 
   const renderItem = useCallback<ListRenderItem<TimelineMessage>>(
-    ({ item }) => {
+    ({ item, index }) => {
       if (item.kind === 'outcome') {
         const failed = item.message.event?.turnOutcome === 'failed';
         return (
@@ -227,14 +228,27 @@ function ChatThread() {
           </Text>
         );
       }
-      if (item.kind === 'activity') return <ChatActivityGroup messages={item.messages} />;
+      if (item.kind === 'activity') {
+        const next = timeline[index - 1];
+        return (
+          <ChatActivityGroup
+            messages={item.messages}
+            live={busy && item === latestReceived}
+            endedAt={
+              next?.kind === 'persisted' && next.message.role === 'assistant'
+                ? next.message.timestamp
+                : undefined
+            }
+          />
+        );
+      }
       return item.kind === 'persisted' ? (
         <MessageBubble message={item.message} connection={connection} />
       ) : (
         <OptimisticBubble message={item.message} onRetry={retry} />
       );
     },
-    [connection, retry],
+    [connection, retry, busy, timeline, latestReceived],
   );
   const trackScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     setAway(event.nativeEvent.contentOffset.y > AWAY_FROM_LATEST);
@@ -386,12 +400,9 @@ function ChatThread() {
             scrollEventThrottle={100}
             contentContainerStyle={styles.timeline}
             ListHeaderComponent={
-              busy && (approvals === 0 || stopping) ? (
+              busy && (stopping || (approvals === 0 && latestReceived?.kind !== 'activity')) ? (
                 <View accessibilityLiveRegion="polite" style={styles.working}>
-                  <ActivityIndicator size="small" color={colors.subtle} />
-                  <Text style={subtleStyle}>
-                    {stopping ? 'Stopping…' : `${from ?? 'The agent'} is working…`}
-                  </Text>
+                  <Text style={subtleStyle}>{stopping ? 'Stopping…' : 'Thinking'}</Text>
                 </View>
               ) : null
             }

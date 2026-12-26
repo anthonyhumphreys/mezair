@@ -4,7 +4,7 @@ import * as Crypto from 'expo-crypto';
 import type { CompanionConnection } from './mezair-api';
 import { getAccountConnection, setDriveAccountAccess } from './mezair-account';
 import { mobileMeshAccountScope, onMobileMeshAccountInvalidated } from './mesh-account-lifecycle';
-import { fetchOverview } from './mezair-api';
+import { fetchThreads } from './mezair-api';
 import { recentVoiceThreads, voiceTurn } from './drive-chat';
 import { createDriveNote, fetchDriveVoiceStatus } from './drive-mode-api';
 
@@ -313,14 +313,16 @@ async function dispatch(turn: Turn, signal: AbortSignal) {
       (w) => setup.workspaceIds?.includes(w.id) ?? w.id === setup.workspaceId,
     );
     if (!roster.length) return { failure: 'denied' };
-    const overview = await fetchOverview(
-      connection,
-      roster.length === 1 ? roster[0].id : undefined,
-    );
+    const threads = await fetchThreads(connection);
+    if (signal.aborted) return { failure: 'denied' };
     return {
-      threads: recentVoiceThreads(overview, roster)
+      threads: recentVoiceThreads({ threads }, roster)
         .slice(0, 6)
-        .map((t) => ({ id: t.id, title: t.title.slice(0, 80), workspaceId: t.workspaceId })),
+        .map((t) => ({
+          id: t.id,
+          title: (t.title?.trim() || 'Conversation').slice(0, 80),
+          workspaceId: t.workspaceId,
+        })),
     };
   }
   if (turn.target !== undefined || turn.message !== undefined) {

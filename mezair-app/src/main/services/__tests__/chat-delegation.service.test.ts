@@ -260,6 +260,14 @@ describe('chat-native delegation', () => {
     });
     expect(started).not.toHaveProperty('templateId');
   });
+  it('starts local workspace-auto tasks directly while keeping explicit read-only access', async () => {
+    const session = { ...ctx, mode: 'workspace-auto' as const };
+    mocks.scope.mockReturnValue(session);
+    await callAgentTool(session, 'delegation_propose', proposal());
+    expect(mocks.approval).not.toHaveBeenCalled();
+    expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionMode).toBe('read-only');
+  });
+
   it('allows an Antigravity chat to coordinate a supported worker', async () => {
     const session = { ...ctx, provider: 'agy' as const, mode: 'on-request' as const };
     const input = proposal();
@@ -271,23 +279,26 @@ describe('chat-native delegation', () => {
       permissionMode: 'on-request',
     });
   });
-  it.each(WORKER_AGENT_PROVIDERS)('offers the same tools and approval path to %s', async (provider) => {
-    const input = proposal();
-    input.tasks[0].provider = provider;
-    const session = { ...ctx, provider, mode: 'read-only' as const };
-    mocks.scope.mockReturnValue(session);
-    input.tasks[0].access = 'inherit';
-    expect(listAgentTools(session).map((tool) => tool.name)).toContain('delegation_propose');
-    if (provider === 'cursor' || provider === 'devin') {
-      await expect(callAgentTool(session, 'delegation_propose', input)).rejects.toThrow(
-        'strict read-only task',
-      );
-      expect(mocks.approval).not.toHaveBeenCalled();
-    } else {
-      await callAgentTool(session, 'delegation_propose', input);
-      expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionMode).toBe('read-only');
-    }
-  });
+  it.each(WORKER_AGENT_PROVIDERS)(
+    'offers the same tools and approval path to %s',
+    async (provider) => {
+      const input = proposal();
+      input.tasks[0].provider = provider;
+      const session = { ...ctx, provider, mode: 'read-only' as const };
+      mocks.scope.mockReturnValue(session);
+      input.tasks[0].access = 'inherit';
+      expect(listAgentTools(session).map((tool) => tool.name)).toContain('delegation_propose');
+      if (provider === 'cursor' || provider === 'devin') {
+        await expect(callAgentTool(session, 'delegation_propose', input)).rejects.toThrow(
+          'strict read-only task',
+        );
+        expect(mocks.approval).not.toHaveBeenCalled();
+      } else {
+        await callAgentTool(session, 'delegation_propose', input);
+        expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionMode).toBe('read-only');
+      }
+    },
+  );
   it.each(WORKER_AGENT_PROVIDERS)(
     'inherits Full access for a local %s task when access is omitted',
     async (provider) => {
@@ -297,22 +308,42 @@ describe('chat-native delegation', () => {
       const session = { ...ctx, mode: 'full-access' as const };
       mocks.scope.mockReturnValue(session);
       await callAgentTool(session, 'delegation_propose', input);
+      expect(mocks.approval).not.toHaveBeenCalled();
       expect(mocks.start.mock.calls[0][0]).toMatchObject({
         permissionCeiling: 'full-access',
         definition: { nodes: [{ provider, permissionMode: 'full-access' }] },
       });
     },
   );
-  it.each(WORKER_AGENT_PROVIDERS)('carries auto review to a local %s delegate', async (provider) => {
-    const input = proposal();
-    input.tasks[0].provider = provider;
-    input.tasks[0].access = 'inherit';
-    const session = { ...ctx, permissionProfile: 'auto-review' as const };
+  it.each(WORKER_AGENT_PROVIDERS)(
+    'carries auto review to a local %s delegate',
+    async (provider) => {
+      const input = proposal();
+      input.tasks[0].provider = provider;
+      input.tasks[0].access = 'inherit';
+      const session = { ...ctx, permissionProfile: 'auto-review' as const };
+      mocks.scope.mockReturnValue(session);
+      await callAgentTool(session, 'delegation_propose', input);
+      expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionProfile).toBe(
+        'auto-review',
+      );
+    },
+  );
+  it('inherits Claude automatic edits only for a worker preserving the profile', async () => {
+    const session = {
+      ...ctx,
+      provider: 'claude' as const,
+      permissionProfile: 'accept-edits' as const,
+    };
     mocks.scope.mockReturnValue(session);
+    const input = proposal();
+    input.tasks[0].provider = 'claude';
+    delete input.tasks[0].access;
     await callAgentTool(session, 'delegation_propose', input);
-    expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionProfile).toBe('auto-review');
+    expect(mocks.approval).not.toHaveBeenCalled();
+    expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionProfile).toBe('accept-edits');
   });
-  it('rejects a pending proposal after the approval profile changes', async () => {
+  it('rejects an automatic proposal after the approval profile changes', async () => {
     const input = proposal();
     input.tasks[0].access = 'inherit';
     const session = { ...ctx, permissionProfile: 'auto-review' as const };
@@ -320,8 +351,9 @@ describe('chat-native delegation', () => {
     mocks.sessions.mockReturnValue([
       { id: ctx.sessionId, appThreadId: ctx.appThreadId, workspaceId: ctx.workspaceId },
     ]);
-    await callAgentTool(session, 'delegation_propose', input);
-    await vi.waitFor(() => expect(mocks.feedback).toHaveBeenCalled());
+    await expect(callAgentTool(session, 'delegation_propose', input)).rejects.toThrow(
+      'approval settings changed',
+    );
     expect(mocks.start).not.toHaveBeenCalled();
   });
   it.each(['claude', 'cursor', 'devin'] as const)(
@@ -347,10 +379,10 @@ describe('chat-native delegation', () => {
       mocks.sessions.mockReturnValue([
         { id: ctx.sessionId, appThreadId: ctx.appThreadId, workspaceId: ctx.workspaceId },
       ]);
-      await callAgentTool(source, 'delegation_propose', input);
-      await vi.waitFor(() => expect(mocks.feedback).toHaveBeenCalled());
+      await expect(callAgentTool(source, 'delegation_propose', input)).rejects.toThrow(
+        'workspace-only',
+      );
       expect(mocks.start).not.toHaveBeenCalled();
-      expect(mocks.feedback.mock.calls[0][1]).toContain('workspace-only');
     },
   );
   it('honours a reduced access ceiling at approval time', async () => {

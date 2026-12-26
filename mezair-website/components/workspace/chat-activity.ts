@@ -39,6 +39,14 @@ export function groupActivity(messages: WorkspaceMessage[]) {
   return rows;
 }
 
+export function workLabel(steps: WorkspaceMessage[], live: boolean, endedAt?: string) {
+  const last = steps[steps.length - 1];
+  if (live) return last.failed ? "Attempt failed" : last.content || "Thinking";
+  const seconds = Math.floor((Date.parse(endedAt ?? last.createdAt ?? "") - Date.parse(steps[0].createdAt ?? "")) / 1000);
+  if (!(seconds > 0)) return "Worked";
+  return "Worked for " + (seconds >= 60 ? Math.floor(seconds / 60) + "m " : "") + seconds % 60 + "s";
+}
+
 export function activityTitle(steps: WorkspaceMessage[]) {
   const kind = steps[0]?.activity;
   const count = steps.length;

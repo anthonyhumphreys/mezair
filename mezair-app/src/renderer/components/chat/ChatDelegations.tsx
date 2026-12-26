@@ -136,11 +136,18 @@ export function ChatDelegationList({
   const [showOlder, setShowOlder] = useState(false);
   if (!runs.length && !error) return null;
   return (
-    <section aria-label={label} className="w-full rounded-xl border border-border-subtle px-3 py-2">
-      <div className="mb-1 flex items-center gap-2 text-xs font-medium text-text-secondary">
-        <GitFork size={14} aria-hidden="true" /> {label}
-        <span className="font-normal tabular-nums text-text-tertiary">{runs.length}</span>
-      </div>
+    <section
+      aria-label={label}
+      className={
+        runs.length === 1 ? 'w-full' : 'w-full rounded-xl border border-border-subtle px-3 py-2'
+      }
+    >
+      {runs.length !== 1 && (
+        <div className="mb-1 flex items-center gap-2 text-xs font-medium text-text-secondary">
+          <GitFork size={14} aria-hidden="true" /> {label}
+          <span className="font-normal tabular-nums text-text-tertiary">{runs.length}</span>
+        </div>
+      )}
       {error && (
         <p className="mb-2 text-xs text-warning" role="status">
           Could not refresh delegated work. Showing the last available status.{' '}
@@ -286,7 +293,7 @@ function DelegationRun({
   };
 
   return (
-    <div className="py-3">
+    <div className="py-1">
       <div className="flex items-start gap-2">
         <button
           type="button"
@@ -296,6 +303,7 @@ function DelegationRun({
           className="min-w-0 flex-1 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <span className="block break-words text-sm font-medium text-text-primary">
+            <GitFork size={14} className="mr-2 inline text-text-tertiary" aria-hidden="true" />
             {run.title}
           </span>
           <span
@@ -314,7 +322,7 @@ function DelegationRun({
               <AlertCircle size={12} className="text-warning" aria-hidden="true" />
             ) : null}
             {status} · {run.tasks.filter((task) => task.status === 'completed').length}/
-            {run.tasks.length} tasks
+            {run.tasks.length} {run.tasks.length === 1 ? 'task' : 'tasks'}
             <span className="ml-1 text-text-tertiary">
               {open ? 'Hide details' : 'Show details'}
             </span>

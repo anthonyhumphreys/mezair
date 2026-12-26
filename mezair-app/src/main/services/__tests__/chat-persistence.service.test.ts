@@ -36,6 +36,7 @@ import {
   listChatThreads,
   listWorkItemChatThreads,
   loadChatHistory,
+  loadConversationHistory,
   reportDesktopThreadAccess,
   saveChatEntry,
   saveChatThreadGoal,
@@ -145,6 +146,49 @@ describe('chat thread persistence', () => {
       inMemoryDb.prepare('SELECT id FROM chat_messages WHERE id = ?').get('late-temporary-message'),
     ).toBeUndefined();
     expect(endTemporaryChatThread(thread.id)).toBe(false);
+  });
+
+  it('inserts delegated status in display history only, before the later answer', () => {
+    const thread = createChatThread({
+      workspaceId: 'ws-1',
+      personaId: 'coder',
+      repoIds: ['repo-1'],
+    });
+    for (const [role, second] of [
+      ['user', 1],
+      ['assistant', 3],
+    ] as const)
+      saveChatEntry(thread.id, null, null, {
+        id: role,
+        role,
+        content: role,
+        timestamp: new Date(second * 1000).toISOString(),
+      });
+    inMemoryDb
+      .prepare(
+        `INSERT INTO workflow_runs
+      (id,template_id,template_name,workspace_id,graph_json,kickoff,status,supervisor_thread_id,node_runs_json,created_at)
+      VALUES ('run','template','Review','ws-1',?,'private prompt','completed',?,'[]',?)`,
+      )
+      .run(
+        JSON.stringify({ chatOrigin: { threadId: thread.id } }),
+        thread.id,
+        new Date(2000).toISOString(),
+      );
+    expect(loadConversationHistory(thread.id).map((row) => row.content)).toEqual([
+      'user',
+      'Delegated work · completed · Review',
+      'assistant',
+    ]);
+    expect(loadChatHistory(thread.id)).toHaveLength(2);
+    clearChatHistory(thread.id);
+    saveChatEntry(thread.id, null, null, {
+      id: 'new',
+      role: 'user',
+      content: 'After',
+      timestamp: new Date(5000).toISOString(),
+    });
+    expect(loadConversationHistory(thread.id).map((row) => row.content)).toEqual(['After']);
   });
 
   it.each(['cursor', 'agy'] as const)('keeps %s with its resumable thread id', (provider) => {

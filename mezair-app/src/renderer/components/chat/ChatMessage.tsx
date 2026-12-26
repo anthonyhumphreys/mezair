@@ -427,13 +427,19 @@ export function TurnWorkMessage({
   const detail = watchingChecks
     ? 'Waiting for checks'
     : formatTurnWorkItemSummary(latest, liveSteps) || IDLE_DETAIL[state];
+  if (!items.length && liveSteps)
+    return (
+      <div role="status" className="py-1 text-sm text-text-secondary motion-safe:animate-pulse">
+        Thinking
+      </div>
+    );
   if (items.length === 0 && !active && !waiting && !outcome) return null;
 
   return (
     <ProcessingCard
       state={state}
       detail={detail}
-      actions={counts.actions}
+      activity={latest?.kind === 'event' ? latest.event.type : latest?.kind}
       failed={counts.failed}
       expanded={expanded}
       onToggle={() => setExpanded((value) => !value)}
@@ -477,7 +483,7 @@ export function TurnWorkMessage({
 
 /** Card detail when the turn has no activity to summarise yet (or at all). */
 const IDLE_DETAIL: Record<ProcessingState, string> = {
-  working: 'Preparing the next step',
+  working: 'Thinking',
   waiting: 'Waiting for you',
   answering: 'Writing the response',
   completed: 'Answered directly',
@@ -570,7 +576,7 @@ export function formatTurnWorkItemSummary(
 ): string {
   if (!item) return '';
   if (item.kind === 'progress') return summarizeProgress(item.content);
-  if (item.kind === 'thinking') return 'Reasoning through the next step';
+  if (item.kind === 'thinking') return 'Thinking';
 
   switch (item.event.type) {
     case 'command_exec': {

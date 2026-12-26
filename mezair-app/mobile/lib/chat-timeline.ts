@@ -48,7 +48,11 @@ export function buildTimelineMessages(
   const timeline: TimelineMessage[] = [];
 
   for (const message of history) {
-    if (message.role !== 'system') {
+    if (
+      message.role !== 'system' ||
+      message.event?.type === 'text' ||
+      message.event?.type === 'subagent_update'
+    ) {
       timeline.push({ kind: 'persisted', message });
       continue;
     }

@@ -52,7 +52,7 @@ describe('shouldShowTurnWorkDetails', () => {
         outcome: 'completed',
       }),
     );
-    expect(html).toContain('1000');
+    expect(html).toContain('Worked');
     expect(html).not.toContain('class="processing-item"');
     expect(html).not.toContain('hidden=""');
   });

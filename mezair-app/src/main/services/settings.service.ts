@@ -23,6 +23,7 @@ import { setUsageStatisticsEnabled } from './usage-statistics.service.js';
 import {
   DEFAULT_CODEX_MODEL,
   DEFAULT_CODEX_REASONING_EFFORT,
+  codexChatDefault,
   normaliseCodexModel,
   normaliseReasoningEffort,
 } from '../../shared/codex-models.js';
@@ -448,7 +449,9 @@ export function getSettings(): AppSettings {
     openaiModel:
       llmProvider === 'llmgateway'
         ? (row.openai_model?.trim() ?? '')
-        : normaliseCodexModel(row.openai_model),
+        : llmProvider === 'codex'
+          ? codexChatDefault(normaliseCodexModel(row.openai_model))
+          : normaliseCodexModel(row.openai_model),
     reasoningLevel: normaliseReasoningEffort(row.reasoning_level),
     codexMode: normaliseCodexMode(row.codex_mode),
     chatLayout: normaliseChatLayout(row.chat_layout),

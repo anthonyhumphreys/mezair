@@ -96,7 +96,7 @@ export function normaliseDebugModel(value: unknown): CodexDetectedModel | null {
     id,
     displayName: readString(model.display_name) ?? readString(model.displayName) ?? id,
     description: readString(model.description),
-    hidden: model.visibility === 'hidden' || model.hidden === true,
+    hidden: model.visibility === 'hide' || model.visibility === 'hidden' || model.hidden === true,
     defaultReasoningEffort: supportedReasoningEfforts.length ? defaultReasoningEffort : undefined,
     supportedReasoningEfforts,
     serviceTiers: Array.isArray(model.service_tiers)

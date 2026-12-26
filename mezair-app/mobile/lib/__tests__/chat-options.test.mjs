@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { loadNewTaskDraft } from '../new-task-draft.ts';
 import {
   changedChoices,
+  chatReasoning,
   chatRequestOptions,
   chooseProvider,
   effectiveProvider,
@@ -91,7 +93,12 @@ test('refresh drops stale model overrides for changed, unavailable and legacy ho
 
 test('an opened thread shows and sends its own model and effort', () => {
   const thread = { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' };
-  const host = { ...codex, models: [{ id: 'gpt-6.3-astra', label: 'Astra' }] };
+  const host = {
+    ...codex,
+    models: [
+      { id: 'gpt-6.3-astra', label: 'Astra', supportedReasoningEfforts: ['medium', 'high'] },
+    ],
+  };
   const shown = threadSettings({ collaborationMode: 'default' }, thread);
   assert.deepEqual(chatRequestOptions(shown, host), {
     provider: 'codex',
@@ -138,4 +145,49 @@ test('a newer saved selection replaces the choice made on this screen', () => {
   assert.equal(followThread(choices, { provider: 'codex' }), choices);
   const handoff = { ...choices, provider: 'claude', model: 'opus' };
   assert.equal(followThread(handoff, thread), handoff);
+});
+
+test('new tasks start in Build and follow the desktop model and effort', () => {
+  const draft = loadNewTaskDraft().settings;
+  const provider = {
+    ...codex,
+    defaultModel: 'astra',
+    defaultReasoningEffort: 'high',
+    models: [
+      { id: 'astra', supportedReasoningEfforts: ['high', 'persistent'] },
+      { id: 'sol', supportedReasoningEfforts: ['low', 'medium'], defaultReasoningEffort: 'low' },
+      { id: 'fixed', supportedReasoningEfforts: [] },
+    ],
+  };
+  assert.deepEqual(chatRequestOptions(draft, provider), {
+    collaborationMode: 'default',
+    provider: 'codex',
+    model: 'astra',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(chatRequestOptions(draft, provider, 'thread'), {
+    provider: 'codex',
+    collaborationMode: 'default',
+  });
+  const choice = { ...draft, reasoningEffort: 'persistent' };
+  assert.equal(chatRequestOptions(choice, provider, 'thread').model, undefined);
+  assert.deepEqual(chatReasoning(choice, provider), {
+    efforts: ['high', 'persistent'],
+    selected: 'persistent',
+  });
+  assert.equal(chatRequestOptions(choice, provider).reasoningEffort, 'persistent');
+  assert.equal(
+    chatRequestOptions(
+      { ...choice, model: 'sol' },
+      { ...provider, defaultReasoningEffort: 'medium' },
+    ).reasoningEffort,
+    'low',
+  );
+  assert.equal(
+    chatRequestOptions({ ...choice, model: 'fixed' }, provider).reasoningEffort,
+    undefined,
+  );
+  const other = chooseProvider(choice, 'claude');
+  assert.equal(other.reasoningEffort, undefined);
+  assert.equal(chatRequestOptions(other, claude).reasoningEffort, undefined);
 });

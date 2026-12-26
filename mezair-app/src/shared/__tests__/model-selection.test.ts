@@ -10,7 +10,7 @@ const codexDefault = { llmProvider: 'codex' as const, openaiModel: 'gpt-6.3-astr
 
 describe('model selection', () => {
   it('never lends the default model to a different provider', () => {
-    expect(defaultModelForProvider('codex', claudeDefault)).toBe('gpt-5.6-sol');
+    expect(defaultModelForProvider('codex', claudeDefault)).toBe('gpt-6.3-astra');
     expect(defaultModelForProvider('claude', codexDefault)).toBe('auto');
     expect(defaultModelForProvider('llmgateway', codexDefault)).toBe('');
     expect(defaultModelForProvider('claude', claudeDefault)).toBe('opus');
@@ -27,7 +27,7 @@ describe('model selection', () => {
   it('keeps the provider of an older thread that has no recorded model', () => {
     expect(
       resolveThreadModelSelection({ provider: 'codex' }, claudeDefault, ['codex', 'claude']),
-    ).toEqual({ provider: 'codex', model: 'gpt-5.6-sol' });
+    ).toEqual({ provider: 'codex', model: 'gpt-6.3-astra' });
   });
 
   it('uses the default for new threads and disabled providers', () => {

@@ -1,7 +1,9 @@
 import {
   CODEX_MODEL_OPTIONS,
+  visibleCodexModels,
+  retiredCodexModel,
   CODEX_REASONING_EFFORTS,
-  modelReasoningOptions,
+  providerReasoning,
 } from '../../shared/codex-models';
 import { CLAUDE_MODEL_OPTIONS } from '../../shared/claude-models';
 import { isAcpAgentProvider } from '../../shared/agent-providers';
@@ -78,7 +80,9 @@ export function buildProviderModelOptions(
     return options;
   }
   const catalogModels = provider === 'llmgateway' ? llmGatewayStatus?.models : codexStatus?.models;
-  const detectedCodexOptions = catalogModels
+  const detectedCodexOptions = (
+    provider !== 'llmgateway' && catalogModels ? visibleCodexModels(catalogModels) : catalogModels
+  )
     ?.filter((model) => !model.hidden)
     .map((model) => ({
       provider,
@@ -89,7 +93,7 @@ export function buildProviderModelOptions(
         (provider === 'llmgateway'
           ? 'Available through the LLMGateway model catalog.'
           : 'Detected from the local Codex CLI model catalog.'),
-      ...modelReasoningOptions(model.supportedReasoningEfforts, model.defaultReasoningEffort),
+      ...providerReasoning(provider, model),
       serviceTiers: model.serviceTiers,
     }));
   const acpModels =
@@ -145,18 +149,24 @@ export function buildProviderModelOptions(
           ]
       : detectedCodexOptions?.length
         ? detectedCodexOptions
-        : provider === 'llmgateway'
+        : provider === 'llmgateway' || (provider === 'codex' && catalogModels?.length)
           ? []
           : CODEX_MODEL_OPTIONS.map((model) => ({
               provider,
               id: model.id,
               label: model.label,
               description: model.description,
-              supportedReasoningEfforts: model.supportedReasoningEfforts,
-              defaultReasoningEffort: model.defaultReasoningEffort,
+              ...providerReasoning(provider, model),
               serviceTiers: [],
             }));
 
+  if (
+    provider === 'codex' &&
+    selectedModel &&
+    (retiredCodexModel(selectedModel) ||
+      catalogModels?.some((m) => m.id === selectedModel && m.hidden))
+  )
+    return options;
   if (!selectedModel || options.some((option) => option.id === selectedModel)) return options;
   return [
     {

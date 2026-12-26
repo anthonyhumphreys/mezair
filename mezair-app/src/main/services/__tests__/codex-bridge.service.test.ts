@@ -6,6 +6,10 @@ import {
 } from '../codex-bridge.service';
 
 describe('Codex model catalog', () => {
+  it.each(['hide', 'hidden'])('recognises the CLI visibility value %s', (visibility) => {
+    expect(normaliseDebugModel({ slug: 'internal', visibility })?.hidden).toBe(true);
+  });
+
   it('keeps Persistent distinct from Medium and ignores duplicate or unknown levels', () => {
     const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
     expect(

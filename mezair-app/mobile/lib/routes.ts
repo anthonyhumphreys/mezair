@@ -27,10 +27,10 @@ export function useRootPush(): RootNavigation['push'] {
 
 export function threadHref(
   threadId: string,
-  settings?: { model?: string; collaborationMode: string; reasoningEffort: string },
+  settings?: { model?: string; collaborationMode: string; reasoningEffort?: string },
 ): RelativePathString {
   const options = settings
-    ? `&model=${encodeURIComponent(settings.model ?? '')}&mode=${settings.collaborationMode}&effort=${settings.reasoningEffort}`
+    ? `&model=${encodeURIComponent(settings.model ?? '')}&mode=${settings.collaborationMode}&effort=${settings.reasoningEffort ?? ''}`
     : '';
   return `/thread?threadId=${encodeURIComponent(threadId)}${options}` as RelativePathString;
 }

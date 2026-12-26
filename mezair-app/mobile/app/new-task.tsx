@@ -2,7 +2,18 @@ import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import * as Haptics from 'expo-haptics';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import type { ChatAttachmentInput } from '../../src/shared/types';
+import { PasteImage } from '@/components/paste-image';
+import { MAX_ATTACHMENT_COUNT } from '@/lib/pasted-image';
 import { ChatSettingsPicker, Choices } from '@/components/chat-settings';
 import {
   ActionButton,
@@ -21,6 +32,7 @@ export default function NewTaskScreen() {
   const { overview, startWorkflow, selectWorkspace, selectedWorkspaceId } = useCompanion();
   const inputRef = useRef<TextInput>(null);
   const [draft, setDraft] = useState(() => loadNewTaskDraft().text);
+  const [images, setImages] = useState<ChatAttachmentInput[]>([]);
   const [settings, setSettings] = useState(() => loadNewTaskDraft().settings);
   const [chosenWorkspaceId, setChosenWorkspaceId] = useState(params.workspaceId);
   const [reposOff, setReposOff] = useState<{ workspaceId?: string; ids: string[] }>({ ids: [] });
@@ -75,21 +87,28 @@ export default function NewTaskScreen() {
   };
 
   const submit = async () => {
-    const message = draft.trim();
+    const message =
+      draft.trim() ||
+      (images.length ? (images.length === 1 ? 'Review this image.' : 'Review these images.') : '');
     if (!message || !workspaceId || !detail || blocked || submitting) return;
     setSubmitting(true);
     setError(null);
     try {
+      const options = chatRequestOptions(settings, provider);
       const result = await startWorkflow({
         message,
+        attachments: images,
         workspaceId,
         repoIds,
-        ...chatRequestOptions(settings, provider),
+        ...options,
       });
       setDraft('');
-      saveNewTaskDraft({ text: '', settings });
+      setSettings({ collaborationMode: 'default' });
+      saveNewTaskDraft({ text: '', settings: { collaborationMode: 'default' } });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      router.replace(threadHref(result.thread.id, settings));
+      router.replace(
+        threadHref(result.thread.id, { ...options, collaborationMode: settings.collaborationMode }),
+      );
     } catch (err) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setError(err instanceof Error ? err.message : 'Could not start this task. Try again.');
@@ -122,7 +141,52 @@ export default function NewTaskScreen() {
         }}
       />
       <View style={{ gap: 8 }}>
-        <Text style={labelStyle}>What should Mezair do?</Text>
+        <View
+          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+        >
+          <Text style={labelStyle}>What should Mezair do?</Text>
+          {!submitting && images.length < MAX_ATTACHMENT_COUNT && (
+            <PasteImage
+              onError={setError}
+              onImage={(image) => {
+                setError(null);
+                setImages((current) => [...current, image].slice(0, MAX_ATTACHMENT_COUNT));
+              }}
+            />
+          )}
+        </View>
+        {images.length > 0 && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {images.map((image, i) => (
+              <Pressable
+                key={image.id}
+                disabled={submitting}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove image ${i + 1}`}
+                onPress={() =>
+                  setImages((current) => current.filter((item) => item.id !== image.id))
+                }
+              >
+                <Image
+                  source={{ uri: image.dataUrl }}
+                  style={{ width: 60, height: 60, borderRadius: 8 }}
+                />
+                <MaterialIcons
+                  name="cancel"
+                  size={20}
+                  color={colors.ink}
+                  style={{
+                    position: 'absolute',
+                    right: 0,
+                    top: 0,
+                    backgroundColor: colors.surface,
+                    borderRadius: 10,
+                  }}
+                />
+              </Pressable>
+            ))}
+          </View>
+        )}
         <TextInput
           ref={inputRef}
           accessibilityLabel="Task instructions"
@@ -143,7 +207,7 @@ export default function NewTaskScreen() {
             },
           ]}
         />
-        {!draft.trim() && (overview?.quickActions.length ?? 0) > 0 && (
+        {!draft.trim() && !images.length && (overview?.quickActions.length ?? 0) > 0 && (
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -223,7 +287,7 @@ export default function NewTaskScreen() {
 
       <Choices
         title="Mode"
-        choices={['Plan', 'Build']}
+        choices={['Build', 'Plan']}
         selected={settings.collaborationMode === 'plan' ? 'Plan' : 'Build'}
         select={(choice) =>
           setSettings((current) => ({
@@ -238,7 +302,7 @@ export default function NewTaskScreen() {
         }
       />
 
-      {(error || (blocked && draft.trim())) && (
+      {(error || (blocked && (draft.trim() || images.length > 0))) && (
         <Text
           accessibilityLiveRegion="polite"
           selectable
@@ -249,7 +313,9 @@ export default function NewTaskScreen() {
       )}
       <ActionButton
         label={submitting ? 'Starting…' : `Start${provider ? ` with ${provider.label}` : ' task'}`}
-        disabled={submitting || !draft.trim() || !detail || Boolean(blocked)}
+        disabled={
+          submitting || (!draft.trim() && images.length === 0) || !detail || Boolean(blocked)
+        }
         onPress={() => void submit()}
         style={{
           minHeight: 52,

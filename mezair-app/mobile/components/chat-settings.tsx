@@ -12,10 +12,10 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getCodexModelOption, resolveCodexReasoningEffort } from '../../src/shared/codex-models';
 import type { AgentProvider, MobileProviderOption } from '../../src/shared/types';
 import { useCompanion } from '@/contexts/companion-context';
 import {
+  chatReasoning,
   chooseProvider,
   effectiveProvider,
   selectedModel,
@@ -52,6 +52,7 @@ export function ChatSettingsPicker({
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState<'agent' | 'model' | null>(null);
   const [query, setQuery] = useState('');
   const insets = useSafeAreaInsets();
   const provider = effectiveProvider(value, providers, defaultProvider);
@@ -67,37 +68,30 @@ export function ChatSettingsPicker({
       setRefreshing(false);
     }
   };
-  const catalogue = provider?.available ? provider.models : [];
-  // The host may be running a model its catalogue does not list. Show it rather than "Default".
-  const models =
-    currentModel && provider?.available && !catalogue.some(({ id }) => id === currentModel)
-      ? [{ id: currentModel, label: currentModel }, ...catalogue]
-      : catalogue;
-  const modelId = selectedModel(value, provider) ?? currentModel;
+  const models = provider?.available ? provider.models : [];
+  const explicit = selectedModel(value, provider);
+  const modelId = explicit ?? currentModel ?? provider?.defaultModel;
   const model = models.find((option) => option.id === modelId);
-  const defaultModel = models.find((option) => option.id === provider?.defaultModel);
-  const modelLabel = model?.label ?? 'Default model';
-  const efforts =
-    provider?.available && provider.reasoningEfforts.length
-      ? (getCodexModelOption(modelId ?? provider.defaultModel)?.supportedReasoningEfforts ??
-        provider.reasoningEfforts)
-      : [];
+  const modelLabel = model?.label ?? (modelId || 'Computer default');
+  const { efforts, selected } = chatReasoning(value, provider);
   const mode = value.collaborationMode === 'plan' ? 'Plan' : 'Build';
   const agentLabel = legacy ? 'Computer default' : (provider?.label ?? 'Choose agent');
-  const summary = [
-    prominent ? null : mode,
-    efforts.length ? `${effortLabel(value.reasoningEffort)} reasoning` : null,
-  ]
+  const summary = [prominent ? null : mode, selected ? `${effortLabel(selected)} reasoning` : null]
     .filter(Boolean)
     .join(' · ');
   const needle = query.trim().toLowerCase();
-  const visibleModels = [...(currentModel ? [] : [{ id: '', label: 'Default' }]), ...models].filter(
-    (option) => !needle || option.label.toLowerCase().includes(needle),
+  const visibleModels = models.filter(
+    (option) =>
+      !needle || [option.label, option.id].some((text) => text.toLowerCase().includes(needle)),
   );
-
+  const toggle = (section: 'agent' | 'model' | null) => {
+    Keyboard.dismiss();
+    setExpanded(expanded === section ? null : section);
+    setQuery('');
+  };
   const close = () => {
     setOpen(false);
-    setQuery('');
+    toggle(null);
   };
   const update = (next: ChatSettings) => {
     void Haptics.selectionAsync();
@@ -167,19 +161,11 @@ export function ChatSettingsPicker({
             </Pressable>
           </View>
           <ScrollView
+            automaticallyAdjustKeyboardInsets
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
-            contentContainerStyle={{ padding: 20, gap: 24, paddingBottom: insets.bottom + 20 }}
+            contentContainerStyle={{ padding: 20, gap: 18, paddingBottom: insets.bottom + 20 }}
           >
-            <Pressable
-              accessibilityRole="button"
-              disabled={refreshing}
-              onPress={() => void refresh()}
-            >
-              <Text style={{ color: colors.blue }}>
-                {refreshing ? 'Checking agents and models…' : 'Refresh agents and models'}
-              </Text>
-            </Pressable>
             {hostStatus === 'unreachable' && (
               <Text style={styles.note}>
                 Couldn’t reach your computer. Agent availability may be out of date.
@@ -195,35 +181,99 @@ export function ChatSettingsPicker({
               )
             ) : (
               <Group title="Agent" note={providerLock}>
+                <Selector
+                  label={agentLabel}
+                  expanded={expanded === 'agent'}
+                  onPress={() => toggle('agent')}
+                />
                 {providers.length === 0 && (
                   <Text style={[styles.note, { padding: 14 }]}>
                     Turn on an agent in Settings on your computer.
                   </Text>
                 )}
-                {providers.map((option) => {
-                  const checked = option.id === provider?.id;
-                  const disabled = !option.available || (Boolean(providerLock) && !checked);
-                  return (
-                    <Option
-                      key={option.id}
-                      label={option.label}
-                      detail={option.available ? undefined : option.unavailableReason}
-                      checked={checked}
-                      disabled={disabled}
-                      onPress={() => {
-                        setQuery('');
-                        update(chooseProvider({ ...value, provider: provider?.id }, option.id));
-                      }}
-                    />
-                  );
-                })}
+                {(expanded === 'agent' || !provider || !provider.available) &&
+                  providers.map((option) => {
+                    const checked = option.id === provider?.id;
+                    const disabled = !option.available || (Boolean(providerLock) && !checked);
+                    return (
+                      <Option
+                        key={option.id}
+                        label={option.label}
+                        detail={option.available ? undefined : option.unavailableReason}
+                        checked={checked}
+                        disabled={disabled}
+                        onPress={() => {
+                          toggle(null);
+                          if (checked) return;
+                          update(chooseProvider({ ...value, provider: provider?.id }, option.id));
+                        }}
+                      />
+                    );
+                  })}
+              </Group>
+            )}
+            {provider?.available && (
+              <Group
+                title="Model"
+                note={
+                  currentModel && !model
+                    ? 'This thread uses a model outside the current list. Choose a model to switch.'
+                    : undefined
+                }
+              >
+                <Selector
+                  label={modelLabel}
+                  detail={!explicit && !currentModel && modelId ? 'Computer default' : undefined}
+                  expanded={expanded === 'model'}
+                  onPress={() => toggle('model')}
+                />
+                {expanded === 'model' && (
+                  <>
+                    {models.length > SEARCH_FROM && (
+                      <TextInput
+                        accessibilityLabel="Search models"
+                        value={query}
+                        onChangeText={setQuery}
+                        placeholder="Search models"
+                        placeholderTextColor={colors.faint}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={[inputStyle, { margin: 10 }]}
+                      />
+                    )}
+                    {visibleModels.map((option) => (
+                      <Option
+                        key={option.id}
+                        label={option.label}
+                        detail={
+                          option.id === provider.defaultModel ? 'Computer default' : undefined
+                        }
+                        checked={modelId === option.id}
+                        onPress={() => {
+                          toggle(null);
+                          if (option.id === modelId) return;
+                          const next = { ...value, provider: provider.id, model: option.id };
+                          update({
+                            ...next,
+                            reasoningEffort: chatReasoning(next, provider).selected,
+                          });
+                        }}
+                      />
+                    ))}
+                    {visibleModels.length === 0 && (
+                      <Text style={[styles.note, { padding: 14 }]}>
+                        {needle ? 'No models match.' : 'No other models reported by your computer.'}
+                      </Text>
+                    )}
+                  </>
+                )}
               </Group>
             )}
             {/* A new task shows the mode on the form itself. */}
             {!prominent && (
               <Choices
                 title="Mode"
-                choices={['Plan', 'Build']}
+                choices={['Build', 'Plan']}
                 selected={mode}
                 select={(choice) =>
                   update({ ...value, collaborationMode: choice === 'Plan' ? 'plan' : 'default' })
@@ -235,52 +285,25 @@ export function ChatSettingsPicker({
                 }
               />
             )}
-            {efforts.length > 0 && (
+            {selected && (
               <Choices
                 title="Reasoning"
                 choices={efforts}
-                selected={value.reasoningEffort}
+                selected={selected}
                 labelFor={effortLabel}
                 select={(reasoningEffort) => update({ ...value, reasoningEffort })}
               />
             )}
-            {provider?.available && (
-              <Group title="Model">
-                {models.length > SEARCH_FROM && (
-                  <TextInput
-                    accessibilityLabel="Search models"
-                    value={query}
-                    onChangeText={setQuery}
-                    placeholder="Search models"
-                    placeholderTextColor={colors.faint}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={[inputStyle, { margin: 10 }]}
-                  />
-                )}
-                {visibleModels.map((option) => (
-                  <Option
-                    key={option.id}
-                    label={option.label}
-                    detail={option.id ? undefined : defaultModel?.label}
-                    checked={(modelId ?? '') === option.id}
-                    onPress={() =>
-                      update({
-                        ...value,
-                        provider: provider.id,
-                        model: option.id || undefined,
-                        reasoningEffort: efforts.length
-                          ? resolveCodexReasoningEffort(option.id, value.reasoningEffort)
-                          : value.reasoningEffort,
-                      })
-                    }
-                  />
-                ))}
-                {visibleModels.length === 0 && (
-                  <Text style={[styles.note, { padding: 14 }]}>No models match.</Text>
-                )}
-              </Group>
-            )}
+            <Pressable
+              accessibilityRole="button"
+              style={{ minHeight: 44, justifyContent: 'center' }}
+              disabled={refreshing}
+              onPress={() => void refresh()}
+            >
+              <Text style={{ color: colors.blue }}>
+                {refreshing ? 'Checking agents and models…' : 'Refresh agents and models'}
+              </Text>
+            </Pressable>
           </ScrollView>
         </View>
       </Modal>
@@ -297,6 +320,37 @@ function Group({ title, note, children }: { title: string; note?: string; childr
       {note && <Text style={styles.note}>{note}</Text>}
       <View style={styles.group}>{children}</View>
     </View>
+  );
+}
+
+function Selector({
+  label,
+  detail,
+  expanded,
+  onPress,
+}: {
+  label: string;
+  detail?: string;
+  expanded: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      onPress={onPress}
+      style={styles.option}
+    >
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.optionLabel, { fontWeight: '600' }]}>{label}</Text>
+        {detail && <Text style={styles.optionDetail}>{detail}</Text>}
+      </View>
+      <MaterialIcons
+        name={expanded ? 'expand-less' : 'expand-more'}
+        size={22}
+        color={colors.blue}
+      />
+    </Pressable>
   );
 }
 

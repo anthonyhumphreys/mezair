@@ -1206,10 +1206,10 @@ describe('ACP session parity (cursor/devin)', () => {
   it('keeps a Codex session on its own model when the desktop default is Claude', async () => {
     Object.assign(mocks.settings, { llmProvider: 'claude', openaiModel: 'opus' });
     const proc = createFakeAcpProcess();
-    const session = await startAcpSession(proc, { provider: 'codex', model: 'gpt-6.3-astra' });
+    const session = await startAcpSession(proc, { provider: 'codex', model: 'gpt-6.2-sol' });
     await sendMessage(session.id, 'from the phone', [], { companion: true });
     expect(writtenRequests(proc, 'turn/start').at(-1)?.params).toMatchObject({
-      model: 'gpt-6.3-astra',
+      model: 'gpt-6.2-sol',
     });
   });
 
@@ -1218,7 +1218,7 @@ describe('ACP session parity (cursor/devin)', () => {
     const proc = createFakeAcpProcess();
     await startAcpSession(proc, { provider: 'codex' });
     expect(writtenRequests(proc, 'thread/start').at(-1)?.params).toMatchObject({
-      model: 'gpt-5.6-sol',
+      model: 'gpt-6.3-astra',
     });
   });
 

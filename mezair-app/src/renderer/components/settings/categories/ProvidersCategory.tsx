@@ -16,7 +16,11 @@ import type {
   ReasoningEffort,
 } from '../../../../shared/types';
 import { supportsThreadAssist } from '../../../../shared/types';
-import { DEFAULT_CODEX_MODEL, resolveModelReasoningEffort } from '../../../../shared/codex-models';
+import {
+  codexChatDefault,
+  DEFAULT_CODEX_MODEL,
+  resolveModelReasoningEffort,
+} from '../../../../shared/codex-models';
 import { AzureCliSetup } from '../../shared/AzureCliSetup';
 import { SettingsLink } from '../../shared/SettingsLink';
 import { azureEndpoint } from '../../../../shared/azure-endpoint';
@@ -294,7 +298,9 @@ export function ProvidersCategory() {
   }, [agyEnabled, refreshAgyStatus]);
 
   const selectedModelId =
-    settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL);
+    provider === 'codex'
+      ? codexChatDefault(settings.openaiModel ?? DEFAULT_CODEX_MODEL, codexStatus?.models)
+      : (settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL));
   const modelOptions = buildChatModelOptions(
     enabledProviders,
     provider,

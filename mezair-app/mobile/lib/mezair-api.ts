@@ -1,5 +1,16 @@
 import { isAgentProvider } from '../../src/shared/agent-providers';
-import { isReasoningEffort } from '../../src/shared/codex-models';
+import {
+  isReasoningEffort,
+  visibleCodexModels,
+  codexChatDefault,
+  legacyCodexReasoning,
+  NO_CODEX_MODELS,
+  modelReasoningOptions,
+} from '../../src/shared/codex-models';
+import {
+  MAX_ATTACHMENT_BYTES as MAX_CHAT_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_COUNT as MAX_CHAT_ATTACHMENTS,
+} from './pasted-image';
 import { createConditionalReads } from './mesh-conditional-reads';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
@@ -91,8 +102,6 @@ const CONNECTIONS_KEY = 'mezair.mobile.connections.v2';
 export const COMPANION_CONNECTIONS_KEY = CONNECTIONS_KEY;
 const COMPANION_REQUEST_TIMEOUT_MS = 12_000;
 const CHAT_ATTACHMENT_CHUNK_BYTES = 256 * 1024;
-const MAX_CHAT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-const MAX_CHAT_ATTACHMENTS = 10;
 const MAX_CHAT_ATTACHMENT_BATCH_BYTES = 75 * 1024 * 1024;
 const MAX_INLINE_ATTACHMENT_DATA_URL_CHARS = 350 * 1024;
 const stagedAttachmentBatches = new Map<string, Map<string, string>>();
@@ -1466,20 +1475,48 @@ function normalizeProviders(raw: unknown): MobileOverview['providers'] {
   if (!Array.isArray(raw)) return undefined;
   return raw.flatMap((item): MobileProviderOption[] => {
     if (!isRecord(item) || !isAgentProvider(item.id) || typeof item.label !== 'string') return [];
+    const advertised = arrayValue(item.models).flatMap((model) => {
+      if (!isRecord(model) || typeof model.id !== 'string' || typeof model.label !== 'string')
+        return [];
+      const capabilities = Array.isArray(model.supportedReasoningEfforts)
+        ? modelReasoningOptions(model.supportedReasoningEfforts, model.defaultReasoningEffort)
+        : item.id === 'codex'
+          ? legacyCodexReasoning(model.id)
+          : undefined;
+      return [
+        {
+          id: model.id,
+          label: model.label,
+          ...(model.hidden === true ? { hidden: true } : {}),
+          ...(capabilities
+            ? {
+                supportedReasoningEfforts: capabilities.supportedReasoningEfforts,
+                defaultReasoningEffort: capabilities.defaultReasoningEffort,
+              }
+            : {}),
+        },
+      ];
+    });
+    const preferred = stringValue(item.defaultModel, '');
+    const codex = item.id === 'codex';
+    const models = codex ? visibleCodexModels(advertised) : advertised;
+    const noCurrentModels = codex && advertised.length > 0 && !models.length;
     return [
       {
         id: item.id,
         label: item.label,
-        available: item.available === true,
+        available: item.available === true && !noCurrentModels,
         ...(typeof item.unavailableReason === 'string'
           ? { unavailableReason: item.unavailableReason }
+          : noCurrentModels
+            ? { unavailableReason: NO_CODEX_MODELS }
+            : {}),
+        defaultModel:
+          codex && advertised.length ? codexChatDefault(preferred, advertised) : preferred,
+        models,
+        ...(isReasoningEffort(item.defaultReasoningEffort)
+          ? { defaultReasoningEffort: item.defaultReasoningEffort }
           : {}),
-        defaultModel: stringValue(item.defaultModel, ''),
-        models: arrayValue(item.models).flatMap((model) =>
-          isRecord(model) && typeof model.id === 'string' && typeof model.label === 'string'
-            ? [{ id: model.id, label: model.label }]
-            : [],
-        ),
         reasoningEfforts: arrayValue(item.reasoningEfforts).filter(isReasoningEffort),
       },
     ];

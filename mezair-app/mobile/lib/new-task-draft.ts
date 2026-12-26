@@ -7,7 +7,7 @@ export interface NewTaskDraft {
 
 let saved: NewTaskDraft = {
   text: '',
-  settings: { collaborationMode: 'plan', reasoningEffort: 'medium' },
+  settings: { collaborationMode: 'default' },
 };
 
 /** Closing the sheet by accident must not lose the instructions or the chosen agent. */

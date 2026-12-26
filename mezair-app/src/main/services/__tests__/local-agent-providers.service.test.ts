@@ -26,12 +26,19 @@ beforeEach(async () => {
   mocks.settings.mockReturnValue({
     llmProvider: 'codex',
     enabledLlmProviders: ['codex', 'claude', 'cursor', 'agy'],
-    openaiModel: 'gpt-5.6-sol',
+    openaiModel: 'gpt-6.3-astra',
     openaiApiKey: 'secret-do-not-return',
   });
   mocks.codex.mockResolvedValue({
     installed: true,
-    models: [{ id: 'gpt-5.6-sol', displayName: 'Sol' }],
+    models: [
+      {
+        id: 'gpt-6.3-astra',
+        displayName: 'Astra',
+        supportedReasoningEfforts: ['medium', 'persistent'],
+        defaultReasoningEffort: 'medium',
+      },
+    ],
   });
   mocks.claude.mockResolvedValue({ installed: true, authenticated: false, models: [] });
   mocks.cursor.mockResolvedValue({
@@ -49,13 +56,59 @@ describe('companion providers', () => {
 
     await vi.waitFor(() => expect(mocks.emit).toHaveBeenCalledWith('sessions'));
     const [codex, claude, cursor] = service.listCompanionProviders();
-    expect(codex).toMatchObject({ available: true, defaultModel: 'gpt-5.6-sol' });
+    expect(codex).toMatchObject({ available: true, defaultModel: 'gpt-6.3-astra' });
     expect(claude).toMatchObject({ available: false, label: 'Claude Code', reasoningEfforts: [] });
     expect(claude?.unavailableReason).toContain('sign in');
     expect(cursor?.models.length).toBeLessThanOrEqual(41);
     expect(cursor?.models[0]).toEqual({ id: 'auto', label: 'Use CLI default' });
     expect(JSON.stringify(service.listCompanionProviders())).not.toContain('secret');
     expect(mocks.codex).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not advertise a Codex provider with only retired or hidden models', async () => {
+    mocks.codex.mockResolvedValue({
+      installed: true,
+      models: [{ id: 'gpt-5.6-sol' }, { id: 'private', hidden: true }],
+    });
+    await service.refreshCompanionProviders();
+    expect(service.listCompanionProviders()[0]).toMatchObject({
+      available: false,
+      models: [],
+      defaultModel: '',
+      unavailableReason: expect.stringContaining('No current Codex models'),
+    });
+  });
+
+  it('keeps desktop preferences separate from individual model capabilities', async () => {
+    mocks.settings.mockReturnValue({
+      ...mocks.settings(),
+      openaiModel: 'gpt-5.6-sol',
+      reasoningLevel: 'high',
+    });
+    mocks.codex.mockResolvedValue({
+      installed: true,
+      models: [
+        { id: 'gpt-5.6-sol', displayName: 'Old' },
+        { id: 'private', hidden: true },
+        { id: 'gpt-6.2-sol', displayName: 'Sol', supportedReasoningEfforts: ['low'] },
+        {
+          id: 'gpt-6.3-astra',
+          displayName: 'Astra',
+          supportedReasoningEfforts: ['high', 'persistent'],
+          defaultReasoningEffort: 'high',
+        },
+      ],
+    });
+    await service.refreshCompanionProviders();
+    const [codex] = service.listCompanionProviders();
+    expect(codex).toMatchObject({
+      defaultModel: 'gpt-6.3-astra',
+      defaultReasoningEffort: 'high',
+      models: [
+        { id: 'gpt-6.3-astra', supportedReasoningEfforts: ['high', 'persistent'] },
+        { id: 'gpt-6.2-sol', supportedReasoningEfforts: ['low'] },
+      ],
+    });
   });
 
   it('refreshes sign-in and models on demand, sharing concurrent probes', async () => {
@@ -75,7 +128,15 @@ describe('companion providers', () => {
   it('does not restore hidden models from the configured default or bundled list', async () => {
     mocks.codex.mockResolvedValue({
       installed: true,
-      models: [{ id: 'gpt-5.6-sol', displayName: 'Sol', hidden: true }],
+      models: [
+        {
+          id: 'gpt-6.3-astra',
+          displayName: 'Astra',
+          supportedReasoningEfforts: ['medium', 'persistent'],
+          defaultReasoningEffort: 'medium',
+          hidden: true,
+        },
+      ],
     });
     await service.refreshCompanionProviders();
     expect(service.listCompanionProviders()[0]?.models).toEqual([]);

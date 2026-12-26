@@ -67,17 +67,18 @@ describe('buildChatModelOptions', () => {
     ]);
     expect(buildChatModelOptions(['llmgateway'], 'llmgateway', '', null, null)).toEqual([]);
   });
-  it('uses docs-backed Codex models when the local catalog is unavailable', () => {
-    const options = buildChatModelOptions(['codex'], 'codex', 'gpt-5.6-sol', null, null);
+  it('uses bundled Codex models when the local catalog is unavailable', () => {
+    const options = buildChatModelOptions(['codex'], 'codex', 'gpt-6.3-astra', null, null);
 
     expect(options[0]).toMatchObject({
       provider: 'codex',
-      id: 'gpt-5.6-sol',
-      label: '5.6 Sol',
+      id: 'gpt-6.3-astra',
+      label: 'GPT-6.3 Astra',
       defaultReasoningEffort: 'medium',
     });
     expect(options[0].supportedReasoningEfforts).toContain('ultra');
-    expect(options[0].supportedReasoningEfforts).not.toContain('persistent');
+    expect(options[0].supportedReasoningEfforts).toContain('persistent');
+    expect(options[0].supportedReasoningEfforts).not.toContain('minimal');
   });
 
   it.each([
@@ -125,7 +126,7 @@ describe('buildChatModelOptions', () => {
   );
 
   it('keeps Cursor selectable as a secondary provider when its catalog is unavailable', () => {
-    const options = buildChatModelOptions(['codex', 'cursor'], 'codex', 'gpt-5.6-sol', null, {
+    const options = buildChatModelOptions(['codex', 'cursor'], 'codex', 'gpt-6.3-astra', null, {
       installed: true,
       models: [],
       error: 'Cursor models unavailable',
@@ -160,7 +161,7 @@ describe('buildChatModelOptions', () => {
       label: 'deployment-review',
       description: 'Custom model or deployment selected under Settings → Providers & models.',
     });
-    expect(options.some((option) => option.id === 'gpt-5.6-sol')).toBe(true);
+    expect(options.some((option) => option.id === 'gpt-6.3-astra')).toBe(true);
   });
 
   it('carries provider-advertised service tiers into the chat model capability', () => {
@@ -169,8 +170,8 @@ describe('buildChatModelOptions', () => {
       configuredForFoundry: false,
       models: [
         {
-          id: 'gpt-5.6-sol',
-          displayName: 'GPT-5.6 Sol',
+          id: 'gpt-6.3-astra',
+          displayName: 'GPT-6.3 Astra',
           hidden: false,
           supportedReasoningEfforts: ['low', 'medium', 'high'],
           serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Faster provider service.' }],
@@ -179,7 +180,7 @@ describe('buildChatModelOptions', () => {
     };
 
     expect(
-      buildChatModelOptions(['codex'], 'codex', 'gpt-5.6-sol', codexStatus, null)[0].serviceTiers,
+      buildChatModelOptions(['codex'], 'codex', 'gpt-6.3-astra', codexStatus, null)[0].serviceTiers,
     ).toEqual([{ id: 'priority', name: 'Fast', description: 'Faster provider service.' }]);
   });
 
@@ -192,19 +193,19 @@ describe('buildChatModelOptions', () => {
     const options = buildChatModelOptions(
       ['codex', 'cursor'],
       'codex',
-      'gpt-5.6-sol',
+      'gpt-6.3-astra',
       null,
       cursorStatus,
     );
 
     expect(
-      options.some((option) => option.provider === 'codex' && option.id === 'gpt-5.6-sol'),
+      options.some((option) => option.provider === 'codex' && option.id === 'gpt-6.3-astra'),
     ).toBe(true);
     expect(
       options.some((option) => option.provider === 'cursor' && option.id === 'cursor-auto'),
     ).toBe(true);
     expect(
-      options.some((option) => option.provider === 'cursor' && option.id === 'gpt-5.6-sol'),
+      options.some((option) => option.provider === 'cursor' && option.id === 'gpt-6.3-astra'),
     ).toBe(false);
   });
 
@@ -251,7 +252,7 @@ describe('buildChatModelOptions', () => {
     const options = buildChatModelOptions(
       ['codex', 'devin'],
       'codex',
-      'gpt-5.6-sol',
+      'gpt-6.3-astra',
       null,
       null,
       null,

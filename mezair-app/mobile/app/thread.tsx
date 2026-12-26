@@ -47,7 +47,7 @@ import {
 } from '@/lib/chat-timeline';
 import { threadHref, useRootPush } from '@/lib/routes';
 import { agentProviderLabel } from '../../src/shared/agent-providers';
-import { resolveCodexReasoningEffort } from '../../src/shared/codex-models';
+import { isReasoningEffort } from '../../src/shared/codex-models';
 
 const AWAY_FROM_LATEST = 320;
 const NO_REPOS: string[] = [];
@@ -88,7 +88,7 @@ function ChatThread() {
   const [choices, setChoices] = useState<ThreadChoices>(() => ({
     model: model || undefined,
     collaborationMode: mode === 'plan' ? 'plan' : 'default',
-    reasoningEffort: effort ? resolveCodexReasoningEffort(model, effort) : undefined,
+    reasoningEffort: isReasoningEffort(effort) ? effort : undefined,
   }));
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
 
@@ -132,7 +132,8 @@ function ChatThread() {
 
   const deliver = async (message: OptimisticMessage) => {
     if (!thread) return;
-    const options = message.options ?? chatRequestOptions(settings, provider);
+    const options =
+      message.options ?? chatRequestOptions(settings, provider, handoff ? 'start' : 'thread');
     const input = { ...message.input, ...options };
     const target = providers?.find((candidate) => candidate.id === options.provider);
     const route = sendRoute({

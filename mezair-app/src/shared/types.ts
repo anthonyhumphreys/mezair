@@ -1792,7 +1792,15 @@ export interface MobileProviderOption {
   available: boolean;
   unavailableReason?: string;
   defaultModel: string;
-  models: Array<{ id: string; label: string }>;
+  models: Array<{
+    id: string;
+    label: string;
+    /** Absent on older hosts. An empty list means no adjustable reasoning. */
+    supportedReasoningEfforts?: ReasoningEffort[];
+    defaultReasoningEffort?: ReasoningEffort;
+  }>;
+  /** Desktop preference, subject to the selected model's capabilities. */
+  defaultReasoningEffort?: ReasoningEffort;
   /** Empty when the provider does not accept an effort per message. */
   reasoningEfforts: ReasoningEffort[];
 }

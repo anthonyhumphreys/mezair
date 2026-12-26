@@ -103,6 +103,46 @@ describe('mergeLiveAssistantSegments', () => {
     { id: latest.id, role: 'assistant', content: latest.content, timestamp: '5' },
   ]);
 
+  it('places unsaved commentary before a delegation and an already saved tool on reopen', () => {
+    const at = (second: number) => new Date(second * 1000).toISOString();
+    const saved = chatMessagesToEntries([
+      { id: 'u', role: 'user', content: 'Review', timestamp: at(0) },
+      {
+        id: 't',
+        role: 'system',
+        content: 'Read',
+        timestamp: at(3),
+        event: { type: 'tool_call', itemId: 'read' },
+      },
+      { id: 'a', role: 'assistant', content: 'Checking', timestamp: at(4) },
+    ]);
+    const reopened = mergeLiveAssistantSegments(
+      saved,
+      [
+        { id: 'c', content: 'Requesting review', phase: 'progress', createdAt: at(1) },
+        { id: 'a', content: 'Checking now', phase: 'final', createdAt: at(4) },
+      ],
+      null,
+    );
+    const [turn] = composeChatTurns(reopened, { active: true });
+    expect(mergeHydratedHistory(saved, saved, reopened).map((row) => row.kind)).toEqual([
+      'user',
+      'assistant',
+      'event',
+      'assistant',
+    ]);
+    const runs = [{ id: 'review', createdAt: at(2) }] as NonNullable<
+      Parameters<typeof buildChatTurnTimeline>[1]
+    >;
+    expect(buildChatTurnTimeline(turn, runs).map((row) => row.kind)).toEqual([
+      'answer',
+      'delegation',
+      'work',
+      'answer',
+    ]);
+    expect(turn.answer?.content).toBe('Checking now');
+  });
+
   it('keeps cached replies outside the page out of the latest turn, including after loading earlier messages', () => {
     const current = mergeLiveAssistantSegments(page, [outline, latest], before);
     expect(composeChatTurns(current).at(-1)?.answer?.content).toBe(latest.content);

@@ -12,7 +12,24 @@ function identity(entry: ChatEntry): string | undefined {
   return entry.historyId;
 }
 
-/** Re-hydration may resolve earlier requests. Keep live edits/removals and append only new live rows. */
+/** Preserve stored order and keep saved rows first on timestamp ties. */
+export function mergeUnsavedRows(saved: ChatEntry[], fresh: ChatEntry[]): ChatEntry[] {
+  if (!fresh.length) return saved;
+  const result: ChatEntry[] = [];
+  let cursor = 0;
+  for (const row of fresh) {
+    const at = row.timestamp ? Date.parse(row.timestamp) : NaN;
+    while (cursor < saved.length) {
+      const timestamp = saved[cursor].timestamp;
+      if (timestamp && Date.parse(timestamp) > at) break;
+      result.push(saved[cursor++]);
+    }
+    result.push(row);
+  }
+  return result.concat(saved.slice(cursor));
+}
+
+/** Re-hydration may resolve earlier requests. Keep live edits/removals and insert new live rows. */
 export function mergeHydratedHistory(
   hydrated: ChatEntry[],
   baseline: ChatEntry[],
@@ -39,11 +56,12 @@ export function mergeHydratedHistory(
     return [latest];
   });
   const included = new Set(result.map(identity).filter(Boolean));
+  const fresh: ChatEntry[] = [];
   for (const entry of current) {
     const key = identity(entry);
     if ((key && old.has(key)) || (key && included.has(key))) continue;
-    result.push(entry);
+    fresh.push(entry);
     if (key) included.add(key);
   }
-  return result;
+  return mergeUnsavedRows(result, fresh);
 }

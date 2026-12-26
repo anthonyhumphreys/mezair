@@ -80,7 +80,7 @@ import { agentEventLabel } from '../utils/agent-display';
 import { buildEmptyThreadLabel, buildThreadTitle } from '../utils/thread-display-title';
 import { shouldReplaceIntent } from '../utils/intent-revision';
 import type { ChatHistoryCursor, ChatHistoryPage } from '../../shared/history-pages';
-import { mergeHydratedHistory } from '../utils/merge-hydrated-history';
+import { mergeHydratedHistory, mergeUnsavedRows } from '../utils/merge-hydrated-history';
 
 export type ChatEntry = (
   | {
@@ -5075,7 +5075,9 @@ export function mergeLiveAssistantSegments(
       entries.push(liveEntry);
     } else entries[index] = liveEntry;
   }
-  return entries;
+  // Overlay by original index first, then interleave absent segments by first receipt.
+  const fresh = entries.splice(baseline.length);
+  return mergeUnsavedRows(entries, fresh);
 }
 
 function appendLiveAssistantSegment(

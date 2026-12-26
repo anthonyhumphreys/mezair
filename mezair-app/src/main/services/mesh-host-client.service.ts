@@ -18,6 +18,7 @@ import {
 } from '../../../cloud/contract/machine-route-policy.js';
 import {
   MESH_MACHINE_SESSION_REFRESH_INTERVAL_MS,
+  MESH_MACHINE_ACK_DELAY_MS,
   MESH_MACHINE_MAX_FRAME_BYTES,
   MESH_MACHINE_ROUTE_PATHS,
   MESH_MACHINE_SOCKET_SUBPROTOCOL,
@@ -545,6 +546,7 @@ export class MeshMachineSessionConnection {
   private terminated = false;
   private subscriptionRevision = 0;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private cursor: MeshMachineCursor | null = null;
   private readonly pending = new Map<string, PendingMachineRequest>();
   private readonly workspaces = new Set<string>();
@@ -802,11 +804,8 @@ export class MeshMachineSessionConnection {
           eventKind: payload.eventKind,
           payload: payload.payload,
         });
-        void this.sendControl({
-          kind: 'ack',
-          requestId: nextMeshMachineRequestId(),
-          cursor: this.cursor,
-        }).catch(() => this.finish(new Error('machine-ack-failed')));
+        // A consumer may have closed this session from its event callback.
+        if (!this.terminated) this.scheduleAck();
         return;
       case 'resnapshot-required':
         this.cursor = { epoch: payload.epoch, sequence: Math.max(0, payload.nextSequence - 1) };
@@ -919,6 +918,20 @@ export class MeshMachineSessionConnection {
     this.resolveReady();
   }
 
+  private scheduleAck(): void {
+    if (this.ackTimer !== null) return;
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = null;
+      if (this.cursor === null) return;
+      void this.sendControl({
+        kind: 'ack',
+        requestId: nextMeshMachineRequestId(),
+        cursor: this.cursor,
+      }).catch(() => this.finish(new Error('machine-ack-failed')));
+    }, MESH_MACHINE_ACK_DELAY_MS);
+    this.ackTimer.unref?.();
+  }
+
   private async sendControl(payload: MeshMachineClientPayload): Promise<void> {
     if (!this.readyState || this.terminated) throw new Error('machine-session-closed');
     const sequence = this.clientSequence;
@@ -984,6 +997,8 @@ export class MeshMachineSessionConnection {
   }
 
   private cleanup(): void {
+    if (this.ackTimer !== null) clearTimeout(this.ackTimer);
+    this.ackTimer = null;
     this.readyState = false;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
     this.refreshTimer = null;

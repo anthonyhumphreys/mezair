@@ -1,4 +1,6 @@
 import { recentPickups } from './companion-pickups.js';
+import { sendJson } from './companion-json.js';
+import { conditionalQuery, historyResponse, snapshotResponse } from './mesh-companion-reads.js';
 import { cachedWorkItemRows } from './workitem-context.service.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -1231,7 +1233,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
   if (req.method === 'GET' && url.pathname === '/api/overview') {
     if (url.searchParams.get('refreshProviders') === '1') await refreshCompanionProviders();
-    sendJson(res, 200, getMobileOverview(url.searchParams.get('workspaceId') ?? undefined));
+    const overview = getMobileOverview(url.searchParams.get('workspaceId') ?? undefined);
+    sendJson(res, 200, snapshotResponse(overview, conditionalQuery(url.searchParams)), req);
     return;
   }
 
@@ -1281,7 +1284,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (req.method === 'GET' && pathParts[0] === 'api' && pathParts[1] === 'chat') {
     const threadId = pathParts[3];
     if (pathParts[2] === 'threads' && threadId && pathParts[4] === 'history') {
-      sendJson(res, 200, loadChatHistory(threadId));
+      // HTTP has no frame limit, so a local network phone always gets one page.
+      const request = conditionalQuery(url.searchParams);
+      sendJson(res, 200, historyResponse(loadChatHistory(threadId), request, Infinity), req);
       return;
     }
     if (isChatAttachmentRoute(pathParts)) {
@@ -4641,11 +4646,6 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
   const text = Buffer.concat(chunks).toString('utf8');
   if (!text.trim()) return {} as T;
   return JSON.parse(text) as T;
-}
-
-function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
-  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(body));
 }
 
 function setCommonHeaders(req: IncomingMessage, res: ServerResponse): void {

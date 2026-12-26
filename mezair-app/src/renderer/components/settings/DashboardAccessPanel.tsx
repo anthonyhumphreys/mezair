@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import type { ReactNode } from 'react';
 import { Globe, Loader2, MonitorSmartphone, ShieldCheck } from 'lucide-react';
 import type {
@@ -114,9 +115,7 @@ export function DashboardAccessPanel(): ReactNode {
   }, []);
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 10_000);
-    return () => window.clearInterval(timer);
+    return pollWhileVisible(refresh, 10_000);
   }, [refresh]);
 
   const updateDraft = (requestId: string, update: Partial<ScopeDraft>): void => {

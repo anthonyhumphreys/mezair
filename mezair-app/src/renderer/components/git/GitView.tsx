@@ -1,5 +1,6 @@
 import { chatPromptPath } from '../../utils/sidebar-navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   GitBranch,
@@ -154,13 +155,15 @@ export function GitView() {
   // Auto-refresh every 5s
   useEffect(() => {
     if (!selectedRepoId) return;
-    const interval = setInterval(() => {
-      window.mezair.git
-        .status(selectedRepoId)
-        .then((status) => setStatusSnapshot({ repoId: selectedRepoId, status }))
-        .catch(() => {});
-    }, 5000);
-    return () => clearInterval(interval);
+    return pollWhileVisible(
+      () =>
+        window.mezair.git
+          .status(selectedRepoId)
+          .then((status) => setStatusSnapshot({ repoId: selectedRepoId, status }))
+          .catch(() => {}),
+      5000,
+      { immediate: false },
+    );
   }, [selectedRepoId]);
 
   const handleStage = async (paths: string[]) => {

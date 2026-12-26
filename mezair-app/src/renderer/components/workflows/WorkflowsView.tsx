@@ -15,6 +15,7 @@ import {
   orchestrationConfig,
 } from '../../../shared/workflow-orchestration';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Background,
@@ -399,13 +400,15 @@ export function WorkflowsView() {
       !runs.some((run) => ['queued', 'running', 'paused'].includes(run.status))
     )
       return;
-    const interval = window.setInterval(() => {
-      window.mezair.workflow
-        .listRuns(activeWorkspace.id)
-        .then(setRuns)
-        .catch(() => undefined);
-    }, 900);
-    return () => window.clearInterval(interval);
+    return pollWhileVisible(
+      () =>
+        window.mezair.workflow
+          .listRuns(activeWorkspace.id)
+          .then(setRuns)
+          .catch(() => undefined),
+      900,
+      { immediate: false },
+    );
   }, [activeWorkspace, runs]);
 
   const runtimeLayout = useMemo(

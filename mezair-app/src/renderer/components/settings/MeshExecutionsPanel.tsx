@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import type { ReactNode } from 'react';
 import {
   CheckCircle2,
@@ -142,9 +143,7 @@ export function MeshExecutionsPanel({
   }, [expandedJobId]);
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 15_000);
-    return () => window.clearInterval(timer);
+    return pollWhileVisible(refresh, 15_000);
   }, [refresh]);
 
   const handleExpand = async (jobId: string): Promise<void> => {

@@ -58,6 +58,8 @@ export const MESH_MACHINE_ROUTE_PATHS = {
 } as const;
 
 export const MESH_MACHINE_SESSION_REFRESH_INTERVAL_MS = 30_000;
+/** Acknowledgements are cumulative, so clients send one for each burst of events. */
+export const MESH_MACHINE_ACK_DELAY_MS = 1_000;
 export const MESH_MACHINE_SESSION_AUTHORIZATION_MAX_AGE_MS = 60_000;
 export const MESH_MACHINE_SESSION_TTL_MS = 60 * 60 * 1000;
 export const MESH_MACHINE_MAX_FRAME_BYTES = 512 * 1024;

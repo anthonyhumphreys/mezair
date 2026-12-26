@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadNewTaskDraft } from '../new-task-draft.ts';
+import { loadNewTaskDraft, saveNewTaskDraft, clearNewTaskDraft } from '../new-task-draft.ts';
 import {
   changedChoices,
   chatReasoning,
@@ -145,6 +145,37 @@ test('a newer saved selection replaces the choice made on this screen', () => {
   assert.equal(followThread(choices, { provider: 'codex' }), choices);
   const handoff = { ...choices, provider: 'claude', model: 'opus' };
   assert.equal(followThread(handoff, thread), handoff);
+});
+
+test('dismissing a draft keeps the screenshot until the task starts', () => {
+  const images = [{ id: 'screenshot' }];
+  saveNewTaskDraft({ ...loadNewTaskDraft(), text: 'Fix this', images });
+  assert.deepEqual(loadNewTaskDraft().images, images);
+  clearNewTaskDraft();
+  assert.deepEqual(loadNewTaskDraft(), {
+    text: '',
+    settings: { collaborationMode: 'default' },
+    images: [],
+  });
+});
+
+test('a removed model falls back only on a new task, never on an existing thread', () => {
+  const host = {
+    ...codex,
+    defaultModel: 'current',
+    models: [{ id: 'current', supportedReasoningEfforts: ['low'] }],
+  };
+  const stale = { ...settings, model: 'removed' };
+  assert.deepEqual(chatRequestOptions(stale, host), {
+    provider: 'codex',
+    collaborationMode: 'plan',
+    model: 'current',
+    reasoningEffort: 'low',
+  });
+  assert.deepEqual(chatRequestOptions(stale, host, 'thread'), {
+    provider: 'codex',
+    collaborationMode: 'plan',
+  });
 });
 
 test('new tasks start in Build and follow the desktop model and effort', () => {

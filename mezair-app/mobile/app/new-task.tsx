@@ -11,7 +11,6 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import type { ChatAttachmentInput } from '../../src/shared/types';
 import { PasteImage } from '@/components/paste-image';
 import { MAX_ATTACHMENT_COUNT } from '@/lib/pasted-image';
 import { ChatSettingsPicker, Choices } from '@/components/chat-settings';
@@ -22,8 +21,13 @@ import {
   screenStyle,
 } from '@/components/companion-ui';
 import { useCompanion } from '@/contexts/companion-context';
-import { chatRequestOptions, effectiveProvider, selectedRepoIds } from '@/lib/chat-options';
-import { loadNewTaskDraft, saveNewTaskDraft } from '@/lib/new-task-draft';
+import {
+  chatRequestOptions,
+  effectiveProvider,
+  selectedRepoIds,
+  settingsForStart,
+} from '@/lib/chat-options';
+import { clearNewTaskDraft, loadNewTaskDraft, saveNewTaskDraft } from '@/lib/new-task-draft';
 import { threadHref } from '@/lib/routes';
 import { needsWorkspaceSelection } from '@/lib/workspace-selection';
 
@@ -32,7 +36,7 @@ export default function NewTaskScreen() {
   const { overview, startWorkflow, selectWorkspace, selectedWorkspaceId } = useCompanion();
   const inputRef = useRef<TextInput>(null);
   const [draft, setDraft] = useState(() => loadNewTaskDraft().text);
-  const [images, setImages] = useState<ChatAttachmentInput[]>([]);
+  const [images, setImages] = useState(() => loadNewTaskDraft().images);
   const [settings, setSettings] = useState(() => loadNewTaskDraft().settings);
   const [chosenWorkspaceId, setChosenWorkspaceId] = useState(params.workspaceId);
   const [reposOff, setReposOff] = useState<{ workspaceId?: string; ids: string[] }>({ ids: [] });
@@ -40,8 +44,8 @@ export default function NewTaskScreen() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    saveNewTaskDraft({ text: draft, settings });
-  }, [draft, settings]);
+    saveNewTaskDraft({ text: draft, images, settings });
+  }, [draft, images, settings]);
 
   // Focusing during the opening transition scrolls the field under its header.
   useEffect(() => {
@@ -104,7 +108,8 @@ export default function NewTaskScreen() {
       });
       setDraft('');
       setSettings({ collaborationMode: 'default' });
-      saveNewTaskDraft({ text: '', settings: { collaborationMode: 'default' } });
+      setImages([]);
+      clearNewTaskDraft();
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       router.replace(
         threadHref(result.thread.id, { ...options, collaborationMode: settings.collaborationMode }),
@@ -278,7 +283,7 @@ export default function NewTaskScreen() {
         <Text style={labelStyle}>Agent</Text>
         <ChatSettingsPicker
           prominent
-          value={settings}
+          value={settingsForStart(settings, provider)}
           onChange={setSettings}
           providers={overview?.providers}
           defaultProvider={overview?.defaultProvider}

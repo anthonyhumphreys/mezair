@@ -31,6 +31,7 @@ import { useCompanion, useThreadHistory } from '@/contexts/companion-context';
 import {
   changedChoices,
   chatRequestOptions,
+  settingsForStart,
   effectiveProvider,
   followThread,
   sendRoute,
@@ -247,7 +248,7 @@ function ChatThread() {
     () => (
       <ChatSettingsPicker
         compact
-        value={settings}
+        value={handoff ? settingsForStart(settings, provider) : settings}
         onChange={changeSettings}
         currentModel={currentModel}
         providers={providers}
@@ -261,6 +262,8 @@ function ChatThread() {
       busy,
       changeSettings,
       currentModel,
+      handoff,
+      provider,
       overview?.defaultProvider,
       providers,
       settings,

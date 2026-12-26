@@ -88,10 +88,11 @@ export function resolveChatModelState(
   );
   const option = options.find((item) => item.provider === provider && item.id === model);
   const effort = resolved.reasoningEffort ?? defaults.reasoningEffort;
-  // Until the catalogue arrives it is unknown what the model supports, so trust the saved effort.
+  // Discovery can hide an existing Codex model. Keep the thread's saved effort in that case too.
   const catalogue = provider === 'llmgateway' ? defaults.llmGatewayStatus : defaults.codexStatus;
   const keepEffort =
-    isAcpAgentProvider(provider) || (!catalogue && resolved.reasoningEffort !== undefined);
+    isAcpAgentProvider(provider) ||
+    (resolved.reasoningEffort !== undefined && (!catalogue || (provider === 'codex' && !option)));
   return {
     provider,
     model,

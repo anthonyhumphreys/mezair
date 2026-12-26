@@ -103,6 +103,16 @@ export function selectedModel(settings: ChatSettings, provider?: MobileProviderO
     : undefined;
 }
 
+// A refreshed catalogue can retire a draft's choice. A running thread owns its selection.
+export function settingsForStart(
+  settings: ChatSettings,
+  provider?: MobileProviderOption,
+): ChatSettings {
+  return settings.model && provider?.available && !selectedModel(settings, provider)
+    ? { ...settings, model: undefined, reasoningEffort: undefined }
+    : settings;
+}
+
 // The sheet and the outgoing request must agree even if discovery changed mid-draft.
 export function chatReasoning(settings: ChatSettings, provider?: MobileProviderOption) {
   // An existing unlisted thread must not inherit a different model's controls.
@@ -128,6 +138,7 @@ export function chatRequestOptions(
   provider: MobileProviderOption | undefined,
   context: 'start' | 'thread' = 'start',
 ): Partial<ChatSettings> {
+  if (context === 'start') settings = settingsForStart(settings, provider);
   const { collaborationMode, reasoningEffort } = settings;
   if (!provider) return { collaborationMode, reasoningEffort };
   // A legacy host may omit an active thread's model. Don't silently switch it.

@@ -15,7 +15,6 @@ import {
 } from './SessionHandoff';
 import { ArrowRightLeft, Laptop, ArrowRight, X, CheckCircle2, Monitor } from 'lucide-react';
 import type {
-  HandoffRecord,
   HandoffState,
   SessionMeshState,
   SyncDevice,
@@ -92,14 +91,20 @@ function SessionOwnership({
   const [moveOpen, setMoveOpen] = useState(false);
   const [cloudAuthChoice, setCloudAuthChoice] =
     useState<RemoteCodexAccountAuthChoice>('codex-account');
-  const [moving, setMoving] = useState(false);
+  // Confirmation captures the route independently of the picker and subsequent polls.
+  const [submitted, setSubmitted] = useState<{
+    source: string;
+    destination: { name: string; worker: boolean };
+  } | null>(null);
+  const moving = submitted !== null;
   const [reviewTarget, setReviewTarget] = useState<string | null>(null);
   const [blockers, setBlockers] = useState<SyncHandoffBlocker[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
   const trigger = useRef<HTMLButtonElement>(null);
   const stateRequest = useRef(0);
-  const latestHandoff: HandoffRecord | undefined = meshState?.handoffs[0];
+  const current = meshState?.handoff;
+  const latestHandoff = current === 'unavailable' ? undefined : (current ?? undefined);
   const inFlight = latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state);
   const close = () => {
     setMoveOpen(false);
@@ -198,6 +203,13 @@ function SessionOwnership({
   useLayoutEffect(() => {
     if (unavailable || !pending) onVisibility(!unavailable);
   }, [unavailable, pending, onVisibility]);
+  if (unavailable && submitted) {
+    return (
+      <div className={containerClass}>
+        <HandoffRoute {...submitted} status="Waiting for handoff status" />
+      </div>
+    );
+  }
   if (unavailable) return null;
   if (pending) return previouslyVisible ? <PendingOwnership /> : null;
 
@@ -220,12 +232,17 @@ function SessionOwnership({
       selfEnrollmentId !== undefined &&
       ownership.ownerEnrollmentId === selfEnrollmentId);
 
-  const completed = meshState.handoffs.find((h) => h.state === 'completed');
+  const completed =
+    ownership?.state === 'relinquished' && latestHandoff?.state === 'completed'
+      ? latestHandoff
+      : undefined;
   const ownerLabel = ownedHere
     ? 'this device'
-    : deviceName(
-        ownership?.state === 'owned' ? ownership.ownerEnrollmentId : completed?.targetEnrollmentId,
-      );
+    : ownership?.state === 'owned'
+      ? deviceName(ownership.ownerEnrollmentId)
+      : completed
+        ? deviceName(completed.targetEnrollmentId)
+        : null;
   const targets = handoffTargets(devices, provider);
   const canMove = ownedHere && !inFlight && !moving && targets.length > 0;
   const cloudProviderStatus = cloudProviders.find((item) => item.provider === provider);
@@ -252,7 +269,6 @@ function SessionOwnership({
   const selected = targets.find((d) => targetKey(d) === reviewTarget);
   const worker = selected?.enrollmentClass === 'ephemeral';
   const source = self ? deviceLabel(self, devices) : 'This device';
-  const moved = latestHandoff?.state === 'completed' && !ownedHere;
   const interrupted = latestHandoff?.state === 'failed' || latestHandoff?.state === 'cancelled';
   const active = inFlight ? latestHandoff : undefined;
   const copiesLogin = provider === 'codex' && cloudAuthChoice === 'codex-host-auth';
@@ -264,7 +280,7 @@ function SessionOwnership({
   const handleMove = async (): Promise<void> => {
     if (!selected || !canMove || (worker && !cloudProviderReady)) return;
     const targetEnrollmentId = selected.enrollmentId;
-    setMoving(true);
+    setSubmitted({ source, destination: { name: deviceLabel(selected, devices), worker } });
     setBlockers(null);
     setError(null);
     try {
@@ -284,7 +300,7 @@ function SessionOwnership({
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
-      setMoving(false);
+      setSubmitted(null);
     }
   };
 
@@ -298,41 +314,52 @@ function SessionOwnership({
           terminal={false}
         />
       )}
-      {active || moving ? (
+      {active || submitted ? (
         <HandoffRoute
           source={
-            active && active.sourceEnrollmentId !== selfEnrollmentId
+            submitted?.source ??
+            (active && active.sourceEnrollmentId !== selfEnrollmentId
               ? deviceName(active.sourceEnrollmentId)
-              : source
+              : source)
           }
-          destination={{
-            name: active
-              ? deviceName(active.targetEnrollmentId)
-              : selected
-                ? deviceLabel(selected, devices)
-                : 'Destination',
-            worker: active
-              ? devices.find((d) => d.enrollmentId === active.targetEnrollmentId)
-                  ?.enrollmentClass === 'ephemeral'
-              : worker,
-          }}
-          status={active ? handoffLabel(active.state) : 'Requesting handoff'}
+          destination={
+            submitted?.destination ??
+            (active && {
+              name: deviceName(active.targetEnrollmentId),
+              worker:
+                devices.find((d) => d.enrollmentId === active.targetEnrollmentId)
+                  ?.enrollmentClass === 'ephemeral',
+            })
+          }
+          status={
+            active
+              ? handoffLabel(active.state)
+              : current === 'unavailable'
+                ? 'Waiting for handoff status'
+                : 'Requesting handoff'
+          }
         />
       ) : (
         <div className={rowClass}>
           <p role="status" className="flex min-w-0 items-center gap-1.5 text-xs text-text-tertiary">
-            {moved ? (
+            {completed ? (
               <CheckCircle2 size={14} aria-hidden="true" className="shrink-0 text-success" />
             ) : ownedHere ? (
               <Laptop size={14} aria-hidden="true" className="shrink-0" />
             ) : (
               <Monitor size={14} aria-hidden="true" className="shrink-0" />
             )}
-            <span title={ownerLabel} className="truncate">
+            <span title={ownerLabel ?? undefined} className="truncate">
               {interrupted && (
                 <span className="text-warning">{handoffLabel(latestHandoff.state)} · </span>
               )}
-              Session on <span className="font-medium text-text-secondary">{ownerLabel}</span>
+              {ownerLabel ? (
+                <>
+                  Session on <span className="font-medium text-text-secondary">{ownerLabel}</span>
+                </>
+              ) : (
+                'Session location unavailable'
+              )}
             </span>
           </p>
           {canMove && (
@@ -468,7 +495,7 @@ function SessionOwnership({
               disabled={!selected || (worker && !cloudProviderReady)}
               className="inline-flex min-w-0 max-w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-accent-foreground hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:bg-bg-elevated disabled:text-text-tertiary"
             >
-              <span className="truncate">
+              <span className="min-w-0 whitespace-normal wrap-anywhere">
                 {selected
                   ? (worker ? 'Confirm move to ' : 'Move to ') + deviceLabel(selected, devices)
                   : 'Select a destination'}

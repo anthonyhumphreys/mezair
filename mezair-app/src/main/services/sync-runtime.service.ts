@@ -260,6 +260,7 @@ import {
   type InitiateHandoffResult,
 } from './mesh-handoff.service.js';
 import { readSessionOwnership } from './mesh-ownership.service.js';
+import { readSessionMeshState } from './session-mesh-state.js';
 import {
   configureMeshDispatchContext,
   reconcileDispatchesOnBoot,
@@ -4646,37 +4647,32 @@ export async function listMeshHandoffs(): Promise<HandoffRecord[]> {
   return handoffs;
 }
 
-/** Ownership mirror + live handoff rows for one chat session. */
 export async function getSessionMeshState(sessionId: string): Promise<SessionMeshState> {
-  const ownership = readSessionOwnership(sessionId);
-  const rows = getDb()
-    .prepare(
-      'SELECT handoff_id FROM mesh_handoff_journal WHERE session_id = ? ORDER BY updated_at DESC',
-    )
-    .all(sessionId) as Array<{ handoff_id: string }>;
-  const handoffs: HandoffRecord[] = [];
-  for (const row of rows) {
-    try {
-      const result = await accountRpc<HandoffGetResult>('handoff.get', {
-        handoffId: row.handoff_id,
-      });
-      handoffs.push(result.handoff);
-    } catch {
-      // Skip unreachable rows — the journal remains the local record.
-    }
-  }
-  return {
-    ownership:
-      ownership === null
-        ? null
-        : {
-            state: ownership.state,
-            generation: ownership.generation,
-            ownerEnrollmentId: ownership.owner_enrollment_id,
-          },
-    handoffs,
-    signInAttemptId: handoffSignInAttempt(sessionId),
-  };
+  const state = await readSessionMeshState(
+    sessionId,
+    () => {
+      const ownership = readSessionOwnership(sessionId);
+      // Reconciliation updates older entries too. Select by insertion order.
+      const latest = getDb()
+        .prepare(
+          'SELECT handoff_id FROM mesh_handoff_journal WHERE session_id = ? ORDER BY rowid DESC LIMIT 1',
+        )
+        .get(sessionId) as { handoff_id: string } | undefined;
+      return {
+        latestId: latest?.handoff_id ?? null,
+        ownership: ownership && {
+          state: ownership.state,
+          generation: ownership.generation,
+          ownerEnrollmentId: ownership.owner_enrollment_id,
+        },
+      };
+    },
+    async (handoffId) => {
+      const result = await accountRpc<HandoffGetResult>('handoff.get', { handoffId });
+      return result.handoff;
+    },
+  );
+  return { ...state, signInAttemptId: handoffSignInAttempt(sessionId) };
 }
 
 /**

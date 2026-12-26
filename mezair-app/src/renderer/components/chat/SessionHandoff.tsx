@@ -71,7 +71,7 @@ function Station({ name, worker, source }: Endpoint & { source?: boolean }) {
       </div>
       <span
         title={name}
-        className="max-w-full truncate text-sm leading-tight font-semibold text-text-primary"
+        className="max-w-full text-center wrap-anywhere text-sm leading-tight font-semibold text-text-primary"
       >
         {name}
       </span>
@@ -169,7 +169,7 @@ export function HandoffTargets({
                 className={chosen ? 'shrink-0 text-accent' : 'shrink-0 text-text-secondary'}
               />
               <span className="min-w-0 grow">
-                <span className="block truncate text-sm leading-tight font-medium text-text-primary">
+                <span className="block wrap-anywhere text-sm leading-tight font-medium text-text-primary">
                   {name}
                 </span>
                 <span className="mt-1 flex items-center gap-1 text-xs text-text-tertiary">

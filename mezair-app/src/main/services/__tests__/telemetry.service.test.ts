@@ -4,9 +4,8 @@ const mocks = vi.hoisted(() => ({
   init: vi.fn(),
 }));
 
-vi.mock('@sentry/electron/main', () => ({
-  init: mocks.init,
-}));
+const load = vi.hoisted(() => vi.fn(() => ({ init: mocks.init })));
+vi.mock('node:module', () => ({ createRequire: () => load }));
 
 import { initializeTelemetry } from '../telemetry.service.js';
 
@@ -23,6 +22,7 @@ describe('initializeTelemetry', () => {
         environment: 'production',
       }),
     ).toBe(false);
+    expect(load).not.toHaveBeenCalled();
     expect(mocks.init).not.toHaveBeenCalled();
   });
 
@@ -34,6 +34,7 @@ describe('initializeTelemetry', () => {
         environment: 'production',
       }),
     ).toBe(true);
+    expect(load).toHaveBeenCalledWith('@sentry/electron/main');
     expect(mocks.init).toHaveBeenCalledWith(
       expect.objectContaining({
         release: 'mezair@0.6.8',

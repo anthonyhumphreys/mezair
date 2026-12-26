@@ -1921,12 +1921,9 @@ export function getMobileOverview(requestedWorkspaceId?: string): MobileOverview
     workspaces,
     activeSessions.map((session) => session.workspaceId),
   );
-  const pendingApprovals = enrichMobileApprovalRequests(
-    listCompanionApprovals(),
-    activeWorkspace,
-    activeSessions,
-  );
-  const threads = listMobileChatThreads();
+  const approvals = listCompanionApprovals();
+  const pendingApprovals = enrichMobileApprovalRequests(approvals, activeWorkspace, activeSessions);
+  const threads = listMobileChatThreads(settings, activeSessions, approvals);
   const recentRuns = activeWorkspace ? listAgentRuns(activeWorkspace.id, 8) : [];
   const workspaceHealth = buildMobileWorkspaceHealth(activeWorkspace);
   const workItems = listMobileWorkItems(activeWorkspace?.id);
@@ -2379,9 +2376,11 @@ export function listCarPlaySessions(): CarPlaySessionSummary[] {
   });
 }
 
-function listMobileChatThreads(): MobileChatThreadSummary[] {
-  const sessions = listCompanionSessions();
-  const approvals = listCompanionApprovals();
+function listMobileChatThreads(
+  settings?: ReturnType<typeof getSettings>,
+  sessions = listCompanionSessions(),
+  approvals = listCompanionApprovals(),
+): MobileChatThreadSummary[] {
   if (!databaseHasTables(['chat_threads', 'chat_messages'])) {
     return sessions.map((session) => mobileThreadSummaryFromSession(session, approvals));
   }
@@ -2452,7 +2451,11 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
       ...(provider
         ? {
             provider,
-            ...companionThreadModel(provider, saved?.provider === provider ? saved : undefined),
+            ...companionThreadModel(
+              provider,
+              saved?.provider === provider ? saved : undefined,
+              (settings ??= getSettings()),
+            ),
           }
         : {}),
       ...(row.external ? { external: true } : {}),
@@ -2481,8 +2484,8 @@ function listMobileChatThreads(): MobileChatThreadSummary[] {
 function companionThreadModel(
   provider: AgentProvider,
   saved: ThreadModelSelection | undefined,
+  settings: ReturnType<typeof getSettings>,
 ): Pick<MobileChatThreadSummary, 'model' | 'reasoningEffort'> {
-  const settings = getSettings();
   return {
     model: (saved?.model ?? defaultModelForProvider(provider, settings)) || undefined,
     reasoningEffort: saved?.reasoningEffort ?? settings.reasoningLevel,

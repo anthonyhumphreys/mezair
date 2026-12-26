@@ -26,8 +26,10 @@ const HISTORY_PAGE_BYTES = 352 * 1024;
 
 export function historyResponse<T>(messages: T[], request: Record<string, unknown>) {
   if (request.conditional !== 1) return messages;
-  const tag = revision(messages);
+  // Intermediate pages only return a prefix tag. Avoid serializing the entire
+  // remaining conversation until a full revision is actually needed.
   const count = request.count;
+  const tag = count === messages.length ? revision(messages) : undefined;
   // Recheck the complete prefix, including edits, deletions, redactions and attachments.
   const keep =
     typeof count === 'number' &&
@@ -35,7 +37,7 @@ export function historyResponse<T>(messages: T[], request: Record<string, unknow
     count > 0 &&
     count <= messages.length &&
     typeof request.tag === 'string' &&
-    request.tag === (count === messages.length ? tag : revision(messages.slice(0, count)))
+    request.tag === (tag ?? revision(messages.slice(0, count)))
       ? count
       : 0;
   let bytes = 2;
@@ -51,5 +53,5 @@ export function historyResponse<T>(messages: T[], request: Record<string, unknow
       more: true,
     };
   }
-  return { tag, keep, messages: messages.slice(keep) };
+  return { tag: tag ?? revision(messages), keep, messages: messages.slice(keep) };
 }

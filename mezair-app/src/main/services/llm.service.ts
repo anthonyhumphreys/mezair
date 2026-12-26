@@ -2,7 +2,7 @@ import { azureEndpoint } from '../../shared/azure-endpoint.js';
 import { providerTestFailure } from '../../shared/provider-setup.js';
 import { buildGrokPrintArgs } from './acp-print-cli.js';
 import { LEGACY_CURSOR_RUNTIME, cursorRuntimeEnv, resolveCursorRuntime } from './cursor-runtime.js';
-import { AzureOpenAI, OpenAI } from 'openai';
+import type { AzureOpenAI, OpenAI } from 'openai';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
@@ -183,14 +183,15 @@ export function getConfiguredUtilityModel(
  * Get or create the LLM client based on the configured provider.
  * Only used for API-backed providers. Codex and Cursor route through their CLIs.
  */
-function getClient(
+async function getClient(
   provider: AgentProvider = getSettings().llmProvider ?? 'openai',
   modelOverride?: string,
   azureFoundry?: LlmCallOptions['azureFoundry'],
-): {
+): Promise<{
   client: AzureOpenAI | OpenAI;
   model: string;
-} {
+}> {
+  const { AzureOpenAI, OpenAI } = await import('openai');
   const settings = getSettings();
   console.log(`[LLM] getClient: provider=${provider}`);
 
@@ -501,7 +502,8 @@ async function callLlmUnqueued(
         throw err;
       }
     } else {
-      const { client, model } = getClient(provider, modelOverride, options?.azureFoundry);
+      const { client, model } = await getClient(provider, modelOverride, options?.azureFoundry);
+      options?.signal?.throwIfAborted();
       const effectiveModel = modelOverride ?? model;
       try {
         const body: Record<string, unknown> = {
@@ -628,7 +630,7 @@ export async function testLlmConnection(): Promise<{ ok: boolean; error?: string
       return { ok: true };
     }
 
-    const { client, model } = getClient();
+    const { client, model } = await getClient();
     console.log(`[LLM] Test: sending ping to model=${model}`);
     await client.chat.completions.create({
       model,

@@ -506,6 +506,46 @@ describe('browser workspace chat lifecycle', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('does not stop a newly busy chat when changing permissions', async () => {
+    const before = { ...session, mode: 'on-request' };
+    mocks.getCodexSession
+      .mockReturnValueOnce(before)
+      .mockReturnValue({ ...before, status: 'busy' });
+    const result = await executeBrowserWorkspaceCommand(
+      command({
+        operation: 'chat.send',
+        threadId: thread.id,
+        sessionId: session.id,
+        permissionMode: 'read-only',
+        message: 'another',
+      }),
+      context(['submit-task']),
+    );
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(mocks.stopSessionAndWait).not.toHaveBeenCalled();
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    expect(mocks.saveChatEntry).not.toHaveBeenCalled();
+  });
+
+  it('does not persist a send if the live session disappears before saving', async () => {
+    mocks.getCodexSession
+      .mockReturnValueOnce(session)
+      .mockReturnValueOnce(session)
+      .mockReturnValue(null);
+    const result = await executeBrowserWorkspaceCommand(
+      command({
+        operation: 'chat.send',
+        threadId: thread.id,
+        sessionId: session.id,
+        message: 'another',
+      }),
+      context(['submit-task']),
+    );
+    expect(result).toMatchObject({ ok: false, error: { code: 'not-found' } });
+    expect(mocks.saveChatEntry).not.toHaveBeenCalled();
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('persists a browser user message before sending it to the existing session', async () => {
     const result = await executeBrowserWorkspaceCommand(
       command({

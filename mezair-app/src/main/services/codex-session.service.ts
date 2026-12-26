@@ -438,6 +438,11 @@ function acpProcessLabel(provider: ManagedSession['provider']): string {
  * Protocol: initialize → thread/start → turn/start for each message.
  */
 const startingThreads = new Map<string, Promise<void>>();
+let startingSessions = 0;
+
+export function hasPendingSessionStarts(): boolean {
+  return startingSessions > 0;
+}
 
 export function hasActiveThreadSession(threadId: string): boolean {
   return (
@@ -469,6 +474,7 @@ export async function startSession(
   }
   const startup = threadId ? Promise.withResolvers<void>() : null;
   if (threadId && startup) startingThreads.set(threadId, startup.promise);
+  startingSessions++;
   try {
     // Temporary chats have no stored thread or repositories, so there is no checkout to check.
     if (threadId && !options?.temporaryChat) await validateThreadCheckouts(threadId, repoIds);
@@ -481,6 +487,7 @@ export async function startSession(
       runtime,
     );
   } finally {
+    startingSessions--;
     if (threadId) startingThreads.delete(threadId);
     startup?.resolve();
   }

@@ -1,11 +1,17 @@
 import { app } from 'electron';
+import { hasPendingSessionStarts } from './codex-session.service.js';
+import { hasActiveExternalAgentRuns } from './ag-ui-chat.service.js';
 import type { CodexSession } from '../../shared/types.js';
 
 type ChatState = Pick<CodexSession, 'status' | 'queuedSendCount'>;
 let pending = false;
 
 function idle(sessions: ChatState[]): boolean {
-  return sessions.every((session) => session.status === 'ready' && !session.queuedSendCount);
+  return (
+    !hasPendingSessionStarts() &&
+    !hasActiveExternalAgentRuns() &&
+    sessions.every((session) => session.status === 'ready' && !session.queuedSendCount)
+  );
 }
 
 export function canRestart(sessions: ChatState[]): boolean {

@@ -181,7 +181,7 @@ vi.mock('../llm-gateway-runtime.service.js', () => ({
 vi.mock('../codex-runtime.service.js', () => ({ resolveCodexRuntime: async () => '/bin/codex' }));
 // Thread checkout binding reads the database; these tests cover session behaviour, not checkouts.
 vi.mock('../thread-checkout.service.js', () => ({
-  validateThreadCheckouts: async () => undefined,
+  validateThreadCheckouts: vi.fn(async () => undefined),
 }));
 
 import { acquireCheckpointPaths, canonicalCheckpointPath } from '../chat-checkpoint-locks.js';
@@ -193,6 +193,7 @@ import {
   getAgentToolSessionContext,
   getCodexSession,
   getSessionStatus,
+  hasPendingSessionStarts,
   resolveApproval,
   resolveInputRequest,
   resolveAgentUIQuestion,
@@ -1319,6 +1320,17 @@ describe('ACP session parity (cursor/devin)', () => {
       sandboxPolicy: { type: 'workspaceWrite' },
     });
   });
+  it('tracks pending starts before checkout validation registers a session', async () => {
+    const { validateThreadCheckouts } = await import('../thread-checkout.service.js');
+    const gate = Promise.withResolvers<never>();
+    vi.mocked(validateThreadCheckouts).mockReturnValueOnce(gate.promise);
+    const starting = startSession(['/repo'], ['r1'], 'coder', { threadId: 'pending-chat' });
+    expect(hasPendingSessionStarts()).toBe(true);
+    gate.reject(new Error('checkout unavailable'));
+    await expect(starting).rejects.toThrow('checkout unavailable');
+    expect(hasPendingSessionStarts()).toBe(false);
+  });
+
   it('starts Opus without reporting work until the first send', async () => {
     const proc = createFakeAcpProcess();
     const session = await startAcpSession(proc, {

@@ -1542,6 +1542,21 @@ async function executeBrowserWorkspaceCommandInternal(
         }
         const executionOptions = await getBrowserWorkspaceExecutionOptions([selectedProvider]);
         const providerOption = requireProviderOption(executionOptions, selectedProvider);
+        // Discovery yields to other browser requests. Never stop a turn that started meanwhile.
+        const previous = session;
+        session = assertSession(context, command.sessionId);
+        if (
+          session.origin !== 'browser' ||
+          session.appThreadId !== thread.id ||
+          session.status !== previous.status ||
+          session.status === 'error' ||
+          session.status === 'starting'
+        ) {
+          throw new BrowserWorkspaceCommandError(
+            'conflict',
+            'The chat changed while preparing this message. Retry when idle.',
+          );
+        }
         if (session.provider && selectedProvider !== session.provider) {
           throw new BrowserWorkspaceCommandError(
             'conflict',
@@ -1589,7 +1604,12 @@ async function executeBrowserWorkspaceCommandInternal(
         };
         // Selection can yield to another send. Recheck synchronously before recording
         // a message or changing the active turn's grant.
-        if (getCodexSession(session.id)?.status === 'busy') {
+        session = assertSession(context, session.id);
+        if (
+          session.origin !== 'browser' ||
+          session.appThreadId !== thread.id ||
+          session.status !== 'ready'
+        ) {
           throw new BrowserWorkspaceCommandError(
             'conflict',
             'This chat is already working. Wait for the current turn to finish.',

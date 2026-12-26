@@ -5,6 +5,7 @@ import {
   addExternalAgentConnection,
   createExternalAgentThread,
   externalAgentThreadStatus,
+  hasActiveExternalAgentRuns,
   runExternalAgentTurn,
 } from '../ag-ui-chat.service.js';
 import { loadChatHistory } from '../chat-persistence.service.js';
@@ -73,7 +74,10 @@ describe('external agent chat', () => {
       });
     });
     const events = vi.fn();
-    await runExternalAgentTurn(thread.id, { message: 'Inspect.' }, events);
+    const turn = runExternalAgentTurn(thread.id, { message: 'Inspect.' }, events);
+    expect(hasActiveExternalAgentRuns()).toBe(true);
+    await turn;
+    expect(hasActiveExternalAgentRuns()).toBe(false);
     expect(externalAgentThreadStatus(thread.id)).toMatchObject({
       busy: false,
       interrupts: [

@@ -12,6 +12,7 @@ import '../../src/renderer/styles/global.css';
 // Each viewport uses a fresh synthetic draft state in the disposable browser profile.
 localStorage.clear();
 let copied = '';
+let finishOwnershipRead: (() => void) | undefined;
 Object.defineProperty(navigator, 'clipboard', {
   configurable: true,
   value: {
@@ -60,7 +61,7 @@ const noop = () => undefined;
 const api = (parts: string[] = []): unknown =>
   new Proxy(noop, {
     get: (_target, key) => api([...parts, String(key)]),
-    apply: () => {
+    apply: (_target, _receiver, args) => {
       const method = parts.at(-1)!;
       if (method.startsWith('on')) return noop;
       if (parts.join('.') === 'agentRuns.list')
@@ -125,6 +126,15 @@ const api = (parts: string[] = []): unknown =>
             enrollmentId: 'this-device',
           },
         });
+      if (parts.join('.') === 'syncRuntime.getSessionMeshState') {
+        const local = { ownership: null, handoffs: [] };
+        if (args[0] === 'pending-session')
+          return new Promise((resolve) => {
+            finishOwnershipRead = () =>
+              resolve({ ownership: { state: 'owned', ownerEnrollmentId: 'worker' }, handoffs: [] });
+          });
+        return Promise.resolve(local);
+      }
       if (parts.join('.') === 'syncRuntime.listDevices')
         return Promise.resolve([
           { enrollmentId: 'worker', displayName: 'Studio', trustState: 'trusted' },
@@ -304,9 +314,9 @@ function Probe() {
       thread === 'interrupted'
         ? null
         : {
-            id: 'synthetic-session',
+            id: thread === 'pending' ? 'pending-session' : 'synthetic-session',
             repoId: needsRepo ? undefined : 'a',
-            appThreadId: thread,
+            appThreadId: thread === 'resolving' ? 'source' : thread,
             personaId: 'coder',
             provider: 'codex',
             status: busy ? 'busy' : 'ready',
@@ -408,6 +418,22 @@ Object.assign(window, {
     const openThread = state.selectThread as (id: string) => Promise<void>;
     const activity = () =>
       document.querySelector<HTMLButtonElement>('[aria-label^="Activity panel"]')!;
+    const transcriptTop = () =>
+      document.querySelector('[data-chat-scroll-container]')!.getBoundingClientRect().top;
+    await until(() => button('Move session'));
+    const originalTop = transcriptTop();
+    await openThread('resolving');
+    await frame();
+    check(transcriptTop() === originalTop, 'Keep the row while the new session ID resolves');
+    check(!button('Move session'), 'Remove the previous session controls');
+    await openThread('pending');
+    await until(() => finishOwnershipRead);
+    check(transcriptTop() === originalTop, 'Keep the transcript still while ownership loads');
+    check(!button('Move session'), 'Do not allow a move until ownership is known');
+    finishOwnershipRead!();
+    await until(() => document.body.innerText.includes('Session on Studio'));
+    check(transcriptTop() === originalTop, 'Keep the transcript still after ownership loads');
+    await openThread('source');
     await until(activity);
     activity().click();
     await until(() => button('history'));

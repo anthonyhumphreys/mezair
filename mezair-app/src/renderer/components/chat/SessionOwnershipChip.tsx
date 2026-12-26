@@ -3,7 +3,7 @@ import type { RemoteCodexAccountAuthChoice } from '../../../shared/remote-chat';
 import type { AgentProvider } from '../../../shared/types';
 import type { CloudAgentProviderStatus } from '../../../shared/cloud-agent';
 import { SettingsLink } from '../shared/SettingsLink';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { pollWhileVisible } from '../../utils/visible-polling';
 import type { ReactNode } from 'react';
 import { ArrowRightLeft, Laptop, Loader2 } from 'lucide-react';
@@ -25,21 +25,61 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const rowClass = 'flex min-h-6 items-center justify-between gap-2';
+const containerClass = 'shrink-0 border-t border-border-subtle px-3 py-2';
+
+function PendingOwnership() {
+  return (
+    <div className={containerClass} aria-busy="true">
+      <div className={rowClass}>
+        <p className="flex items-center gap-1.5 text-xs text-text-tertiary">
+          <Laptop size={11} /> Session on …
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function SessionOwnershipChip({
+  sessionId,
+  provider,
+}: {
+  sessionId?: string;
+  provider?: AgentProvider;
+}): ReactNode {
+  // Only carry visibility across threads. The keyed child owns every read and control.
+  const [visible, setVisible] = useState(false);
+  if (!sessionId) return visible ? <PendingOwnership /> : null;
+  return (
+    <SessionOwnership
+      key={sessionId}
+      sessionId={sessionId}
+      provider={provider}
+      previouslyVisible={visible}
+      onVisibility={setVisible}
+    />
+  );
+}
+
 /**
  * §18 session view: which device owns this session's execution, plus the
  * Move control. A null ownership row means the session has never left this
  * device — shown as "this device", not guessed. Mid-flight handoffs render
  * their real state rather than a spinner.
  */
-export function SessionOwnershipChip({
+function SessionOwnership({
   sessionId,
   provider = 'codex',
+  previouslyVisible,
+  onVisibility,
 }: {
   sessionId: string;
   provider?: AgentProvider;
+  previouslyVisible: boolean;
+  onVisibility: (visible: boolean) => void;
 }): ReactNode {
-  const [meshState, setMeshState] = useState<SessionMeshState | null>(null);
-  const [devices, setDevices] = useState<SyncDevice[] | null>(null);
+  const [meshState, setMeshState] = useState<SessionMeshState | null>();
+  const [devices, setDevices] = useState<SyncDevice[] | null>();
   const [cloudProviders, setCloudProviders] = useState<CloudAgentProviderStatus[]>([]);
   const [cloudProvidersLoaded, setCloudProvidersLoaded] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -126,9 +166,15 @@ export function SessionOwnershipChip({
     };
   }, [moveOpen, devices, provider]);
 
-  // The device roster is available only after sign-in. A local-only chat has
-  // no destination to show and should not display a misleading Move control.
-  if (meshState === null || devices === null) return null;
+  // A failed read (including signed out) hides the row. An outstanding read
+  // reserves space only if the previous session had a visible owner.
+  const unavailable = meshState === null || devices === null;
+  const pending = meshState === undefined || devices === undefined;
+  useLayoutEffect(() => {
+    if (unavailable || !pending) onVisibility(!unavailable);
+  }, [unavailable, pending, onVisibility]);
+  if (unavailable) return null;
+  if (pending) return previouslyVisible ? <PendingOwnership /> : null;
 
   const selfEnrollmentId = devices?.find((d) => d.self === true)?.enrollmentId;
   const latestHandoff: HandoffRecord | undefined = meshState.handoffs[0];
@@ -226,7 +272,7 @@ export function SessionOwnershipChip({
   };
 
   return (
-    <div className="shrink-0 border-t border-border-subtle px-3 py-2">
+    <div className={containerClass}>
       {meshState.signInAttemptId && (
         <CloudSessionLive
           key={meshState.signInAttemptId}
@@ -235,7 +281,7 @@ export function SessionOwnershipChip({
           terminal={false}
         />
       )}
-      <div className="flex items-center justify-between gap-2">
+      <div className={rowClass}>
         <p className="flex min-w-0 items-center gap-1.5 text-xs text-text-tertiary">
           <Laptop size={11} className="shrink-0" />
           <span className="truncate">
@@ -265,13 +311,15 @@ export function SessionOwnershipChip({
             Move session
           </button>
         )}
+        {ownedHere && !inFlight && targets.length === 0 && (
+          <p
+            className="truncate text-xs text-text-tertiary"
+            title="Connect another device to move this session."
+          >
+            Connect another device to move this session.
+          </p>
+        )}
       </div>
-
-      {ownedHere && !inFlight && targets.length === 0 && (
-        <p className="mt-1 text-xs text-text-tertiary">
-          Connect another device to move this session.
-        </p>
-      )}
 
       {moveOpen && canMove && (
         <div className="mt-1.5 space-y-1">

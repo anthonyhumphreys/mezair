@@ -1346,6 +1346,9 @@ export function ChatView({ userRole }: ChatViewProps) {
     (node) => node.kind === 'session',
   )?.sessionId;
 
+  // The thread changes before getSessionStatus restores its live session.
+  const resolvingSession = activeThreadId && session && session.appThreadId !== activeThreadId;
+
   // C4 — one enum drives every non-transcript pane state.
   const paneKind: ChatPaneKind = deriveChatPaneState({
     scaffoldModeActive,
@@ -1929,12 +1932,8 @@ export function ChatView({ userRole }: ChatViewProps) {
         </div>
       )}
 
-      {!scaffoldModeActive && visibleSessionId && (
-        <SessionOwnershipChip
-          key={visibleSessionId}
-          sessionId={visibleSessionId}
-          provider={agentProvider}
-        />
+      {!scaffoldModeActive && (visibleSessionId || resolvingSession) && (
+        <SessionOwnershipChip sessionId={visibleSessionId} provider={agentProvider} />
       )}
 
       <div className="flex flex-1 overflow-hidden">

@@ -1042,11 +1042,11 @@ export function ChatView({ userRole }: ChatViewProps) {
   const externalInterrupts =
     externalStatus?.threadId === externalThreadId ? (externalStatus?.interrupts ?? []) : [];
 
-  const sendInFlight = useRef(false);
+  const sendsInFlight = useRef(new Set<string>());
   const handleChatInputSend = useCallback(
     async (message: string, attachments: ChatAttachment[] = []): Promise<boolean> => {
-      if (sendInFlight.current) return false;
-      sendInFlight.current = true;
+      if (sendsInFlight.current.has(composerScope)) return false;
+      sendsInFlight.current.add(composerScope);
       try {
         if (externalThreadId) return await send(message, attachments);
         if (runTarget.remote) return await runTarget.send(message, attachments);
@@ -1057,13 +1057,21 @@ export function ChatView({ userRole }: ChatViewProps) {
           return Promise.resolve(false);
         }
         const accepted = await handleComposerSend(message, attachments);
-        if (accepted) setSendNotice(null);
+        if (accepted && composerScopeRef.current === composerScope) setSendNotice(null);
         return accepted;
       } finally {
-        sendInFlight.current = false;
+        sendsInFlight.current.delete(composerScope);
       }
     },
-    [busy, externalThreadId, handleComposerSend, runTarget.remote, runTarget.send, send],
+    [
+      busy,
+      composerScope,
+      externalThreadId,
+      handleComposerSend,
+      runTarget.remote,
+      runTarget.send,
+      send,
+    ],
   );
 
   const handleCollaborationChange = useCallback(

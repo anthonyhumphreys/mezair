@@ -1317,6 +1317,25 @@ describe('ACP session parity (cursor/devin)', () => {
       sandboxPolicy: { type: 'workspaceWrite' },
     });
   });
+  it('starts Opus without reporting work until the first send', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await startAcpSession(proc, {
+      provider: 'claude',
+      model: 'opus',
+      codexMode: 'full-access',
+    });
+    expect(session.status).toBe('ready');
+    expect(events.filter(({ event }) => event.type === 'status')).toEqual([]);
+    const sending = sendMessage(session.id, 'first prompt', [], { model: 'opus' });
+    await acknowledgeLastRequest(proc, 'session/set_mode');
+    await acknowledgeLastRequest(proc, 'session/set_config_option');
+    await sending;
+    expect(events.map(({ event }) => event)).toContainEqual(
+      expect.objectContaining({ type: 'status', status: 'thinking' }),
+    );
+    expect(writtenRequests(proc, 'session/prompt')).toHaveLength(1);
+  });
+
   it('selects Claude’s eligible model before enabling Auto review', async () => {
     const proc = createFakeAcpProcess();
     const session = await startAcpSession(proc, {

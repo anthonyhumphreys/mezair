@@ -1,4 +1,4 @@
-import type { ChatFollowUpResult } from '../../../shared/types';
+import type { ChatAttachment, ChatFollowUpResult } from '../../../shared/types';
 
 export interface ComposerDraftVersion {
   draftKey?: string;
@@ -24,4 +24,13 @@ export function getFollowUpFeedback(result: ChatFollowUpResult): {
     kind: 'error',
     message: result.error?.trim() || 'The agent could not accept that message.',
   };
+}
+
+export function matchesSubmittedDraft(
+  text: string,
+  attachments: ChatAttachment[],
+  currentText: string,
+  currentAttachments: ChatAttachment[],
+): boolean {
+  return text === currentText && JSON.stringify(attachments) === JSON.stringify(currentAttachments);
 }

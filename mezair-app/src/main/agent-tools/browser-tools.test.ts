@@ -121,7 +121,12 @@ describe('browser agent tools', () => {
   it('reports a stopped bridge without granting access to browser operations', async () => {
     const stopped = setup({ getScope: () => null });
     expect(await stopped.provider.call(ctx, 'browser_status', {})).toEqual({
-      content: [{ type: 'text', text: expect.stringContaining('Open the Browser panel') }],
+      content: [
+        {
+          type: 'text',
+          text: expect.stringMatching(/^Browser attached: false\n.*Open the Browser panel/),
+        },
+      ],
     });
     await expect(stopped.provider.call(ctx, 'browser_screenshot', {})).rejects.toMatchObject({
       code: 'unavailable',

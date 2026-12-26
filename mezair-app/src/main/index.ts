@@ -110,6 +110,7 @@ import { cleanupSimulatorPreview } from './services/simulator-preview.service.js
 import { isTelemetryEnabled, isUsageStatisticsEnabled } from './services/settings.service.js';
 import {
   initializeUsageStatistics,
+  resumeUsageStatistics,
   shutdownUsageStatistics,
 } from './services/usage-statistics.service.js';
 import { initializeTelemetry } from './services/telemetry.service.js';
@@ -588,6 +589,8 @@ app.on('will-quit', (event) => {
   // A phone may have submitted a task while usage statistics drained.
   if (cancelIfChatStarted(listActiveCodexSessions())) {
     event.preventDefault();
+    usageStatisticsStopped = false;
+    resumeUsageStatistics();
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
     return;
   }

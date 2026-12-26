@@ -2766,8 +2766,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           (await window.mezair.chat
             .getSessionStatus(currentSessionForThread.id)
             .catch(() => null)) === 'busy';
-        if (sessionRef.current?.id !== currentSessionForThread.id) return false;
+        const owner = liveSessionsByThreadIdRef.current[thread.id];
+        if (owner && owner.id !== currentSessionForThread.id) return false;
         setLiveThreadStatus(thread.id, stillRunning ? 'busy' : null);
+        if (sessionRef.current?.id !== currentSessionForThread.id) return false;
         setBusy(stillRunning);
         setError(err instanceof Error ? err.message : 'Send failed');
         return false;

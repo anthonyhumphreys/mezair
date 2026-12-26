@@ -39,30 +39,37 @@ export function ChatAttentionSlot({
 
   return (
     <div
-      className={`${COMPOSER_ALIGNED} space-y-1.5 rounded-xl bg-bg-primary`}
+      className={`chat-attention-slot ${COMPOSER_ALIGNED} space-y-1.5`}
       data-testid="chat-attention-slot"
     >
       {selected && (
-        <section aria-label="Needs your attention" className="min-w-0">
-          {selected.node}
-        </section>
-      )}
-      {others.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-text-secondary">
-          <span>Also waiting:</span>
-          {others.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setSelectedId(item.id)}
-              className="max-w-64 truncate rounded-md px-1.5 py-0.5 font-medium text-text-primary underline decoration-border underline-offset-2 hover:bg-bg-tertiary hover:decoration-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-            >
-              {item.label}
-            </button>
-          ))}
+        <div className="pointer-events-auto space-y-1.5 rounded-xl bg-bg-primary">
+          <section aria-label="Needs your attention" className="min-w-0">
+            {selected.node}
+          </section>
+          {others.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-text-secondary">
+              <span>Also waiting:</span>
+              {others.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedId(item.id)}
+                  className="max-w-64 truncate rounded-md px-1.5 py-0.5 font-medium text-text-primary underline decoration-border underline-offset-2 hover:bg-bg-tertiary hover:decoration-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
-      {status && <div className="flex flex-wrap items-center gap-2 pb-0.5">{status}</div>}
+      {/* The transcript shows between these, so each pill brings its own backing. */}
+      {status && (
+        <div className="flex flex-wrap items-center gap-2 pb-0.5 [&>*]:pointer-events-auto">
+          {status}
+        </div>
+      )}
     </div>
   );
 }

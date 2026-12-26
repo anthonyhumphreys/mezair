@@ -1797,7 +1797,7 @@ export function ChatView({ userRole }: ChatViewProps) {
         {queuedCount > 0 && (
           <span
             role="status"
-            className="inline-flex items-center gap-1.5 rounded-full border border-info/25 px-2.5 py-1 text-xs text-text-secondary"
+            className="inline-flex items-center gap-1.5 rounded-full border border-info/25 bg-bg-primary px-2.5 py-1 text-xs text-text-secondary"
             title={`${agentLabel} will pick ${queuedCount === 1 ? 'it' : 'them'} up when the current turn finishes.`}
           >
             <span className="tabular-nums font-medium text-info">{queuedCount}</span>
@@ -1807,7 +1807,7 @@ export function ChatView({ userRole }: ChatViewProps) {
         {isSideQuestionThread && (
           <span
             role="status"
-            className="inline-flex items-center gap-2 rounded-full border border-border-subtle px-2.5 py-1 text-xs text-text-secondary"
+            className="inline-flex items-center gap-2 rounded-full border border-border-subtle bg-bg-primary px-2.5 py-1 text-xs text-text-secondary"
           >
             Side question · read-only
             {sideQuestion?.sideThreadId === activeThreadId && (

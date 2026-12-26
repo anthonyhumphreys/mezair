@@ -72,7 +72,8 @@
   scroll-padding-block: 0.75rem;
 }
 
-.chat-composer-dock > div > :not(.chat-composer-frame),
+/* The attention slot spans the column but only its contents take clicks. */
+.chat-composer-dock > div > :not(.chat-composer-frame, .chat-attention-slot),
 .chat-composer-dock .chat-composer-frame > div {
   pointer-events: auto;
 }

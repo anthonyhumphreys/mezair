@@ -25,41 +25,58 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const rowClass = 'flex min-h-6 items-center justify-between gap-2';
+const containerClass = 'shrink-0 border-t border-border-subtle px-3 py-2';
+
+function PendingOwnership() {
+  return (
+    <div className={containerClass} aria-busy="true">
+      <div className={rowClass}>
+        <p className="flex items-center gap-1.5 text-xs text-text-tertiary">
+          <Laptop size={11} /> Session on …
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function SessionOwnershipChip({
+  sessionId,
+  provider,
+}: {
+  sessionId?: string;
+  provider?: AgentProvider;
+}): ReactNode {
+  // Only carry visibility across threads. The keyed child owns every read and control.
+  const [visible, setVisible] = useState(false);
+  if (!sessionId) return visible ? <PendingOwnership /> : null;
+  return (
+    <SessionOwnership
+      key={sessionId}
+      sessionId={sessionId}
+      provider={provider}
+      previouslyVisible={visible}
+      onVisibility={setVisible}
+    />
+  );
+}
+
 /**
  * §18 session view: which device owns this session's execution, plus the
  * Move control. A null ownership row means the session has never left this
  * device — shown as "this device", not guessed. Mid-flight handoffs render
  * their real state rather than a spinner.
  */
-interface SessionOwnershipProps {
-  sessionId: string;
-  provider?: AgentProvider;
-}
-
-type RowLayout = 'hidden' | 'label' | 'move' | 'hint';
-
-export function SessionOwnershipChip(props: SessionOwnershipProps): ReactNode {
-  // Keep only the collapsed row's shape across switches. Ownership, requests
-  // and all handoff controls belong to the keyed session.
-  const [layout, setLayout] = useState<RowLayout>('hidden');
-  return (
-    <SessionOwnership
-      key={props.sessionId}
-      {...props}
-      previousLayout={layout}
-      onLayout={setLayout}
-    />
-  );
-}
-
 function SessionOwnership({
   sessionId,
   provider = 'codex',
-  previousLayout,
-  onLayout,
-}: SessionOwnershipProps & {
-  previousLayout: RowLayout;
-  onLayout: (layout: RowLayout) => void;
+  previouslyVisible,
+  onVisibility,
+}: {
+  sessionId: string;
+  provider?: AgentProvider;
+  previouslyVisible: boolean;
+  onVisibility: (visible: boolean) => void;
 }): ReactNode {
   const [meshState, setMeshState] = useState<SessionMeshState | null>();
   const [devices, setDevices] = useState<SyncDevice[] | null>();
@@ -149,8 +166,18 @@ function SessionOwnership({
     };
   }, [moveOpen, devices, provider]);
 
+  // A failed read (including signed out) hides the row. An outstanding read
+  // reserves space only if the previous session had a visible owner.
+  const unavailable = meshState === null || devices === null;
+  const pending = meshState === undefined || devices === undefined;
+  useLayoutEffect(() => {
+    if (unavailable || !pending) onVisibility(!unavailable);
+  }, [unavailable, pending, onVisibility]);
+  if (unavailable) return null;
+  if (pending) return previouslyVisible ? <PendingOwnership /> : null;
+
   const selfEnrollmentId = devices?.find((d) => d.self === true)?.enrollmentId;
-  const latestHandoff: HandoffRecord | undefined = meshState?.handoffs[0];
+  const latestHandoff: HandoffRecord | undefined = meshState.handoffs[0];
   const inFlight = latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state);
 
   const deviceName = (enrollmentId: string | undefined): string => {
@@ -160,42 +187,18 @@ function SessionOwnership({
     return device?.self === true ? `${base} (this device)` : base;
   };
 
-  const ownership = meshState?.ownership;
+  const ownership = meshState.ownership;
   // Null row = never handed off = implicitly local. An 'owned' row only
   // counts when the owner resolves to this device — with the device list
   // unavailable we cannot verify, so claim nothing.
   const ownedHere =
     ownership === null ||
-    (ownership?.state === 'owned' &&
+    (ownership.state === 'owned' &&
       selfEnrollmentId !== undefined &&
       ownership.ownerEnrollmentId === selfEnrollmentId);
 
-  const targets = (devices ?? []).filter(
-    (d) =>
-      !d.self &&
-      !d.revoked &&
-      (d.enrollmentClass === 'ephemeral'
-        ? d.customerWorker === true && provider !== 'devin' && provider !== 'claude'
-        : d.trustState === 'trusted'),
-  );
-  // Undefined means the initial read is pending. Null means unavailable
-  // (including signed out), so leave no empty space in local-only chats.
-  const pending = meshState === undefined || devices === undefined;
-  let layout: RowLayout = previousLayout;
-  if (meshState === null || devices === null) layout = 'hidden';
-  else if (!pending) {
-    layout = !ownedHere || inFlight ? 'label' : targets.length > 0 ? 'move' : 'hint';
-  }
-  useLayoutEffect(() => {
-    onLayout(layout);
-  }, [layout, onLayout]);
-
-  if (layout === 'hidden') return null;
-
   let ownerLabel: string;
-  if (pending || !meshState || ownership === undefined) {
-    ownerLabel = '…';
-  } else if (inFlight) {
+  if (inFlight) {
     ownerLabel = `moving to ${deviceName(latestHandoff.targetEnrollmentId)}`;
   } else if (ownership === null) {
     ownerLabel = 'this device';
@@ -209,6 +212,14 @@ function SessionOwnership({
       completed === undefined ? 'another device' : deviceName(completed.targetEnrollmentId);
   }
 
+  const targets = (devices ?? []).filter(
+    (d) =>
+      !d.self &&
+      !d.revoked &&
+      (d.enrollmentClass === 'ephemeral'
+        ? d.customerWorker === true && provider !== 'devin' && provider !== 'claude'
+        : d.trustState === 'trusted'),
+  );
   const canMove = ownedHere && !inFlight && !moving && targets.length > 0;
   const cloudProviderStatus = cloudProviders.find((item) => item.provider === provider);
   const cloudProviderReady =
@@ -261,8 +272,8 @@ function SessionOwnership({
   };
 
   return (
-    <div className="shrink-0 border-t border-border-subtle px-3 py-2">
-      {!pending && meshState?.signInAttemptId && (
+    <div className={containerClass}>
+      {meshState.signInAttemptId && (
         <CloudSessionLive
           key={meshState.signInAttemptId}
           chatId={'handoff:' + sessionId}
@@ -270,7 +281,7 @@ function SessionOwnership({
           terminal={false}
         />
       )}
-      <div aria-busy={pending} className="flex items-center justify-between gap-2">
+      <div className={rowClass}>
         <p className="flex min-w-0 items-center gap-1.5 text-xs text-text-tertiary">
           <Laptop size={11} className="shrink-0" />
           <span className="truncate">
@@ -283,7 +294,7 @@ function SessionOwnership({
             <Loader2 size={11} className="shrink-0 animate-spin motion-reduce:animate-none" />
           )}
         </p>
-        {layout === 'move' && (
+        {ownedHere && !inFlight && targets.length > 0 && (
           <button
             type="button"
             onClick={() => {
@@ -293,20 +304,22 @@ function SessionOwnership({
               setMoveOpen((open) => !open);
             }}
             aria-expanded={moveOpen}
-            disabled={pending || moving}
+            disabled={moving}
             className="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
           >
             <ArrowRightLeft size={10} />
             Move session
           </button>
         )}
+        {ownedHere && !inFlight && targets.length === 0 && (
+          <p
+            className="truncate text-xs text-text-tertiary"
+            title="Connect another device to move this session."
+          >
+            Connect another device to move this session.
+          </p>
+        )}
       </div>
-
-      {layout === 'hint' && (
-        <p className={`mt-1 text-xs text-text-tertiary ${pending ? 'invisible' : ''}`}>
-          Connect another device to move this session.
-        </p>
-      )}
 
       {moveOpen && canMove && (
         <div className="mt-1.5 space-y-1">

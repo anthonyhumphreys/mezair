@@ -130,7 +130,8 @@ const api = (parts: string[] = []): unknown =>
         const local = { ownership: null, handoffs: [] };
         if (args[0] === 'pending-session')
           return new Promise((resolve) => {
-            finishOwnershipRead = () => resolve(local);
+            finishOwnershipRead = () =>
+              resolve({ ownership: { state: 'owned', ownerEnrollmentId: 'worker' }, handoffs: [] });
           });
         return Promise.resolve(local);
       }
@@ -315,7 +316,7 @@ function Probe() {
         : {
             id: thread === 'pending' ? 'pending-session' : 'synthetic-session',
             repoId: needsRepo ? undefined : 'a',
-            appThreadId: thread,
+            appThreadId: thread === 'resolving' ? 'source' : thread,
             personaId: 'coder',
             provider: 'codex',
             status: busy ? 'busy' : 'ready',
@@ -421,12 +422,16 @@ Object.assign(window, {
       document.querySelector('[data-chat-scroll-container]')!.getBoundingClientRect().top;
     await until(() => button('Move session'));
     const originalTop = transcriptTop();
+    await openThread('resolving');
+    await frame();
+    check(transcriptTop() === originalTop, 'Keep the row while the new session ID resolves');
+    check(!button('Move session'), 'Remove the previous session controls');
     await openThread('pending');
     await until(() => finishOwnershipRead);
     check(transcriptTop() === originalTop, 'Keep the transcript still while ownership loads');
-    check(button('Move session')?.disabled, 'Do not allow a move until ownership is known');
+    check(!button('Move session'), 'Do not allow a move until ownership is known');
     finishOwnershipRead!();
-    await until(() => button('Move session')?.disabled === false);
+    await until(() => document.body.innerText.includes('Session on Studio'));
     check(transcriptTop() === originalTop, 'Keep the transcript still after ownership loads');
     await openThread('source');
     await until(activity);

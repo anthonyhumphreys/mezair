@@ -1,4 +1,3 @@
-import { OpenAI } from 'openai';
 import { createHash } from 'node:crypto';
 import type { AgentProvider, AppSettings } from '../../shared/types.js';
 import type { ThemeDesignOptions, ThemeDesignProviderOption } from '../../shared/theme-design.js';
@@ -116,6 +115,7 @@ async function discover(
   } else if (provider === 'openai') {
     if (!settings.openaiApiKey) return;
     try {
+      const { OpenAI } = await import('openai');
       const client = new OpenAI({ apiKey: settings.openaiApiKey, timeout: 8000, maxRetries: 0 });
       const catalog = await client.models.list();
       models = catalog.data

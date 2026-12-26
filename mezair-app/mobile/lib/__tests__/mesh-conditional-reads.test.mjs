@@ -156,6 +156,37 @@ test('a session completed during reconnect triggers one final focused history re
   assert.equal(sessionEnded(null, busy, idle), false);
 });
 
+test('failed continuations leave the last complete history intact for retry', async () => {
+  const reads = createConditionalReads();
+  const first = await reads.thread(
+    'a',
+    async () => ({ keep: 0, tag: 'one', messages: [1] }),
+    normalize,
+  );
+  await assert.rejects(
+    reads.thread(
+      'a',
+      async ({ count }) => {
+        if (count === 1) return { keep: 1, tag: 'two', messages: [2], more: true };
+        return { keep: 1, tag: 'wrong', messages: [3] };
+      },
+      normalize,
+    ),
+    /Invalid Mesh history revision/,
+  );
+  const retried = await reads.thread(
+    'a',
+    async ({ count, tag }) => {
+      assert.equal(count, 1);
+      assert.equal(tag, 'one');
+      return { keep: 1, tag: 'three', messages: [2, 3] };
+    },
+    normalize,
+  );
+  assert.deepEqual(first, [1]);
+  assert.deepEqual(retried, [1, 2, 3]);
+});
+
 test('pages by UTF-8 bytes, rechecks edited prefixes and never caches partial history', async () => {
   const reads = createConditionalReads();
   const rows = Array.from({ length: 3 }, (_, id) => ({ id, content: '😀'.repeat(50000) }));

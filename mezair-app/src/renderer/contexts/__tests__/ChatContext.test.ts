@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { ChatThread, Persona } from '../../../shared/types';
 import {
   chatMessagesToEntries,
+  canFinishBackgroundStart,
+  mergePendingFirstMessage,
   mergeLiveAssistantSegments,
   resolveCompletedAssistantEntries,
   reusableChatSession,
@@ -978,4 +980,42 @@ it('retires a restored session when the selected provider changes on another thr
   expect(
     reusableChatSession({ ...session, status: 'error' }, ['repo'], 'coder', 'codex'),
   ).toBeNull();
+});
+
+it('keeps an Opus launch bound to the submitted thread after navigation', () => {
+  const source = {
+    id: 'source',
+    workspaceId: 'workspace',
+    personaId: 'coder',
+    repoIds: ['repo'],
+    modelSelection: { provider: 'claude', model: 'opus' },
+  } as ChatThread;
+  const other = { ...source, id: 'other' };
+  const finish = (...threads: ChatThread[]) =>
+    canFinishBackgroundStart(source, threads, 'claude', 'opus');
+  expect(finish(other, source)).toBe(true);
+  expect(finish(other)).toBe(false);
+  expect(finish({ ...source, modelSelection: { provider: 'codex' } })).toBe(false);
+  expect(finish({ ...source, modelSelection: { provider: 'claude', model: 'sonnet' } })).toBe(
+    false,
+  );
+  expect(finish({ ...source, repoIds: ['other'] })).toBe(false);
+  expect(finish({ ...source, workspaceId: 'other' })).toBe(false);
+});
+
+it('restores a pending prompt before its fast reply exactly once', () => {
+  const prompt = {
+    id: 'u',
+    role: 'user' as const,
+    content: 'Hi',
+    timestamp: '2026-12-26T16:00:00Z',
+  };
+  const reply = {
+    id: 'a',
+    role: 'assistant' as const,
+    content: 'Hello',
+    timestamp: '2026-12-26T16:00:01Z',
+  };
+  expect(mergePendingFirstMessage([reply], prompt)).toEqual([prompt, reply]);
+  expect(mergePendingFirstMessage([prompt, reply], prompt)).toEqual([prompt, reply]);
 });

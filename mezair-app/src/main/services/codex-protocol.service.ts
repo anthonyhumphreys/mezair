@@ -1,3 +1,4 @@
+import { isQuestionLimits } from '../../shared/agent-ui-intents.js';
 import type { DojoTokenUsage } from '../../shared/dojo-types.js';
 import type { AgentProcess } from './agent-process.js';
 import { randomUUID } from 'node:crypto';
@@ -1442,6 +1443,7 @@ function parseUserInputQuestions(value: unknown): CodexUserInputQuestion[] {
         isOther: candidate.isOther === true,
         isSecret: candidate.isSecret === true,
         ...(candidate.allowMultiple === true ? { allowMultiple: true } : {}),
+        ...(isQuestionLimits(candidate.limits) ? { limits: candidate.limits } : {}),
         options,
       },
     ];

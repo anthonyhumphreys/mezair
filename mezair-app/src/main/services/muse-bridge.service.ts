@@ -88,7 +88,7 @@ export async function launchMuse(options: {
       'off',
       '-c',
       'telemetry.enabled=false',
-      ...(options.trusted ? ['--trust-workspace'] : []),
+      options.trusted ? '--trust-workspace' : '--no-session-log',
     ],
     clientInfo: { name: 'mezair', version: options.version },
     // account/read, usage/refresh and the actual permissionState require this handshake.
@@ -113,6 +113,40 @@ export async function launchMuse(options: {
     throw new MuseError(UPGRADE, 'incompatible');
   }
   return client;
+}
+
+async function withMuseProbe<T>(
+  version: string,
+  signal: AbortSignal,
+  read: (client: MuseClient, cwd: string) => Promise<T>,
+): Promise<T> {
+  const cwd = await isolatedDirectory();
+  let client: MuseClient | undefined;
+  try {
+    client = await launchMuse({ cwd, version, trusted: false, signal });
+    signal.throwIfAborted();
+    return await read(client, cwd);
+  } finally {
+    await client?.close().catch(() => undefined);
+    await removeDirectory(cwd);
+  }
+}
+
+/** Resume preserves the retained model. Resolve Auto in memory with no repo,
+ * MCP credentials or model turn. A catalogue default can differ from the CLI setting. */
+export function resolveMuseDefaultModel(signal: AbortSignal): Promise<string> {
+  return withMuseProbe(
+    'desktop',
+    AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    async (client, cwd) => {
+      if (client.initializeResult.sessionDurability === 'ephemeral') {
+        const session = await museResponse(client.startSession({ workspaceRoot: cwd }), 5000);
+        const active = session.opening?.result.session;
+        if (active?.providerId === 'meta' && active.modelId) return active.modelId;
+      }
+      throw new MuseError('Muse Code could not resolve Auto. Choose a specific model.');
+    },
+  );
 }
 
 export async function verifyMuseLogin(client: MuseClient): Promise<void> {
@@ -214,23 +248,27 @@ export async function getMuseCliStatus(version: string, force = false): Promise<
 }
 
 async function discover(version: string): Promise<MuseCliStatus> {
-  let cwd: string | undefined;
-  let client: MuseClient | undefined;
   let cliVersion: string | undefined;
   try {
-    cwd = await isolatedDirectory();
-    client = await launchMuse({ cwd, version, trusted: false, signal: AbortSignal.timeout(6000) });
-    cliVersion = client.initializeResult.serverInfo.version;
-    const [subscription, catalogue] = await museResponse(
-      Promise.all([verifyMuseSubscription(client), client.listModels()]),
-      10000,
+    return await withMuseProbe<MuseCliStatus>(
+      version,
+      AbortSignal.timeout(6000),
+      async (client) => {
+        cliVersion = client.initializeResult.serverInfo.version;
+        const [subscription, catalogue] = await museResponse(
+          Promise.all([verifyMuseSubscription(client), client.listModels()]),
+          10000,
+        );
+        return {
+          state: 'ready',
+          version: cliVersion,
+          models: museModels(catalogue),
+          ...subscription,
+        };
+      },
     );
-    return { state: 'ready', version: cliVersion, models: museModels(catalogue), ...subscription };
   } catch (error) {
     const failure = error instanceof MuseError ? error : new MuseError(CHECK);
     return { state: failure.state, message: failure.message, version: cliVersion, models: [] };
-  } finally {
-    await client?.close().catch(() => undefined);
-    if (cwd) await removeDirectory(cwd);
   }
 }

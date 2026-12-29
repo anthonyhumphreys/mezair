@@ -1532,6 +1532,37 @@ describe('Muse Code managed sessions', () => {
     },
   );
 
+  it('keeps an unbound question open until the submitted selections fit its limits', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await launch(proc);
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: 'pick',
+      method: 'item/tool/requestUserInput',
+      params: {
+        questions: [
+          {
+            id: 'features',
+            header: 'Checks',
+            question: 'Which checks?',
+            allowMultiple: true,
+            options: [{ label: 'Lint' }, { label: 'Test' }],
+            limits: { minSelections: 2, maxSelections: 2, maxTextLength: 500 },
+          },
+        ],
+      },
+    });
+    const answer = (features: string[]) =>
+      resolveInputRequest(session.id, 'pick', { kind: 'user_input', answers: { features } });
+    expect(() => answer(['Lint'])).toThrow('selection count');
+    expect(() => answer(['Lint', 'Other'])).toThrow('selection count');
+    answer(['Lint', 'Test']);
+    expect(JSON.parse(proc.written.at(-1)!)).toMatchObject({
+      id: 'pick',
+      result: { answers: { features: { answers: ['Lint', 'Test'] } } },
+    });
+  });
+
   it('uses the CLI default without forwarding the primary provider reasoning level', async () => {
     const proc = createFakeAcpProcess();
     const session = await launch(proc);

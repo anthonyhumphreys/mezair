@@ -170,7 +170,7 @@ function questionIntentFromProvider(
 ): AgentUIQuestionIntent | null {
   const questions =
     request.kind === 'user_input'
-      ? (request.questions ?? []).map(questionFromCodexUserInput)
+      ? (request.questions ?? []).map((q) => questionFromCodexUserInput(q, context.provider))
       : request.kind === 'cursor_ask_question'
         ? request.questions.map(questionFromCursor)
         : request.kind === 'cursor_create_plan'
@@ -244,6 +244,7 @@ function questionFromCursorPlan(
 
 function questionFromCodexUserInput(
   question: NonNullable<Extract<CodexInputRequest, { kind: 'user_input' }>['questions']>[number],
+  provider: AgentProviderUIContext['provider'],
 ): AgentUIQuestion {
   const options = question.options?.map((option, index): AgentUIQuestionOption => {
     const recommended = /\(recommended\)/i.test(option.label);
@@ -251,7 +252,8 @@ function questionFromCodexUserInput(
     return {
       id: `${question.id}:option:${index + 1}`,
       label,
-      value: label,
+      // Muse validates selected labels verbatim, including recommendation markers.
+      value: provider === 'muse' ? option.label : label,
       description: option.description || undefined,
       recommended,
     };
@@ -268,6 +270,7 @@ function questionFromCodexUserInput(
     required: true,
     allowCancel: false,
     allowOther: question.isOther,
+    ...(question.limits ? { limits: question.limits } : {}),
     sensitive: question.isSecret,
     options,
   };

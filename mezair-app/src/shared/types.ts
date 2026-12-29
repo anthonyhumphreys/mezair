@@ -1,6 +1,6 @@
 import type { DojoCraftedSkill, DojoTokenUsage, DojoPrice } from './dojo-types.js';
 import type { WorkItemReference } from './change-review-types.js';
-import type { AgentUIIntent } from './agent-ui-intents.js';
+import type { AgentUIIntent, AgentUIQuestionLimits } from './agent-ui-intents.js';
 import type { RepoIndexJobState, RepoIndexJobTier, RepoIndexTier } from './index-jobs.js';
 import type { BootstrapRecipe } from '../../cloud/contract/bootstrap.js';
 import type { EnvironmentProviderId } from '../../cloud/contract/environment.js';
@@ -1280,6 +1280,7 @@ export interface CodexUserInputQuestion {
   options?: CodexUserInputOption[];
   /** Normalized provider questions may allow several selected answers. */
   allowMultiple?: boolean;
+  limits?: AgentUIQuestionLimits;
 }
 
 export interface CursorQuestionOption {

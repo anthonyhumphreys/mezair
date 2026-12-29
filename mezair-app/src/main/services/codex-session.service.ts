@@ -35,6 +35,7 @@ import {
   writeGatewayCodexCatalog,
 } from './llm-gateway-runtime.service.js';
 import { app, BrowserWindow } from 'electron';
+import { withinQuestionLimits } from '../../shared/agent-ui-intents.js';
 import type {
   AgentUIPlanPatch,
   AgentUIQuestionIntent,
@@ -52,6 +53,7 @@ import type {
   ChatSteerResult,
   CodexEvent,
   CodexInputResponse,
+  CodexUserInputQuestion,
   CodexMode,
   CodexSession,
   CodexSessionCapabilities,
@@ -285,7 +287,7 @@ type PendingServerRequest =
       sessionId: string;
       requestId: JsonRpcRequestId;
       kind: 'user_input' | 'mcp_elicitation' | 'cursor_ask_question' | 'cursor_create_plan';
-      questionIds?: string[];
+      questions?: CodexUserInputQuestion[];
     };
 
 const pendingServerRequests = new Map<string, PendingServerRequest>();
@@ -2301,11 +2303,14 @@ export function resolveApproval(
   emitCompanionEvent('approvals');
 }
 
-function inputCarriesContent(response: CodexInputResponse, questionIds?: string[]): boolean {
+function inputCarriesContent(
+  response: CodexInputResponse,
+  questions?: CodexUserInputQuestion[],
+): boolean {
   if (response.kind === 'user_input')
     return Object.entries(response.answers).some(
       ([id, answers]) =>
-        !questionIds?.includes(id) || !Array.isArray(answers) || answers.length > 0,
+        !questions?.some((q) => q.id === id) || !Array.isArray(answers) || answers.length > 0,
     );
   if (response.kind === 'mcp_elicitation')
     return (
@@ -2327,9 +2332,21 @@ export function resolveInputRequest(
     throw new Error('Input request is no longer active for this session.');
   }
 
-  if (
-    inputCarriesContent(response, request.kind === 'user_input' ? request.questionIds : undefined)
-  )
+  if (request.kind === 'user_input' && response.kind === 'user_input') {
+    for (const question of request.questions ?? []) {
+      if (!question.limits) continue;
+      const values = response.answers[question.id];
+      if (
+        !Array.isArray(values) ||
+        !withinQuestionLimits(values, question.limits) ||
+        (!question.isOther &&
+          values.some((v) => !question.options?.some((option) => option.label === v)))
+      ) {
+        throw new Error('Check the selection count or answer length and try again.');
+      }
+    }
+  }
+  if (inputCarriesContent(response, request.kind === 'user_input' ? request.questions : undefined))
     assertSessionRepositoryScope(session);
   pendingServerRequests.delete(requestKey);
   sendCodexJsonRpcResult(session.process, requestId, buildInputResponse(response));
@@ -2369,9 +2386,7 @@ export function resolveAgentUIQuestion(
     resolution,
     binding.responseKind,
   );
-  if (
-    inputCarriesContent(response, pending.kind === 'user_input' ? pending.questionIds : undefined)
-  )
+  if (inputCarriesContent(response, pending.kind === 'user_input' ? pending.questions : undefined))
     assertSessionRepositoryScope(session);
   sendCodexJsonRpcResult(session.process, binding.requestId, buildInputResponse(response));
   pendingServerRequests.delete(requestKey);
@@ -2915,7 +2930,7 @@ function handleServerMessage(session: ManagedSession, line: string): void {
             requestId: event.inputRequestId,
             kind,
             ...(event.inputRequest?.kind === 'user_input'
-              ? { questionIds: event.inputRequest.questions?.map((question) => question.id) ?? [] }
+              ? { questions: event.inputRequest.questions }
               : {}),
           });
         }

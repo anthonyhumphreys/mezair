@@ -44,7 +44,7 @@ import { formatMessageTime } from './chat-time';
 import { isAbsoluteEditorPath } from '../../../shared/editor-file-link';
 import { buildApprovalAwareWorkSegments, type ChatTurnWorkItem } from './chat-turns';
 import { agentEventLabel } from '../../utils/agent-display';
-import { AgentUIIntentSurface } from './AgentUIIntentSurface';
+import { AgentUIIntentSurface, SelectionHint, hasQuestionAnswer } from './AgentUIIntentSurface';
 import { useChatRequest } from './useChatRequest';
 import { MessageStreamingContext } from './surface-fences';
 import { FileEditReviewGrid } from './TurnChangesFooter';
@@ -997,10 +997,28 @@ function InputRequestEvent({ event }: { event: CodexEvent & { sessionId?: string
   return <McpElicitationRequestEvent event={event} />;
 }
 
+function useQuestionAnswers() {
+  const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  const toggleOption = (questionId: string, optionId: string, allowMultiple: boolean) => {
+    setAnswers((previous) => {
+      const selected = previous[questionId] ?? [];
+      if (!allowMultiple) return { ...previous, [questionId]: [optionId] };
+      return {
+        ...previous,
+        [questionId]: selected.includes(optionId)
+          ? selected.filter((value) => value !== optionId)
+          : [...selected, optionId],
+      };
+    });
+  };
+
+  return { answers, setAnswers, toggleOption };
+}
+
 function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: string } }) {
   const request = event.inputRequest?.kind === 'user_input' ? event.inputRequest : undefined;
   const questions = request?.questions ?? [];
-  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const { answers, setAnswers, toggleOption } = useQuestionAnswers();
   const [activeIndex, setActiveIndex] = useState(0);
   const [resolved, setResolved] = useState(false);
   const {
@@ -1009,8 +1027,11 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
     run,
   } = useChatRequest('Could not send your answers. Try again.');
   const activeQuestion = questions[activeIndex];
-  const complete =
-    questions.length > 0 && questions.every((question) => answers[question.id]?.trim());
+  const isAnswered = (question: (typeof questions)[number]) => {
+    const values = answers[question.id];
+    return hasQuestionAnswer(question.allowMultiple ? values : values?.[0], question.limits);
+  };
+  const complete = questions.length > 0 && questions.every(isAnswered);
 
   const submit = async () => {
     const { sessionId, inputRequestId } = event;
@@ -1019,7 +1040,12 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
       await window.mezair.chat.resolveInputRequest(sessionId, inputRequestId, {
         kind: 'user_input',
         answers: Object.fromEntries(
-          questions.map((question) => [question.id, [answers[question.id].trim()]]),
+          questions.map((question) => [
+            question.id,
+            question.limits
+              ? answers[question.id]
+              : answers[question.id].map((value) => value.trim()),
+          ]),
         ),
       });
       setResolved(true);
@@ -1037,7 +1063,7 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
               .map((question) =>
                 question.isSecret
                   ? `${question.header}: answer provided`
-                  : `${question.header}: ${answers[question.id]}`,
+                  : `${question.header}: ${answers[question.id].join(', ')}`,
               )
               .join(' · ')}
           </p>
@@ -1050,6 +1076,7 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
     <form
       onSubmit={(submitEvent) => {
         submitEvent.preventDefault();
+        if (!activeQuestion || !isAnswered(activeQuestion)) return;
         if (activeIndex < questions.length - 1) setActiveIndex((current) => current + 1);
         else void submit();
       }}
@@ -1078,7 +1105,7 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
               <span
                 key={question.id}
                 className={`h-1.5 w-6 rounded-full ${
-                  index < activeIndex || answers[question.id]?.trim()
+                  isAnswered(question)
                     ? 'bg-success'
                     : index === activeIndex
                       ? 'bg-warning'
@@ -1096,19 +1123,27 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
           <p className="mt-2 max-w-[68ch] text-sm leading-6 text-text-primary">
             {activeQuestion.question}
           </p>
+          {activeQuestion.allowMultiple && activeQuestion.limits && (
+            <SelectionHint
+              limits={activeQuestion.limits}
+              count={answers[activeQuestion.id]?.length ?? 0}
+            />
+          )}
           <div className="mt-4 grid gap-2">
             {(activeQuestion.options ?? []).map((option, optionIndex) => {
-              const selected = answers[activeQuestion.id] === option.label;
+              const selected = answers[activeQuestion.id]?.includes(option.label);
               const recommended = /\(recommended\)/i.test(option.label);
               return (
                 <button
                   key={option.label}
                   type="button"
+                  aria-pressed={!!selected}
                   onClick={() =>
-                    setAnswers((previous) => ({
-                      ...previous,
-                      [activeQuestion.id]: option.label,
-                    }))
+                    toggleOption(
+                      activeQuestion.id,
+                      option.label,
+                      activeQuestion.allowMultiple === true,
+                    )
                   }
                   className={`group flex items-start gap-3 rounded-lg border px-3 py-3 text-left transition-colors ${
                     selected
@@ -1150,17 +1185,18 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
               <span className="sr-only">Custom answer</span>
               <input
                 type={activeQuestion.isSecret ? 'password' : 'text'}
+                maxLength={activeQuestion.limits?.maxTextLength}
                 value={
                   (activeQuestion.options ?? []).some(
-                    (option) => option.label === answers[activeQuestion.id],
+                    (option) => option.label === answers[activeQuestion.id]?.[0],
                   )
                     ? ''
-                    : (answers[activeQuestion.id] ?? '')
+                    : (answers[activeQuestion.id]?.[0] ?? '')
                 }
                 onChange={(inputEvent) =>
                   setAnswers((previous) => ({
                     ...previous,
-                    [activeQuestion.id]: inputEvent.target.value,
+                    [activeQuestion.id]: [inputEvent.target.value],
                   }))
                 }
                 placeholder={
@@ -1194,7 +1230,7 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
           <button
             type="submit"
             disabled={
-              !answers[activeQuestion.id]?.trim() ||
+              !isAnswered(activeQuestion) ||
               submitting ||
               (activeIndex === questions.length - 1 && !complete)
             }
@@ -1212,22 +1248,9 @@ function UserInputRequestEvent({ event }: { event: CodexEvent & { sessionId?: st
 function CursorQuestionRequestEvent({ event }: { event: CodexEvent & { sessionId?: string } }) {
   const request = event.inputRequest?.kind === 'cursor_ask_question' ? event.inputRequest : null;
   const questions = request?.questions ?? [];
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  const { answers, toggleOption } = useQuestionAnswers();
   const [resolved, setResolved] = useState(false);
   const { pending, error, run } = useChatRequest('Could not send your answers. Try again.');
-
-  const toggleOption = (questionId: string, optionId: string, allowMultiple: boolean) => {
-    setAnswers((previous) => {
-      const selected = previous[questionId] ?? [];
-      if (!allowMultiple) return { ...previous, [questionId]: [optionId] };
-      return {
-        ...previous,
-        [questionId]: selected.includes(optionId)
-          ? selected.filter((value) => value !== optionId)
-          : [...selected, optionId],
-      };
-    });
-  };
 
   const submit = async (action: 'submit' | 'cancel') => {
     const { sessionId, inputRequestId } = event;

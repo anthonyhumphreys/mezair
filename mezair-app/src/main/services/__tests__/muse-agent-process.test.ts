@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
+import { handleCodexServerLine } from '../codex-protocol.service';
+import { adaptProviderEventToAgentUIIntent } from '../codex-agent-ui.adapter';
 import { MuseAgentProcess } from '../muse-agent-process';
 import { getMuseCliStatus, museSpawnEnv, resolveMuseExecutable } from '../muse-bridge.service';
 import { buildAcpMcpServers } from '../agent-mcp/injection';
@@ -109,7 +111,8 @@ function fixture() {
       state.modelId = modelId;
     }),
   };
-  const open = async () => {
+  const open = async ({ modelId }: { modelId?: string }) => {
+    if (modelId) state.modelId = modelId;
     const live = resolveAgentMcpToken(token);
     if (live) recordAgentMcpToolsListed(live.context);
     return session;
@@ -181,8 +184,17 @@ function fixture() {
     }),
     closed: closed.promise,
   };
-  spawn.mockResolvedValue(client);
-  return { client, session, state, account, usage, frame, finish, questions, cancel };
+  const probe = {
+    initializeResult: { ...client.initializeResult, sessionDurability: 'ephemeral' },
+    startSession: vi.fn(async () => ({
+      opening: { result: { session: { providerId: 'meta', modelId: 'other' } } },
+    })),
+    close: vi.fn(async () => {}),
+  };
+  spawn.mockImplementation(async ({ args }: { args: string[] }) =>
+    args.includes('--no-session-log') ? { ...client, ...probe } : client,
+  );
+  return { client, session, state, account, usage, frame, finish, questions, cancel, probe };
 }
 
 let host: ReturnType<typeof fixture>;
@@ -273,8 +285,8 @@ describe('Muse Code subscription and CLI discovery', () => {
     ]);
     expect(spawn.mock.calls[0][0].cwd).not.toBe(cwd);
     expect(spawn.mock.calls[0][0].args).not.toContain('--trust-workspace');
-    expect(host.client.startSession).not.toHaveBeenCalled();
-    expect(host.client.close).toHaveBeenCalledOnce();
+    expect(host.probe.startSession).not.toHaveBeenCalled();
+    expect(host.probe.close).toHaveBeenCalledOnce();
     expect(await resolveMuseExecutable({ PATH: '.' })).toBeUndefined();
     expect(museSpawnEnv().PATH.split(':')).not.toContain('.');
   });
@@ -287,7 +299,7 @@ describe('Muse Code subscription and CLI discovery', () => {
     host.account.state = state;
     expect(await getMuseCliStatus('desktop', true)).toMatchObject({ state: expected, models: [] });
     expect(host.client.request).not.toHaveBeenCalledWith('usage/refresh');
-    expect(host.client.startSession).not.toHaveBeenCalled();
+    expect(host.probe.startSession).not.toHaveBeenCalled();
   });
   it.each([false, undefined])(
     'requires positive entitlement even for a browser login (%s)',
@@ -345,9 +357,16 @@ describe('Muse Code session adapter', () => {
         },
       };
       if (resume) {
+        const probe = spawn.mock.calls[1][0];
+        expect(probe.cwd).not.toBe(cwd);
+        expect(probe.args).not.toContain('--trust-workspace');
+        expect(host.probe.startSession).toHaveBeenCalledWith({ workspaceRoot: probe.cwd });
+        expect(host.probe.close).toHaveBeenCalledOnce();
+        expect(host.state.modelId).toBe('other');
         expect(host.client.resumeSession).toHaveBeenCalledWith(
           expect.objectContaining({
             ...common,
+            modelId: 'other',
             sessionId,
             onApproval: expect.any(Function),
             onApprovalError: expect.any(Function),
@@ -378,6 +397,13 @@ describe('Muse Code session adapter', () => {
     host.client.startSession.mockRejectedValueOnce(new Error('duplicate server ' + token));
     expect((await open()).error?.message).toContain('conflicting MCP');
   });
+  it('never creates a saved conversation to resolve Auto on resume', async () => {
+    host.probe.initializeResult.sessionDurability = 'persistent';
+    expect((await open(true)).error?.message).toContain('resolve Auto');
+    expect(host.probe.startSession).not.toHaveBeenCalled();
+    expect(host.probe.close).toHaveBeenCalledOnce();
+    expect(host.client.resumeSession).not.toHaveBeenCalled();
+  });
   it('rejects a reviewer downgrade on resume', async () => {
     host.state.permissionState.reviewerAuthority = 'automatic';
     expect((await open(true)).error?.message).toContain('human reviewer');
@@ -403,6 +429,7 @@ describe('Muse Code session adapter', () => {
     expect(await select('m1', 'other')).toHaveProperty('result');
     expect(await select('m2', 'auto')).toHaveProperty('result');
     expect(host.session.setModel.mock.calls.map(([m]) => m.modelId)).toEqual(['other', 'sample']);
+    expect(host.probe.startSession).not.toHaveBeenCalled();
     await select('m3', 'sample');
     const prompt = [{ type: 'text', text: 'fixture' }];
     expect(
@@ -524,7 +551,7 @@ describe('Muse Code session adapter', () => {
       id: 'choose',
       header: 'Scope',
       question: 'Which?',
-      options: [{ label: 'First' }, { label: 'Second' }],
+      options: [{ label: 'First' }, { label: 'Second (Recommended)' }],
       selection: { mode: 'single' },
     };
     host.questions.push({
@@ -535,7 +562,7 @@ describe('Muse Code session adapter', () => {
         {
           ...question,
           id: 'many',
-          selection: { mode: 'multiple', minSelections: 1, maxSelections: 2 },
+          selection: { mode: 'multiple', minSelections: 2, maxSelections: 2 },
         },
         { ...question, id: 'custom' },
       ],
@@ -545,13 +572,36 @@ describe('Muse Code session adapter', () => {
       () => expect(output.some((m) => m.method === 'item/tool/requestUserInput')).toBe(true),
       { interval: 2 },
     );
-    const id = output.find((m) => m.method === 'item/tool/requestUserInput')?.id;
+    const message = output.find((m) => m.method === 'item/tool/requestUserInput')!;
+    const { id } = message;
+    const onEvent = vi.fn();
+    handleCodexServerLine(
+      { threadId: sessionId, turnId: 'turn', initialized: true },
+      JSON.stringify(message),
+      { onEvent },
+    );
+    const intent = adaptProviderEventToAgentUIIntent(onEvent.mock.calls[0][0], {
+      sessionId,
+      appThreadId: 'thread',
+      provider: 'muse',
+    })?.intent;
+    expect(intent?.payload).toMatchObject({
+      questions: [
+        { kind: 'single_choice', limits: { maxTextLength: 500 } },
+        {
+          kind: 'multiple_choice',
+          limits: { minSelections: 2, maxSelections: 2 },
+          options: [{ value: 'First' }, { value: 'Second (Recommended)', label: 'Second' }],
+        },
+        { allowOther: true },
+      ],
+    });
     write({
       id,
       result: {
         answers: {
-          choose: { answers: ['Second'] },
-          many: { answers: ['First', 'Second'] },
+          choose: { answers: ['Second (Recommended)'] },
+          many: { answers: ['First', 'Second (Recommended)'] },
           custom: { answers: ['Another'] },
         },
       },
@@ -562,8 +612,8 @@ describe('Muse Code session adapter', () => {
     await vi.waitFor(
       () =>
         expect(host.session.answerUserInput).toHaveBeenCalledWith('q', [
-          { questionId: 'choose', selectedLabel: 'Second' },
-          { questionId: 'many', selectedLabels: ['First', 'Second'] },
+          { questionId: 'choose', selectedLabel: 'Second (Recommended)' },
+          { questionId: 'many', selectedLabels: ['First', 'Second (Recommended)'] },
           { questionId: 'custom', freeText: 'Another' },
         ]),
       { interval: 2 },

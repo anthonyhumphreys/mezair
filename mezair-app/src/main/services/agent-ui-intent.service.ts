@@ -13,7 +13,11 @@ import type {
   AgentUIAnswerValue,
   AgentUISurfaceIntent,
 } from '../../shared/agent-ui-intents.js';
-import { AGENT_UI_PROTOCOL_VERSION } from '../../shared/agent-ui-intents.js';
+import {
+  AGENT_UI_PROTOCOL_VERSION,
+  isQuestionLimits,
+  withinQuestionLimits,
+} from '../../shared/agent-ui-intents.js';
 import type { ChatPlanSnapshot } from '../../shared/types.js';
 import { getSurfaceKind } from '../../shared/surfaces/registry.js';
 import { getDb } from '../db/database.js';
@@ -358,6 +362,8 @@ export function validateAgentUIQuestionResolution(
       throw new Error(`Question ${question.id} requires an answer.`);
     }
     if (answer === undefined || answer === null) continue;
+    if (!withinQuestionLimits(answer, question.limits))
+      throw new Error('Check the selection count or answer length and try again.');
     validateAnswer(
       question.kind,
       question.options?.map((option) => option.value) ?? [],
@@ -902,6 +908,9 @@ function validateQuestionPayload(value: unknown, errors: string[]): void {
     }
     if (typeof question.required !== 'boolean' || typeof question.allowCancel !== 'boolean') {
       errors.push(`Question ${question.id} must define required and allowCancel.`);
+    }
+    if (question.limits !== undefined && !isQuestionLimits(question.limits)) {
+      errors.push(`Question ${question.id} has invalid answer limits.`);
     }
     if (question.allowOther !== undefined && typeof question.allowOther !== 'boolean') {
       errors.push(`Question ${question.id} has an invalid allowOther flag.`);

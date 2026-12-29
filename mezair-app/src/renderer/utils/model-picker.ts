@@ -59,17 +59,11 @@ export function createModelPickerPresets(
       reasoningEffort: efforts.includes(effort) ? effort : efforts[0],
     }));
   }
-  // Give enabled providers a place in the default list before filling it with
-  // more models from the same catalogue. Saved presets still take precedence.
-  const choices = [selected];
-  for (const option of options) {
-    if (choices.length >= 3) break;
-    if (!choices.some((choice) => choice.provider === option.provider)) choices.push(option);
-  }
-  for (const option of options) {
-    if (choices.length >= 3) break;
-    if (!choices.includes(option)) choices.push(option);
-  }
+  // Preserve catalogue order. Only reserve a slot when the user enables Muse
+  // and the primary catalogue would otherwise hide it from the simple picker.
+  const choices = [selected, ...options.filter((option) => option !== selected)].slice(0, 3);
+  const muse = options.find((option) => option.provider === 'muse');
+  if (muse && !choices.some((option) => option.provider === 'muse')) choices[2] = muse;
   return choices.map((option, index) => ({
     id: `preset-${index + 1}`,
     label: option.label.slice(0, 32),

@@ -15,6 +15,7 @@ import {
   museResponse,
   MuseError,
   MUSE_LOGIN,
+  resolveMuseDefaultModel,
   verifyMuseLogin,
   verifyMuseSubscription,
 } from './muse-bridge.service.js';
@@ -220,9 +221,6 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
       );
       this.subscriptionVerifiedAt = Date.now();
       this.catalogue = museModels(catalogue);
-      this.defaultModel = catalogue.models.find(
-        (row) => row.providerId === 'meta' && row.isDefault,
-      )?.modelId;
       this.checkScope();
       this.send({
         id,
@@ -346,8 +344,8 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
         },
       },
     } as const;
-    const modelId = this.initialModel === 'auto' ? undefined : this.model(this.initialModel).id;
-    const common = { config, permissionProfile: ':ask-me', ...(modelId ? { modelId } : {}) };
+    let modelId = this.initialModel === 'auto' ? undefined : this.model(this.initialModel).id;
+    const common = { config, permissionProfile: ':ask-me' };
     const onApprovalError = () =>
       this.failTurn(
         new MuseError('Muse Code could not apply a one-time decision. Reopen the chat.'),
@@ -366,9 +364,11 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
           saved.queuedInputs?.length
         )
           throw new MuseError(RESUME_ERROR);
+        modelId ??= await this.autoModel();
         this.checkScope();
         session = await client.resumeSession({
           ...common,
+          modelId,
           sessionId,
           excludeItems: true,
           onApproval: this.requests.approve,
@@ -378,6 +378,7 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
       } else {
         session = await client.startSession({
           ...common,
+          ...(modelId ? { modelId } : {}),
           workspaceRoot: this.cwd,
           approvalMode: 'onRequest',
           requirePermissionProfile: true,
@@ -392,9 +393,9 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
       throw new MuseError(resume ? RESUME_ERROR : TOOLS_ERROR);
     }
     const active = await this.verifySession(client, session);
-    if (modelId && active.modelId !== modelId)
+    if (!active.modelId || (modelId && active.modelId !== modelId))
       throw new MuseError('Muse Code refused the selected model.');
-    if (!modelId) this.defaultModel = active.modelId ?? this.defaultModel;
+    if (!modelId) this.defaultModel = active.modelId;
     if (!(await waitForAgentMcpTools(this.managedId, token))) throw new MuseError(TOOLS_ERROR);
     this.checkScope();
     this.selectedModel = this.initialModel;
@@ -404,10 +405,15 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
     );
   }
 
+  private async autoModel() {
+    this.defaultModel ??= await resolveMuseDefaultModel(this.lifetime.signal);
+    return this.defaultModel;
+  }
+
   private async setModel(client: MuseClient, session: Session, value: string) {
     if (value === this.selectedModel) return;
-    const modelId = value === 'auto' ? this.defaultModel : this.model(value).id;
-    if (!modelId) throw new MuseError('Muse Code could not resolve Auto. Choose a specific model.');
+    const modelId = value === 'auto' ? await this.autoModel() : this.model(value).id;
+    this.checkScope();
     await museResponse(session.setModel({ modelId, providerId: 'meta' }));
     if ((await this.verifySession(client, session)).modelId !== modelId)
       throw new MuseError('Muse Code did not apply the selected model. Try another model.');

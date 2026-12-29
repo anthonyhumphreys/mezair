@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { ApprovalHandler, MuseClient, Session } from '@muse-code/sdk';
+import { withinQuestionLimits } from '../../shared/agent-ui-intents.js';
 import { museInput, record } from './muse-events.js';
 import { MuseError, museResponse } from './muse-bridge.service.js';
 
 type Json = Record<string, unknown>;
 type Question = ReturnType<Session['fold']['pendingUserInputs']>[number]['questions'][number];
 type Answer = Parameters<Session['answerUserInput']>[1][number];
+
+function questionLimits({ selection, options }: Question) {
+  return {
+    minSelections: selection.minSelections ?? 1,
+    maxSelections: selection.mode === 'multiple' ? (selection.maxSelections ?? options.length) : 1,
+    maxTextLength: 500,
+  };
+}
 
 export function museAnswer(question: Question, response: unknown): Answer | undefined {
   const { answers } = record(response);
@@ -15,21 +24,18 @@ export function museAnswer(question: Question, response: unknown): Answer | unde
     !answers.every((a) => typeof a === 'string' && a.trim())
   )
     return;
-  const choices = answers.filter((a) => question.options.some((o) => o.label === a));
-  const other = answers.filter((a) => !choices.includes(a)).join('\n');
-  if (other.length > 500) throw new MuseError('Muse Code accepts up to 500 characters per answer.');
-  const answer = { questionId: question.id, ...(other ? { freeText: other } : {}) };
-  if (question.selection.mode === 'multiple') {
-    const count = choices.length + (other ? 1 : 0);
-    if (
-      count < (question.selection.minSelections ?? 1) ||
-      count > (question.selection.maxSelections ?? Infinity)
-    )
-      throw new MuseError('The selection is outside the limits for this Muse Code question.');
-    return choices.length ? { ...answer, selectedLabels: choices } : answer;
+  const questionId = question.id;
+  const limits = questionLimits(question);
+  if (!answers.every((a) => question.options.some((o) => o.label === a))) {
+    if (answers.length !== 1 || answers[0].length > limits.maxTextLength)
+      throw new MuseError('Muse Code accepts one custom answer of up to 500 characters.');
+    return { questionId, freeText: answers[0] };
   }
-  if (answers.length !== 1) throw new MuseError('Select one answer for this Muse Code question.');
-  return choices.length ? { ...answer, selectedLabel: choices[0] } : answer;
+  if (!withinQuestionLimits(answers, limits))
+    throw new MuseError('The selection is outside the limits for this Muse Code question.');
+  return question.selection.mode === 'multiple'
+    ? { questionId, selectedLabels: answers }
+    : { questionId, selectedLabel: answers[0] };
 }
 
 /** Correlate each human decision with one presentation, including revised requests. */
@@ -138,7 +144,8 @@ export class MuseRequests {
             description: description ?? '',
           })),
           allowMultiple: q.selection.mode === 'multiple',
-          isOther: true,
+          isOther: q.selection.mode === 'single',
+          limits: questionLimits(q),
         })),
       })
         .then(async (result) => {

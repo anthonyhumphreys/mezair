@@ -63,6 +63,16 @@ const LOW_RISK_COMMAND_PATTERNS = [
   /^swift test\b/,
 ];
 
+// Match the entire native command, including case and arguments. Additional arguments
+// or a different script with the same prefix require review on Desktop.
+const ONE_TIME_CHECKS = [
+  /^git status(?: -s| -sb| --short| --porcelain)?$/,
+  /^(?:pnpm|yarn) (?:test|lint|typecheck|build)$/,
+  /^npm (?:test|run (?:test|lint|typecheck|build))$/,
+  /^(?:vitest(?: run)?|jest|tsc(?: --noEmit)?|eslint(?: \.)?)$/,
+  /^(?:go|cargo|swift) test$/,
+];
+
 export type CarPlayApprovalAction =
   'approve' | 'decline' | 'pause' | 'mark-for-later' | 'prepare-handover';
 
@@ -113,12 +123,8 @@ export function classifyApprovalRisk(request: MobileApprovalRequest): CompanionA
       !request.grantRoot
       ? 'low'
       : 'high';
-  if (
-    request.oneTime &&
-    (!/^[a-zA-Z0-9_./@ -]{1,500}$/.test(request.command ?? '') ||
-      /(?:^| )--(?:config|exec|eval|prefix|cwd|dir|require|import)\b/.test(request.command ?? ''))
-  )
-    return 'high';
+  if (request.oneTime)
+    return ONE_TIME_CHECKS.some((pattern) => pattern.test(request.command ?? '')) ? 'low' : 'high';
 
   const command = normalizeCommand(request.command);
   if (!command) return 'high';

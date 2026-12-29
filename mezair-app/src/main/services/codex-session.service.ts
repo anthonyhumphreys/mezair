@@ -685,9 +685,11 @@ async function startManagedSession(
     assertStartAccess();
     assertStartupScope();
   }
+  // Scaffolds and folder chats can have a real working directory before a repo is registered.
+  const userFolder = options?.scaffold?.rootPath || repoPaths[0] || options?.workspace?.cwd;
   const target = {
     provider: agentProvider,
-    repoId: repoIds[0],
+    repoId: repoIds[0] ?? '',
     cwd,
     readOnly: codexPolicy.sandbox === 'read-only',
   };
@@ -695,7 +697,7 @@ async function startManagedSession(
     ? options.companionConfirmation(target)
     : provider === 'muse'
       ? await confirmMuseWorkspace(repoIds[0], cwd)
-      : provider === 'codex' && !runtime && options?.origin !== 'browser' && repoIds.length
+      : provider === 'codex' && !runtime && options?.origin !== 'browser' && userFolder
         ? await confirmCodexWorkspace(target)
         : undefined;
   if (provider === 'muse' && !workspace) throw new Error('Muse Code requires a trusted checkout.');

@@ -658,6 +658,10 @@ describe('companion task start and continuation', () => {
         codexMode: 'on-request',
       });
       sessions = [live({ provider, status: 'busy' })];
+      await expect(
+        startMobileWorkflow({ threadId: 'thread-1', actionId: 'status-sweep' }),
+      ).rejects.toThrow('interactive chat');
+      expect(followUpTurn).not.toHaveBeenCalled();
       await startMobileWorkflow({ threadId: 'thread-1', message: 'Also' });
       expect(followUpTurn).toHaveBeenCalledWith(
         expect.objectContaining({ intent: 'queue' }),
@@ -685,8 +689,16 @@ describe('companion task start and continuation', () => {
         resolveMeshCompanionApproval('old-session', 'key', decision, undefined, id);
       expect(() => decide('stale')).toThrow('current');
       expect(() => decide('current', 'acceptForSession')).toThrow('one-time');
-      approval.command = 'git status && echo hidden';
-      expect(() => decide('current')).toThrow('one-time');
+      for (const command of [
+        'git status && echo hidden',
+        'pnpm test:other',
+        'git status --output=file',
+        'vitest-runner',
+        'pnpm test --watch',
+      ]) {
+        approval.command = command;
+        expect(() => decide('current')).toThrow('one-time');
+      }
       approval.command = 'git status';
       expect(resolveApproval).not.toHaveBeenCalled();
       decide('current');

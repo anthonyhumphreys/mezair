@@ -3323,6 +3323,8 @@ function checkInteractiveTurn(
   input: MobileSendChatMessageInput,
 ) {
   if (!isLocalChatOnlyProvider(provider)) return;
+  if ('actionId' in input && input.actionId)
+    throw new Error('Choose an interactive chat for this provider.');
   if (input.collaborationMode && input.collaborationMode !== 'default')
     throw new Error(
       `${agentProviderLabel(provider)} supports Build only. Choose a different agent for Plan.`,
@@ -3356,7 +3358,6 @@ function prepareMobileStart(
   client?: PairedChat,
 ) {
   if (isLocalChatOnlyProvider(provider)) {
-    if (input.actionId) throw new Error('Choose an interactive chat for this provider.');
     if (!repoIds.length || (provider === 'muse' && repoIds.length !== 1))
       throw new Error('Select one repository to chat with this agent.');
     if (resolvePersonaCodexPolicy(mode, personaId).sandbox === 'read-only')

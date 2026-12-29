@@ -101,13 +101,19 @@ the app, and compare the update ID with the EAS dashboard. Check offline
 startup on both platforms. Repeat with the production channel only after the
 preview succeeds. The app keeps a cached or embedded bundle for offline launch.
 
-To undo the latest update, run `eas update:rollback <bad-group-id>` from this
-project with the matching environment. Use the ID of the **bad** group from
-the EAS dashboard. It must still be the latest group on its branch for that
-runtime version. EAS republishes the previous group or falls back to the
-embedded bundle if there is no previous group. To choose a recovery target
-interactively, run `eas update:rollback` without an ID. After the rollback
-downloads, verify the next cold launch. Native code and stored data stay unchanged.
+### Roll back a Companion update
+
+EAS publishes separate groups when iOS and Android have different runtime
+fingerprints. Find **each affected group ID** in the EAS dashboard. From this
+project with the matching environment, run `eas update:rollback <bad-group-id>`
+once per affected group. Each bad group must still be the latest on its branch
+for that runtime. EAS republishes the previous group or falls back to the
+embedded bundle if there is none. To choose a recovery target interactively,
+run `eas update:rollback` without an ID.
+
+After the rollback downloads, fully close and reopen Companion on each affected
+platform. Verify the expected update ID or **Built-in version** in Settings.
+Native code and stored data stay unchanged.
 
 ## Account Mesh networking
 

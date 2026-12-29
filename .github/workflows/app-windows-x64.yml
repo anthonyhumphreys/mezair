@@ -35,12 +35,17 @@ defaults:
 
 jobs:
   package:
+    outputs:
+      update_tag: ${{ env.MEZAIR_UPDATE_ORIGIN != '' && github.ref_name || '' }}
+      update_artifacts: ${{ steps.packages.outputs.artifact-id }}
     name: Build and release Windows x64 installer and portable app
     runs-on: windows-latest
     timeout-minutes: 30
     environment: ${{ github.ref_type == 'tag' && 'mezair-production' || 'mezair-staging' }}
     env:
       MEZAIR_DEPLOYMENT_ENV: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}
+      MEZAIR_UPDATE_ORIGIN: ${{ github.ref_type == 'tag' && vars.MEZAIR_UPDATE_ORIGIN || '' }}
+      MEZAIR_UPDATE_PUBLIC_KEY: ${{ github.ref_type == 'tag' && vars.MEZAIR_UPDATE_PUBLIC_KEY || '' }}
       MEZAIR_STAGING_HOSTED_BACKEND_URL: ${{ vars.MEZAIR_STAGING_HOSTED_BACKEND_URL }}
       MEZAIR_POSTHOG_PROJECT_TOKEN: ${{ vars.MEZAIR_POSTHOG_PROJECT_TOKEN }}
       MEZAIR_POSTHOG_HOST: ${{ vars.MEZAIR_POSTHOG_HOST }}
@@ -49,6 +54,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+
+      - name: Verify Desktop update source is on main
+        if: github.ref_type == 'tag' && env.MEZAIR_UPDATE_ORIGIN != ''
+        shell: bash
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
@@ -114,6 +126,7 @@ jobs:
           sha256sum -b ./*.exe ./*.blockmap ./latest.yml > SHA256SUMS-windows-x64
 
       - name: Upload Windows artifacts
+        id: packages
         uses: actions/upload-artifact@v7
         with:
           name: mezair-windows-x64
@@ -136,5 +149,17 @@ jobs:
               --title "Mezair ${GITHUB_REF_NAME}" --generate-notes \
               || gh release view "${GITHUB_REF_NAME}" >/dev/null
           fi
-          gh release upload "${GITHUB_REF_NAME}" \
-            dist/*.exe dist/*.blockmap dist/latest.yml dist/SHA256SUMS-windows-x64 --clobber
+          assets=(dist/*.exe dist/*.blockmap dist/latest.yml dist/SHA256SUMS-windows-x64)
+          if [[ -z "$MEZAIR_UPDATE_ORIGIN" ]]; then
+            gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber
+          fi
+
+  publish-update:
+    needs: package
+    if: needs.package.outputs.update_tag != ''
+    uses: ./.github/workflows/app-publish-desktop-update.yml
+    secrets: inherit
+    with:
+      tag: ${{ needs.package.outputs.update_tag }}
+      target: windows/x64
+      artifact-ids: ${{ needs.package.outputs.update_artifacts }}

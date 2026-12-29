@@ -29,7 +29,7 @@ WidgetKit live snapshots, and the generated watchOS target.
 
 ## Commands
 
-Run these from the repo root:
+Run these from `mezair-app/`.
 
 ```bash
 pnpm --dir mobile start
@@ -43,6 +43,68 @@ pnpm --dir mobile test:mesh-session
 For direct QR pairing, open **Settings → Devices & local setup → Mobile Companion**
 on the Mac. Turn on **Allow direct connections** and choose **Create QR code**.
 On a signed-in phone, expand **Pair directly by QR code** to reach the scanner.
+
+## Companion updates
+
+Companion uses [EAS Update](https://docs.expo.dev/eas-update/getting-started/)
+on iOS and Android. Unlinked local builds run the embedded bundle. Existing
+installations need a new native binary with Expo Updates enabled before they can
+receive an update. Expo Go and debug builds do not exercise this release path.
+
+### Link and build
+
+1. Use the Mezair Expo project for `mezair-companion`. Create it under the
+   intended account if needed. Set `MEZAIR_EAS_PROJECT_ID` to its UUID in the
+   local build shell and the corresponding **preview** and **production** EAS
+   environments. It is a public identifier. Do not put a token in app config.
+2. Set `EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV` to `staging` for preview and
+   `production` for production in the corresponding EAS environments. The
+   profiles in [eas.json](eas.json) select the same channel, build environment
+   and backend. Use the same native feature flags for build and update,
+   including CarPlay, Siri Shortcuts and APNs.
+3. From `mezair-app/mobile/`, build and install the preview first. Use a
+   provisioned device and the signing credentials for the app and extensions.
+   The Companion plugin declares `MezairWatch` and `MezairWidgets` with their
+   shared App Group so EAS can prepare credentials before iOS prebuild.
+   For a local release build, set the same variables before running Expo
+   prebuild and use the existing native signing process. Re-run prebuild when
+   switching channels so generated native files match the selected environment.
+
+```sh
+export MEZAIR_EAS_PROJECT_ID="<Companion Expo project UUID>"
+EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=staging eas build --profile preview --platform all
+EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=production eas build --profile production --platform all
+```
+
+### Publish a JavaScript or asset change
+
+Set the GitHub variable `MEZAIR_EAS_PROJECT_ID` and secret `EXPO_TOKEN` in
+`mezair-staging` and `mezair-production`. Run **Mezair Companion EAS Update**
+from `main` with a change summary. Select **preview** first. The workflow
+checks the configuration, runs mobile tests, typecheck and lint, then publishes
+to the selected channel with its corresponding EAS environment. Confirm the
+channel points to the intended EAS branch before publishing. A merge alone
+does not publish an update.
+
+Expo uses a [native runtime fingerprint](https://docs.expo.dev/eas-update/runtime-versions/)
+per platform. Compare the published runtime with the installed build before
+testing. From the mobile directory with the matching environment loaded, run
+`pnpm exec expo-updates runtimeversion:resolve --platform ios` or replace
+`ios` with `android`. A different runtime requires a compatible native build.
+Native modules, permissions, entitlements, Swift sources and watch, CarPlay or
+widget changes need a new binary. Never force the previous runtime ID.
+
+Open **Settings → Mezair account**. Expect **Preview** on a preview build.
+Companion checks on launch without waiting for the network. Use **Check for
+updates** for a manual check. Finish any active work, fully close and reopen
+the app, and compare the update ID with the EAS dashboard. Check offline
+startup on both platforms. Repeat with the production channel only after the
+preview succeeds. The app keeps a cached or embedded bundle for offline launch.
+
+For a bad update, use `eas update:rollback` from the same project with the
+matching environment. Select the affected group and runtime, then verify the
+previous or embedded bundle on the next cold launch after the rollback downloads.
+This does not roll back native code or stored data.
 
 ## Account Mesh networking
 

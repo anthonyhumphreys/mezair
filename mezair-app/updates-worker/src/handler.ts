@@ -1,3 +1,5 @@
+import { isUpdateTarget, updateAssetKey } from '../../src/shared/desktop-update.js';
+
 type UpdateServiceEnv = {
   ASSET_RATE_LIMITER: RateLimit;
   FEED_RATE_LIMITER: RateLimit;
@@ -9,10 +11,6 @@ type PublicObject = {
   key: string;
   rateLimiter: RateLimit;
 };
-
-const FEED_PATH = '/v1/macos/arm64/feed.json';
-const VERSIONED_ASSET_PATH =
-  /^\/v1\/macos\/arm64\/releases\/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\/(Mezair-[0-9A-Za-z.-]+-arm64-mac\.zip)$/;
 
 const SHORT_CACHE = 'public, max-age=60, s-maxage=300, must-revalidate';
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
@@ -48,9 +46,10 @@ export async function handleRequest(request: Request, env: UpdateServiceEnv): Pr
     return objectResponse(null, object, publicObject.cacheControl, 200);
   }
 
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('Range') ?? '');
   const object = await env.RELEASES.get(publicObject.key, {
     onlyIf: request.headers,
-    range: request.headers,
+    range: range ? request.headers : undefined,
   });
   if (!object) return jsonResponse({ error: 'Not found.' }, 404);
 
@@ -60,24 +59,46 @@ export async function handleRequest(request: Request, env: UpdateServiceEnv): Pr
     return objectResponse(null, object, publicObject.cacheControl, status);
   }
 
-  return objectResponse(object.body, object, publicObject.cacheControl, object.range ? 206 : 200);
+  // R2 may return an offset and length even when the request had no Range header.
+  if (
+    range &&
+    (Number(range[1]) >= object.size ||
+      (!range[1] && !Number(range[2])) ||
+      (range[2] && Number(range[2]) < Number(range[1])))
+  ) {
+    await object.body.cancel();
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${object.size}` },
+    });
+  }
+  return objectResponse(
+    object.body,
+    object,
+    publicObject.cacheControl,
+    range && object.range ? 206 : 200,
+  );
 }
 
 function resolvePublicObject(pathname: string, env: UpdateServiceEnv): PublicObject | null {
-  if (pathname === FEED_PATH) {
+  const [, , os, arch, , version] = pathname.split('/');
+  const target = `${os}/${arch}`;
+  if (!isUpdateTarget(target)) return null;
+
+  if (pathname === `/v1/${target}/feed.json`) {
     return {
       cacheControl: SHORT_CACHE,
-      key: 'macos/arm64/feed.json',
+      key: `${target}/feed.json`,
       rateLimiter: env.FEED_RATE_LIMITER,
     };
   }
 
-  const match = VERSIONED_ASSET_PATH.exec(pathname);
-  if (!match) return null;
+  const key = updateAssetKey(target, version);
+  if (!key || pathname !== `/v1/${key}`) return null;
 
   return {
     cacheControl: IMMUTABLE_CACHE,
-    key: `macos/arm64/releases/${match[1]}/${match[2]}`,
+    key,
     rateLimiter: env.ASSET_RATE_LIMITER,
   };
 }
@@ -95,33 +116,26 @@ function objectResponse(
   headers.set('ETag', object.httpEtag);
   headers.set('X-Content-Type-Options', 'nosniff');
 
-  if (status !== 304 && status !== 412) {
-    headers.set('Content-Length', String(responseLength(object)));
-  }
-
-  if (object.range) {
-    headers.set('Content-Range', contentRange(object.range, object.size));
+  if (status === 200) {
+    headers.set('Content-Length', String(object.size));
+  } else if (status === 206 && object.range) {
+    const { start, length } = contentRange(object.range, object.size);
+    headers.set('Content-Length', String(length));
+    headers.set('Content-Range', `bytes ${start}-${start + length - 1}/${object.size}`);
   }
 
   return new Response(body, { headers, status });
 }
 
-function responseLength(object: R2Object): number {
-  if (!object.range) return object.size;
-  if ('suffix' in object.range) return Math.min(object.range.suffix, object.size);
-  const offset = object.range.offset ?? 0;
-  return Math.min(object.range.length ?? object.size - offset, object.size - offset);
-}
-
-function contentRange(range: R2Range, objectSize: number): string {
-  if ('suffix' in range) {
+function contentRange(range: R2Range, objectSize: number) {
+  if ('suffix' in range && typeof range.suffix === 'number') {
     const length = Math.min(range.suffix, objectSize);
-    return `bytes ${objectSize - length}-${objectSize - 1}/${objectSize}`;
+    return { start: objectSize - length, length };
   }
 
-  const start = range.offset ?? 0;
-  const length = Math.min(range.length ?? objectSize - start, objectSize - start);
-  return `bytes ${start}-${start + length - 1}/${objectSize}`;
+  const start = ('offset' in range && range.offset) || 0;
+  const length = Math.min(('length' in range && range.length) || objectSize, objectSize - start);
+  return { start, length };
 }
 
 function jsonResponse(

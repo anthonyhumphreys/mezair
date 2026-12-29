@@ -13,7 +13,8 @@ import {
   View,
 } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
-import Constants from 'expo-constants';
+import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
+import * as Updates from 'expo-updates';
 import { enrollWithCode, signInWithWorkOS, signOutAccount } from '@/lib/mezair-account';
 import { hostGuidance, isTemporaryPairing } from '@/lib/account-dial';
 import { removeAccountConnections } from '@/lib/mezair-api';
@@ -35,8 +36,57 @@ import { useCompanion } from '@/contexts/companion-context';
 import { DriveModeSetup } from '@/components/drive-mode-setup';
 
 const subscribeMeshStatus = (listener: () => void) => mobileMeshSessions.onStatus(listener);
-const buildNumber =
-  Constants.platform?.ios?.buildNumber ?? Constants.platform?.android?.versionCode;
+
+function CompanionUpdates() {
+  const { isStartupProcedureRunning, isChecking, isDownloading, isUpdatePending, currentlyRunning } =
+    Updates.useUpdates();
+  const [result, setResult] = useState<'checking' | 'ready' | 'current' | 'failed'>();
+  const pending = isUpdatePending || result === 'ready';
+  const busy = isStartupProcedureRunning || isChecking || isDownloading || result === 'checking';
+
+  async function check() {
+    if (busy || pending) return;
+    setResult('checking');
+    try {
+      // A single native fetch handles both new bundles and rollback directives.
+      // Leave active chats, pairing and Drive Mode alone until the next cold start.
+      const update = await Updates.fetchUpdateAsync();
+      setResult(update.isNew || update.isRollBackToEmbedded ? 'ready' : 'current');
+    } catch {
+      setResult('failed');
+    }
+  }
+
+  return (
+    <View style={{ gap: 6 }}>
+      <Text selectable style={subtleStyle}>
+        {currentlyRunning.channel === 'preview' ? 'Preview · ' : ''}
+        {currentlyRunning.isEmbeddedLaunch || !currentlyRunning.updateId
+          ? 'Built-in version'
+          : `Update ${currentlyRunning.updateId.slice(0, 8)}`}
+      </Text>
+      {pending ? (
+        <Text accessibilityLiveRegion="polite" style={bodyStyle}>
+          Update ready. Fully close and reopen Companion to apply it.
+        </Text>
+      ) : (
+        <>
+          {!busy && (result === 'current' || result === 'failed') && (
+            <Text accessibilityLiveRegion="polite" style={subtleStyle}>
+              {result === 'current' ? 'Up to date' : 'Couldn’t check for updates. Try again.'}
+            </Text>
+          )}
+          <ActionButton
+            variant="secondary"
+            disabled={busy}
+            label={isDownloading ? 'Downloading update…' : busy ? 'Checking…' : 'Check for updates'}
+            onPress={() => void check()}
+          />
+        </>
+      )}
+    </View>
+  );
+}
 
 export default function SettingsScreen() {
   const {
@@ -339,11 +389,12 @@ export default function SettingsScreen() {
                 without a QR code.
               </Text>
             )}
-            {buildNumber != null && (
+            {nativeBuildVersion != null && (
               <Text selectable style={subtleStyle}>
-                Companion {Constants.expoConfig?.version} · Build {buildNumber}
+                Companion {nativeApplicationVersion} · Build {nativeBuildVersion}
               </Text>
             )}
+            {Platform.OS !== 'web' && Updates.isEnabled && !__DEV__ && <CompanionUpdates />}
           </View>
         </View>
         {account ? (

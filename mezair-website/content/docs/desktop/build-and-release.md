@@ -75,7 +75,9 @@ Bump the desktop version in `mezair-app/package.json`, commit it, and push a mat
 | Windows x64 | `pnpm run dist:win:x64` | NSIS installer and portable executable, with checksums |
 | Linux x64 | `pnpm run dist:linux:x64` | AppImage, deb, and pacman packages, with checksums |
 
-Tag builds require a Mezair Ltd Developer ID signature, Apple notarization, a stapled ticket and a successful Gatekeeper assessment before publishing macOS assets. A failed macOS job can leave a release with only Windows and Linux downloads. Automatic updates remain disabled on macOS.
+Tag builds require a Mezair Ltd Developer ID signature, Apple notarization, a stapled ticket and a successful Gatekeeper assessment before publishing macOS assets. A failed macOS job can leave a release with only Windows and Linux downloads.
+
+Production builds can include a pinned public key and HTTPS origin for [automatic updates](/docs/desktop/installation#updating-desktop). Each platform publishes its signed feed after verifying the public download against the release artifact. Local development and candidate previews skip update checks.
 
 Manual dispatch builds the selected commit. Leave `verify_only` enabled to test signing and notarization without creating tags or uploading assets. For publication, the requested tag must match `mezair-app/package.json` and identify the exact build commit. The workflow creates a missing tag at that commit and checks its remote target again before publishing.
 

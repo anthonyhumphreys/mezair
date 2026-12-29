@@ -1,3 +1,4 @@
+import type { DesktopUpdateState } from '../shared/desktop-update.js';
 import type { RemoteCodexAccountAuthChoice } from '../shared/remote-chat';
 import type {
   DojoAnalytics,
@@ -166,6 +167,13 @@ const api: MezairAPI = {
   },
   appWindow: {
     getVersion: () => ipcRenderer.invoke('app-window:get-version'),
+    getUpdateState: () => ipcRenderer.invoke('app-window:get-update-state'),
+    checkForUpdates: () => ipcRenderer.invoke('app-window:check-for-updates'),
+    onUpdateState: (callback) => {
+      const handler = (_event: Electron.IpcRendererEvent, state: DesktopUpdateState) => callback(state);
+      ipcRenderer.on('app-window:update-state', handler);
+      return () => ipcRenderer.removeListener('app-window:update-state', handler);
+    },
     getChromeState: () => ipcRenderer.invoke('app-window:get-chrome-state'),
     openToolWindow: (route: string, workspaceId?: string) =>
       ipcRenderer.invoke('app-window:open-tool-window', route, workspaceId),

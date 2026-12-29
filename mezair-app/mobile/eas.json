@@ -1,0 +1,16 @@
+{
+  "cli": { "appVersionSource": "local" },
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "channel": "preview",
+      "environment": "preview",
+      "env": { "EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV": "staging" }
+    },
+    "production": {
+      "channel": "production",
+      "environment": "production",
+      "env": { "EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV": "production" }
+    }
+  }
+}

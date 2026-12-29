@@ -35,8 +35,6 @@ Builds are attached to the `app-v*` releases in the [mezair repository](https://
 >
 > [Sponsoring Mezair on GitHub](https://github.com/sponsors/anthonyhumphreys) helps pay for the Apple Developer membership.
 
-Automatic updates are switched off for macOS builds for now, so check the releases page for new versions.
-
 ### Windows and Linux
 
 Each release also includes Windows x64 installers and portable executables, and Linux x64 AppImage, deb and pacman packages. Download the one you need from the [releases page](https://github.com/anthonyhumphreys/mezair/releases) and check it against the checksum file next to it. If a brand-new release is missing your platform, its build is probably still running; check back shortly.
@@ -46,6 +44,12 @@ Each release also includes Windows x64 installers and portable executables, and 
 > LLMGateway agents run through Codex, so you need Codex installed. In Mezair's LLMGateway setup, choose **Install coding engine** and Mezair installs and manages it for you. Codex edits files and runs commands on your machine; LLMGateway provides the models and bills you for them.
 >
 > You don't need a ChatGPT login or subscription. Connect your LLMGateway account or API key instead.
+
+## Updating Desktop
+
+Look beside the version in the status bar for **Check for updates**. On enabled Apple Silicon, Windows x64 installer and Linux x64 AppImage builds, Mezair checks automatically and downloads a verified update in the background. When **Quit to install** appears, finish your work and quit Mezair. Reopen it to check the new version.
+
+If the control is missing, install a newer build from [GitHub Releases](https://github.com/anthonyhumphreys/mezair/releases). Windows portable builds use a fresh download. For deb and pacman, use your package manager.
 
 ## Build from source
 

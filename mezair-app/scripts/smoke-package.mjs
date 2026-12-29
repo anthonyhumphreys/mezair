@@ -43,6 +43,7 @@ void app.whenReady().then(async () => {
     });
     for (const name of [
       '@muse-code/sdk',
+      'electron-updater',
       'globby',
       'openai',
       'qrcode',

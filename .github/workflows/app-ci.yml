@@ -4,9 +4,11 @@ on:
   pull_request:
     paths:
       - ".github/workflows/app-ci.yml"
+      - ".github/workflows/app-publish-desktop-update.yml"
       - ".github/workflows/app-release-macos-arm64.yml"
       - ".github/scripts/app-release-target.test.mjs"
       - ".github/scripts/ensure-app-release-target.sh"
+      - ".github/scripts/publish-desktop-update*.mjs"
       - ".github/scripts/publish-r2-immutable.mjs"
       - ".github/scripts/publish-r2-immutable.test.mjs"
       - ".github/scripts/resolve-app-release-target.mjs"
@@ -24,9 +26,11 @@ on:
       - develop
     paths:
       - ".github/workflows/app-ci.yml"
+      - ".github/workflows/app-publish-desktop-update.yml"
       - ".github/workflows/app-release-macos-arm64.yml"
       - ".github/scripts/app-release-target.test.mjs"
       - ".github/scripts/ensure-app-release-target.sh"
+      - ".github/scripts/publish-desktop-update*.mjs"
       - ".github/scripts/publish-r2-immutable.mjs"
       - ".github/scripts/publish-r2-immutable.test.mjs"
       - ".github/scripts/resolve-app-release-target.mjs"
@@ -132,6 +136,16 @@ jobs:
 
       - name: Test staging status checks
         run: node --experimental-strip-types --test scripts/staging-status.node-test.mjs
+
+      - name: Test signed Desktop update publication
+        working-directory: .
+        run: node --experimental-strip-types --test .github/scripts/publish-desktop-update.test.mjs
+
+      - name: Verify Desktop update routes
+        run: |
+          pnpm --dir updates-worker run typecheck
+          pnpm --dir updates-worker run test
+          pnpm --dir updates-worker run dry-run
 
       - name: Test immutable R2 publisher
         working-directory: .

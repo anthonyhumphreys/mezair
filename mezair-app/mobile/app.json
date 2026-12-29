@@ -3,6 +3,7 @@
     "name": "Mezair Companion",
     "slug": "mezair-companion",
     "version": "2.0.1",
+    "runtimeVersion": { "policy": "fingerprint" },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "mezair-companion",
@@ -11,7 +12,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "dev.mezair.app.mobile.companion",
       "appleTeamId": "8JKS2SZ3MY",
-      "buildNumber": "35",
+      "buildNumber": "36",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Connect securely to your Mezair hosts on your local network.",
         "NSAppTransportSecurity": {
@@ -22,7 +23,7 @@
     },
     "android": {
       "package": "dev.mezair.app.mobile.companion",
-      "versionCode": 12,
+      "versionCode": 13,
       "adaptiveIcon": {
         "backgroundColor": "#f8f7f4",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -39,6 +40,7 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
+      "./plugins/withUpdatesDeploymentTarget",
       "./plugins/withMezairMeshNetworking",
       "./plugins/withMezairCompanionSurfaces",
       "./plugins/withMezairDriveModeCarPlay",

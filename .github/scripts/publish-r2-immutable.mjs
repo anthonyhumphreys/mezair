@@ -60,13 +60,13 @@ export async function publishR2ImmutableObject(options, dependencies = {}) {
   );
 }
 
-async function sha256File(path) {
+export async function sha256File(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
 }
 
-function runAwsCli(args) {
+export function runAwsCli(args) {
   return new Promise((resolve, reject) => {
     const child = spawn("aws", args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";

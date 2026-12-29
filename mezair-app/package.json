@@ -1,6 +1,6 @@
 {
   "name": "mezair",
-  "version": "0.8.30",
+  "version": "0.8.31",
   "description": "Mezair developer mission control",
   "main": "out/main/index.js",
   "type": "module",
@@ -68,6 +68,7 @@
     "ansi-regex": "^6.4.0",
     "balanced-match": "^1.0.2",
     "better-sqlite3": "^12.11.1",
+    "electron-updater": "6.8.11",
     "events-universal": "^1.0.1",
     "fast-json-patch": "3.1.2",
     "globby": "^16.2.4",

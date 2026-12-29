@@ -26,6 +26,12 @@ They are not a replacement for the desktop workspace. Full diffs, terminal work,
 | CarPlay | In enabled iPhone builds, ask for workspace status and dictate a note with explicit confirmation. |
 | Siri | Captures a workspace note or invokes a supported short companion action through the mobile app. |
 
+## Updating Companion
+
+In **Settings → Mezair account**, look for the installed build number. If **Check for updates** is available, Companion can download compatible app code and assets in the background. When an update is ready, fully close and reopen Companion to apply it. The short update ID identifies the running download. **Built-in version** means the app is running the bundle included with the native build.
+
+Native changes, including new permissions, watch features and widgets, require a new app build. Install those through the same distribution channel you used for Companion.
+
 ## CarPlay pilot
 
 On iOS 26.4 or later, connect a CarPlay-enabled build to a Mac running Mezair 0.8.6 or later. While parked, enable **Settings → CarPlay Drive Mode**. Status covers all workspaces on the active Mac. Choose a destination only if you want to save notes. Switching workspaces on your phone leaves that destination unchanged. Allow the microphone and on-device English speech recognition. Enabling this feature permits use of your pairing or account session while the phone is locked after its first unlock. Anyone in the car can hear the answers.

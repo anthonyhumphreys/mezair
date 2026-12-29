@@ -4,13 +4,14 @@ import { formatShortcut, shortcutFor } from '../../utils/shortcuts';
 import { pollWhileVisible } from '../../utils/visible-polling';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, GitBranch, TerminalSquare, XCircle } from 'lucide-react';
+import { CheckCircle2, GitBranch, RefreshCw, TerminalSquare, XCircle } from 'lucide-react';
 import { useBrand } from '../../contexts/BrandContext';
 import { useChatNavigation } from '../../contexts/ChatContext';
 import { terminalImport } from '../../utils/tool-preloads';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { buildSettingsPath } from '../settings/settings-route';
 import type { GitStatusResult, RepoInfo } from '../../../shared/types';
+import type { DesktopUpdateState } from '../../../shared/desktop-update';
 
 interface StatusBarProps {
   connectionStatus: ConnectionStatus[];
@@ -141,6 +142,7 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
           <BrandName name={brand.appName} />
           {appVersion && ` v${appVersion}`}
         </span>
+        <DesktopUpdates />
         {repoButtonLabel && (
           <div className="relative">
             <button
@@ -255,6 +257,58 @@ export function StatusBar({ connectionStatus, onToggleTerminal, terminalOpen }: 
         )}
       </div>
     </footer>
+  );
+}
+
+function DesktopUpdates() {
+  const [state, setState] = useState<DesktopUpdateState>({ phase: 'disabled' });
+  useEffect(() => {
+    const api = window.mezair.appWindow;
+    let acceptInitial = true;
+    const unsubscribe = api.onUpdateState((next) => {
+      acceptInitial = false;
+      setState(next);
+    });
+    void api.getUpdateState().then((initial) => {
+      if (acceptInitial) setState(initial);
+    });
+    return () => {
+      acceptInitial = false;
+      unsubscribe();
+    };
+  }, []);
+
+  if (state.phase === 'disabled') return null;
+  const label =
+    state.phase === 'ready'
+      ? `Quit to install v${state.version}`
+      : state.phase === 'downloading'
+        ? `Downloading v${state.version}…`
+        : state.phase === 'checking'
+          ? 'Checking for updates…'
+          : state.phase === 'error'
+            ? 'Update failed · Retry'
+            : state.phase === 'current'
+              ? 'Up to date · Check again'
+              : 'Check for updates';
+  const actionable = ['idle', 'current', 'error'].includes(state.phase);
+  return (
+    <span role="status" className="shrink-0 text-xs">
+      {actionable ? (
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded px-1 py-1 hover:bg-bg-elevated focus-visible:ring-2 focus-visible:ring-accent/50"
+          title={label}
+          aria-label={label}
+          onClick={() => void window.mezair.appWindow.checkForUpdates()}
+        >
+          {state.phase === 'current' ? <CheckCircle2 size={14} /> : <RefreshCw size={14} />}
+          {state.phase === 'error' && label}
+        </button>
+      ) : (
+        label
+      )}
+    </span>
   );
 }
 

@@ -18,6 +18,20 @@ const WIDGET_SNAPSHOT_KEY = 'mezair.widget.snapshot.v1';
 const WIDGET_UPDATED_AT_KEY = 'mezair.widget.updatedAt.v1';
 
 function withMezairCompanionSurfaces(config) {
+  // EAS prepares signing credentials before prebuild creates the Xcode targets.
+  const bundle = config.ios?.bundleIdentifier;
+  const eas = config.extra?.eas;
+  if (bundle && eas?.projectId) {
+    const build = (eas.build ??= {});
+    const experimental = (build.experimental ??= {});
+    const ios = (experimental.ios ??= {});
+    const entitlements = { 'com.apple.security.application-groups': [getAppGroupIdentifier(bundle)] };
+    ios.appExtensions = [
+      { targetName: WATCH_TARGET_NAME, bundleIdentifier: bundle + WATCH_BUNDLE_SUFFIX, entitlements },
+      { targetName: WIDGET_TARGET_NAME, bundleIdentifier: bundle + WIDGET_BUNDLE_SUFFIX, entitlements },
+    ];
+  }
+
   config = withInfoPlist(config, (config) => {
     const existingManifest = config.modResults.UIApplicationSceneManifest ?? {};
     config.modResults.UIApplicationSceneManifest = {

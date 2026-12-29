@@ -32,7 +32,7 @@ describe('remote launch boundaries', () => {
     );
     expect(html).toMatch(/<option(?![^>]*disabled)[^>]*selected[^>]*>omarchy · status unknown/);
   });
-  it.each(['claude', 'agy'] as const)('keeps %s on this device', (provider) => {
+  it.each(['claude', 'agy', 'muse'] as const)('keeps %s on this device', (provider) => {
     const html = renderToStaticMarkup(
       <ChatRunTargetSelect
         disabled={false}

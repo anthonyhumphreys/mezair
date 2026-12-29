@@ -27,6 +27,7 @@ New chats use your primary provider. Mezair can drive:
 - **Codex**, **OpenAI** and **Azure AI Foundry**, through Codex's app server
 - **LLMGateway**, through Codex with LLMGateway's models
 - **Claude Code**, through your installed Claude CLI and local sign-in; see [Claude Code setup](/docs/desktop/claude-code)
+- **[Muse Code](/docs/desktop/muse-code)**, through your local CLI and Meta subscription for one repository in Desktop Build mode
 - **Grok Build**, through [Grok Build CLI 2.x](https://docs.grok.com/build/overview)
   or the legacy Cursor CLI. Run `grok login` or `cursor-agent login` for the
   CLI you have installed. When both are present, new chats use the legacy CLI.

@@ -16,7 +16,11 @@
 //   --force          allow commands unless explicitly denied
 
 import { resolveClaudeModel } from '../../shared/claude-models.js';
-import type { AcpAgentProvider } from '../../shared/agent-providers.js';
+import {
+  isDesktopChatOnlyProvider,
+  agentProviderLabel,
+  type AcpAgentProvider,
+} from '../../shared/agent-providers.js';
 import type { CodexMode } from '../../shared/types.js';
 import type { CursorRuntime } from './cursor-runtime.js';
 
@@ -96,7 +100,7 @@ export function buildGrokPrintArgs(
 }
 
 export function acpProviderLabel(provider: AcpAgentProvider): string {
-  if (provider === 'agy') return 'Antigravity';
+  if (isDesktopChatOnlyProvider(provider)) return agentProviderLabel(provider)!;
   return provider === 'claude' ? 'Claude Code' : provider === 'devin' ? 'Devin' : 'Grok Build';
 }
 
@@ -110,7 +114,8 @@ export function buildAcpPrintInvocation(input: {
   policy: AcpAccessPolicy;
   prompt: string;
 }): AcpPrintInvocation {
-  if (input.provider === 'agy') throw new Error('Antigravity supports local interactive chat only.');
+  if (isDesktopChatOnlyProvider(input.provider))
+    throw new Error(`${agentProviderLabel(input.provider)} supports local interactive chat only.`);
   const label = acpProviderLabel(input.provider);
   if (
     input.provider !== 'claude' &&

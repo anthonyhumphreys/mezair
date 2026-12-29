@@ -14,6 +14,8 @@ import {
   listAgentMcpSessions,
   mintAgentMcpToken,
   recordAgentMcpToolCall,
+  recordAgentMcpToolsListed,
+  waitForAgentMcpTools,
   resetAgentMcpRegistryForTests,
   resolveAgentMcpToken,
   revokeAgentMcpToken,
@@ -112,6 +114,7 @@ beforeAll(async () => {
       resolutions++;
       return resolveAgentMcpToken(value);
     },
+    onToolsListed: recordAgentMcpToolsListed,
     onToolCall: (ctx, name, ok) => {
       toolCalls.push({ name, ok });
       recordAgentMcpToolCall(ctx.sessionId, ok);
@@ -460,6 +463,19 @@ describe('agent MCP endpoint: protocol', () => {
 });
 
 describe('agent MCP token registry', () => {
+  it('only acknowledges tools/list for the current authenticated issuance', async () => {
+    const old = resolveAgentMcpToken(token)!.context;
+    const ready = waitForAgentMcpTools('session-1', token);
+    token = mintAgentMcpToken('session-1', () => live.ctx);
+    expect(await ready).toBe(false);
+    recordAgentMcpToolsListed(old);
+    await http(server, { token: 'invalid', body: rpc(1, 'tools/list') });
+    expect(await waitForAgentMcpTools('session-1', token, 1)).toBe(false);
+    const listed = waitForAgentMcpTools('session-1', token);
+    await http(server, { token, body: rpc(2, 'tools/list') });
+    expect(await listed).toBe(true);
+    expect(await waitForAgentMcpTools('session-1', token)).toBe(true);
+  });
   it('mints distinct 32-byte tokens and replaces a session token on re-mint', () => {
     const first = getAgentMcpTokenForSession('session-1');
     const second = mintAgentMcpToken('session-1', () => live.ctx);

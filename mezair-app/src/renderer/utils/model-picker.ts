@@ -10,6 +10,7 @@ export const MODEL_PROVIDER_LABELS: Record<AgentProvider, string> = {
   claude: 'Claude Code',
   devin: 'Devin CLI',
   agy: 'Antigravity',
+  muse: 'Muse Code',
   llmgateway: 'LLMGateway',
 };
 
@@ -58,8 +59,17 @@ export function createModelPickerPresets(
       reasoningEffort: efforts.includes(effort) ? effort : efforts[0],
     }));
   }
-  // Catalog order implies no quality ranking. Name these choices after the models.
-  const choices = [selected, ...options.filter((option) => option !== selected)].slice(0, 3);
+  // Give enabled providers a place in the default list before filling it with
+  // more models from the same catalogue. Saved presets still take precedence.
+  const choices = [selected];
+  for (const option of options) {
+    if (choices.length >= 3) break;
+    if (!choices.some((choice) => choice.provider === option.provider)) choices.push(option);
+  }
+  for (const option of options) {
+    if (choices.length >= 3) break;
+    if (!choices.includes(option)) choices.push(option);
+  }
   return choices.map((option, index) => ({
     id: `preset-${index + 1}`,
     label: option.label.slice(0, 32),

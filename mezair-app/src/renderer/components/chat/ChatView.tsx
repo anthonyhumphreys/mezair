@@ -93,7 +93,7 @@ import {
   resolveThreadAccessDisplay,
   type ChatAccessOption,
 } from './thread-access';
-import { isAcpAgentProvider } from '../../../shared/agent-providers';
+import { isAcpAgentProvider, isDesktopChatOnlyProvider } from '../../../shared/agent-providers';
 import { agentProviderLabel } from '../../utils/agent-display';
 import { buildMessageReusePrefill, shouldFocusChatComposerFromKey } from './chat-view-utils';
 import { WORKSPACE_REPOSITORIES_PATH } from '../../utils/sidebar-navigation';
@@ -1179,13 +1179,38 @@ export function ChatView({ userRole }: ChatViewProps) {
   const availableChatModelOptions = useMemo(
     () =>
       modelOptions.filter((option) => {
-        if (runTarget.remote && option.provider === 'agy') return false;
+        if (runTarget.remote && isDesktopChatOnlyProvider(option.provider)) return false;
+        if (option.provider === 'muse' && (scaffoldModeActive || personaReadOnly || isItsmPersona))
+          return false;
         if (isTemporaryChat || activeThread?.purpose === 'side-question')
           return !isAcpAgentProvider(option.provider);
         return true;
       }),
-    [activeThread?.purpose, isTemporaryChat, modelOptions, runTarget.remote],
+    [
+      activeThread?.purpose,
+      isTemporaryChat,
+      modelOptions,
+      runTarget.remote,
+      scaffoldModeActive,
+      personaReadOnly,
+      isItsmPersona,
+    ],
   );
+
+  const museRestriction = () => {
+    if (modelProvider !== 'muse' || runTarget.remote) return;
+    if (!modelOptions.some((option) => option.provider === 'muse'))
+      return 'Muse Code is disabled. Enable it in AI connections & models or choose another provider.';
+    if (
+      scaffoldModeActive ||
+      isTemporaryChat ||
+      personaReadOnly ||
+      isItsmPersona ||
+      activeThread?.purpose === 'side-question'
+    )
+      return 'Choose another provider for this chat. Muse Code requires a writable repository in Build mode.';
+    if (activeRepos.length !== 1) return 'Select one repository to use Muse Code.';
+  };
 
   // CH5 — classified error notice with retry / provider-switch recovery.
   const errorRecovery = useChatErrorRecovery({
@@ -2169,6 +2194,7 @@ export function ChatView({ userRole }: ChatViewProps) {
                 }
                 onSideQuestion={startSideQuestion}
                 destinationBlocked={destinationBlocked}
+                providerRestriction={museRestriction()}
                 onStop={runTarget.remote ? stopRemote : interrupt}
                 disabled={
                   chatInputDisabled ||

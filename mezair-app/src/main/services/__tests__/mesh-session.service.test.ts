@@ -249,7 +249,7 @@ afterEach(() => {
 });
 
 describe('mesh-session provider driver', () => {
-  it.each(['agy', 'claude'] as const)(
+  it.each(['agy', 'claude', 'muse'] as const)(
     'rejects %s without probing or spawning a remote provider',
     async (provider) => {
       const spawn = vi.fn();

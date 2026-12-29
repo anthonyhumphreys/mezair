@@ -16,6 +16,7 @@ import {
   getAgentMcpEndpoint,
   listAgentMcpSessions,
   recordAgentMcpToolCall,
+  recordAgentMcpToolsListed,
   resolveAgentMcpToken,
   setAgentMcpEndpoint,
   setAgentMcpEndpointStartup,
@@ -57,6 +58,7 @@ export function startAgentMcpEndpoint(): Promise<AgentMcpEndpointState | undefin
     serverVersion: app.getVersion(),
     instructions: (ctx) => buildSurfaceGuide(ctx),
     resolveToken: resolveAgentMcpToken,
+    onToolsListed: recordAgentMcpToolsListed,
     onToolCall: (ctx, _name, ok) => recordAgentMcpToolCall(ctx.sessionId, ok),
   }).then(
     (started) => {

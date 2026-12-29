@@ -36,6 +36,7 @@ export interface ChatModelDefaults {
   devinStatus: DevinCliStatus | null;
   llmGatewayStatus: LlmGatewayStatus | null;
   claudeStatus: ClaudeCliStatus | null;
+  museStatus?: import('../../shared/muse').MuseCliStatus | null;
 }
 
 export const INITIAL_CHAT_MODEL_DEFAULTS: ChatModelDefaults = {
@@ -49,6 +50,7 @@ export const INITIAL_CHAT_MODEL_DEFAULTS: ChatModelDefaults = {
   devinStatus: null,
   llmGatewayStatus: null,
   claudeStatus: null,
+  museStatus: null,
 };
 
 export interface ChatModelState {
@@ -85,14 +87,21 @@ export function resolveChatModelState(
     defaults.llmGatewayStatus,
     defaults.devinStatus,
     defaults.claudeStatus,
+    defaults.museStatus,
   );
   const option = options.find((item) => item.provider === provider && item.id === model);
-  const effort = resolved.reasoningEffort ?? defaults.reasoningEffort;
+  const effort =
+    resolved.reasoningEffort ??
+    (provider === 'muse' ? option?.defaultReasoningEffort : undefined) ??
+    defaults.reasoningEffort;
   // Discovery can hide an existing Codex model. Keep the thread's saved effort in that case too.
   const catalogue = provider === 'llmgateway' ? defaults.llmGatewayStatus : defaults.codexStatus;
   const keepEffort =
-    isAcpAgentProvider(provider) ||
-    (resolved.reasoningEffort !== undefined && (!catalogue || (provider === 'codex' && !option)));
+    provider === 'muse'
+      ? !option?.supportedReasoningEfforts.length
+      : isAcpAgentProvider(provider) ||
+        (resolved.reasoningEffort !== undefined &&
+          (!catalogue || (provider === 'codex' && !option)));
   return {
     provider,
     model,

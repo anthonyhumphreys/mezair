@@ -12,6 +12,7 @@ import { UtilityScheduler } from './utility-scheduler.js';
 import { callClaudeUtility } from './claude-utility.js';
 import { getSettings } from './settings.service.js';
 import { providerSpawnEnv } from './agent-spawn-env.js';
+import { isDesktopChatOnlyProvider, agentProviderLabel } from '../../shared/agent-providers.js';
 import type { AgentProvider } from '../../shared/types.js';
 import { PRIMARY_CODEX_TEMP_PREFIX } from '../../shared/app-identity.js';
 import { DEFAULT_CODEX_MODEL } from '../../shared/codex-models.js';
@@ -454,9 +455,9 @@ async function callLlmUnqueued(
     if (localResult) return localResult;
   }
 
-  if (provider === 'agy') {
+  if (isDesktopChatOnlyProvider(provider)) {
     throw new Error(
-      'Antigravity is available in local Desktop chat. Choose another provider for app-level AI tasks.',
+      `${agentProviderLabel(provider)} is available in local Desktop chat. Choose another provider for app-level AI tasks.`,
     );
   }
 
@@ -607,8 +608,11 @@ export async function testLlmConnection(): Promise<{ ok: boolean; error?: string
   console.log('[LLM] Testing connection...');
   try {
     const settings = getSettings();
-    if (settings.llmProvider === 'agy') {
-      return { ok: false, error: 'Check the Antigravity CLI under Settings → AI connections.' };
+    if (isDesktopChatOnlyProvider(settings.llmProvider)) {
+      return {
+        ok: false,
+        error: `Check the ${agentProviderLabel(settings.llmProvider)} CLI under Settings → AI connections.`,
+      };
     }
     if (
       settings.llmProvider === 'codex' ||

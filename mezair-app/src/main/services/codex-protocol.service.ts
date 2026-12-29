@@ -1177,8 +1177,8 @@ function extractAcpCommandResult(update: Record<string, unknown> | undefined): {
 }
 
 /**
- * Extract `type: 'diff'` content blocks and rebuild a unified diff from the
- * offered `oldText`/`newText` pair. When the agent only reports the path
+ * Keep native unified patches or rebuild them from an ACP `oldText`/`newText`
+ * pair. When the agent only reports the path
  * (or provides no usable text), the diff is left empty — the renderer shows
  * its "no renderable patch" fallback.
  */
@@ -1195,7 +1195,9 @@ function extractAcpDiffBlocks(
     diffs.push({
       path: item.path,
       diff: limitMiddle(
-        buildUnifiedDiffFromTexts(item.path, item.oldText, item.newText),
+        typeof item.unifiedDiff === 'string'
+          ? item.unifiedDiff
+          : buildUnifiedDiffFromTexts(item.path, item.oldText, item.newText),
         MAX_RENDERED_DIFF_CHARS,
       ),
     });

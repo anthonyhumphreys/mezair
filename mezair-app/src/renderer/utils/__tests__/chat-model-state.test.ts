@@ -9,6 +9,48 @@ const claudeDefault = {
 };
 
 describe('resolveChatModelState', () => {
+  it('offers only Muse Code models and reasoning tiers from the local catalogue', () => {
+    const defaults = {
+      ...INITIAL_CHAT_MODEL_DEFAULTS,
+      enabledProviders: ['codex' as const, 'muse' as const],
+      museStatus: {
+        state: 'ready' as const,
+        models: [
+          {
+            id: 'muse-fixture',
+            label: 'Fixture',
+            supportedReasoningEfforts: ['low' as const, 'max' as const],
+            defaultReasoningEffort: 'max' as const,
+          },
+        ],
+      },
+    };
+    const state = resolveChatModelState(
+      { provider: 'muse', model: 'muse-fixture', reasoningEffort: 'persistent' },
+      defaults,
+    );
+    expect(state.options.filter((m) => m.provider === 'muse').map((m) => m.id)).toEqual([
+      'auto',
+      'muse-fixture',
+    ]);
+    expect(state.reasoningEffort).toBe('max');
+    expect(state.reasoningOptions).toEqual(['low', 'max']);
+    const auto = resolveChatModelState({ provider: 'muse' }, defaults);
+    expect(auto).toMatchObject({ provider: 'muse', model: 'auto', reasoningOptions: [] });
+    const missing = resolveChatModelState({ provider: 'muse', model: 'unknown' }, defaults);
+    expect(missing.options.some((m) => m.id === 'unknown')).toBe(false);
+  });
+
+  it('does not silently move a disabled Muse conversation to a different provider', () => {
+    const state = resolveChatModelState(
+      { provider: 'muse', model: 'muse-fixture' },
+      INITIAL_CHAT_MODEL_DEFAULTS,
+    );
+    expect(state).toMatchObject({ provider: 'muse', model: 'muse-fixture' });
+    expect(state.options.some((item) => item.provider === 'muse')).toBe(false);
+    expect(state.options.some((item) => item.provider === 'codex')).toBe(true);
+  });
+
   it('shows a Codex thread on its own model while the default is Claude', () => {
     const state = resolveChatModelState(
       { provider: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'high' },

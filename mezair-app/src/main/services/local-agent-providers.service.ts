@@ -5,6 +5,8 @@ import type {
 } from '../../shared/types.js';
 import {
   AGENT_PROVIDERS,
+  isDesktopChatOnlyProvider,
+  agentProviderLabel,
   WORKER_AGENT_PROVIDERS,
   isAcpAgentProvider,
 } from '../../shared/agent-providers.js';
@@ -37,7 +39,7 @@ export interface LocalAgentProvider {
 const MAX_COMPANION_MODELS = 40;
 const REFRESH_AFTER_MS = 5 * 60_000;
 
-/** Every enabled provider except Antigravity, which only runs in local Desktop chat. */
+/** Only providers eligible for work outside Desktop chat. */
 export function enabledWorkerProviders(settings: Settings = getSettings()): AgentProvider[] {
   const enabled = settings.enabledLlmProviders?.length
     ? settings.enabledLlmProviders
@@ -157,16 +159,19 @@ export function listCompanionProviders(): MobileProviderOption[] {
   }));
 }
 
-/** Resolve the provider for a companion start; Antigravity never leaves local Desktop chat. */
+/** Resolve the provider for a companion start. */
 export function resolveCompanionProvider(requested?: unknown): AgentProvider {
   const settings = getSettings();
   const enabled = enabledWorkerProviders(settings);
   if (requested === undefined) {
-    if (settings.llmProvider !== 'agy') return settings.llmProvider;
+    if (!isDesktopChatOnlyProvider(settings.llmProvider)) return settings.llmProvider;
     if (enabled[0]) return enabled[0];
-    throw new Error('Antigravity supports local Desktop chat only. Enable another provider.');
+    throw new Error(
+      `${agentProviderLabel(settings.llmProvider)} supports local Desktop chat only. Enable another provider.`,
+    );
   }
-  if (requested === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
+  if (isDesktopChatOnlyProvider(requested))
+    throw new Error(`${agentProviderLabel(requested)} supports local Desktop chat only.`);
   const provider = AGENT_PROVIDERS.find((candidate) => candidate === requested);
   if (!provider) throw new Error('Choose a supported provider.');
   const label = companionProviderLabel(provider);
@@ -268,7 +273,8 @@ function companionProviderLabel(id: AgentProvider): string {
     case 'llmgateway':
       return 'LLM Gateway';
     case 'agy':
-      return 'Antigravity';
+    case 'muse':
+      return agentProviderLabel(id)!;
     default:
       return 'Codex';
   }

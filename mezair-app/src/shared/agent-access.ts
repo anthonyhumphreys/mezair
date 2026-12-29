@@ -1,6 +1,12 @@
 import { constrainPermissionMode } from '../../cloud/contract/permissions.js';
 import type { AgentProvider, CodexMode } from './types.js';
-import { isAcpAgentProvider, type AcpAgentProvider } from './agent-providers.js';
+import {
+  isAcpAgentProvider,
+  isDesktopChatOnlyProvider,
+  agentProviderLabel,
+  type DesktopChatOnlyProvider,
+  type AcpAgentProvider,
+} from './agent-providers.js';
 
 export const PERMISSION_PROFILES = ['default', 'accept-edits', 'auto-review', 'dont-ask'] as const;
 export type PermissionProfile = (typeof PERMISSION_PROFILES)[number];
@@ -42,7 +48,11 @@ export function portableAgentAccess(
   profile?: PermissionProfile,
   execution: 'interactive' | 'print' = 'interactive',
 ): { mode: CodexMode; permissionProfile: PermissionProfile } {
-  if (mode === 'workspace-auto' && isAcpAgentProvider(provider) && provider !== 'agy')
+  if (
+    mode === 'workspace-auto' &&
+    isAcpAgentProvider(provider) &&
+    !isDesktopChatOnlyProvider(provider)
+  )
     return {
       mode: 'on-request',
       permissionProfile:
@@ -63,7 +73,8 @@ export function assertWorkerAccessSupported(
   remote = false,
   strictWorkspace = false,
 ): void {
-  if (provider === 'agy') throw new Error('Antigravity supports local interactive chat only.');
+  if (isDesktopChatOnlyProvider(provider))
+    throw new Error(`${agentProviderLabel(provider)} supports local interactive chat only.`);
   if (remote && profile !== 'default')
     throw new Error(
       'Remote workers cannot preserve this approval profile. Choose default approvals or a local worker.',
@@ -82,12 +93,15 @@ export function assertWorkerAccessSupported(
     );
 }
 
-export function assertAntigravityAccess(
+export function assertDesktopChatAccess(
+  provider: DesktopChatOnlyProvider,
   mode: CodexMode,
   profile: PermissionProfile = 'default',
 ): void {
   if (mode !== 'on-request' || profile !== 'default')
-    throw new Error('Antigravity requires on-request access with default approvals.');
+    throw new Error(
+      `${agentProviderLabel(provider)} requires on-request access with default approvals.`,
+    );
 }
 
 export function translateInteractiveAccess(
@@ -110,7 +124,8 @@ export function translateInteractiveAccess(
       : inheritedPermissionProfile(target, requested.permissionProfile);
   if (target === 'devin' && requested.mode === 'on-request' && nextProfile === 'auto-review')
     return { mode: 'workspace-auto', permissionProfile: 'default' };
-  if (target === 'agy') assertAntigravityAccess(requested.mode, nextProfile);
+  if (isDesktopChatOnlyProvider(target))
+    assertDesktopChatAccess(target, requested.mode, nextProfile);
   if (!supportsPermissionProfile(target, nextProfile))
     throw new Error('Choose a replacement access setting for this provider.');
   return { ...requested, permissionProfile: nextProfile };
@@ -119,6 +134,7 @@ export function translateInteractiveAccess(
 /** Provider-native controls. These are approval modes, not equivalent OS sandboxes. */
 export const ACP_ACCESS_MODES: Record<AcpAgentProvider, readonly string[]> = {
   agy: [],
+  muse: ['on-request'],
   claude: ['agent', 'accept-edits', 'auto', 'dont-ask', 'bypass', 'plan'],
   cursor: ['ask', 'agent', 'plan'],
   devin: ['ask', 'accept-edits', 'smart', 'bypass', 'plan'],
@@ -130,8 +146,8 @@ export function providerAccessMode(
   collaborationMode?: 'default' | 'plan',
   profile: PermissionProfile = 'default',
 ): string {
-  if (provider === 'agy') {
-    assertAntigravityAccess(collaborationMode === 'plan' ? 'read-only' : mode, profile);
+  if (isDesktopChatOnlyProvider(provider)) {
+    assertDesktopChatAccess(provider, collaborationMode === 'plan' ? 'read-only' : mode, profile);
     return 'on-request';
   }
   if (collaborationMode === 'plan') return 'plan';

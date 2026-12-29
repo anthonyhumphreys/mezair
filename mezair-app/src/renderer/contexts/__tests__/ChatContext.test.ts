@@ -294,6 +294,26 @@ describe('chatMessagesToEntries', () => {
     ]);
   });
 
+  it('only restores Muse approvals and questions that belong to the live process', () => {
+    const request = {
+      id: 'first',
+      sessionId: 'old',
+      role: 'system' as const,
+      content: 'Approval needed',
+      timestamp: '2026-04-27T10:00:00.000Z',
+      event: { type: 'approval_request' as const, approvalRequestId: '1' },
+    };
+    const history = [
+      request,
+      { ...request, id: 'second', event: { type: 'input_request' as const, inputRequestId: '2' } },
+      { ...request, id: 'third', sessionId: 'current' },
+    ];
+    expect(chatMessagesToEntries(history, { provider: 'muse' })).toEqual([]);
+    expect(
+      chatMessagesToEntries(history, { provider: 'muse', liveSessionId: 'current' }),
+    ).toMatchObject([{ kind: 'event', event: { sessionId: 'current', approvalRequestId: '1' } }]);
+  });
+
   it('does not restore approval and input cards after their requests were resolved', () => {
     expect(
       chatMessagesToEntries([

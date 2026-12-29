@@ -24,6 +24,7 @@ Choose one primary provider for new Chat threads and app-level AI work, then ena
 
 - Codex CLI status, model, reasoning effort, and maximum agent threads
 - [Claude Code](/docs/desktop/claude-code) installation and sign-in status, CLI model discovery, and selectable models including the CLI default
+- [Muse Code](/docs/desktop/muse-code) login, subscription usage and available models for local Desktop chat
 - Grok Build CLI status and the locally reported model catalog
 - OpenAI API credentials and model selection
 - Azure AI Foundry endpoint, deployment name and API key. Use the OpenAI v1

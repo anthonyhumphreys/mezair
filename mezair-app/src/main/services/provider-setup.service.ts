@@ -5,6 +5,7 @@ import type { ProviderSetup } from '../../shared/provider-setup.js';
 import { resolveCursorRuntime } from './cursor-runtime.js';
 import { detectClaudeCli } from './claude-bridge.service.js';
 import { parseDevinAuthStatus } from './devin-bridge.service.js';
+import { resolveMuseExecutable } from './muse-bridge.service.js';
 import { detectAgyCli } from './agy-bridge.service.js';
 import { cloudCliEnv, isolatedDirectory, removeDirectory } from './provider-cloud/cli.js';
 import { usableOpenAiKey } from './remote-api-key.js';
@@ -60,6 +61,8 @@ export async function checkProviderSetup(
           ? 'sign-in'
           : 'unknown';
     }
+    case 'muse':
+      return (await resolveMuseExecutable()) ? 'installed' : 'missing-cli';
     case 'agy':
       return (await detectAgyCli()).installed ? 'installed' : 'missing-cli';
     case 'cursor':

@@ -1,11 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdtemp, realpath, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { ProviderCloud, ProviderCloudTask } from '../../../shared/provider-cloud.js';
 import { cliLoginEnv } from '../agent-spawn-env.js';
+import { isolatedDirectory, removeDirectory } from '../agent-probe-directory.js';
+
+export { isolatedDirectory, removeDirectory };
 import { parseDevinAuthStatus } from '../devin-bridge.service.js';
 
 const exec = promisify(execFile);
@@ -23,26 +25,6 @@ export function cloudCliEnv(provider: ProviderCloud): Record<string, string> {
     paths.push(join(homedir(), '.local', 'bin'), '/usr/bin', '/bin');
   env.PATH = [...new Set(paths)].join(delimiter);
   return env;
-}
-
-// Codex can infer a project from Git in the launch directory. Never run from the
-// app or workspace, even for probes. Fail closed if TMPDIR is inside a checkout.
-export async function isolatedDirectory(): Promise<string> {
-  const root = await realpath(tmpdir()).catch(() => '');
-  if (!isAbsolute(root)) throw new Error('Choose a temporary directory outside a repository.');
-  for (let dir = root; ; dir = dirname(dir)) {
-    const clear = await access(join(dir, '.git')).then(
-      () => false,
-      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
-    );
-    if (!clear) throw new Error('Choose a temporary directory outside a repository.');
-    if (dirname(dir) === dir) break;
-  }
-  return mkdtemp(join(root, 'mezair-provider-'));
-}
-
-export async function removeDirectory(cwd: string): Promise<void> {
-  await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
 }
 
 const probes = {

@@ -1,3 +1,6 @@
+import { MuseConnection } from '../MuseConnection';
+import type { MuseCliStatus } from '../../../../shared/muse';
+import { isDesktopChatOnlyProvider } from '../../../../shared/agent-providers';
 import { ProviderSetupStatus } from '../../shared/ProviderSetupStatus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Save } from 'lucide-react';
@@ -25,7 +28,10 @@ import { AzureCliSetup } from '../../shared/AzureCliSetup';
 import { SettingsLink } from '../../shared/SettingsLink';
 import { azureEndpoint } from '../../../../shared/azure-endpoint';
 import { settingsPanelDomId } from '../settings-route';
-import { dispatchCodexSelectionChanged } from '../../../utils/codex-selection';
+import {
+  CODEX_SELECTION_CHANGED_EVENT,
+  dispatchCodexSelectionChanged,
+} from '../../../utils/codex-selection';
 import { selectPrimaryAgentProvider } from '../../../utils/agent-provider-settings';
 import {
   buildChatModelOptions,
@@ -77,6 +83,11 @@ const AGENT_PROVIDER_OPTIONS: Array<{
     id: 'devin',
     label: 'Devin CLI',
     description: 'Devin models and agent tools through the local Devin CLI.',
+  },
+  {
+    id: 'muse',
+    label: 'Muse Code',
+    description: 'Use your Meta subscription and local Muse Code CLI in Desktop chat.',
   },
   {
     id: 'agy',
@@ -158,11 +169,13 @@ function AgentProviderManager({
           onChange={(event) => onSetPrimary(event.target.value as AgentProvider)}
           className="w-full rounded-md border border-border bg-bg-primary px-3 py-2 text-text-primary focus:border-accent focus:outline-none"
         >
-          {AGENT_PROVIDER_OPTIONS.filter((option) => option.id !== 'agy').map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
+          {AGENT_PROVIDER_OPTIONS.filter((option) => !isDesktopChatOnlyProvider(option.id)).map(
+            (option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ),
+          )}
         </select>
       </label>
 
@@ -172,8 +185,8 @@ function AgentProviderManager({
           enabled)
         </summary>
         <p className="my-3 text-xs text-text-secondary">
-          Enabled providers appear in the model picker. Antigravity is available for local Desktop
-          chat. The primary provider stays enabled.
+          Enabled providers appear in the model picker. Muse Code and Antigravity are available for
+          local Desktop chat. The primary provider stays enabled.
         </p>
         <div className="space-y-3">
           {AGENT_PROVIDER_OPTIONS.map((option) => (
@@ -216,6 +229,8 @@ export function ProvidersCategory() {
   const [claudeSigningIn, setClaudeSigningIn] = useState(false);
   const [devinStatus, setDevinStatus] = useState<DevinCliStatus | null>(null);
   const [devinSigningIn, setDevinSigningIn] = useState(false);
+  const [museStatus, setMuseStatus] = useState<MuseCliStatus | null>(null);
+  const [museChecking, setMuseChecking] = useState(false);
   const [agyStatus, setAgyStatus] = useState<{ installed: boolean; version?: string } | null>(null);
   const [agyChecking, setAgyChecking] = useState(false);
   const [agyStatusError, setAgyStatusError] = useState(false);
@@ -280,6 +295,25 @@ export function ProvidersCategory() {
   const enabledProviders = [
     ...new Set<AgentProvider>([provider, ...(settings.enabledLlmProviders ?? [])]),
   ];
+  const museEnabled = enabledProviders.includes('muse');
+  const refreshMuse = useCallback(async (force = false) => {
+    setMuseChecking(true);
+    try {
+      setMuseStatus(await window.mezair.settings.getMuseStatus(force));
+      if (force) window.dispatchEvent(new Event(CODEX_SELECTION_CHANGED_EVENT));
+    } catch {
+      setMuseStatus({
+        state: 'unavailable',
+        models: [],
+        message: 'Could not check Muse Code. Try again.',
+      });
+    } finally {
+      setMuseChecking(false);
+    }
+  }, []);
+  useEffect(() => {
+    if (museEnabled) void refreshMuse();
+  }, [museEnabled, refreshMuse]);
   const agyEnabled = enabledProviders.includes('agy');
   const refreshAgyStatus = useCallback(async () => {
     setAgyChecking(true);
@@ -310,6 +344,7 @@ export function ProvidersCategory() {
     llmGatewayStatus,
     devinStatus,
     claudeStatus,
+    museStatus,
   );
   const providerModels = modelOptions.filter((model) => model.provider === provider);
   const selectedModel = providerModels.find((model) => model.id === selectedModelId);
@@ -336,6 +371,7 @@ export function ProvidersCategory() {
       llmGatewayStatus,
       devinStatus,
       claudeStatus,
+      museStatus,
     );
   const assistModelOptions = assistAgentProvider
     ? modelsFor(assistAgentProvider, settings.threadAssistModel || null)
@@ -680,6 +716,13 @@ export function ProvidersCategory() {
           </div>
         )}
 
+        {museEnabled && (
+          <MuseConnection
+            status={museStatus}
+            checking={museChecking}
+            refresh={() => void refreshMuse(true)}
+          />
+        )}
         {agyEnabled && (
           <div className="space-y-2 rounded-md border border-border bg-bg-primary p-4">
             <div className="flex flex-wrap items-center gap-3">
@@ -808,7 +851,7 @@ export function ProvidersCategory() {
           onSaved={() => setSetupRevision((revision) => revision + 1)}
         />
 
-        {provider !== 'azure' && provider !== 'agy' && (
+        {provider !== 'azure' && !isDesktopChatOnlyProvider(provider) && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <TestButton
               status={llmStatus}

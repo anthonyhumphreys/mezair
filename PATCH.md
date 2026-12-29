@@ -1094,7 +1094,7 @@ Haiku stream smoke check used a single `OK` response.
 Status: active
 Owner project: `mezair-app`
 
-Desktop keeps Claude Code and Antigravity local for interactive chat. Reject
+Desktop keeps Claude Code, Antigravity and Muse Code local for interactive chat. Reject
 remote launches and handoffs before worker preparation or CLI probes. Preserve
 the chosen destination and error after a failed launch, including when the
 source thread was just created. A hosted entitlement change must not reroute
@@ -1179,6 +1179,20 @@ factory workers. Desktop settings check only the CLI version and point to
 provider. Chat offers Auto model selection and
 on-request approvals. Workflow selectors exclude Antigravity because workflow
 execution uses unattended workers.
+
+Muse Code is an additional Desktop chat provider for a single trusted checkout.
+Use Meta's SDK with the local `muse serve` host, an account login and a confirmed
+active subscription. Never extract the credential, pass API keys or substitute a
+different provider when Muse is disabled. Discover capabilities outside the repo.
+Require consent before trusting the checkout. Disable contributor mode and telemetry
+per launch. Apply the persona as the developer prompt. Verify `:ask-me`, sandboxed
+files, network off and a human reviewer before Build turns. Keep grants one-time.
+Require an authenticated tools listing through the session's own loopback HTTP MCP
+bearer before sending content. On same-device resume verify the Mezair origin,
+workspace and session, replace the connection and refuse pending work. Keep model
+and effort choices tied to the CLI catalogue. Reject Plan, strict read-only,
+temporary, browser, Mesh, unattended and cloud credential paths.
+
 These controls apply to Mezair-managed delegation. Provider-native subprocesses
 and arbitrary shell-launched CLIs remain subject to the provider's own controls
 and inherited process sandbox; do not claim Mezair rewrites their permission flags.

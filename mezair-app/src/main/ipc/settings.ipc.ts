@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import { designTheme } from '../services/theme-design.service.js';
 import { getThemeDesignOptions } from '../services/theme-design-models.js';
 import { clearOverviewCaches } from '../services/overview.service.js';
@@ -41,6 +41,7 @@ import {
 import { detectCodexCli, setCodexAgentMaxThreads } from '../services/codex-bridge.service.js';
 import { getClaudeCliStatus, startClaudeAuthLogin } from '../services/claude-bridge.service.js';
 import { detectCursorCli } from '../services/cursor-bridge.service.js';
+import { getMuseCliStatus } from '../services/muse-bridge.service.js';
 import { detectAgyCli } from '../services/agy-bridge.service.js';
 import { detectDevinCli, startDevinAuthLogin } from '../services/devin-bridge.service.js';
 import { getCodexRuntimeStatus, installCodexRuntime } from '../services/codex-runtime.service.js';
@@ -174,6 +175,9 @@ export function registerSettingsHandlers(): void {
     }
   });
 
+  ipcMain.handle('settings:muse-status', (_event, force?: boolean) =>
+    getMuseCliStatus(app.getVersion(), force === true),
+  );
   ipcMain.handle('settings:agy-status', () => detectAgyCli());
 
   ipcMain.handle('settings:cursor-status', async () => {

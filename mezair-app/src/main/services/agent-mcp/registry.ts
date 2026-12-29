@@ -15,6 +15,8 @@ interface TokenEntry {
   accessCeiling?: { mode: CodexMode; permissionProfile: PermissionProfile };
   sessionId: string;
   token: string;
+  listed?: boolean;
+  onList?: (listed: boolean) => void;
   resolveContext: AgentMcpContextResolver;
   createdAt: string;
   toolCalls: number;
@@ -83,6 +85,7 @@ export function revokeAgentMcpToken(sessionId: string): void {
   if (!entry) return;
   bySession.delete(sessionId);
   byDigest.delete(digest(entry.token));
+  entry.onList?.(false);
 }
 
 export function getAgentMcpTokenForSession(sessionId: string): string | undefined {
@@ -140,6 +143,34 @@ export function assertAgentToolContextCurrent(ctx: AgentToolSessionContext): voi
     );
 }
 
+/** Only an authenticated listing from this issuance establishes a working tool connection. */
+export function recordAgentMcpToolsListed(context: AgentToolSessionContext): void {
+  const entry = bySession.get(context.sessionId);
+  if (!entry || entry.authorityId !== context.authorityId) return;
+  entry.listed = true;
+  entry.onList?.(true);
+}
+
+/** A single managed startup waits per bearer. Replacement and shutdown release it immediately. */
+export async function waitForAgentMcpTools(
+  sessionId: string,
+  token: string,
+  timeoutMs = 6000,
+): Promise<boolean> {
+  const entry = bySession.get(sessionId);
+  if (!entry || entry.token !== token || entry.onList) return false;
+  if (entry.listed) return true;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    const finish = (listed: boolean) => {
+      clearTimeout(timer);
+      entry.onList = undefined;
+      resolve(listed);
+    };
+    entry.onList = finish;
+  });
+}
+
 export function recordAgentMcpToolCall(sessionId: string, ok: boolean): void {
   const entry = bySession.get(sessionId);
   if (!entry) return;
@@ -181,6 +212,7 @@ export async function awaitAgentMcpEndpoint(): Promise<AgentMcpEndpointState | u
 }
 
 export function resetAgentMcpRegistryForTests(): void {
+  for (const entry of bySession.values()) entry.onList?.(false);
   byDigest.clear();
   bySession.clear();
   endpoint = undefined;

@@ -191,23 +191,26 @@ describe('chat thread persistence', () => {
     expect(loadConversationHistory(thread.id).map((row) => row.content)).toEqual(['After']);
   });
 
-  it.each(['cursor', 'agy'] as const)('keeps %s with its resumable thread id', (provider) => {
-    const thread = createChatThread({
-      workspaceId: 'ws-1',
-      personaId: 'coder',
-      repoIds: ['repo-1'],
-    });
+  it.each(['cursor', 'agy', 'muse'] as const)(
+    'keeps %s with its resumable thread id',
+    (provider) => {
+      const thread = createChatThread({
+        workspaceId: 'ws-1',
+        personaId: 'coder',
+        repoIds: ['repo-1'],
+      });
 
-    createChatSession(thread.id, 'repo-1', 'coder', 'session-1', 'provider-thread-1', provider);
+      createChatSession(thread.id, 'repo-1', 'coder', 'session-1', 'provider-thread-1', provider);
 
-    expect(getChatThreadProviderBinding(thread.id)).toEqual({
-      providerThreadId: 'provider-thread-1',
-      provider,
-    });
-    expect(
-      inMemoryDb.prepare('SELECT provider FROM chat_sessions WHERE id = ?').get('session-1'),
-    ).toEqual({ provider });
-  });
+      expect(getChatThreadProviderBinding(thread.id)).toEqual({
+        providerThreadId: 'provider-thread-1',
+        provider,
+      });
+      expect(
+        inMemoryDb.prepare('SELECT provider FROM chat_sessions WHERE id = ?').get('session-1'),
+      ).toEqual({ provider });
+    },
+  );
 
   it('limits other surfaces to read-only until Desktop reports older access choices', () => {
     const create = () =>

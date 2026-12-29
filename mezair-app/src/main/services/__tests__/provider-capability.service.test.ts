@@ -54,6 +54,19 @@ describe('provider capability matrix (SESSION-01 audit)', () => {
     }
   });
 
+  it('limits verified Muse Code continuity to same-home SDK sessions', () => {
+    expect(bestVerifiedMode('muse')).toEqual({
+      mode: 'native-resume',
+      scope: 'same-home',
+      verified: true,
+    });
+    expect(supportsCrossDeviceResume('muse')).toBe(false);
+    expect(getAgentToolsCapability('muse')).toMatchObject({
+      transport: 'mcp-http',
+      verified: true,
+    });
+  });
+
   it('reports Antigravity resume and MCP without claiming live verification', () => {
     expect(getProviderCapability('agy').modes).toContainEqual({
       mode: 'native-resume',

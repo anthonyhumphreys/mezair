@@ -75,6 +75,9 @@ importers:
       '@mezair/registry-cli':
         specifier: file:../mezair-registry/apps/cli
         version: file:../mezair-registry/apps/cli
+      '@muse-code/sdk':
+        specifier: 1.5.5
+        version: 1.5.5(@types/node@26.6.4)
       '@noble/post-quantum':
         specifier: 0.7.1
         version: 0.7.1
@@ -2328,6 +2331,16 @@ packages:
       zod: 4.6.7
     peerDependenciesMeta:
       '@cfworker/json-schema':
+        optional: true
+
+  '@muse-code/sdk@1.5.5':
+    resolution: {integrity: sha512-NLi5Cf3sI//yxVWNaxdulez5yGKJLEq0IN0rvJd8JPKZMuGMGK4i8SQg2V3/4j4UD4QODOcPbnJtuoK1CUdhGw==}
+    engines: {node: '>=20'}
+    hasBin: true
+    peerDependencies:
+      '@types/node': '>=20'
+    peerDependenciesMeta:
+      '@types/node':
         optional: true
 
   '@napi-rs/wasm-runtime@0.2.12':
@@ -11382,6 +11395,12 @@ snapshots:
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
+
+  '@muse-code/sdk@1.5.5(@types/node@26.6.4)':
+    dependencies:
+      esbuild: 0.28.1
+    optionalDependencies:
+      '@types/node': 26.6.4
 
   '@napi-rs/wasm-runtime@0.2.12':
     dependencies:

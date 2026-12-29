@@ -68,6 +68,21 @@ const ACP_MCP_EVIDENCE =
  * 'transcript-seeded' on the session's continuity field.
  */
 const PROVIDER_CAPABILITIES: Record<AgentProvider, ProviderCapability> = {
+  muse: {
+    provider: 'muse',
+    cliMinVersion: '1.5.5',
+    modes: [{ mode: 'native-resume', scope: 'same-home', verified: true }],
+    evidence:
+      'muse-agent-process.ts: Muse Code SDK and CLI 1.5.5 resumed the same workspace and session after restarting the local host.',
+    caveat:
+      'Requires a Muse Code subscription, a trusted local repository and on-request approvals.',
+    agentTools: {
+      transport: 'mcp-http',
+      verified: true,
+      evidence:
+        'muse-agent-process.ts: signed-in SDK 1.5.5 called a Mezair tool with one-time approval before and after MCP port and bearer rotation.',
+    },
+  },
   agy: {
     provider: 'agy',
     modes: [

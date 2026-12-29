@@ -43,19 +43,19 @@ it('replaces an obsolete Codex default without rewriting user configuration', ()
   });
 });
 
-describe('persisted Antigravity settings', () => {
-  it('enables Antigravity without changing the configured primary provider or model', () => {
+describe.each(['agy', 'muse'] as const)('persisted %s settings', (provider) => {
+  it('enables the additional provider without changing the configured primary provider or model', () => {
     updateSettings({
       llmProvider: 'codex',
-      enabledLlmProviders: ['codex', 'agy'],
+      enabledLlmProviders: ['codex', provider],
       openaiModel: 'gpt-6.1-terra',
     });
-    expect(() => updateSettings({ llmProvider: 'agy', openaiModel: 'auto' })).toThrow(
-      'Enable Antigravity as an additional provider',
+    expect(() => updateSettings({ llmProvider: provider, openaiModel: 'auto' })).toThrow(
+      'as an additional provider',
     );
     expect(getSettings()).toMatchObject({
       llmProvider: 'codex',
-      enabledLlmProviders: ['codex', 'agy'],
+      enabledLlmProviders: ['codex', provider],
       openaiModel: 'gpt-6.1-terra',
     });
   });

@@ -70,6 +70,10 @@ receive updates. Keep `dev.mezair.app.mobile.companion` on both platforms and th
    prebuild and use the existing native signing process. The generated iOS
    workspace is `ios/Mezair.xcworkspace` and its scheme is `Mezair`. Regenerate
    native projects when switching channels or upgrading from the old app name.
+   After a config plugin change, an incremental Android build can reuse a stale
+   fingerprint. From `android/`, run
+   `./gradlew :app:createReleaseUpdatesResources --rerun :app:assembleRelease`
+   to regenerate it when building a local release APK.
 
 ```sh
 eas build --profile preview --platform all

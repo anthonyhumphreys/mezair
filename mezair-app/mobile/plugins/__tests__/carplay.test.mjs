@@ -89,6 +89,12 @@ ${window}
   assert.equal(patched.match(/func configureReactNativeFactoryIfNeeded/g)?.length, 1);
   const scene = await readFile(join(app, 'MezairAppSceneDelegate.swift'), 'utf8');
   assert.equal(scene.match(/\.startReactNative\(/g)?.length, 1);
+  // The unpaired widget must open Settings on a cold launch. Other actions wait for a host.
+  assert.match(
+    scene,
+    /url\.absoluteString == "mezair-companion:\/\/settings" \{[^}]*appDelegate\.application\(UIApplication\.shared, open: url,/,
+  );
+  assert.match(scene, /else if [^{]+let route = url\.host \{\s*CompanionActions\.shared\.open/);
   await patch();
   assert.equal(await readFile(delegate, 'utf8'), patched);
 

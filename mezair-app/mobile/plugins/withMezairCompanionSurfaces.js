@@ -554,6 +554,9 @@ final class MezairAppSceneDelegate: UIResponder, UIWindowSceneDelegate {
     if let response = connectionOptions.notificationResponse {
       let payload = response.notification.request.content.userInfo.compactMapValues { $0 as? String }
       CompanionActions.shared.open(payload as? [String:String] ?? [:])
+    } else if let url = connectionOptions.urlContexts.first?.url, url.absoluteString == "mezair-companion://settings" {
+      // The widget's pairing link must reach Expo Router before a host is connected.
+      _ = appDelegate.application(UIApplication.shared, open: url, options: [:])
     } else if let url = connectionOptions.urlContexts.first?.url, url.scheme == "mezair-companion", let route = url.host {
       CompanionActions.shared.open(["route":route, "thread":url.lastPathComponent])
     }

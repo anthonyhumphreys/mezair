@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+
+const require = createRequire(import.meta.url);
+const { build } = require('../../eas.json');
+const configure = require('../../app.config.js');
+const projectId = '00000000-0000-4000-8000-000000000001';
+
+function nativeConfig(profile) {
+  const env = { ...process.env, EXPO_NO_DOTENV: '1', EXPO_NO_TELEMETRY: '1' };
+  delete env.MEZAIR_EAS_PROJECT_ID;
+  delete env.EAS_BUILD_PROFILE;
+  if (profile) {
+    Object.assign(env, build[profile].env, {
+      MEZAIR_EAS_PROJECT_ID: projectId,
+      EAS_BUILD_PROFILE: profile,
+    });
+  }
+  const config = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [require.resolve('expo/bin/cli'), 'config', '--type', 'introspect', '--json'],
+      { cwd: new URL('../../', import.meta.url), env },
+    ),
+  );
+  const { ios, android } = config._internal.modResults;
+  const metadata = android.manifest.manifest.application[0]['meta-data'];
+  const value = (name) =>
+    metadata.find(({ $ }) => $['android:name'] === 'expo.modules.updates.' + name)?.$[
+      'android:value'
+    ];
+  return { config, ios: ios.expoPlist, value };
+}
+
+test('unlinked native builds use only the embedded Companion', () => {
+  const { ios, value } = nativeConfig();
+  assert.equal(ios.EXUpdatesEnabled, false);
+  assert.equal(ios.EXUpdatesURL, undefined);
+  assert.equal(value('ENABLED'), 'false');
+  assert.equal(value('EXPO_UPDATE_URL'), undefined);
+});
+
+for (const [profile, environment] of [
+  ['preview', 'staging'],
+  ['production', 'production'],
+]) {
+  test(`${profile} embeds the matching channel on both platforms without waiting on launch`, () => {
+    assert.equal(build[profile].env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV, environment);
+    assert.equal(build[profile].channel, profile);
+    assert.equal(build[profile].environment, profile);
+    const { config, ios, value } = nativeConfig(profile);
+    const url = 'https://u.expo.dev/' + projectId;
+    const headers = { 'expo-channel-name': profile };
+    assert.equal(config.extra.eas.projectId, projectId);
+    assert.deepEqual(config.runtimeVersion, { policy: 'fingerprint' });
+    assert.equal(ios.EXUpdatesEnabled, true);
+    assert.equal(ios.EXUpdatesURL, url);
+    assert.equal(ios.EXUpdatesRuntimeVersion, 'file:fingerprint');
+    assert.equal(ios.EXUpdatesCheckOnLaunch, 'ALWAYS');
+    assert.equal(ios.EXUpdatesLaunchWaitMs, 0);
+    assert.deepEqual(ios.EXUpdatesRequestHeaders, headers);
+    assert.equal(value('ENABLED'), 'true');
+    assert.equal(value('EXPO_UPDATE_URL'), url);
+    assert.equal(value('EXPO_UPDATES_CHECK_ON_LAUNCH'), 'ALWAYS');
+    assert.equal(value('EXPO_UPDATES_LAUNCH_WAIT_MS'), '0');
+    assert.deepEqual(JSON.parse(value('UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY')), headers);
+  });
+}
+
+test('a clean publisher and Gradle agree on the runtime without ignoring native changes', async (t) => {
+  const { createProjectHashAsync } = require('expo/fingerprint');
+  const root = mkdtempSync(join(tmpdir(), 'companion-fingerprint-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const plugin = 'node_modules/expo-updates/expo-updates-gradle-plugin';
+  const maskedView = 'node_modules/@react-native-masked-view/masked-view';
+  const manifest = join(root, maskedView, 'android/src/main/AndroidManifest.xml');
+  const session = join(root, plugin, '.kotlin/sessions/live.salive');
+  for (const file of [manifest, session]) mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(join(root, 'package.json'), '{}');
+  writeFileSync(join(root, plugin, 'build.gradle'), 'config');
+  const fingerprint = () =>
+    createProjectHashAsync(root, {
+      ...require('../../fingerprint.config.js'),
+      silent: true,
+      platforms: ['android'],
+      extraSources: [plugin, maskedView].map((filePath) => ({
+        type: 'dir',
+        filePath,
+        reasons: ['test'],
+      })),
+    });
+  writeFileSync(manifest, '<manifest package="org.reactnative.maskedview" />');
+  const clean = await fingerprint();
+  writeFileSync(manifest, '<manifest  />');
+  writeFileSync(session, 'compiler session');
+  assert.equal(await fingerprint(), clean);
+  writeFileSync(manifest, '<manifest android:versionCode="2" />');
+  assert.notEqual(await fingerprint(), clean);
+});
+
+test('rejects missing or malformed project IDs and mixed environments', (t) => {
+  const original = process.env;
+  t.after(() => {
+    process.env = original;
+  });
+  process.env = { ...original };
+  process.env.EAS_BUILD_PROFILE = 'production';
+  process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV = 'staging';
+  for (const id of ['', projectId + '/other']) {
+    process.env.MEZAIR_EAS_PROJECT_ID = id;
+    assert.throws(() => configure({ config: {} }), /MEZAIR_EAS_PROJECT_ID/);
+  }
+  process.env.MEZAIR_EAS_PROJECT_ID = projectId;
+  assert.throws(() => configure({ config: {} }), /does not match/);
+  delete process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV;
+  assert.throws(() => configure({ config: {} }), /EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV/);
+});

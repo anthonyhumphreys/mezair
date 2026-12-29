@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { verifyDesktopFeed } from '../../mezair-app/src/main/services/desktop-update-feed.ts';
+import { publishDesktopUpdate } from './publish-desktop-update.mjs';
+
+const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+const origin = 'https://updates.example.com';
+const bytes = Buffer.from('release fixture');
+const target = 'macos/arm64';
+const feedKey = `${target}/feed.json`;
+
+function fixture(t) {
+  const dist = mkdtempSync(join(tmpdir(), 'desktop-update-'));
+  t.after(() => rmSync(dist, { recursive: true, force: true }));
+  const env = {
+    MEZAIR_UPDATE_ORIGIN: origin,
+    MEZAIR_UPDATE_PUBLIC_KEY: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+    MEZAIR_UPDATE_PRIVATE_KEY: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
+    CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32),
+    AWS_ACCESS_KEY_ID: 'test',
+    AWS_SECRET_ACCESS_KEY: 'test',
+  };
+  const objects = new Map();
+  const calls = [];
+  const runAws = async (args) => {
+    const get = (name) => args[args.indexOf(name) + 1];
+    const key = get('--key');
+    calls.push([args[1], key]);
+    if (args[1] === 'get-object') {
+      if (!objects.has(key)) return { code: 1, stderr: 'Error (NoSuchKey)' };
+      writeFileSync(args.at(-1), objects.get(key));
+      return { code: 0, stdout: JSON.stringify({ ETag: '"etag"' }) };
+    }
+    assert.equal(args[1], 'put-object');
+    if (objects.has(key)) {
+      assert.equal(get('--if-match'), '"etag"');
+      if (f.conflict) return { code: 1, stderr: 'PreconditionFailed' };
+    } else {
+      assert.equal(get('--if-none-match'), '*');
+    }
+    objects.set(key, readFileSync(get('--body')));
+    return { code: 0 };
+  };
+  const get = async (url) => {
+    const key = url.slice((origin + '/v1/').length);
+    calls.push(['verify', key]);
+    const content = objects.get(key);
+    assert.ok(content);
+    return new Response(f.corrupt ? Buffer.alloc(content.length) : content, {
+      headers: { 'content-length': String(content.length) },
+    });
+  };
+  const f = {
+    env, objects, calls,
+    publish(version, name = `Mezair-${version}-arm64-mac.zip`, platform = target, tag = 'app-v' + version) {
+      writeFileSync(join(dist, name), bytes);
+      return publishDesktopUpdate({ target: platform, tag, version, dist, env }, { runAws, get });
+    },
+  };
+  return f;
+}
+
+for (const [platform, name] of [
+  [target, 'Mezair-1.2.3-arm64-mac.zip'],
+  ['windows/x64', 'Mezair.Setup.1.2.3.exe'],
+  ['linux/x64', 'Mezair-1.2.3.AppImage'],
+]) {
+  test(`verifies the immutable ${platform} asset before publishing a client-readable feed`, async (t) => {
+    const f = fixture(t);
+    await f.publish('1.2.3', name, platform);
+    const feed = platform + '/feed.json';
+    const asset = platform + '/releases/1.2.3/' + name;
+    assert.deepEqual(f.calls, [
+      ['get-object', feed], ['put-object', asset], ['verify', asset], ['put-object', feed],
+    ]);
+    const release = verifyDesktopFeed(f.objects.get(feed).toString(), platform, publicKey);
+    assert.equal(release.version, '1.2.3');
+    assert.equal(release.sha512, createHash('sha512').update(bytes).digest('base64'));
+    assert.equal(release.size, bytes.length);
+  });
+}
+
+test('a retry checks the published bytes without changing the signed release date', async (t) => {
+  const f = fixture(t);
+  await f.publish('1.0.0');
+  const previous = f.objects.get(feedKey);
+  f.calls.length = 0;
+  await f.publish('1.0.0');
+  assert.deepEqual(f.calls.map(([op]) => op), ['get-object', 'verify']);
+  assert.equal(f.objects.get(feedKey), previous);
+  f.corrupt = true;
+  await assert.rejects(f.publish('1.0.0'), /public update asset/);
+});
+
+test('a changed public download or a racing publisher leaves the previous feed intact', async (t) => {
+  const f = fixture(t);
+  await f.publish('0.8.9');
+  const previous = f.objects.get(feedKey);
+  f.corrupt = true;
+  await assert.rejects(f.publish('0.8.10'), /public update asset/);
+  f.corrupt = false;
+  f.conflict = true;
+  await assert.rejects(f.publish('0.8.11'), /PreconditionFailed/);
+  assert.equal(f.objects.get(feedKey), previous);
+});
+
+test('advances versions numerically and refuses rollbacks and corrupt existing metadata', async (t) => {
+  const f = fixture(t);
+  await f.publish('0.8.9');
+  await f.publish('0.8.10');
+  await assert.rejects(f.publish('0.8.8'), /newer Desktop feed/);
+  f.objects.set(feedKey, f.objects.get(feedKey).toString().replace('0.8.10', '0.8.1'));
+  await assert.rejects(f.publish('0.8.11'), /signature/);
+});
+
+test('rejects wrong tags, preview versions and mismatched keys before contacting R2', async (t) => {
+  const f = fixture(t);
+  await assert.rejects(f.publish('0.8.9', undefined, target, 'app-v0.8.8'), /matching release tag/);
+  await assert.rejects(f.publish('0.8.9-beta'), /stable/);
+  f.env.MEZAIR_UPDATE_PUBLIC_KEY = generateKeyPairSync('ed25519').publicKey
+    .export({ format: 'der', type: 'spki' }).toString('base64');
+  await assert.rejects(f.publish('0.8.9'), /signature/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('publication requires a release, an enabled feed and a completed GitHub upload', () => {
+  for (const [name, platform, guard] of [
+    ['app-release-macos-arm64', target, "steps.release.outputs.tag != ''"],
+    ['app-windows-x64', 'windows/x64', "github.ref_type == 'tag'"],
+    ['app-linux-x64', 'linux/x64', "github.ref_type == 'tag'"],
+  ]) {
+    const workflow = readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8');
+    const [before, publish] = workflow.split('- name: Publish verified Desktop update');
+    assert.match(before, /gh release upload/);
+    assert.doesNotMatch(before, /MEZAIR_UPDATE_PRIVATE_KEY/);
+    assert.ok(publish.includes(`if: ${guard} && env.MEZAIR_UPDATE_ORIGIN != ''`));
+    assert.ok(publish.includes('publish-desktop-update.mjs ' + platform));
+  }
+});

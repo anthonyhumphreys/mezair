@@ -3,10 +3,10 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { loadEnv } from 'vite';
 import { meshBuildDefines } from './scripts/mesh-build-config.mjs';
+import { updateConfig } from './src/main/services/desktop-update-feed';
 
 const buildBrand = process.env.MEZAIR_BRAND ?? process.env.npm_config_brand ?? '';
 const posthogEnv = loadEnv(process.env.NODE_ENV ?? 'production', process.cwd(), 'MEZAIR_POSTHOG_');
-const updateOrigin = process.env.MEZAIR_UPDATE_ORIGIN ?? '';
 const rawDeploymentEnv = process.env.MEZAIR_DEPLOYMENT_ENV;
 const deploymentEnv = (rawDeploymentEnv === undefined ? 'staging' : rawDeploymentEnv)
   .trim()
@@ -26,7 +26,6 @@ const selectedHostedBackendUrl =
 const define = {
   'process.env.MEZAIR_PREVIEW_BUILD': JSON.stringify(process.env.MEZAIR_PREVIEW_BUILD ?? ''),
   'process.env.MEZAIR_BUILD_BRAND': JSON.stringify(buildBrand),
-  'process.env.MEZAIR_UPDATE_ORIGIN': JSON.stringify(updateOrigin),
   'process.env.MEZAIR_DEPLOYMENT_ENV': JSON.stringify(deploymentEnv),
   'process.env.MEZAIR_STAGING_HOSTED_BACKEND_URL': JSON.stringify(
     deploymentEnv === 'staging' ? selectedHostedBackendUrl : '',
@@ -35,8 +34,17 @@ const define = {
     deploymentEnv === 'production' ? selectedHostedBackendUrl : '',
   ),
 };
+// Never let a developer's shell opt a staging build or candidate into the release feed.
+const updates =
+  deploymentEnv === 'production' && !process.env.MEZAIR_PREVIEW_BUILD
+    ? updateConfig(process.env.MEZAIR_UPDATE_ORIGIN, process.env.MEZAIR_UPDATE_PUBLIC_KEY)
+    : null;
 const mainDefine = {
   ...define,
+  'process.env.MEZAIR_UPDATE_ORIGIN': JSON.stringify(updates?.origin ?? ''),
+  'process.env.MEZAIR_UPDATE_PUBLIC_KEY': JSON.stringify(
+    updates?.key.export({ format: 'der', type: 'spki' }).toString('base64') ?? '',
+  ),
   'process.env.MEZAIR_POSTHOG_PROJECT_TOKEN': JSON.stringify(
     process.env.MEZAIR_POSTHOG_PROJECT_TOKEN ?? posthogEnv.MEZAIR_POSTHOG_PROJECT_TOKEN ?? '',
   ),

@@ -66,7 +66,7 @@ async function sha256File(path) {
   return hash.digest("hex");
 }
 
-function runAwsCli(args) {
+export function runAwsCli(args) {
   return new Promise((resolve, reject) => {
     const child = spawn("aws", args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";

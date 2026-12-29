@@ -114,7 +114,11 @@ import {
   shutdownUsageStatistics,
 } from './services/usage-statistics.service.js';
 import { initializeTelemetry } from './services/telemetry.service.js';
-import { initializeAppUpdater } from './services/app-updater.service.js';
+import {
+  checkForUpdates,
+  getUpdateState,
+  initializeAppUpdater,
+} from './services/app-updater.service.js';
 import { registerExternalLinkHandling } from './services/external-link.service.js';
 import { initSyncRuntime, onAppFocus, onSystemResume } from './services/sync-runtime.service.js';
 import { disposeBrowserWorkspaceExecutor } from './services/browser-workspace-executor.service.js';
@@ -541,6 +545,8 @@ app.whenReady().then(() => {
 
   ipcMain.handle('brand:get', () => brand);
   ipcMain.handle('app-window:get-version', () => app.getVersion());
+  ipcMain.handle('app-window:get-update-state', getUpdateState);
+  ipcMain.handle('app-window:check-for-updates', checkForUpdates);
   ipcMain.handle('app-window:open-tool-window', (_event, route: string, workspaceId?: string) => {
     if (!route.startsWith('/') || route.startsWith('//')) {
       throw new Error('Tool routes must be internal application paths');

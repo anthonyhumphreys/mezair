@@ -41,6 +41,8 @@ jobs:
     environment: ${{ github.ref_type == 'tag' && 'mezair-production' || 'mezair-staging' }}
     env:
       MEZAIR_DEPLOYMENT_ENV: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}
+      MEZAIR_UPDATE_ORIGIN: ${{ github.ref_type == 'tag' && vars.MEZAIR_UPDATE_ORIGIN || '' }}
+      MEZAIR_UPDATE_PUBLIC_KEY: ${{ github.ref_type == 'tag' && vars.MEZAIR_UPDATE_PUBLIC_KEY || '' }}
       MEZAIR_STAGING_HOSTED_BACKEND_URL: ${{ vars.MEZAIR_STAGING_HOSTED_BACKEND_URL }}
       MEZAIR_POSTHOG_PROJECT_TOKEN: ${{ vars.MEZAIR_POSTHOG_PROJECT_TOKEN }}
       MEZAIR_POSTHOG_HOST: ${{ vars.MEZAIR_POSTHOG_HOST }}
@@ -138,3 +140,15 @@ jobs:
           fi
           gh release upload "${GITHUB_REF_NAME}" \
             dist/*.exe dist/*.blockmap dist/latest.yml dist/SHA256SUMS-windows-x64 --clobber
+
+      - name: Publish verified Desktop update
+        if: github.ref_type == 'tag' && env.MEZAIR_UPDATE_ORIGIN != ''
+        env:
+          APP_RELEASE_TAG: ${{ github.ref_name }}
+          MEZAIR_UPDATE_PRIVATE_KEY: ${{ secrets.MEZAIR_UPDATE_PRIVATE_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+        run: node --experimental-strip-types ../.github/scripts/publish-desktop-update.mjs windows/x64

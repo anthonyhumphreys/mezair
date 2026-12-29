@@ -12,12 +12,14 @@ const screen = await build({
   platform: 'node',
   format: 'cjs',
   jsx: 'automatic',
+  define: { __DEV__: 'false' },
   write: false,
   external: [
     'react',
     'expo-router',
     'expo-camera',
-    'expo-constants',
+    'expo-application',
+    'expo-updates',
     'react-native',
     '@react-native-vector-icons/*',
     '@/lib/*',
@@ -27,15 +29,13 @@ const screen = await build({
 });
 
 // Render the real screen with native controls reduced to their accessible text.
-function render(hostStatus, hosts, devices, { signedIn = true, saved = true } = {}) {
+function render(hostStatus, hosts, devices, { signedIn = true, saved = true, updates } = {}) {
   const connection = { id: 'direct', baseUrl: 'http://169.254.16.59:47631' };
   const contents = ({ children }) => children;
   const stubs = {
     'expo-camera': { useCameraPermissions: () => [null] },
-    'expo-constants': {
-      platform: { ios: { buildNumber: '11' } },
-      expoConfig: { version: '2.0.1', ios: { buildNumber: '10' } },
-    },
+    'expo-updates': { isEnabled: !!updates, useUpdates: () => updates },
+    'expo-application': { nativeApplicationVersion: '2.0.1', nativeBuildVersion: '11' },
     'expo-router': {},
     'react-native': {
       Platform: { OS: 'ios' },
@@ -89,10 +89,19 @@ test('only unnamed Macs show instructions for naming the existing enrollment', (
   assert.doesNotMatch(render('unreachable', [{ ...host, displayName: 'Studio' }]), /Choose Rename/);
 });
 
-test('identifies the installed native build even if the JS manifest has a different number', () => {
+test('identifies the installed native build and hides updates on unlinked clients', () => {
   const html = render('connecting', [], [], { saved: false });
   assert.match(html, /Mezair account.*Companion 2\.0\.1 · Build 11/);
-  assert.doesNotMatch(html, /Build 10/);
+  assert.doesNotMatch(html, /Check for updates/);
+});
+
+test('shows the running update separately from the native build and defers a pending update', () => {
+  const updates = { currentlyRunning: { channel: 'preview', updateId: '12345678-90ab' } };
+  const html = render('connecting', [], [], { updates });
+  assert.match(html, /Build 11.*Preview · Update 12345678.*Check for updates/);
+  const ready = render('connecting', [], [], { updates: { ...updates, isUpdatePending: true } });
+  assert.match(ready, /Update ready/);
+  assert.doesNotMatch(ready, /Check for updates/);
 });
 
 test('a stale QR selection never hides the approved Mac’s Connect button', () => {

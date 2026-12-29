@@ -17,6 +17,8 @@ defaults:
 jobs:
   deploy:
     name: Deploy updates Worker
+    if: github.ref == 'refs/heads/main'
+    environment: mezair-production
     runs-on: ubuntu-latest
 
     steps:

@@ -54,6 +54,20 @@ function createEnv(options: { assetAllowed?: boolean; feedAllowed?: boolean } = 
 }
 
 describe('desktop updates Worker', () => {
+  it('serves a full R2 object as 200 even when R2 returns a range descriptor', async () => {
+    const env = createEnv();
+    env.RELEASES.get.mockResolvedValue(
+      createObject('macos/arm64/feed.json', 'update', { range: { offset: 0, length: 6 } }),
+    );
+    const response = await handleRequest(
+      new Request('https://updates.example/v1/macos/arm64/feed.json'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Length')).toBe('6');
+    expect(response.headers.has('Content-Range')).toBe(false);
+  });
+
   it('serves the feed from its fixed R2 key with short caching', async () => {
     const env = createEnv();
     const response = await handleRequest(
@@ -86,12 +100,28 @@ describe('desktop updates Worker', () => {
     );
   });
 
-  it('rejects bucket paths that are not public routes', async () => {
+  it.each([
+    ['windows/x64', 'Mezair.Setup.1.2.3.exe'],
+    ['linux/x64', 'Mezair-1.2.3.AppImage'],
+  ])('exposes only the signed feed and the matching installer for %s', async (target, file) => {
     const env = createEnv();
-    const response = await handleRequest(
-      new Request('https://updates.example/secrets/internal.txt'),
-      env,
-    );
+    for (const key of [`${target}/feed.json`, `${target}/releases/1.2.3/${file}`]) {
+      const response = await handleRequest(new Request(`https://updates.example/v1/${key}`), env);
+      expect(response.status).toBe(200);
+      expect(env.RELEASES.get).toHaveBeenCalledWith(key, expect.any(Object));
+    }
+  });
+
+  it.each([
+    '/secrets/internal.txt',
+    '/v1/macos/arm64/releases/1.2.3/Mezair-1.2.4-arm64-mac.zip',
+    '/v1/windows/x64/releases/1.2.3/Mezair.1.2.3.exe',
+    '/v1/linux/x64/releases/1.2.3/Mezair.Setup.1.2.3.exe',
+    '/v1/linux/arm64/feed.json',
+    '/v1/linux/x64/releases/1.2.3/Mezair-1.2.3.AppImage/extra',
+  ])('rejects non-public path %s', async (path) => {
+    const env = createEnv();
+    const response = await handleRequest(new Request(`https://updates.example${path}`), env);
 
     expect(response.status).toBe(404);
     expect(env.RELEASES.get).not.toHaveBeenCalled();
@@ -127,7 +157,8 @@ describe('desktop updates Worker', () => {
     const env = createEnv();
     env.RELEASES.get.mockResolvedValue(
       createObject('macos/arm64/releases/0.6.13/Mezair-0.6.13-arm64-mac.zip', 'part', {
-        range: { offset: 2, length: 4 },
+        // R2 exposes an unset suffix property even on offset-based ranges.
+        range: { offset: 2, length: 4, suffix: undefined },
         size: 10,
       }),
     );
@@ -144,5 +175,14 @@ describe('desktop updates Worker', () => {
     expect(response.headers.get('Accept-Ranges')).toBe('bytes');
     expect(response.headers.get('Content-Range')).toBe('bytes 2-5/10');
     expect(response.headers.get('Content-Length')).toBe('4');
+  });
+
+  it.each(['bytes=6-', 'bytes=-0', 'bytes=3-1'])('rejects unsatisfiable %s', async (range) => {
+    const response = await handleRequest(
+      new Request('https://updates.example/v1/linux/x64/feed.json', { headers: { Range: range } }),
+      createEnv(),
+    );
+    expect(response.status).toBe(416);
+    expect(response.headers.get('Content-Range')).toBe('bytes */6');
   });
 });

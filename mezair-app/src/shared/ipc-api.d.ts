@@ -1,3 +1,4 @@
+import type { DesktopUpdateState } from './desktop-update.js';
 import type { RemoteCodexAccountAuthChoice } from './remote-chat';
 import type {
   ThemeDesignOptions,
@@ -325,6 +326,9 @@ export interface MezairAPI {
   };
   appWindow: {
     getVersion: () => Promise<string>;
+    getUpdateState: () => Promise<DesktopUpdateState>;
+    checkForUpdates: () => Promise<void>;
+    onUpdateState: (callback: (state: DesktopUpdateState) => void) => () => void;
     getChromeState: () => Promise<{ isFullScreen: boolean }>;
     openToolWindow: (route: string, workspaceId?: string) => Promise<void>;
     onChromeStateChanged: (callback: (state: { isFullScreen: boolean }) => void) => () => void;

@@ -37,7 +37,8 @@ jobs:
       MEZAIR_POSTHOG_PROJECT_TOKEN: ${{ vars.MEZAIR_POSTHOG_PROJECT_TOKEN }}
       MEZAIR_POSTHOG_HOST: ${{ vars.MEZAIR_POSTHOG_HOST }}
       MEZAIR_PRODUCTION_HOSTED_BACKEND_URL: ${{ vars.MEZAIR_PRODUCTION_HOSTED_BACKEND_URL }}
-      MEZAIR_UPDATE_ORIGIN: ""
+      MEZAIR_UPDATE_ORIGIN: ${{ vars.MEZAIR_UPDATE_ORIGIN }}
+      MEZAIR_UPDATE_PUBLIC_KEY: ${{ vars.MEZAIR_UPDATE_PUBLIC_KEY }}
 
     steps:
       - name: Check out repository
@@ -203,11 +204,16 @@ jobs:
               > "${changelog_file}"
           fi
 
+          updates_note='Automatic updates are disabled for this build.'
+          if [[ -n "${MEZAIR_UPDATE_ORIGIN}" ]]; then
+            updates_note='This build checks for signed updates and installs them when you quit.'
+          fi
+
           printf '%s\n' \
             'Signed and notarized macOS Apple Silicon build.' \
             '' \
             'Verify the downloaded installer against Mezair-macos-arm64.sha256 before opening it.' \
-            'Automatic updates remain disabled.' \
+            "${updates_note}" \
             > "${notes_file}"
 
           printf '\n## Changelog\n\n' >> "${notes_file}"
@@ -235,3 +241,15 @@ jobs:
             "${notes_file}"
           gh release upload "${release_tag}" "${assets[@]}" --clobber
           gh release edit "${release_tag}" --notes-file "${notes_file}"
+
+      - name: Publish verified Desktop update
+        if: steps.release.outputs.tag != '' && env.MEZAIR_UPDATE_ORIGIN != ''
+        env:
+          APP_RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          MEZAIR_UPDATE_PRIVATE_KEY: ${{ secrets.MEZAIR_UPDATE_PRIVATE_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+        run: node --experimental-strip-types ../.github/scripts/publish-desktop-update.mjs macos/arm64

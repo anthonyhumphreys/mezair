@@ -124,7 +124,7 @@ for Apple Silicon, Windows x64 NSIS and Linux x64 AppImage. Setting the update
 origin enables the publish job. Check both signing keys before tagging a release.
 The build needs the public key. A missing private key stops publication to
 Cloudflare after the GitHub assets have uploaded.
-Older builds need a manual upgrade. See [Companion updates](mobile/README.md#companion-updates)
+Older builds need a manual upgrade. See [Mobile updates](mobile/README.md#mobile-updates)
 for the separate Expo release process.
 
 Configure the `mezair-production` GitHub environment with `CSC_LINK` (base64 of

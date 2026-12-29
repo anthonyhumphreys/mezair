@@ -26,7 +26,7 @@ function driveMods(enabled, shortcuts = false) {
 }
 
 async function apply(mod, modResults) {
-  const modRequest = { projectName: 'MezairCompanion', platform: 'ios' };
+  const modRequest = { projectName: 'Mezair', platform: 'ios' };
   return (await mod({ ...expo, modResults, modRequest })).modResults;
 }
 
@@ -51,7 +51,7 @@ test('the phone and Android app use the registered companion ID', () => {
 test('only the phone scene starts account discovery, including on repeated prebuilds', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'mezair-scenes-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const projectName = 'MezairCompanion';
+  const projectName = 'Mezair';
   const app = join(root, projectName);
   await mkdir(app);
   await writeFile(join(root, 'Podfile'), "if pod_target.name == 'fmt'");
@@ -89,6 +89,12 @@ ${window}
   assert.equal(patched.match(/func configureReactNativeFactoryIfNeeded/g)?.length, 1);
   const scene = await readFile(join(app, 'MezairAppSceneDelegate.swift'), 'utf8');
   assert.equal(scene.match(/\.startReactNative\(/g)?.length, 1);
+  // The unpaired widget must open Settings on a cold launch. Other actions wait for a host.
+  assert.match(
+    scene,
+    /url\.absoluteString == "mezair-companion:\/\/settings" \{[^}]*appDelegate\.application\(UIApplication\.shared, open: url,/,
+  );
+  assert.match(scene, /else if [^{]+let route = url\.host \{\s*CompanionActions\.shared\.open/);
   await patch();
   assert.equal(await readFile(delegate, 'utf8'), patched);
 
@@ -132,7 +138,7 @@ test('only phone Debug uses the development profile, and disabling removes it', 
   const project = {
     pbxNativeTargetSection: () => ({
       watch: { name: 'MezairWatch', buildConfigurationList: 'watchList' },
-      phone: { name: 'MezairCompanion', buildConfigurationList: 'phoneList' },
+      phone: { name: 'Mezair', buildConfigurationList: 'phoneList' },
     }),
     pbxXCConfigurationList: () => ({
       phoneList: { buildConfigurations: [{ value: 'debug' }, { value: 'release' }] },

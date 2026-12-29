@@ -230,7 +230,7 @@ function Mirror({
             {!!error && (
               <>
                 <Text style={{ color: c.darkMuted, textAlign: 'center' }}>
-                  Open Web or Simulator in this workspace on your Mac. Companion needs Control
+                  Open Web or Simulator in this workspace on your Mac. This device needs Control
                   access.
                 </Text>
                 <ActionButton

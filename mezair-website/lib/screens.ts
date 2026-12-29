@@ -40,7 +40,7 @@ const text: Record<ScreenId, ScreenText> = {
     caption: "Follow a run and approve the next step from your iPhone."
   },
   "companion-home": {
-    alt: "Mezair Companion on an iPhone, following Dana's MacBook Pro in the Acme workspace. Needs attention: a low-risk check waiting for approval, to run the image URL tests against the v2 signer. Running: Checkout keeps the stale cart total after a coupon is removed, working in Codex, and Address form drops the apartment line on autofill, working in Claude Code.",
+    alt: "Mezair on an iPhone, following Dana's MacBook Pro in the Acme workspace. Needs attention: a low-risk check waiting for approval, to run the image URL tests against the v2 signer. Running: Checkout keeps the stale cart total after a coupon is removed, working in Codex, and Address form drops the apartment line on autofill, working in Claude Code.",
     caption: "The iPhone companion: approve a waiting agent and watch the rest run."
   },
   "desktop-run-complete": {

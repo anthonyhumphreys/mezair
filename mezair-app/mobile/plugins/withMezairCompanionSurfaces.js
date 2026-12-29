@@ -8,7 +8,7 @@ const {
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const APP_SCENE_DELEGATE = 'MezairCompanion/MezairAppSceneDelegate.swift';
+const APP_SCENE_DELEGATE = 'MezairAppSceneDelegate.swift';
 const WATCH_TARGET_NAME = 'MezairWatch';
 const WATCH_BUNDLE_SUFFIX = '.watchkitapp';
 const WIDGET_TARGET_NAME = 'MezairWidgets';
@@ -90,8 +90,14 @@ function withMezairCompanionSurfaces(config) {
 
     const appTarget = getApplicationTarget(project, bundleId);
     if (appTarget) {
-      const appGroup = ensureGroup(project, 'MezairCompanion');
-      addSourceFileIfMissing(project, APP_SCENE_DELEGATE, appTarget.uuid, appGroup.uuid);
+      const { projectName } = config.modRequest;
+      const appGroup = ensureGroup(project, projectName);
+      addSourceFileIfMissing(
+        project,
+        `${projectName}/${APP_SCENE_DELEGATE}`,
+        appTarget.uuid,
+        appGroup.uuid,
+      );
       const bridgeGroup = ensureGroup(project, WIDGET_BRIDGE_GROUP_NAME);
       addSourceFileIfMissing(
         project,
@@ -341,7 +347,7 @@ function buildSettingEquals(value, expected) {
 }
 
 async function writeCompanionSurfaceSources(iosRoot, projectName, iosBundleId, appGroupIdentifier) {
-  const appRoot = path.join(iosRoot, projectName ?? 'MezairCompanion');
+  const appRoot = path.join(iosRoot, projectName);
   const watchRoot = path.join(iosRoot, WATCH_TARGET_NAME);
   const widgetRoot = path.join(iosRoot, WIDGET_TARGET_NAME);
   const widgetBridgeRoot = path.join(iosRoot, WIDGET_BRIDGE_GROUP_NAME);
@@ -350,11 +356,7 @@ async function writeCompanionSurfaceSources(iosRoot, projectName, iosBundleId, a
   await fs.mkdir(widgetRoot, { recursive: true });
   await fs.mkdir(widgetBridgeRoot, { recursive: true });
 
-  await fs.writeFile(
-    path.join(appRoot, 'MezairAppSceneDelegate.swift'),
-    appSceneDelegateSwift(),
-    'utf8',
-  );
+  await fs.writeFile(path.join(appRoot, APP_SCENE_DELEGATE), appSceneDelegateSwift(), 'utf8');
   await patchAppDelegateForSceneLifecycle(path.join(appRoot, 'AppDelegate.swift'));
   await patchPodfileForXcodeBetaFmt(path.join(iosRoot, 'Podfile'));
 
@@ -552,6 +554,9 @@ final class MezairAppSceneDelegate: UIResponder, UIWindowSceneDelegate {
     if let response = connectionOptions.notificationResponse {
       let payload = response.notification.request.content.userInfo.compactMapValues { $0 as? String }
       CompanionActions.shared.open(payload as? [String:String] ?? [:])
+    } else if let url = connectionOptions.urlContexts.first?.url, url.absoluteString == "mezair-companion://settings" {
+      // The widget's pairing link must reach Expo Router before a host is connected.
+      _ = appDelegate.application(UIApplication.shared, open: url, options: [:])
     } else if let url = connectionOptions.urlContexts.first?.url, url.scheme == "mezair-companion", let route = url.host {
       CompanionActions.shared.open(["route":route, "thread":url.lastPathComponent])
     }

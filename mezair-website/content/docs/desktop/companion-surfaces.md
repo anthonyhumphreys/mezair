@@ -18,7 +18,7 @@ They are not a replacement for the desktop workspace. Full diffs, terminal work,
 
 | Surface | Use it for |
 | --- | --- |
-| Mobile companion | Pair by QR code or enroll against your account, switch hosts and workspaces, dial enrolled devices directly, inspect the work queue and workspace health, resolve approvals, browse threads and work items, send chat input, and launch quick actions. |
+| Mezair for iOS and Android | Pair by QR code or enroll against your account, switch hosts and workspaces, dial enrolled devices directly, inspect the work queue and workspace health, resolve approvals, browse threads and work items, send chat input, and launch quick actions. |
 | Raycast extension | Check workspace state, resolve approvals, send active-session input, launch predefined workflows, and focus the desktop app. Has an account-connected mode for reaching enrolled devices. |
 | macOS menu bar | See pending approvals, focus Mezair, launch companion workflows, and stop active sessions. |
 | Home Screen widgets | Pin live workflow health, approval counts, running sessions, repo counts, and one-tap command launches. |
@@ -26,11 +26,11 @@ They are not a replacement for the desktop workspace. Full diffs, terminal work,
 | CarPlay | In enabled iPhone builds, ask for workspace status and dictate a note with explicit confirmation. |
 | Siri | Captures a workspace note or invokes a supported short companion action through the mobile app. |
 
-## Updating Companion
+## Updating Mezair on your phone
 
-In **Settings → Mezair account**, look for the installed build number. If **Check for updates** is available, Companion can download compatible app code and assets in the background. When an update is ready, fully close and reopen Companion to apply it. The short update ID identifies the running download. **Built-in version** means the app is running the bundle included with the native build.
+In **Settings → Mezair account**, look for the installed build number. If **Check for updates** is available, Mezair can download compatible app code and assets in the background. When an update is ready, fully close and reopen Mezair to apply it. The short update ID identifies the running download. **Built-in version** means the app is running the bundle included with the native build.
 
-Native changes, including new permissions, watch features and widgets, require a new app build. Install those through the same distribution channel you used for Companion.
+Native changes, including new permissions, watch features and widgets, require a new app build. Install the new build through the same channel you used to install Mezair on your phone.
 
 ## CarPlay pilot
 
@@ -56,12 +56,12 @@ Enrollment produces the same device-scoped, revocable credential as desktop enro
 
 ## Start a chat on your phone
 
-Open **New task**, choose the workspace and tap **Agent**. Companion lists
+Open **New task**, choose the workspace and tap **Agent**. Mezair lists
 the providers enabled on the connected computer. After installing a CLI or
 signing in, tap **Refresh agents and models**. Account connections need
 **Control** to start a chat or answer questions.
 
-With Desktop 0.8.29 and an updated Companion, you can also use these agents
+With Desktop 0.8.29 and an updated mobile app, you can also use these agents
 under **Settings → AI connections & models → Additional providers** on the computer.
 
 - [Muse Code](/docs/desktop/muse-code) uses your active Muse subscription.

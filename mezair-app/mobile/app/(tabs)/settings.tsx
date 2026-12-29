@@ -67,7 +67,7 @@ function CompanionUpdates() {
       </Text>
       {pending ? (
         <Text accessibilityLiveRegion="polite" style={bodyStyle}>
-          Update ready. Fully close and reopen Companion to apply it.
+          Update ready. Fully close and reopen Mezair to apply it.
         </Text>
       ) : (
         <>
@@ -391,7 +391,7 @@ export default function SettingsScreen() {
             )}
             {nativeBuildVersion != null && (
               <Text selectable style={subtleStyle}>
-                Companion {nativeApplicationVersion} · Build {nativeBuildVersion}
+                Mezair {nativeApplicationVersion} · Build {nativeBuildVersion}
               </Text>
             )}
             {Platform.OS !== 'web' && Updates.isEnabled && !__DEV__ && <CompanionUpdates />}

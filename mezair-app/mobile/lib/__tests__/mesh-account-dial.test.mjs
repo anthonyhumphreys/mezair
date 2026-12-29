@@ -134,7 +134,7 @@ test('missing native support points to the phone and avoids futile retries', asy
   };
   const hosts = await f.discover();
   assert.equal(hosts[0].outcome, 'companion-update-required');
-  assert.match(f.hostGuidance(hosts[0].outcome), /Update Mezair Companion on this device/);
+  assert.match(f.hostGuidance(hosts[0].outcome), /Update Mezair on this device/);
   assert.equal(f.needsDiscoveryRetry(hosts), false);
   assert.match(f.hostGuidance('protocol-mismatch'), /Update Mezair on this Mac/);
 });

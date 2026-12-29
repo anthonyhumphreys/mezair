@@ -27,7 +27,7 @@ A manifest entry with `appWorkingTree: true` was captured from uncommitted sourc
 
 ## Companion captures
 
-`companion-home` on the hero wall and `companion-chat` in the feature scene and on the Sync & Mesh page show the real Mezair Companion iPhone app (`mezair-app/mobile`) running in the iOS simulator. It isn't produced by `capture-screens.mjs`: its manifest entry has `source: "simulator"`, and full runs keep it.
+`companion-home` on the hero wall and `companion-chat` in the feature scene and on the Sync & Mesh page show the Mezair iPhone app (`mezair-app/mobile`) running in the iOS simulator. It isn't produced by `capture-screens.mjs`: its manifest entry has `source: "simulator"`, and full runs keep it.
 
 1. Build and install a development build once: `pnpm --dir mobile exec expo run:ios` from `mezair-app`.
 2. Serve it with the synthetic host. `mobile/lib/sample-host.ts` pairs a fake "Dana's MacBook Pro" and answers its companion routes. It only loads in development builds.

@@ -1,6 +1,6 @@
 # Mezair Drive Mode for CarPlay
 
-Companion includes CarPlay voice conversations on iOS 26.4 and later. Use Desktop 0.8.15 or
+Mezair includes CarPlay voice conversations on iOS 26.4 and later. Use Desktop 0.8.15 or
 later and a configured Conductor model. Account connections need Control access for chat.
 Direct pairings use the existing authenticated phone connection.
 
@@ -13,9 +13,9 @@ A fresh overview supplies workspace names. The app starts listening only after a
 - Tap **Continue conversation** to pick from six recent threads. You can also say
   “Resume my last conversation in Studio” or “Resume thread Website review”.
   Named pickup requires one matching title. Speak your next prompt after the readback.
-- On iPhone, ask Siri to “Open live preview in Mezair Companion”, “Resume my conversation
-  in Mezair Companion”, “Review approvals in Mezair Companion”, “Show threads in Mezair
-  Companion” or “Start a task in Mezair Companion”. These open the app for interaction.
+- On iPhone, ask Siri to “Open live preview in Mezair”, “Resume my conversation in
+  Mezair”, “Review approvals in Mezair”, “Show threads in Mezair” or “Start a task
+  in Mezair”. These open the app for interaction.
 - Tap **Conductor** to talk about activity across the workspaces your device can access.
 - Tap a **workspace** and speak a task. It starts a normal agent thread. Follow-ups in
   this conversation continue that thread. Say “check progress” to hear the latest response.
@@ -27,7 +27,7 @@ A fresh overview supplies workspace names. The app starts listening only after a
 - Ask a follow-up after the cue. Say “repeat” to hear the answer again. Say “stop” or tap
   **End** to finish. A host or roster change ends the conversation.
 - Choose **Status and notes** for counts or optional confirmed notes. Set a note destination
-  in Companion Settings first. This mode works without a model.
+  in Settings on your iPhone first. This mode works without a model.
 
 To save a thought, say “Take a note” and dictate up to 240 UTF-16 units. Use “replace that
 with…” to correct it. Say “save it” or “save note” after the read-back, or “cancel” to discard.

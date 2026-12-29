@@ -9,17 +9,15 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 const { build } = require('../../eas.json');
 const configure = require('../../app.config.js');
-const projectId = '00000000-0000-4000-8000-000000000001';
+const projectId = 'c0139497-ed46-4776-9bd7-e11692637e53';
 
 function nativeConfig(profile) {
   const env = { ...process.env, EXPO_NO_DOTENV: '1', EXPO_NO_TELEMETRY: '1' };
   delete env.MEZAIR_EAS_PROJECT_ID;
   delete env.EAS_BUILD_PROFILE;
+  delete env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV;
   if (profile) {
-    Object.assign(env, build[profile].env, {
-      MEZAIR_EAS_PROJECT_ID: projectId,
-      EAS_BUILD_PROFILE: profile,
-    });
+    Object.assign(env, build[profile].env, { EAS_BUILD_PROFILE: profile });
   }
   const config = JSON.parse(
     execFileSync(
@@ -37,7 +35,20 @@ function nativeConfig(profile) {
   return { config, ios: ios.expoPlist, value };
 }
 
-test('unlinked native builds use only the embedded Companion', () => {
+test('Mezair uses its organisation project and keeps the installed app and link identities', () => {
+  const { config } = nativeConfig();
+  const { ios, android } = config._internal.modResults;
+  assert.equal(config.name, 'Mezair');
+  assert.equal(ios.infoPlist.CFBundleDisplayName, 'Mezair');
+  assert.match(ios.infoPlist.NSCameraUsageDescription, /Allow Mezair to scan/);
+  assert.equal(android.strings.resources.string.find((s) => s.$.name === 'app_name')._, 'Mezair');
+  assert.equal(config.scheme, 'mezair-companion');
+  assert.equal(config.owner, 'mezair');
+  assert.equal(config.slug, 'mezair');
+  assert.equal(config.extra.eas.projectId, projectId);
+});
+
+test('local builds without a deployment environment use only the embedded bundle', () => {
   const { ios, value } = nativeConfig();
   assert.equal(ios.EXUpdatesEnabled, false);
   assert.equal(ios.EXUpdatesURL, undefined);
@@ -109,20 +120,24 @@ test('a clean publisher and Gradle agree on the runtime without ignoring native 
   assert.notEqual(await fingerprint(), clean);
 });
 
-test('rejects missing or malformed project IDs and mixed environments', (t) => {
+test('rejects missing project IDs, stale overrides and mixed environments', (t) => {
   const original = process.env;
   t.after(() => {
     process.env = original;
   });
+  const config = { extra: { eas: { projectId } } };
   process.env = { ...original };
   process.env.EAS_BUILD_PROFILE = 'production';
-  process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV = 'staging';
-  for (const id of ['', projectId + '/other']) {
+  process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV = 'production';
+  delete process.env.MEZAIR_EAS_PROJECT_ID;
+  assert.throws(() => configure({ config: {} }), /projectId/);
+  for (const id of ['00000000-0000-4000-8000-000000000001', projectId + '/other']) {
     process.env.MEZAIR_EAS_PROJECT_ID = id;
-    assert.throws(() => configure({ config: {} }), /MEZAIR_EAS_PROJECT_ID/);
+    assert.throws(() => configure({ config }), /MEZAIR_EAS_PROJECT_ID/);
   }
   process.env.MEZAIR_EAS_PROJECT_ID = projectId;
-  assert.throws(() => configure({ config: {} }), /does not match/);
+  process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV = 'staging';
+  assert.throws(() => configure({ config }), /does not match/);
   delete process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV;
-  assert.throws(() => configure({ config: {} }), /EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV/);
+  assert.throws(() => configure({ config }), /EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV/);
 });

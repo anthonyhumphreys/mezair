@@ -1,4 +1,4 @@
-# Mezair Companion
+# Mezair for iOS and Android
 
 Expo companion app for steering local Mezair desktop workflows from iPhone, iPad, Android,
 WidgetKit live snapshots, and the generated watchOS target.
@@ -22,7 +22,7 @@ WidgetKit live snapshots, and the generated watchOS target.
 - Relay watch approvals, chat controls, interrupts, and workflow launches through WatchConnectivity
   and `mezair-companion://workflow/<action-id>` deep links.
 - Include CarPlay voice conversations by default. Choose **Continue conversation** or say “Resume my last conversation in Studio” to a connected Conductor, substituting your workspace name.
-- Use Siri or Shortcuts to open Live Preview, resume, open threads, review approvals or open a new task. These actions open Companion for review and never submit a command.
+- Use Siri or Shortcuts to open Live Preview, resume, open threads, review approvals or open a new task. These actions open Mezair for review and never submit a command.
 - Choose **Settings → Task notifications → Manage notifications** to allow local iPhone alerts. A live update can trigger an alert for a request, result or picked-up thread. The first snapshot establishes a silent baseline. iOS may suspend the app in the background.
 - Remote push is pending MEZAIR-62. The build flag `MEZAIR_ENABLE_APNS=true` only prepares registration. No provider key or token upload is included. See
   [docs/mezair-drive-mode-carplay.md](docs/mezair-drive-mode-carplay.md).
@@ -44,42 +44,42 @@ For direct QR pairing, open **Settings → Devices & local setup → Mobile Comp
 on the Mac. Turn on **Allow direct connections** and choose **Create QR code**.
 On a signed-in phone, expand **Pair directly by QR code** to reach the scanner.
 
-## Companion updates
+## Mobile updates
 
-Companion uses [EAS Update](https://docs.expo.dev/eas-update/getting-started/)
-on iOS and Android. Unlinked local builds run the embedded bundle. Existing
-installations need a new native binary with Expo Updates enabled before they can
-receive an update. Expo Go and debug builds do not exercise this release path.
+Mezair uses [EAS Update](https://docs.expo.dev/eas-update/getting-started/)
+on iOS and Android. Local builds without a deployment environment run the embedded
+bundle. Existing installations need one native upgrade to show the new name and
+receive updates. Keep `dev.mezair.app.mobile.companion` on both platforms and the
+`mezair-companion://` scheme so existing installs, widgets and links keep working.
 
-### Link and build
+### Build
 
-1. Use the Mezair Expo project for `mezair-companion`. Create it under the
-   intended account if needed. Set `MEZAIR_EAS_PROJECT_ID` to its UUID in the
-   local build shell and the corresponding **preview** and **production** EAS
-   environments. It is a public identifier. Do not put a token in app config.
-2. Set `EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV` to `staging` for preview and
-   `production` for production in the corresponding EAS environments. The
-   profiles in [eas.json](eas.json) select the same channel, build environment
-   and backend. Use the same native feature flags for build and update,
+1. Run `eas project:info` from `mezair-app/mobile/` and check for
+   [@mezair/mezair](https://expo.dev/accounts/mezair/projects/mezair).
+   [app.json](app.json) contains the public project ID. Remove any old
+   `MEZAIR_EAS_PROJECT_ID` override. Never put a token in app config.
+2. The profiles in [eas.json](eas.json) and the update workflow set
+   `EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV` to `staging` for preview and
+   `production` for production. Use the same native feature flags for build and update,
    including CarPlay, Siri Shortcuts and APNs.
 3. From `mezair-app/mobile/`, build and install the preview first. Use a
    provisioned device and the signing credentials for the app and extensions.
-   The Companion plugin declares `MezairWatch` and `MezairWidgets` with their
+   The Expo plugin declares `MezairWatch` and `MezairWidgets` with their
    shared App Group so EAS can prepare credentials before iOS prebuild.
    For a local release build, set the same variables before running Expo
-   prebuild and use the existing native signing process. Re-run prebuild when
-   switching channels so generated native files match the selected environment.
+   prebuild and use the existing native signing process. The generated iOS
+   workspace is `ios/Mezair.xcworkspace` and its scheme is `Mezair`. Regenerate
+   native projects when switching channels or upgrading from the old app name.
 
 ```sh
-export MEZAIR_EAS_PROJECT_ID="<Companion Expo project UUID>"
-EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=staging eas build --profile preview --platform all
-EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=production eas build --profile production --platform all
+eas build --profile preview --platform all
+eas build --profile production --platform all
 ```
 
 ### Publish a JavaScript or asset change
 
-Set the GitHub variable `MEZAIR_EAS_PROJECT_ID` and secret `EXPO_TOKEN` in
-`mezair-staging` and `mezair-production`. Run **Mezair Companion EAS Update**
+Set the GitHub secret `EXPO_TOKEN` in `mezair-staging` and
+`mezair-production`. Run **Mezair EAS Update**
 from `main` with a change summary. Select **preview** first. The workflow
 checks the configuration, runs mobile tests, typecheck and lint, then publishes
 to the selected channel with its corresponding EAS environment. Confirm the
@@ -95,13 +95,13 @@ Native modules, permissions, entitlements, Swift sources and watch, CarPlay or
 widget changes need a new binary. Never force the previous runtime ID.
 
 Open **Settings → Mezair account**. Expect **Preview** on a preview build.
-Companion checks on launch without waiting for the network. Use **Check for
+Mezair checks on launch without waiting for the network. Use **Check for
 updates** for a manual check. Finish any active work, fully close and reopen
 the app, and compare the update ID with the EAS dashboard. Check offline
 startup on both platforms. Repeat with the production channel only after the
 preview succeeds. The app keeps a cached or embedded bundle for offline launch.
 
-### Roll back a Companion update
+### Roll back a mobile update
 
 EAS publishes separate groups when iOS and Android have different runtime
 fingerprints. Find **each affected group ID** in the EAS dashboard. From this
@@ -111,7 +111,7 @@ for that runtime. EAS republishes the previous group or falls back to the
 embedded bundle if there is none. To choose a recovery target interactively,
 run `eas update:rollback` without an ID.
 
-After the rollback downloads, fully close and reopen Companion on each affected
+After the rollback downloads, fully close and reopen Mezair on each affected
 platform. Verify the expected update ID or **Built-in version** in Settings.
 Native code and stored data stay unchanged.
 
@@ -132,9 +132,9 @@ account as Desktop. The companion finds Macs through Mesh without a QR code.
 Signing back in can create a new device ID that needs its own approval, even if the
 device name is identical.
 
-For iPhone and iPad with Desktop 0.8.9, use Companion 2.0.1 build 11 or later.
+For iPhone and iPad with Desktop 0.8.9, use Mezair 2.0.1 build 11 or later.
 The installed build appears under **Settings → Mezair account**. If a Mac already
-has access configured, update Companion in place and tap **Refresh devices**.
+has access configured, update the mobile app in place and tap **Refresh devices**.
 
 A staging build can set
 `EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV=staging`. For a compatible self-hosted

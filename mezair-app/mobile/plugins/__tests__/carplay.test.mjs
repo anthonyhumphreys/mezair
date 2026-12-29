@@ -26,7 +26,7 @@ function driveMods(enabled, shortcuts = false) {
 }
 
 async function apply(mod, modResults) {
-  const modRequest = { projectName: 'MezairCompanion', platform: 'ios' };
+  const modRequest = { projectName: 'Mezair', platform: 'ios' };
   return (await mod({ ...expo, modResults, modRequest })).modResults;
 }
 
@@ -51,7 +51,7 @@ test('the phone and Android app use the registered companion ID', () => {
 test('only the phone scene starts account discovery, including on repeated prebuilds', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'mezair-scenes-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const projectName = 'MezairCompanion';
+  const projectName = 'Mezair';
   const app = join(root, projectName);
   await mkdir(app);
   await writeFile(join(root, 'Podfile'), "if pod_target.name == 'fmt'");
@@ -132,7 +132,7 @@ test('only phone Debug uses the development profile, and disabling removes it', 
   const project = {
     pbxNativeTargetSection: () => ({
       watch: { name: 'MezairWatch', buildConfigurationList: 'watchList' },
-      phone: { name: 'MezairCompanion', buildConfigurationList: 'phoneList' },
+      phone: { name: 'Mezair', buildConfigurationList: 'phoneList' },
     }),
     pbxXCConfigurationList: () => ({
       phoneList: { buildConfigurations: [{ value: 'debug' }, { value: 'release' }] },

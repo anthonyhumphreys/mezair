@@ -1,10 +1,10 @@
-name: Mezair Companion EAS Update
+name: Mezair EAS Update
 
 on:
   workflow_dispatch:
     inputs:
       channel:
-        description: Companion channel
+        description: Mobile update channel
         type: choice
         options: [preview, production]
         default: preview
@@ -31,7 +31,6 @@ jobs:
         working-directory: mezair-app/mobile
     env:
       EXPO_NO_TELEMETRY: "1"
-      MEZAIR_EAS_PROJECT_ID: ${{ vars.MEZAIR_EAS_PROJECT_ID }}
       EAS_BUILD_PROFILE: ${{ inputs.channel }}
       EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV: ${{ inputs.channel == 'production' && 'production' || 'staging' }}
     steps:
@@ -47,7 +46,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: mezair-app/pnpm-lock.yaml
 
-      - name: Verify Companion and native channel configuration
+      - name: Verify mobile app and native channel configuration
         run: |
           pnpm --dir .. install --filter mobile... --frozen-lockfile --ignore-scripts
           pnpm exec expo config --type public --json > /dev/null
@@ -60,7 +59,7 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           UPDATE_MESSAGE: ${{ inputs.message }}
         run: |
-          : "${EXPO_TOKEN:?Configure the Companion Expo access token}"
+          : "${EXPO_TOKEN:?Configure the Mezair Expo access token}"
           pnpm dlx eas-cli@28.5.0 update --non-interactive \
             --channel "$EAS_BUILD_PROFILE" --environment "$EAS_BUILD_PROFILE" \
             --message "$UPDATE_MESSAGE" --platform all

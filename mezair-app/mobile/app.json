@@ -1,7 +1,11 @@
 {
   "expo": {
-    "name": "Mezair Companion",
-    "slug": "mezair-companion",
+    "name": "Mezair",
+    "slug": "mezair",
+    "owner": "mezair",
+    "extra": {
+      "eas": { "projectId": "c0139497-ed46-4776-9bd7-e11692637e53" }
+    },
     "version": "2.0.1",
     "runtimeVersion": { "policy": "fingerprint" },
     "orientation": "portrait",
@@ -12,7 +16,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "dev.mezair.app.mobile.companion",
       "appleTeamId": "8JKS2SZ3MY",
-      "buildNumber": "36",
+      "buildNumber": "37",
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Connect securely to your Mezair hosts on your local network.",
         "NSAppTransportSecurity": {
@@ -23,7 +27,7 @@
     },
     "android": {
       "package": "dev.mezair.app.mobile.companion",
-      "versionCode": 13,
+      "versionCode": 14,
       "adaptiveIcon": {
         "backgroundColor": "#f8f7f4",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -47,7 +51,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Mezair Companion to scan pairing QR codes from your Mac."
+          "cameraPermission": "Allow Mezair to scan pairing QR codes from your Mac."
         }
       ],
       [

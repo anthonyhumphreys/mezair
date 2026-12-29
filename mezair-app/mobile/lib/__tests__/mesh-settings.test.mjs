@@ -89,9 +89,9 @@ test('only unnamed Macs show instructions for naming the existing enrollment', (
   assert.doesNotMatch(render('unreachable', [{ ...host, displayName: 'Studio' }]), /Choose Rename/);
 });
 
-test('identifies the installed native build and hides updates on unlinked clients', () => {
+test('identifies the installed Mezair build and hides updates when disabled', () => {
   const html = render('connecting', [], [], { saved: false });
-  assert.match(html, /Mezair account.*Companion 2\.0\.1 · Build 11/);
+  assert.match(html, /Mezair account.*Mezair 2\.0\.1 · Build 11/);
   assert.doesNotMatch(html, /Check for updates/);
 });
 
@@ -100,7 +100,7 @@ test('shows the running update separately from the native build and defers a pen
   const html = render('connecting', [], [], { updates });
   assert.match(html, /Build 11.*Preview · Update 12345678.*Check for updates/);
   const ready = render('connecting', [], [], { updates: { ...updates, isUpdatePending: true } });
-  assert.match(ready, /Update ready/);
+  assert.match(ready, /Update ready.*reopen Mezair/);
   assert.doesNotMatch(ready, /Check for updates/);
 });
 

@@ -48,7 +48,7 @@ signing identities, hosted resources and profile compatibility.
 - Verify [LAN route selection and session migration](../mezair-app/docs/plans/sync-mesh/lan-first-connectivity.md)
   on physical desktop hosts and native iOS/Android builds, including local-network
   permission, route loss and application backgrounding.
-- For [Companion updates](../mezair-app/mobile/README.md#companion-updates), match each
+- For [mobile updates](../mezair-app/mobile/README.md#mobile-updates), match each
   native runtime fingerprint to the published group. Verify preview channel isolation,
   offline startup, update on cold launch and rollback before production publication.
 - Public mobile rollout requires a bounded native receive path and physical-device

@@ -189,11 +189,11 @@ export function hostGuidance(outcome: DialOutcome): string {
     case 'protocol-mismatch':
       return 'Update Mezair on this Mac to connect over Mesh.';
     case 'companion-update-required':
-      return 'Update Mezair Companion on this device to connect. You can stay signed in.';
+      return 'Update Mezair on this device to connect. You can stay signed in.';
     case 'socket-unavailable':
       return 'Mac found, but the live connection failed. Stay signed in and tap Refresh devices to retry.';
     case 'save-failed':
-      return 'Companion reached this Mac but couldn’t save the connection securely. Unlock this device and tap Refresh devices.';
+      return 'Mezair reached this Mac but couldn’t save the connection securely. Unlock this device and tap Refresh devices.';
     case 'route-unavailable':
       return 'Mac unreachable. Check your network and allow local network access for Mezair.';
     case 'authorization-unavailable':

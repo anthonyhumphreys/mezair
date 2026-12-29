@@ -56,6 +56,16 @@ test('local builds without a deployment environment use only the embedded bundle
   assert.equal(value('EXPO_UPDATE_URL'), undefined);
 });
 
+test('Metro isolates the inlined sign-in environment between preview and production', () => {
+  const cacheVersion = (profile) =>
+    execFileSync(process.execPath, ['-p', "require('./metro.config.js').cacheVersion"], {
+      cwd: new URL('../../', import.meta.url),
+      env: { ...process.env, ...build[profile].env, EAS_BUILD_PROFILE: profile },
+      encoding: 'utf8',
+    }).trim();
+  assert.notEqual(cacheVersion('preview'), cacheVersion('production'));
+});
+
 for (const [profile, environment] of [
   ['preview', 'staging'],
   ['production', 'production'],

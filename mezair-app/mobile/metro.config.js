@@ -9,6 +9,10 @@ const workspaceNodeModules = path.join(workspaceRoot, 'node_modules');
 const config = getDefaultConfig(projectRoot);
 const defaultResolveRequest = config.resolver.resolveRequest;
 
+// Expo inlines the sign-in environment. Reusing a transform across channels can
+// send a preview build to production, or a production update to staging.
+config.cacheVersion += `-mezair-${process.env.EXPO_PUBLIC_MEZAIR_DEPLOYMENT_ENV ?? 'local'}`;
+
 function resolveFromProject(moduleName) {
   return {
     type: 'sourceFile',

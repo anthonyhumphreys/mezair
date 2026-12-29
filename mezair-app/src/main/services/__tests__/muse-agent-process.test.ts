@@ -382,6 +382,14 @@ describe('Muse Code session adapter', () => {
       expect(await request('mode', 'session/set_mode', { modeId: 'plan' })).toHaveProperty('error');
     },
   );
+  it('rechecks checkout trust after async discovery and before spawning the host', async () => {
+    const starting = initialize();
+    scope.mockImplementationOnce(() => {
+      throw new Error('checkout replaced');
+    });
+    expect((await starting).error?.message).toContain('repository or access changed');
+    expect(spawn).not.toHaveBeenCalled();
+  });
   it('refuses an unavailable sandbox', async () => {
     host.client.initializeResult.sandboxAvailability = 'unavailable';
     expect(await initialize()).toHaveProperty('error');

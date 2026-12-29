@@ -926,16 +926,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [activePersona, activeRepoState, activeReposState, activeWorkspace?.id, applyThreadState],
   );
 
+  // Choosing a checkout or run target can save a draft before the first message.
+  const createDraftThread = useCallback(
+    (title?: string) => createThreadRecord({ title, modelSelection: draftModel }),
+    [createThreadRecord, draftModel],
+  );
+
   const ensureChatThread = useCallback(
     async (firstPrompt?: string) => {
       const thread =
         activeThreadRef.current ??
-        (await createThreadRecord({
-          title:
-            firstPrompt && activePersona
-              ? buildThreadTitle(firstPrompt, activePersona.name)
-              : undefined,
-        }));
+        (await createDraftThread(
+          firstPrompt && activePersona
+            ? buildThreadTitle(firstPrompt, activePersona.name)
+            : undefined,
+        ));
       if (!thread) throw new Error('Choose a persona before starting a chat.');
       if (firstPrompt && activePersona && thread.messageCount === 0 && !thread.titleLocked) {
         const updated = await window.mezair.chat.updateThread(thread.id, {
@@ -945,13 +950,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
       return thread.id;
     },
-    [activePersona, applyThreadState, createThreadRecord],
+    [activePersona, applyThreadState, createDraftThread],
   );
 
   const chooseCheckout = useCallback(
     async (input: Omit<import('../../shared/types').ThreadCheckoutInput, 'threadId'>) => {
       if (busy || session) throw new Error('Start a new thread to choose another checkout.');
-      const thread = activeThreadRef.current ?? (await createThreadRecord());
+      const thread = activeThreadRef.current ?? (await createDraftThread());
       if (!thread) throw new Error('Choose an assistant before selecting a checkout.');
       const version = threadLoadVersionRef.current;
       setBusy(true);
@@ -968,7 +973,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (threadLoadVersionRef.current === version) setBusy(false);
       }
     },
-    [busy, session, createThreadRecord, refreshWorkspaces, applyThreadState],
+    [busy, session, createDraftThread, refreshWorkspaces, applyThreadState],
   );
 
   const renameThread = useCallback(
@@ -2487,18 +2492,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       if (!thread) {
         thread = isTemporaryChat
           ? temporaryThread
-          : await createThreadRecord({
-              ...(isDesktopChatOnlyProvider(modelProvider)
-                ? {
-                    modelSelection: {
-                      provider: modelProvider,
-                      model,
-                      reasoningEffort: reasoningLevel,
-                    },
-                  }
-                : {}),
-              title: buildThreadTitle(displayMessage, activePersona.name),
-            });
+          : await createDraftThread(buildThreadTitle(displayMessage, activePersona.name));
       }
       if (!thread) return false;
 
@@ -2849,7 +2843,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       bumpThreadSummary,
       canStartWorkspaceChat,
       collaborationMode,
-      createThreadRecord,
+      createDraftThread,
       temporaryThread,
       dbInsightArtifacts,
       dbInsightAnalysis,

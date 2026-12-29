@@ -955,7 +955,7 @@ export function hasQuestionAnswer(
 ): boolean {
   if (!withinQuestionLimits(value, limits)) return false;
   if (typeof value === 'string') return value.trim().length > 0;
-  if (Array.isArray(value)) return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0 && value.every((item) => item.trim());
   return typeof value === 'boolean';
 }
 

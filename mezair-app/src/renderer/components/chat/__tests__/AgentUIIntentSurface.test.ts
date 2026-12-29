@@ -14,6 +14,8 @@ describe('hasQuestionAnswer', () => {
     expect(hasQuestionAnswer(false)).toBe(true);
     expect(hasQuestionAnswer(['test'])).toBe(true);
     expect(hasQuestionAnswer('  ')).toBe(false);
+    expect(hasQuestionAnswer(['   '])).toBe(false);
+    expect(hasQuestionAnswer(['valid', ''])).toBe(false);
     expect(hasQuestionAnswer([])).toBe(false);
     expect(hasQuestionAnswer(undefined)).toBe(false);
   });

@@ -69,13 +69,16 @@ export async function launchMuse(options: {
   cwd: string;
   version: string;
   signal: AbortSignal;
-  trusted: boolean;
+  /** Only checkout launches opt in to trust and must revalidate it at the spawn boundary. */
+  assertTrusted?: () => void;
 }): Promise<MuseClient> {
   const env = museSpawnEnv();
   const museBin = await resolveMuseExecutable(env);
   if (!museBin)
     throw new MuseError('Install Muse Code, then run muse login in a terminal.', 'missing');
   const { MuseClient } = await import('@muse-code/sdk');
+  options.signal.throwIfAborted();
+  options.assertTrusted?.();
   const client = await MuseClient.spawn({
     museBin,
     env,
@@ -88,7 +91,7 @@ export async function launchMuse(options: {
       'off',
       '-c',
       'telemetry.enabled=false',
-      options.trusted ? '--trust-workspace' : '--no-session-log',
+      options.assertTrusted ? '--trust-workspace' : '--no-session-log',
     ],
     clientInfo: { name: 'mezair', version: options.version },
     // account/read, usage/refresh and the actual permissionState require this handshake.
@@ -123,7 +126,7 @@ async function withMuseProbe<T>(
   const cwd = await isolatedDirectory();
   let client: MuseClient | undefined;
   try {
-    client = await launchMuse({ cwd, version, trusted: false, signal });
+    client = await launchMuse({ cwd, version, signal });
     signal.throwIfAborted();
     return await read(client, cwd);
   } finally {

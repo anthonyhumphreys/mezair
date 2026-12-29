@@ -184,7 +184,7 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
       this.starting = launchMuse({
         cwd: this.cwd,
         version: String(record(params.clientInfo).version ?? 'desktop'),
-        trusted: true,
+        assertTrusted: () => this.checkScope(),
         signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(8000)]),
       });
       const client = (this.client = await this.starting);

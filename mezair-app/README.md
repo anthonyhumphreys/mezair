@@ -120,8 +120,10 @@ The macOS workflow requires a Mezair Ltd Developer ID signature, Gatekeeper
 acceptance and a stapled notarization ticket before uploading the DMG, ZIP and
 SHA-256 manifest. If signing fails, other platforms can still publish their assets.
 Production builds can opt into [signed Desktop updates](updates-worker/README.md)
-for Apple Silicon, Windows x64 NSIS and Linux x64 AppImage. The release jobs
-publish to Cloudflare only when the update origin and signing keys are configured.
+for Apple Silicon, Windows x64 NSIS and Linux x64 AppImage. Setting the update
+origin enables the publish job. Check both signing keys before tagging a release.
+The build needs the public key. A missing private key stops publication to
+Cloudflare after the GitHub assets have uploaded.
 Older builds need a manual upgrade. See [Companion updates](mobile/README.md#companion-updates)
 for the separate Expo release process.
 

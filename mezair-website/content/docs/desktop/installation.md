@@ -47,7 +47,9 @@ Each release also includes Windows x64 installers and portable executables, and 
 
 ## Updating Desktop
 
-Look beside the version in the status bar for **Check for updates**. On enabled Apple Silicon, Windows x64 installer and Linux x64 AppImage builds, Mezair checks automatically and downloads a verified update in the background. When **Quit to install** appears, finish your work and quit Mezair. Reopen it to check the new version.
+On enabled Apple Silicon, Windows x64 installer and Linux x64 AppImage builds, Mezair checks automatically and downloads verified updates in the background. To check manually, click the refresh icon beside the version in the status bar. Its tooltip reads **Check for updates**. A checkmark means you're up to date and lets you check again.
+
+When **Quit to install** appears, finish your work and quit Mezair. Reopen it to check the new version.
 
 If the control is missing, install a newer build from [GitHub Releases](https://github.com/anthonyhumphreys/mezair/releases). Windows portable builds use a fresh download. For deb and pacman, use your package manager.
 

@@ -35,6 +35,9 @@ defaults:
 
 jobs:
   package:
+    outputs:
+      update_tag: ${{ env.MEZAIR_UPDATE_ORIGIN != '' && github.ref_name || '' }}
+      update_artifacts: ${{ steps.packages.outputs.artifact-id }}
     name: Build and release Windows x64 installer and portable app
     runs-on: windows-latest
     timeout-minutes: 30
@@ -123,6 +126,7 @@ jobs:
           sha256sum -b ./*.exe ./*.blockmap ./latest.yml > SHA256SUMS-windows-x64
 
       - name: Upload Windows artifacts
+        id: packages
         uses: actions/upload-artifact@v7
         with:
           name: mezair-windows-x64
@@ -148,18 +152,14 @@ jobs:
           assets=(dist/*.exe dist/*.blockmap dist/latest.yml dist/SHA256SUMS-windows-x64)
           if [[ -z "$MEZAIR_UPDATE_ORIGIN" ]]; then
             gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber
-          else
-            node ../.github/scripts/publish-desktop-update-assets.mjs "${GITHUB_REF_NAME}" "${assets[@]}"
           fi
 
-      - name: Publish verified Desktop update
-        if: github.ref_type == 'tag' && env.MEZAIR_UPDATE_ORIGIN != ''
-        env:
-          APP_RELEASE_TAG: ${{ github.ref_name }}
-          MEZAIR_UPDATE_PRIVATE_KEY: ${{ secrets.MEZAIR_UPDATE_PRIVATE_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-          AWS_EC2_METADATA_DISABLED: "true"
-          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
-        run: node --experimental-strip-types ../.github/scripts/publish-desktop-update.mjs windows/x64
+  publish-update:
+    needs: package
+    if: needs.package.outputs.update_tag != ''
+    uses: ./.github/workflows/app-publish-desktop-update.yml
+    secrets: inherit
+    with:
+      tag: ${{ needs.package.outputs.update_tag }}
+      target: windows/x64
+      artifact-ids: ${{ needs.package.outputs.update_artifacts }}

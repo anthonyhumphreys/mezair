@@ -1,0 +1,81 @@
+name: Publish Desktop update
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      target:
+        required: true
+        type: string
+      artifact-ids:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment: mezair-production
+    env:
+      APP_RELEASE_TAG: ${{ inputs.tag }}
+      UPDATE_TARGET: ${{ inputs.target }}
+      MEZAIR_UPDATE_ORIGIN: ${{ vars.MEZAIR_UPDATE_ORIGIN }}
+      MEZAIR_UPDATE_PUBLIC_KEY: ${{ vars.MEZAIR_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify original release commit
+        env:
+          ARTIFACT_IDS: ${{ inputs.artifact-ids }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ARTIFACT_IDS" =~ ^[0-9]+(,[0-9]+)?$ ]]; then
+            echo "::error::Missing original Desktop release artifact IDs."
+            exit 1
+          fi
+          : "${MEZAIR_UPDATE_ORIGIN:?Missing Desktop update origin}"
+          : "${MEZAIR_UPDATE_PUBLIC_KEY:?Missing Desktop update public key}"
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          test "$(git rev-parse "refs/tags/$APP_RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
+
+      # Rerunning this job uses the same successful build, including its original timestamps.
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ inputs.artifact-ids }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: mezair-app/dist
+
+      # download-artifact only warns when one ID in a batch is missing.
+      - name: Check both Linux artifacts
+        if: inputs.target == 'linux/x64'
+        working-directory: mezair-app/dist
+        run: sha256sum --check SHA256SUMS-linux-x64 "mezair-daemon-${APP_RELEASE_TAG#app-v}.tgz.sha256"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Upload and verify original GitHub assets
+        working-directory: mezair-app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ../.github/scripts/publish-desktop-update-assets.mjs "$APP_RELEASE_TAG" dist/*
+
+      - name: Publish verified Desktop update
+        working-directory: mezair-app
+        env:
+          MEZAIR_UPDATE_PRIVATE_KEY: ${{ secrets.MEZAIR_UPDATE_PRIVATE_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+        run: node --experimental-strip-types ../.github/scripts/publish-desktop-update.mjs "$UPDATE_TARGET"

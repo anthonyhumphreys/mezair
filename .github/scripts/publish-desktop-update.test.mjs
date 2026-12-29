@@ -127,25 +127,43 @@ test('rejects wrong tags, preview versions and mismatched keys before contacting
   assert.deepEqual(f.calls, []);
 });
 
-test('publication requires main ancestry, an enabled feed and verified GitHub assets', () => {
+test('publication requires main ancestry and a retained batch from an enabled release', () => {
   for (const [name, platform, guard] of [
     ['app-release-macos-arm64', target, "steps.release.outputs.tag != ''"],
     ['app-windows-x64', 'windows/x64', "github.ref_type == 'tag'"],
     ['app-linux-x64', 'linux/x64', "github.ref_type == 'tag'"],
   ]) {
     const workflow = readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8');
-    const [before, publish] = workflow.split('- name: Publish verified Desktop update');
+    const [before, publish] = workflow.split('\n  publish-update:');
     const condition = `if: ${guard} && env.MEZAIR_UPDATE_ORIGIN != ''`;
     const [checkout, build] = before.split('- name: Verify Desktop update source is on main');
     assert.match(checkout, /fetch-depth: (?:0|.*'0')/);
     assert.ok(build.includes(condition));
     assert.match(build, /git merge-base --is-ancestor "\$GITHUB_SHA" refs\/remotes\/origin\/main/);
     const [, uploads] = build.split('if [[ -z "$MEZAIR_UPDATE_ORIGIN" ]]; then');
-    assert.match(uploads, /^\s+gh release upload .* --clobber\s+else\s+node .*publish-desktop-update-assets\.mjs/);
+    assert.match(uploads, /^\s+gh release upload .* --clobber\s+fi/);
     assert.doesNotMatch(before, /MEZAIR_UPDATE_PRIVATE_KEY/);
-    assert.ok(publish.includes(condition));
-    assert.ok(publish.includes('publish-desktop-update.mjs ' + platform));
+    assert.match(before, /update_tag: .*MEZAIR_UPDATE_ORIGIN != ''/);
+    assert.match(before, /id: packages\s+uses: actions\/upload-artifact/);
+    assert.match(before, /update_artifacts: .*steps\.packages\.outputs\.artifact-id/);
+    if (platform === 'linux/x64') assert.match(before, /update_artifacts: .*steps\.daemon\.outputs\.artifact-id/);
+    assert.match(publish, /if: needs\..*\.outputs\.update_tag != ''/);
+    assert.match(publish, /uses: \.\/\.github\/workflows\/app-publish-desktop-update\.yml/);
+    assert.match(publish, /artifact-ids: .*outputs\.update_artifacts/);
+    assert.ok(publish.includes('target: ' + platform));
   }
+});
+
+test('rerunning the publish job restores original artifacts and verifies GitHub before signing', () => {
+  const workflow = readFileSync(new URL('../workflows/app-publish-desktop-update.yml', import.meta.url), 'utf8');
+  const [before, publish] = workflow.split('- name: Publish verified Desktop update');
+  assert.match(before, /actions\/download-artifact@[\s\S]*artifact-ids: .*inputs\.artifact-ids/);
+  assert.match(before, /sha256sum --check SHA256SUMS-linux-x64 .*\.tgz\.sha256/);
+  assert.match(before, /git merge-base --is-ancestor/);
+  assert.match(before, /git rev-parse "refs\/tags\/\$APP_RELEASE_TAG\^\{commit\}"/);
+  assert.match(before, /publish-desktop-update-assets\.mjs "\$APP_RELEASE_TAG" dist\/\*/);
+  assert.doesNotMatch(before, /MEZAIR_UPDATE_PRIVATE_KEY|--clobber|pnpm|electron-builder/);
+  assert.match(publish, /publish-desktop-update\.mjs "\$UPDATE_TARGET"/);
 });
 
 test('a GitHub retry reuses identical assets, checks the full batch and verifies new uploads', async (t) => {

@@ -28,6 +28,9 @@ defaults:
 
 jobs:
   release-macos-arm64:
+    outputs:
+      update_tag: ${{ env.MEZAIR_UPDATE_ORIGIN != '' && steps.release.outputs.tag || '' }}
+      update_artifacts: ${{ steps.packages.outputs.artifact-id }}
     name: Build and release macOS arm64
     runs-on: macos-15
     environment: mezair-production
@@ -167,6 +170,19 @@ jobs:
               > Mezair-macos-arm64.sha256
           )
 
+      - name: Retain macOS release artifacts
+        if: steps.release.outputs.tag != '' && env.MEZAIR_UPDATE_ORIGIN != ''
+        id: packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: mezair-macos-arm64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            mezair-app/dist/Mezair-*-arm64.dmg
+            mezair-app/dist/Mezair-*-arm64-mac.zip
+            mezair-app/dist/Mezair-macos-arm64.sha256
+
       - name: Create or update GitHub Release
         if: steps.release.outputs.tag != ''
         shell: bash
@@ -246,19 +262,15 @@ jobs:
             "${notes_file}"
           if [[ -z "$MEZAIR_UPDATE_ORIGIN" ]]; then
             gh release upload "${release_tag}" "${assets[@]}" --clobber
-          else
-            node ../.github/scripts/publish-desktop-update-assets.mjs "${release_tag}" "${assets[@]}"
           fi
           gh release edit "${release_tag}" --notes-file "${notes_file}"
 
-      - name: Publish verified Desktop update
-        if: steps.release.outputs.tag != '' && env.MEZAIR_UPDATE_ORIGIN != ''
-        env:
-          APP_RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          MEZAIR_UPDATE_PRIVATE_KEY: ${{ secrets.MEZAIR_UPDATE_PRIVATE_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-          AWS_EC2_METADATA_DISABLED: "true"
-          AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
-        run: node --experimental-strip-types ../.github/scripts/publish-desktop-update.mjs macos/arm64
+  publish-update:
+    needs: release-macos-arm64
+    if: needs.release-macos-arm64.outputs.update_tag != ''
+    uses: ./.github/workflows/app-publish-desktop-update.yml
+    secrets: inherit
+    with:
+      tag: ${{ needs.release-macos-arm64.outputs.update_tag }}
+      target: macos/arm64
+      artifact-ids: ${{ needs.release-macos-arm64.outputs.update_artifacts }}

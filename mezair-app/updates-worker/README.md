@@ -57,10 +57,12 @@ may be absent. Incomplete or invalid settings fail the production build.
 
 ## Publish and recover
 
-With updates enabled, each release job checks that the commit is on `main`
-before building. It compares the SHA-256 digest of each existing GitHub asset
-with the local file, uploads only missing assets and checks the result. A changed
-or incomplete upload stops the job before it can sign a feed. Each platform then runs
+With updates enabled, each build checks that its commit is on `main` and saves
+its release files as workflow artifacts. The [publish job](../../.github/workflows/app-publish-desktop-update.yml)
+checks the tag and commit again and downloads only those artifact IDs. It compares
+the SHA-256 digest of each existing GitHub asset with the original file, uploads
+only missing assets and checks the result. A changed or incomplete upload stops
+the job before it can sign a feed. Each platform then runs
 [`publish-desktop-update.mjs`](../../.github/scripts/publish-desktop-update.mjs).
 The script checks the tag against the package version, verifies the signing key,
 and creates an immutable asset. It streams the download back through the public
@@ -69,8 +71,11 @@ with an R2 conditional write. A concurrent release cannot silently overwrite it.
 A failed promotion may leave a GitHub release and an unreferenced R2 asset.
 Check each platform's job before announcing an update.
 
-Retry with the original artifacts, including checksums and metadata. Use a
-higher version for any changed bytes or to correct a bad release.
+If publication fails, use **Re-run failed jobs** on the original platform run
+(`gh run rerun <run-id> --failed`). This reuses the successful build, including
+timestamps, checksums and metadata. A full rerun rebuilds the installers.
+Use a higher version if the original artifacts have expired, any bytes have
+changed or a bad release needs correction.
 For a suspected key compromise, stop publication and withdraw the affected feeds.
 A replacement trust key or hostname needs a new bootstrap build and a plan for
 the existing pinned clients. Never overwrite an existing version or reuse an

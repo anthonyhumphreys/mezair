@@ -545,6 +545,16 @@ export async function sendThreadMessage(
         ? {}
         : { batchId: attachmentBatch.batchId, attachmentIds: attachmentBatch.attachmentIds }),
     });
+    if (
+      isRecord(result) &&
+      result.accepted === false &&
+      result.sessionId === targetSessionId &&
+      result.restartForAccess === true
+    ) {
+      throw new Error(
+        'Access changed on your computer. Tap Retry to continue with the new access.',
+      );
+    }
     if (attachmentBatch !== null) consumeAttachmentBatch(connection, attachmentBatch);
     if (!isRecord(result) || result.accepted !== true || result.sessionId !== targetSessionId) {
       throw new Error('The host did not confirm the Mesh steer request.');

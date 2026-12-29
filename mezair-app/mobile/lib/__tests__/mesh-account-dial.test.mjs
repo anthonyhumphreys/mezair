@@ -318,6 +318,59 @@ test('normalizes old and new desktop catalogues without leaking Codex levels int
   assert.equal(legacy.existingThreadsOnly, true);
 });
 
+test('a stale steer keeps the upload for a deliberate retry through folder confirmation', async () => {
+  const f = fixture();
+  await f.discover();
+  const connection = await f.loadConnection();
+  let batch;
+  const operations = [];
+  f.scope.connect = async () => ({
+    host: { operations: ['command.prepare-attachments', 'command.steer', 'command.submit'] },
+    request: async (operation, input) => {
+      operations.push(operation);
+      if (operation === 'command.prepare-attachments') {
+        batch = input.batchId;
+        return {
+          batchId: batch,
+          attachments: [
+            {
+              id: 'prepared',
+              name: 'a.txt',
+              size: 1,
+              kind: 'file',
+              mimeType: 'text/plain',
+              createdAt: 'now',
+            },
+          ],
+        };
+      }
+      assert.equal(input.batchId, batch);
+      assert.deepEqual(input.attachmentIds, ['prepared']);
+      if (operation === 'command.steer')
+        return { sessionId: input.sessionId, accepted: false, restartForAccess: true };
+      return {
+        workspaceTrustRequired: {
+          provider: 'codex',
+          repoId: 'repo',
+          checkout: 'project',
+          token: 'once',
+        },
+      };
+    },
+  });
+  const attachments = await f.prepareChatAttachments(connection, [
+    { name: 'a.txt', dataUrl: 'data:text/plain;base64,YQ==' },
+  ]);
+  const input = { message: 'continue', attachments };
+  await assert.rejects(f.sendThreadMessage(connection, 'thread', 'old', input), /Access changed/);
+  assert.deepEqual(operations, ['command.prepare-attachments', 'command.steer']);
+  await assert.rejects(
+    f.startWorkflow(connection, { ...input, threadId: 'thread' }, async () => false),
+    /Cancelled/,
+  );
+  assert.deepEqual(operations, ['command.prepare-attachments', 'command.steer', 'command.submit']);
+});
+
 test('a pasted screenshot is staged in chunks and sent with the selected model and effort', async () => {
   const f = fixture();
   await f.discover();

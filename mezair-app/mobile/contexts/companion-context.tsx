@@ -816,9 +816,14 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     ) => {
       if (!connection) throw new Error('Connect to your computer first.');
       setError(null);
-      await sendThreadMessage(connection, threadId, sessionId, input);
-      void refresh();
-      if (focusedThread.current === threadId) await selectThread(threadId);
+      try {
+        await sendThreadMessage(connection, threadId, sessionId, input);
+      } finally {
+        // A stale steer can require a fresh continuation on the next deliberate retry.
+        if (connectionIdRef.current === connection.id) void refresh();
+      }
+      if (connectionIdRef.current === connection.id && focusedThread.current === threadId)
+        await selectThread(threadId);
     },
     [connection, refresh, selectThread],
   );

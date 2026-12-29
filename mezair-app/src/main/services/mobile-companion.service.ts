@@ -1340,7 +1340,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     const threadId = pathParts[3];
     if (pathParts[2] === 'threads' && threadId && pathParts[4] === 'messages') {
       const body = await readJsonBody<MobileSendChatMessageInput>(req);
-      await sendMobileMessage(threadId, body, { source: 'live' });
+      await sendMobileMessage(threadId, body);
       sendJson(res, 202, { ok: true });
       return;
     }
@@ -2489,9 +2489,7 @@ function listMobileChatThreads(
       attentionUpdatedAt: row.attention_updated_at ?? undefined,
       activeSessionId: activeSession?.id,
       activeSessionStatus: activeSession?.status,
-      ...(activeSession?.status === 'ready' && exceedsThreadAccess(activeSession, row.id)
-        ? { restartForAccess: true }
-        : {}),
+      ...(needsAccessRestart(activeSession) ? { restartForAccess: true } : {}),
       pendingApprovalCount: activeSession
         ? approvals.filter((approval) => approval.sessionId === activeSession.id).length
         : 0,
@@ -3219,8 +3217,11 @@ export async function startMeshCompanionWorkflow(
 export async function sendMeshCompanionMessage(
   sessionId: string,
   input: MobileSendChatMessageInput,
-  claimedAttachments: ChatAttachmentInput[] = [],
-): Promise<{ accepted: true; sessionId: string }> {
+  claimAttachments: () => Promise<ChatAttachmentInput[]>,
+): Promise<
+  | { accepted: true; sessionId: string }
+  | { accepted: false; sessionId: string; restartForAccess: true }
+> {
   if (!input.message?.trim() || input.message.length > 32_000) {
     throw new Error('A bounded non-empty message is required.');
   }
@@ -3232,16 +3233,10 @@ export async function sendMeshCompanionMessage(
     (candidate) => candidate.activeSessionId === sessionId,
   );
   if (thread === undefined) throw new Error('This session has no active companion thread.');
-  const usedId = await sendMobileMessage(
-    thread.id,
-    {
-      ...input,
-      sessionId,
-      attachments: [...(input.attachments ?? []), ...claimedAttachments],
-    },
-    { source: 'mesh-live' },
-  );
-  return { accepted: true, sessionId: usedId };
+  // A negative receipt distinguishes this safe retry from an interrupted delivery.
+  if (thread.restartForAccess) return { accepted: false, sessionId, restartForAccess: true };
+  await sendMobileMessage(thread.id, { ...input, sessionId }, claimAttachments);
+  return { accepted: true, sessionId };
 }
 
 export function resolveMeshCompanionApproval(
@@ -3303,6 +3298,7 @@ function mobileThreadSummaryFromSession(
     updatedAt: session.startedAt,
     activeSessionId: session.id,
     activeSessionStatus: session.status,
+    ...(needsAccessRestart(session) ? { restartForAccess: true } : {}),
     pendingApprovalCount,
     provider: session.provider,
   };
@@ -3325,6 +3321,14 @@ function exceedsThreadAccess(session: CodexSession, threadId: string): boolean {
   const limit = getChatThreadAccessLimit(threadId);
   const current = session.requestedMode ?? session.mode;
   return Boolean(limit && current && constrainPermissionMode(current, limit) !== current);
+}
+
+function needsAccessRestart(session: CodexSession | undefined): boolean {
+  return (
+    session?.status === 'ready' &&
+    !!session.appThreadId &&
+    exceedsThreadAccess(session, session.appThreadId)
+  );
 }
 
 function checkInteractiveTurn(
@@ -3392,17 +3396,20 @@ function prepareMobileStart(
 }
 
 // A cancelled trust prompt must leave a one-shot Mesh upload available for the confirmed start.
-async function withClaimedAttachments(input: MobileStartChatInput, client?: PairedChat) {
-  if (!client?.claimAttachments) return input.attachments ?? [];
-  return [...(input.attachments ?? []), ...(await client.claimAttachments())];
+async function withClaimedAttachments(
+  input: MobileStartChatInput,
+  claim?: PairedChat['claimAttachments'],
+) {
+  if (!claim) return input.attachments ?? [];
+  return [...(input.attachments ?? []), ...(await claim())];
 }
 
-/** Returns the session that took the message, which is new when access had to be reissued. */
+/** A steer is addressed to exactly one session. Only a thread continuation may replace it. */
 async function sendMobileMessage(
   threadId: string,
   input: MobileSendChatMessageInput,
-  client?: PairedChat,
-): Promise<string> {
+  claimAttachments?: PairedChat['claimAttachments'],
+): Promise<void> {
   const message = input.message;
   if (!message?.trim()) throw new Error('Message is required.');
   const targetSessionId =
@@ -3425,33 +3432,22 @@ async function sendMobileMessage(
       throw new Error(
         'Access for this thread was reduced on your computer. Stop the run, then send again.',
       );
-    // A legacy steer can still restart without a prompt, but must never tear down
-    // the old session before the continuation route has checked the checkout.
-    const restarted = await startMobileWorkflow(
-      {
-        ...input,
-        workspaceTrust: undefined,
-        threadId,
-        provider: session.provider,
-      },
-      client,
-    );
-    return restarted.session.id;
+    throw new Error('Access changed on your computer. Refresh the thread and try again.');
   }
   const thread = getChatThread(threadId);
   // Delivery receipts name the request, so the saved message must share its id.
   const messageId = randomUUID();
   const timestamp = new Date().toISOString();
   const attachments = prepareChatAttachments(
-    client?.claimAttachments
-      ? await withClaimedAttachments(input, client)
+    claimAttachments
+      ? await withClaimedAttachments(input, claimAttachments)
       : (input.attachments ?? []),
   );
-  if (client?.claimAttachments) {
+  if (claimAttachments) {
     const latest = getCodexSession(targetSessionId);
     if (
       !latest ||
-      latest.appThreadId !== threadId ||
+      (latest.appThreadId ?? latest.id) !== threadId ||
       latest.status !== session.status ||
       exceedsThreadAccess(latest, threadId)
     )
@@ -3517,7 +3513,6 @@ async function sendMobileMessage(
     'mobile',
   );
   emitCompanionEvent('sessions');
-  return targetSessionId;
 }
 
 export async function startMobileWorkflow(
@@ -3580,7 +3575,9 @@ export async function startMobileWorkflow(
     input,
     client,
   );
-  const attachments = prepareChatAttachments(await withClaimedAttachments(input, client));
+  const attachments = prepareChatAttachments(
+    await withClaimedAttachments(input, client?.claimAttachments),
+  );
   const codexMode = access();
   const thread = createChatThread({
     workspaceId: workspace?.id ?? null,
@@ -3709,18 +3706,17 @@ async function continueMobileThread(
   const provider = resolveCompanionProvider(input.provider ?? previous);
   checkInteractiveTurn(provider, input);
 
-  const restartForAccess = live?.status === 'ready' && exceedsThreadAccess(live, threadId);
-  if (live && live.provider === provider && live.status !== 'error' && !restartForAccess) {
+  if (live && live.provider === provider && live.status !== 'error' && !needsAccessRestart(live)) {
     if (input.workspaceTrust?.token !== undefined)
       throw new Error(
         'This session changed during confirmation. Review the thread and send again.',
       );
-    const usedId = await sendMobileMessage(
+    await sendMobileMessage(
       threadId,
       { ...input, message, sessionId: live.id },
-      client,
+      client?.claimAttachments,
     );
-    return mobileStartResult(threadId, getCodexSession(usedId) ?? live, message);
+    return mobileStartResult(threadId, getCodexSession(live.id) ?? live, message);
   }
   if (live && live.status !== 'ready' && live.status !== 'error')
     throw new Error('Stop the running agent before handing this thread to another provider.');
@@ -3746,7 +3742,7 @@ async function continueMobileThread(
   );
   const attachments = prepareChatAttachments(
     client?.claimAttachments
-      ? await withClaimedAttachments(input, client)
+      ? await withClaimedAttachments(input, client?.claimAttachments)
       : (input.attachments ?? []),
   );
   // Uploads can finish after Desktop has started a different turn. Do not interrupt it.

@@ -1693,12 +1693,17 @@ async function dispatchMeshHostOperationOnce(
     ) {
       throw new Error('This session is outside the Mesh repository scope.');
     }
-    const { claimedAttachments, batchId } = await claimMeshCompanionAttachments(input, payload);
-    const fileAttachments = await resolveMeshFileMentions(input, payload, thread.workspaceId);
-    const result = await companion.sendMeshCompanionMessage(payload['sessionId'], mobileInput, [
-      ...claimedAttachments,
-      ...fileAttachments,
-    ]);
+    let batchId: string | undefined;
+    const result = await companion.sendMeshCompanionMessage(
+      payload['sessionId'],
+      mobileInput,
+      async () => {
+        const fileAttachments = await resolveMeshFileMentions(input, payload, thread.workspaceId);
+        const claim = await claimMeshCompanionAttachments(input, payload);
+        batchId = claim.batchId;
+        return [...claim.claimedAttachments, ...fileAttachments];
+      },
+    );
     return { ...result, ...(batchId === undefined ? {} : { batchId }) };
   }
   if (input.operation === 'command.prepare-attachments') {

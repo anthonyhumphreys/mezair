@@ -117,10 +117,12 @@ import {
   buildMobileWorkQueue,
   buildWorkflowDigest,
   getMeshCompanionOverview,
+  listMeshCompanionChatThreads,
   readMeshCompanionThreadHistory,
   resolveMeshCompanionFileMentions,
   resolveMeshCompanionApproval,
   resolveMobileActiveWorkspace,
+  sendMeshCompanionMessage,
   startMeshCompanionWorkflow,
   startMobileWorkflow,
 } from '../mobile-companion.service.js';
@@ -935,6 +937,42 @@ describe('companion task start and continuation', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it('accepts a live Mesh steer once on the named session', async () => {
+    sessions = [live({ mode: 'on-request' })];
+    const claim = vi.fn(async () => []);
+    const result = await sendMeshCompanionMessage('old-session', { message: 'Go on' }, claim);
+    expect(result).toEqual({ accepted: true, sessionId: 'old-session' });
+    expect(claim).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledWith('old-session', 'Go on', [], expect.anything());
+  });
+
+  it('never delivers a stale Mesh steer to a replacement session', async () => {
+    sessions = [live({ mode: 'full-access' })];
+    vi.mocked(getChatThreadAccessLimit).mockReturnValue('read-only');
+    vi.mocked(getChatThreadAccessCeiling).mockReturnValue('read-only');
+    const input = { message: 'Carry on' };
+    const claim = vi.fn(async () => []);
+    expect(await sendMeshCompanionMessage('old-session', input, claim)).toEqual({
+      accepted: false,
+      restartForAccess: true,
+      sessionId: 'old-session',
+    });
+    expect(claim).not.toHaveBeenCalled();
+    expect(stopSessionAndWait).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    expect(listMeshCompanionChatThreads()[0]?.restartForAccess).toBe(true);
+    const result = await startMeshCompanionWorkflow(
+      { ...input, threadId: thread.id },
+      'phone',
+      claim,
+    );
+    expect(result).toMatchObject({ session: { id: 'new-session' } });
+    expect(claim).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledOnce();
+  });
+
   it('collects fresh trust before replacing a session after Desktop reduces access', async () => {
     sessions = [live({ provider: 'llmgateway', mode: 'full-access' })];
     vi.mocked(getChatThreadAccessLimit).mockReturnValue('on-request');
@@ -949,6 +987,10 @@ describe('companion task start and continuation', () => {
         workspaceTrust: { version: 1 as const },
       };
       const claim = vi.fn(async () => []);
+      expect(await sendMeshCompanionMessage('old-session', input, claim)).toMatchObject({
+        accepted: false,
+        restartForAccess: true,
+      });
       const first = await startMeshCompanionWorkflow(input, 'phone', claim);
       if (!('workspaceTrustRequired' in first)) throw new Error('Missing challenge');
       expect(stopSessionAndWait).not.toHaveBeenCalled();

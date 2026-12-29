@@ -26,8 +26,9 @@ A fresh overview supplies workspace names. The app starts listening only after a
   Requests requiring full review stay on the Mac.
 - Ask a follow-up after the cue. Say “repeat” to hear the answer again. Say “stop” or tap
   **End** to finish. A host or roster change ends the conversation.
-- Choose **Status and notes** for counts or optional confirmed notes. Set a note destination
-  in Settings on your iPhone first. This mode works without a model.
+- Choose **Status and notes** for counts or optional confirmed notes. To set a destination,
+  open Mezair on your iPhone and go to **Settings → CarPlay Drive Mode**. Turn on
+  **Allow confirmed notes** and choose a workspace. This mode works without a model.
 
 To save a thought, say “Take a note” and dictate up to 240 UTF-16 units. Use “replace that
 with…” to correct it. Say “save it” or “save note” after the read-back, or “cancel” to discard.

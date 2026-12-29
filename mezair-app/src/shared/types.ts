@@ -1,6 +1,6 @@
 import type { DojoCraftedSkill, DojoTokenUsage, DojoPrice } from './dojo-types.js';
 import type { WorkItemReference } from './change-review-types.js';
-import type { AgentUIIntent } from './agent-ui-intents.js';
+import type { AgentUIIntent, AgentUIQuestionLimits } from './agent-ui-intents.js';
 import type { RepoIndexJobState, RepoIndexJobTier, RepoIndexTier } from './index-jobs.js';
 import type { BootstrapRecipe } from '../../cloud/contract/bootstrap.js';
 import type { EnvironmentProviderId } from '../../cloud/contract/environment.js';
@@ -665,7 +665,7 @@ export type ReasoningEffort = (typeof import('./codex-models.js').REASONING_EFFO
 
 export type WorkflowExecutionStrategy = 'focused' | 'adaptive' | 'parallel' | 'review-team';
 export type AgentProvider =
-  'azure' | 'openai' | 'codex' | 'cursor' | 'devin' | 'claude' | 'llmgateway' | 'agy';
+  'azure' | 'openai' | 'codex' | 'cursor' | 'devin' | 'claude' | 'llmgateway' | 'agy' | 'muse';
 export type LlmGatewayBillingMode = 'devpass' | 'payg';
 
 export interface LlmGatewayModel extends CodexDetectedModel {
@@ -1280,6 +1280,7 @@ export interface CodexUserInputQuestion {
   options?: CodexUserInputOption[];
   /** Normalized provider questions may allow several selected answers. */
   allowMultiple?: boolean;
+  limits?: AgentUIQuestionLimits;
 }
 
 export interface CursorQuestionOption {
@@ -2929,7 +2930,7 @@ export type ThreadAssistProvider = 'off' | 'configured' | LocalLlmProvider | Age
 
 /** Thread titles need a tool-free call, which these agent CLIs cannot guarantee. */
 export function supportsThreadAssist(provider: AgentProvider): boolean {
-  return provider !== 'cursor' && provider !== 'devin' && provider !== 'agy';
+  return provider !== 'cursor' && provider !== 'devin' && provider !== 'agy' && provider !== 'muse';
 }
 
 export interface AppleModelFeatureFlags {

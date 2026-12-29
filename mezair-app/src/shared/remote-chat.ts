@@ -142,6 +142,7 @@ export interface RemoteChatRecord {
 export function localOnlyProvider(provider: string | null | undefined): string | null {
   if (provider === 'claude') return 'Claude Code';
   if (provider === 'agy') return 'Antigravity';
+  if (provider === 'muse') return 'Muse Code';
   return null;
 }
 

@@ -5,6 +5,7 @@ import {
   CODEX_REASONING_EFFORTS,
   providerReasoning,
 } from '../../shared/codex-models';
+import type { MuseCliStatus } from '../../shared/muse';
 import { CLAUDE_MODEL_OPTIONS } from '../../shared/claude-models';
 import { isAcpAgentProvider } from '../../shared/agent-providers';
 import type {
@@ -39,7 +40,31 @@ export function buildProviderModelOptions(
   llmGatewayStatus?: LlmGatewayStatus | null,
   devinStatus?: DevinCliStatus | null,
   claudeStatus?: ClaudeCliStatus | null,
+  museStatus?: MuseCliStatus | null,
 ): ChatModelOption[] {
+  if (provider === 'muse') {
+    return [
+      {
+        provider,
+        id: 'auto',
+        label: 'Auto (Muse Code default)',
+        description: museStatus?.message ?? 'Use the local Muse Code model and reasoning settings.',
+        supportedReasoningEfforts: [],
+        defaultReasoningEffort: 'medium',
+        serviceTiers: [],
+      },
+      ...(museStatus?.models ?? []).map((model): ChatModelOption => ({
+        provider,
+        id: model.id,
+        label: model.label,
+        description: model.description ?? 'Use your Muse Code subscription.',
+        supportedReasoningEfforts: model.supportedReasoningEfforts,
+        defaultReasoningEffort:
+          model.defaultReasoningEffort ?? model.supportedReasoningEfforts[0] ?? 'medium',
+        serviceTiers: [],
+      })),
+    ];
+  }
   if (provider === 'agy') {
     return [
       {
@@ -198,8 +223,13 @@ export function buildChatModelOptions(
   llmGatewayStatus?: LlmGatewayStatus | null,
   devinStatus?: DevinCliStatus | null,
   claudeStatus?: ClaudeCliStatus | null,
+  museStatus?: MuseCliStatus | null,
 ): ChatModelOption[] {
-  return [...new Set([selectedProvider, ...enabledProviders])].flatMap((provider) =>
+  const providers =
+    selectedProvider === 'muse' && !enabledProviders.includes('muse')
+      ? enabledProviders
+      : [selectedProvider, ...enabledProviders];
+  return [...new Set(providers)].flatMap((provider) =>
     buildProviderModelOptions(
       provider,
       provider === selectedProvider ? selectedModel : null,
@@ -208,6 +238,7 @@ export function buildChatModelOptions(
       llmGatewayStatus,
       devinStatus,
       claudeStatus,
+      museStatus,
     ),
   );
 }

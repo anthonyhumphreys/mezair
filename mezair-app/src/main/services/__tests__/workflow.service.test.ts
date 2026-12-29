@@ -20,9 +20,10 @@ function node(id: string): WorkflowNode {
 }
 
 describe('validateWorkflowGraph', () => {
-  it('rejects Antigravity workflow steps because they execute unattended', () => {
-    expect(() => validateWorkflowGraph([{ ...node('local'), provider: 'agy', model: 'auto' }], []))
-      .toThrow('Antigravity supports local interactive chat only.');
+  it.each(['agy', 'muse'] as const)('rejects unattended %s workflow steps', (provider) => {
+    expect(() =>
+      validateWorkflowGraph([{ ...node('local'), provider, model: 'auto' }], []),
+    ).toThrow('supports local interactive chat only.');
   });
   it('accepts branching and merging DAGs', () => {
     expect(() =>

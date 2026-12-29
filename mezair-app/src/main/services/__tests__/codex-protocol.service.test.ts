@@ -1095,6 +1095,21 @@ describe('ACP work-surface parity', () => {
     params: { sessionId: 'thread-1', update },
   });
 
+  it('preserves native multi-hunk patch receipts from Muse Code exactly once', () => {
+    const unifiedDiff =
+      '--- a/file.txt\n+++ b/file.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n@@ -9,0 +10,1 @@\n+end';
+    const update = acpToolUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'muse-edit',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'file.txt', unifiedDiff }],
+    });
+    const edits = collectEvents(createState(), [update, update]).filter(
+      (event) => event.type === 'file_edit',
+    );
+    expect(edits).toMatchObject([{ itemId: 'muse-edit', filePath: 'file.txt', diff: unifiedDiff }]);
+  });
+
   it('emits file_edit events with a reconstructed unified diff from ACP diff blocks', () => {
     const events = collectEvents(createState(), [
       acpToolUpdate({

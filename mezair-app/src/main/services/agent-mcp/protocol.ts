@@ -32,6 +32,7 @@ export interface McpTool {
 export interface McpProtocolOptions {
   serverVersion: string;
   instructions?: (ctx: AgentToolSessionContext) => string;
+  onToolsListed?: (ctx: AgentToolSessionContext) => void;
   onToolCall?: (ctx: AgentToolSessionContext, name: string, ok: boolean) => void;
   runTool?: (
     ctx: AgentToolSessionContext,
@@ -136,8 +137,11 @@ async function handleRequest(
     }
     case 'ping':
       return { jsonrpc: '2.0', id, result: {} };
-    case 'tools/list':
-      return { jsonrpc: '2.0', id, result: { tools: listAgentTools(ctx).map(toMcpTool) } };
+    case 'tools/list': {
+      const tools = listAgentTools(ctx).map(toMcpTool);
+      options.onToolsListed?.(ctx);
+      return { jsonrpc: '2.0', id, result: { tools } };
+    }
     case 'tools/call': {
       if (typeof params.name !== 'string' || !params.name) {
         return jsonRpcError(id, JSON_RPC.invalidParams, 'Tool name is required.');

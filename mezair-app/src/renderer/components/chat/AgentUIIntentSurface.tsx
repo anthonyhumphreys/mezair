@@ -24,6 +24,7 @@ import type {
   AgentUIQuestion,
   AgentUIQuestionIntent,
 } from '../../../shared/agent-ui-intents';
+import { withinQuestionLimits } from '../../../shared/agent-ui-intents';
 import { SurfaceHost } from '../surfaces/SurfaceHost';
 import { requestChatSend } from './chat-prefill';
 import { useChatRequest } from './useChatRequest';
@@ -429,7 +430,7 @@ function QuestionForm({
   useEffect(() => setIntent(incomingIntent), [incomingIntent]);
 
   const complete = intent.payload.questions.every(
-    (question) => !question.required || hasQuestionAnswer(answers[question.id]),
+    (question) => !question.required || hasQuestionAnswer(answers[question.id], question.limits),
   );
   const canCancel = intent.payload.questions.every((question) => question.allowCancel);
   const canSkip = intent.payload.questions.every((question) => !question.required);
@@ -438,7 +439,9 @@ function QuestionForm({
   const activeQuestion = questions[Math.min(activeIndex, questions.length - 1)];
   const isLast = activeIndex >= questions.length - 1;
   const canContinue =
-    activeQuestion && (!activeQuestion.required || hasQuestionAnswer(answers[activeQuestion.id]));
+    activeQuestion &&
+    (!activeQuestion.required ||
+      hasQuestionAnswer(answers[activeQuestion.id], activeQuestion.limits));
 
   const navigate = (index: number) => {
     setActiveIndex(index);
@@ -586,12 +589,14 @@ function QuestionForm({
               key={question.id}
               type="button"
               aria-current={index === activeIndex ? 'step' : undefined}
-              aria-label={`Question ${index + 1}${hasQuestionAnswer(answers[question.id]) ? ', answered' : ''}`}
+              aria-label={`Question ${index + 1}${hasQuestionAnswer(answers[question.id], question.limits) ? ', answered' : ''}`}
               disabled={submitting}
               onClick={() => navigate(index)}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 ${index === activeIndex ? 'bg-bg-tertiary font-semibold text-text-primary' : 'text-text-secondary hover:bg-bg-tertiary'}`}
             >
-              {hasQuestionAnswer(answers[question.id]) && <CheckCircle2 size={12} />}
+              {hasQuestionAnswer(answers[question.id], question.limits) && (
+                <CheckCircle2 size={12} />
+              )}
               {index + 1}
             </button>
           ))}
@@ -752,6 +757,9 @@ function QuestionField({
         </p>
       )}
 
+      {question.kind === 'multiple_choice' && question.limits && (
+        <SelectionHint limits={question.limits} count={Array.isArray(value) ? value.length : 0} />
+      )}
       {(question.kind === 'single_choice' || question.kind === 'multiple_choice') && (
         <div className="mt-3 space-y-2">
           {(question.options ?? []).map((option, index) => {
@@ -827,6 +835,7 @@ function QuestionField({
             <input
               type={question.sensitive ? 'password' : 'text'}
               aria-label="Your own answer"
+              maxLength={question.limits?.maxTextLength}
               value={typeof value === 'string' ? value : customAnswer}
               onChange={(event) => onCustomChange(event.target.value)}
               autoComplete="off"
@@ -860,6 +869,7 @@ function QuestionField({
           <input
             type="password"
             aria-label={question.question}
+            maxLength={question.limits?.maxTextLength}
             value={typeof value === 'string' ? value : ''}
             onChange={(event) => onChange(event.target.value)}
             placeholder="Enter a sensitive value"
@@ -869,6 +879,7 @@ function QuestionField({
         ) : (
           <textarea
             aria-label={question.question}
+            maxLength={question.limits?.maxTextLength}
             value={typeof value === 'string' ? value : ''}
             onChange={(event) => onChange(event.target.value)}
             rows={3}
@@ -923,9 +934,28 @@ function PlanStepIcon({ status }: { status: AgentUIPlanStep['status'] }) {
   return <Circle size={14} className="mt-0.5 shrink-0 text-text-tertiary" />;
 }
 
-export function hasQuestionAnswer(value: AgentUIAnswerValue | undefined): boolean {
+export function SelectionHint({
+  limits,
+  count,
+}: {
+  limits: NonNullable<AgentUIQuestion['limits']>;
+  count: number;
+}) {
+  const { minSelections: min, maxSelections: max } = limits;
+  return (
+    <p className="mt-1 text-xs text-text-secondary" aria-live="polite">
+      Choose {min === max ? min : `${min} to ${max}`} · {count} selected
+    </p>
+  );
+}
+
+export function hasQuestionAnswer(
+  value: AgentUIAnswerValue | undefined,
+  limits?: AgentUIQuestion['limits'],
+): boolean {
+  if (!withinQuestionLimits(value, limits)) return false;
   if (typeof value === 'string') return value.trim().length > 0;
-  if (Array.isArray(value)) return value.length > 0;
+  if (Array.isArray(value)) return value.length > 0 && value.every((item) => item.trim());
   return typeof value === 'boolean';
 }
 

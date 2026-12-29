@@ -120,6 +120,7 @@ import { getPersonas } from '../services/persona.service.js';
 import { detectCodexCli, getCodexInstallInstructions } from '../services/codex-bridge.service.js';
 import { resolveCodexRuntime } from '../services/codex-runtime.service.js';
 import { detectCursorCli } from '../services/cursor-bridge.service.js';
+import { resolveMuseExecutable } from '../services/muse-bridge.service.js';
 import { detectAgyCli } from '../services/agy-bridge.service.js';
 import { detectDevinCli } from '../services/devin-bridge.service.js';
 import {
@@ -189,6 +190,11 @@ const LOCAL_LLM_CHAT_MAX_PROMPT_CHARS = 8_000;
 const LOCAL_LLM_STREAM_HOLDBACK_CHARS = 48;
 
 async function assertChatProviderAvailable(provider: AgentProvider): Promise<void> {
+  if (provider === 'muse') {
+    if (!(await resolveMuseExecutable()))
+      throw new Error('Install Muse Code and run muse login before opening a chat.');
+    return;
+  }
   if (provider === 'agy') {
     const { installed } = await detectAgyCli();
     if (!installed) {

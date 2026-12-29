@@ -82,6 +82,39 @@ export interface AgentUIQuestionOption {
 export type AgentUIQuestionKind =
   'single_choice' | 'multiple_choice' | 'yes_no' | 'free_text' | 'approval';
 
+/** Limits reported by a provider for a native question. */
+export interface AgentUIQuestionLimits {
+  minSelections: number;
+  maxSelections: number;
+  maxTextLength: number;
+}
+
+export function isQuestionLimits(value: unknown): value is AgentUIQuestionLimits {
+  const limits = value as AgentUIQuestionLimits | undefined;
+  return (
+    !!limits &&
+    [limits.minSelections, limits.maxSelections, limits.maxTextLength].every(
+      (n) => Number.isSafeInteger(n) && n > 0,
+    ) &&
+    limits.minSelections <= limits.maxSelections
+  );
+}
+
+export function withinQuestionLimits(
+  value: AgentUIAnswerValue | undefined,
+  limits?: AgentUIQuestionLimits,
+): boolean {
+  if (!limits) return true;
+  if (Array.isArray(value))
+    return (
+      value.length >= limits.minSelections &&
+      value.length <= limits.maxSelections &&
+      new Set(value).size === value.length &&
+      value.every((v) => typeof v === 'string' && v.trim() && v.length <= limits.maxTextLength)
+    );
+  return typeof value !== 'string' || value.length <= limits.maxTextLength;
+}
+
 export interface AgentUIQuestion {
   id: string;
   kind: AgentUIQuestionKind;
@@ -90,6 +123,7 @@ export interface AgentUIQuestion {
   required: boolean;
   allowCancel: boolean;
   allowOther?: boolean;
+  limits?: AgentUIQuestionLimits;
   sensitive?: boolean;
   defaultValue?: string | string[] | boolean;
   options?: AgentUIQuestionOption[];

@@ -75,7 +75,7 @@ import {
   type ModelPickerPreferences,
 } from '../../shared/model-picker';
 import { resolveChatFastModeTarget } from '../utils/chat-fast-mode';
-import { isAcpAgentProvider } from '../../shared/agent-providers';
+import { isAcpAgentProvider, isDesktopChatOnlyProvider } from '../../shared/agent-providers';
 import { agentEventLabel } from '../utils/agent-display';
 import { buildEmptyThreadLabel, buildThreadTitle } from '../utils/thread-display-title';
 import { shouldReplaceIntent } from '../utils/intent-revision';
@@ -360,6 +360,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     INITIAL_CHAT_MODEL_DEFAULTS,
   );
   const modelSelectionRequestRef = useRef(0);
+  // A Desktop-only provider can be picked before a thread exists. Never write it as the app default.
+  const [draftModel, setDraftModel] = useState<ThreadModelSelection>();
+  useEffect(() => {
+    setDraftModel(undefined);
+  }, [activeThreadId, activePersona?.id, activeWorkspace?.id, isTemporaryChat]);
   const [collaborationMode, setCollaborationModeState] = useState<ChatCollaborationMode>(() =>
     loadCollaborationMode(),
   );
@@ -406,8 +411,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     reasoningEffort: reasoningLevel,
     reasoningOptions,
   } = useMemo(
-    () => resolveChatModelState(activeThread?.modelSelection, modelDefaults),
-    [activeThread?.modelSelection, modelDefaults],
+    () =>
+      resolveChatModelState(activeThread ? activeThread.modelSelection : draftModel, modelDefaults),
+    [activeThread, draftModel, modelDefaults],
   );
   const modelPickerPreferences = modelDefaults.pickerPreferences;
   const selectedProviderRef = useRef(modelProvider);
@@ -765,8 +771,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         resolutions?.delete(key);
         if (!messages.some((loaded) => loaded.id === message.id)) messages.push(message);
       }
+      const liveSession = liveSessionsByThreadIdRef.current[thread.id];
       const baseline = chatMessagesToEntries(
         resolutions?.size ? [...messages, ...resolutions.values()] : messages,
+        { provider: thread.modelSelection?.provider, liveSessionId: liveSession?.id },
       );
       historyPageRef.current = {
         threadId,
@@ -776,7 +784,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       };
       setHistoryCursor(page.before);
       setHistoryLoadingEarlier(false);
-      const liveSession = liveSessionsByThreadIdRef.current[thread.id];
       const liveOutput = liveSession ? liveOutputBySessionIdRef.current[liveSession.id] : null;
       setEntries(mergeLiveAssistantSegments(baseline, liveOutput?.segments ?? [], page.before));
       setHistoryReady(true);
@@ -919,16 +926,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [activePersona, activeRepoState, activeReposState, activeWorkspace?.id, applyThreadState],
   );
 
+  // Choosing a checkout or run target can save a draft before the first message.
+  const createDraftThread = useCallback(
+    (title?: string) => createThreadRecord({ title, modelSelection: draftModel }),
+    [createThreadRecord, draftModel],
+  );
+
   const ensureChatThread = useCallback(
     async (firstPrompt?: string) => {
       const thread =
         activeThreadRef.current ??
-        (await createThreadRecord({
-          title:
-            firstPrompt && activePersona
-              ? buildThreadTitle(firstPrompt, activePersona.name)
-              : undefined,
-        }));
+        (await createDraftThread(
+          firstPrompt && activePersona
+            ? buildThreadTitle(firstPrompt, activePersona.name)
+            : undefined,
+        ));
       if (!thread) throw new Error('Choose a persona before starting a chat.');
       if (firstPrompt && activePersona && thread.messageCount === 0 && !thread.titleLocked) {
         const updated = await window.mezair.chat.updateThread(thread.id, {
@@ -938,13 +950,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
       return thread.id;
     },
-    [activePersona, applyThreadState, createThreadRecord],
+    [activePersona, applyThreadState, createDraftThread],
   );
 
   const chooseCheckout = useCallback(
     async (input: Omit<import('../../shared/types').ThreadCheckoutInput, 'threadId'>) => {
       if (busy || session) throw new Error('Start a new thread to choose another checkout.');
-      const thread = activeThreadRef.current ?? (await createThreadRecord());
+      const thread = activeThreadRef.current ?? (await createDraftThread());
       if (!thread) throw new Error('Choose an assistant before selecting a checkout.');
       const version = threadLoadVersionRef.current;
       setBusy(true);
@@ -961,7 +973,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (threadLoadVersionRef.current === version) setBusy(false);
       }
     },
-    [busy, session, createThreadRecord, refreshWorkspaces, applyThreadState],
+    [busy, session, createDraftThread, refreshWorkspaces, applyThreadState],
   );
 
   const renameThread = useCallback(
@@ -1314,7 +1326,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         enabledProviders,
         pickerPreferences: settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES,
       }));
-      const [codexStatus, cursorStatus, devinStatus, llmGatewayStatus, claudeStatus] =
+      const [codexStatus, cursorStatus, devinStatus, llmGatewayStatus, claudeStatus, museStatus] =
         await Promise.all([
           enabledProviders.some((provider) => ['codex', 'openai', 'azure'].includes(provider))
             ? window.mezair.settings.getCodexStatus().catch(() => null)
@@ -1331,6 +1343,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           enabledProviders.includes('claude')
             ? window.mezair.settings.getClaudeStatus().catch(() => null)
             : Promise.resolve(null),
+          enabledProviders.includes('muse')
+            ? window.mezair.settings.getMuseStatus().catch(() => null)
+            : Promise.resolve(null),
         ]);
       if (requestId !== modelSelectionRequestRef.current) return;
       setModelDefaults((current) => ({
@@ -1340,6 +1355,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         devinStatus,
         llmGatewayStatus,
         claudeStatus,
+        museStatus,
       }));
     };
     const handleSelectionChanged = (event: Event) => {
@@ -1363,9 +1379,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const saveModelSelection = useCallback(
     (selection: Required<ThreadModelSelection>, effortOnly = false) => {
       const thread = activeThreadRef.current;
+      if (!thread && isDesktopChatOnlyProvider(selection.provider)) {
+        setDraftModel(selection);
+        return;
+      }
+      setDraftModel(undefined);
       if (
         thread &&
-        (thread.modelSelection ||
+        (isDesktopChatOnlyProvider(selection.provider) ||
+          thread.modelSelection ||
           threadHasStarted(thread, Boolean(liveSessionsByThreadIdRef.current[thread.id])))
       ) {
         applyThreadState({ ...thread, modelSelection: selection });
@@ -1410,10 +1432,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const option = modelOptions.find(
         (candidate) => candidate.provider === nextProvider && candidate.id === nextModel,
       );
-      const candidateReasoning = requestedReasoning ?? reasoningLevel;
-      const nextReasoning = isAcpAgentProvider(nextProvider)
-        ? reasoningLevel
-        : resolveModelReasoningEffort(option, candidateReasoning);
+      const candidateReasoning =
+        requestedReasoning ??
+        (nextProvider === 'muse' ? option?.defaultReasoningEffort : reasoningLevel);
+      const nextReasoning =
+        isAcpAgentProvider(nextProvider) && nextProvider !== 'muse'
+          ? reasoningLevel
+          : resolveModelReasoningEffort(option, candidateReasoning);
       if (activeWorkspace)
         bindThreadAccessProvider(activeWorkspace.id, activeThreadId, modelProvider);
       if (nextProvider !== modelProvider && activeThreadId) {
@@ -2467,9 +2492,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       if (!thread) {
         thread = isTemporaryChat
           ? temporaryThread
-          : await createThreadRecord({
-              title: buildThreadTitle(displayMessage, activePersona.name),
-            });
+          : await createDraftThread(buildThreadTitle(displayMessage, activePersona.name));
       }
       if (!thread) return false;
 
@@ -2820,7 +2843,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       bumpThreadSummary,
       canStartWorkspaceChat,
       collaborationMode,
-      createThreadRecord,
+      createDraftThread,
       temporaryThread,
       dbInsightArtifacts,
       dbInsightAnalysis,
@@ -3917,10 +3940,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       )
         return;
       const messages = [...page.messages, ...previous.messages];
-      const hydrated = chatMessagesToEntries([
-        ...messages,
-        ...Array.from(historyResolutionsRef.current?.messages.values() ?? []),
-      ]);
+      const hydrated = chatMessagesToEntries(
+        [...messages, ...Array.from(historyResolutionsRef.current?.messages.values() ?? [])],
+        {
+          provider: activeThreadRef.current?.modelSelection?.provider,
+          liveSessionId: liveSessionsByThreadIdRef.current[previous.threadId]?.id,
+        },
+      );
       setEntries((current) => mergeHydratedHistory(hydrated, previous.entries, current));
       historyPageRef.current = {
         threadId: previous.threadId,
@@ -4829,7 +4855,10 @@ function buildSideQuestionTitle(message: string): string {
   return `Side question · ${title || 'Conversation context'}`;
 }
 
-export function chatMessagesToEntries(history: ChatMessage[]): ChatEntry[] {
+export function chatMessagesToEntries(
+  history: ChatMessage[],
+  requests?: { provider?: AgentProvider; liveSessionId?: string },
+): ChatEntry[] {
   const entries: ChatEntry[] = [];
   const followUpDeliveries = new Map<
     string,
@@ -4866,6 +4895,14 @@ export function chatMessagesToEntries(history: ChatMessage[]): ChatEntry[] {
         message.event && message.sessionId && !message.event.sessionId
           ? { ...message.event, sessionId: message.sessionId }
           : message.event;
+      // A resumed Muse conversation gets a new process. Never restore a decision
+      // from the old one, even if Desktop exited before saving its resolution.
+      if (
+        requests?.provider === 'muse' &&
+        (event?.type === 'approval_request' || event?.type === 'input_request') &&
+        (!requests.liveSessionId || event.sessionId !== requests.liveSessionId)
+      )
+        continue;
       if (event?.type === 'request_resolved' && event.resolvedRequestId !== undefined) {
         const remaining = removeResolvedRequestEntry(
           entries,

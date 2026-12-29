@@ -1,6 +1,6 @@
 {
   "name": "mezair",
-  "version": "0.8.28",
+  "version": "0.8.29",
   "description": "Mezair developer mission control",
   "main": "out/main/index.js",
   "type": "module",
@@ -61,6 +61,7 @@
     "@cursor/sdk": "1.0.40",
     "@mezair/cloud-cli": "file:../mezair-cloud/packages/cli",
     "@mezair/registry-cli": "file:../mezair-registry/apps/cli",
+    "@muse-code/sdk": "1.5.5",
     "@noble/post-quantum": "0.7.1",
     "@sentry/electron": "^7.20.0",
     "abort-controller": "^3.0.0",

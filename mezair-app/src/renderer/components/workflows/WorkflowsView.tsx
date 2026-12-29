@@ -100,6 +100,7 @@ const PROVIDER_LABELS: Record<AgentProvider, string> = {
   claude: 'Claude Code',
   devin: 'Devin',
   agy: 'Antigravity',
+  muse: 'Muse Code',
   openai: 'OpenAI',
   azure: 'Azure',
   llmgateway: 'LLMGateway',

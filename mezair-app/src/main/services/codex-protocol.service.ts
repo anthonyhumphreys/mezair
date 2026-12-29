@@ -1,3 +1,4 @@
+import { isQuestionLimits } from '../../shared/agent-ui-intents.js';
 import type { DojoTokenUsage } from '../../shared/dojo-types.js';
 import type { AgentProcess } from './agent-process.js';
 import { randomUUID } from 'node:crypto';
@@ -1177,8 +1178,8 @@ function extractAcpCommandResult(update: Record<string, unknown> | undefined): {
 }
 
 /**
- * Extract `type: 'diff'` content blocks and rebuild a unified diff from the
- * offered `oldText`/`newText` pair. When the agent only reports the path
+ * Keep native unified patches or rebuild them from an ACP `oldText`/`newText`
+ * pair. When the agent only reports the path
  * (or provides no usable text), the diff is left empty — the renderer shows
  * its "no renderable patch" fallback.
  */
@@ -1195,7 +1196,9 @@ function extractAcpDiffBlocks(
     diffs.push({
       path: item.path,
       diff: limitMiddle(
-        buildUnifiedDiffFromTexts(item.path, item.oldText, item.newText),
+        typeof item.unifiedDiff === 'string'
+          ? item.unifiedDiff
+          : buildUnifiedDiffFromTexts(item.path, item.oldText, item.newText),
         MAX_RENDERED_DIFF_CHARS,
       ),
     });
@@ -1440,6 +1443,7 @@ function parseUserInputQuestions(value: unknown): CodexUserInputQuestion[] {
         isOther: candidate.isOther === true,
         isSecret: candidate.isSecret === true,
         ...(candidate.allowMultiple === true ? { allowMultiple: true } : {}),
+        ...(isQuestionLimits(candidate.limits) ? { limits: candidate.limits } : {}),
         options,
       },
     ];

@@ -631,31 +631,34 @@ describe('browser workspace chat lifecycle', () => {
     expect(mocks.startSession).not.toHaveBeenCalled();
   });
 
-  it('rejects attaching to or controlling an Antigravity Desktop session', async () => {
-    const agySession = { ...session, origin: 'desktop' as const, provider: 'agy' as const };
-    mocks.getCodexSession.mockReturnValue(agySession);
-    mocks.listActiveCodexSessions.mockReturnValue([agySession] as never);
-    await expect(
-      executeBrowserWorkspaceCommand(
-        command({ operation: 'chat.session.start', threadId: thread.id }),
-        context(['submit-task']),
-      ),
-    ).resolves.toMatchObject({ ok: false, error: { code: 'unsupported' } });
-    await expect(
-      executeBrowserWorkspaceCommand(
-        command({
-          operation: 'chat.send',
-          threadId: thread.id,
-          sessionId: session.id,
-          message: 'hi',
-        }),
-        context(['submit-task']),
-      ),
-    ).resolves.toMatchObject({ ok: false, error: { code: 'unsupported' } });
-    expect(mocks.claimSessionForBrowser).not.toHaveBeenCalled();
-    expect(mocks.startSession).not.toHaveBeenCalled();
-    expect(mocks.sendMessage).not.toHaveBeenCalled();
-  });
+  it.each(['agy', 'muse'] as const)(
+    'rejects attaching to or controlling a %s Desktop session',
+    async (provider) => {
+      const localSession = { ...session, origin: 'desktop' as const, provider };
+      mocks.getCodexSession.mockReturnValue(localSession);
+      mocks.listActiveCodexSessions.mockReturnValue([localSession] as never);
+      await expect(
+        executeBrowserWorkspaceCommand(
+          command({ operation: 'chat.session.start', threadId: thread.id }),
+          context(['submit-task']),
+        ),
+      ).resolves.toMatchObject({ ok: false, error: { code: 'unsupported' } });
+      await expect(
+        executeBrowserWorkspaceCommand(
+          command({
+            operation: 'chat.send',
+            threadId: thread.id,
+            sessionId: session.id,
+            message: 'hi',
+          }),
+          context(['submit-task']),
+        ),
+      ).resolves.toMatchObject({ ok: false, error: { code: 'unsupported' } });
+      expect(mocks.claimSessionForBrowser).not.toHaveBeenCalled();
+      expect(mocks.startSession).not.toHaveBeenCalled();
+      expect(mocks.sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['turn-a', 'turn-b'],

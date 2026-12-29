@@ -268,17 +268,20 @@ describe('chat-native delegation', () => {
     expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionMode).toBe('read-only');
   });
 
-  it('allows an Antigravity chat to coordinate a supported worker', async () => {
-    const session = { ...ctx, provider: 'agy' as const, mode: 'on-request' as const };
-    const input = proposal();
-    input.tasks[0].access = 'inherit';
-    mocks.scope.mockReturnValue(session);
-    await callAgentTool(session, 'delegation_propose', input);
-    expect(mocks.start.mock.calls[0][0].definition.nodes[0]).toMatchObject({
-      provider: 'codex',
-      permissionMode: 'on-request',
-    });
-  });
+  it.each(['agy', 'muse'] as const)(
+    'allows a %s chat to coordinate a supported worker',
+    async (provider) => {
+      const session = { ...ctx, provider, mode: 'on-request' as const };
+      const input = proposal();
+      input.tasks[0].access = 'inherit';
+      mocks.scope.mockReturnValue(session);
+      await callAgentTool(session, 'delegation_propose', input);
+      expect(mocks.start.mock.calls[0][0].definition.nodes[0]).toMatchObject({
+        provider: 'codex',
+        permissionMode: 'on-request',
+      });
+    },
+  );
   it.each(WORKER_AGENT_PROVIDERS)(
     'offers the same tools and approval path to %s',
     async (provider) => {

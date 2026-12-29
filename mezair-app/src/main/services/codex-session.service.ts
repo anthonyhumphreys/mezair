@@ -4,9 +4,14 @@ import { validateThreadCheckouts } from './thread-checkout.service.js';
 import { listDojoPrices, recordDojoExecutionEvent } from './dojo-analytics.service.js';
 import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
+import { MuseAgentProcess } from './muse-agent-process.js';
+import { confirmMuseWorkspace } from './muse-workspace.js';
+import { museSpawnEnv } from './muse-bridge.service.js';
+import { pathToFileURL } from 'node:url';
 import { ClaudeAgentProcess } from './claude-agent-process.js';
 import {
   agentProviderLabel,
+  isDesktopChatOnlyProvider,
   isAcpAgentProvider,
   type AcpAgentProvider,
 } from '../../shared/agent-providers.js';
@@ -30,6 +35,7 @@ import {
   writeGatewayCodexCatalog,
 } from './llm-gateway-runtime.service.js';
 import { app, BrowserWindow } from 'electron';
+import { withinQuestionLimits } from '../../shared/agent-ui-intents.js';
 import type {
   AgentUIPlanPatch,
   AgentUIQuestionIntent,
@@ -47,6 +53,7 @@ import type {
   ChatSteerResult,
   CodexEvent,
   CodexInputResponse,
+  CodexUserInputQuestion,
   CodexMode,
   CodexSession,
   CodexSessionCapabilities,
@@ -125,7 +132,7 @@ import {
 import { supportsNativeResume } from './provider-capability.service.js';
 import {
   ACP_ACCESS_MODES,
-  assertAntigravityAccess,
+  assertDesktopChatAccess,
   advertisedAccessModes,
   providerAccessMode,
   portableAgentAccess,
@@ -204,7 +211,8 @@ interface ManagedSession {
     method: 'initialize' | 'session/new' | 'session/load';
     resumeId?: string;
   };
-  agyCancelling?: boolean;
+  desktopCancelling?: boolean;
+  assertMuseAccess?: () => void;
   agyPromptRequestId?: string;
   /** True once session/load was sent — a failure falls back to session/new once. */
   acpResumeAttempted?: boolean;
@@ -279,7 +287,7 @@ type PendingServerRequest =
       sessionId: string;
       requestId: JsonRpcRequestId;
       kind: 'user_input' | 'mcp_elicitation' | 'cursor_ask_question' | 'cursor_create_plan';
-      questionIds?: string[];
+      questions?: CodexUserInputQuestion[];
     };
 
 const pendingServerRequests = new Map<string, PendingServerRequest>();
@@ -368,6 +376,7 @@ export async function buildCodexProcessEnvironment(
   settings: ReturnType<typeof getSettings>,
   extraEnv?: Record<string, string>,
 ): Promise<Record<string, string>> {
+  if (provider === 'muse') return museSpawnEnv();
   const env: Record<string, string> = provider === 'claude' ? claudeSpawnEnv() : providerSpawnEnv();
   let gatewayHome: string | undefined;
   if (provider === 'openai' && settings.openaiApiKey) env.OPENAI_API_KEY = settings.openaiApiKey;
@@ -411,7 +420,11 @@ export function resolveAcpModelValue(provider: AcpAgentProvider, model: string):
   const trimmed = model.trim();
   if (provider === 'agy') return null;
   if (!trimmed || trimmed === 'auto') {
-    return provider === 'cursor' ? 'default' : provider === 'claude' ? 'auto' : null;
+    return provider === 'cursor'
+      ? 'default'
+      : provider === 'claude' || provider === 'muse'
+        ? 'auto'
+        : null;
   }
   return trimmed;
 }
@@ -430,6 +443,7 @@ function acpProcessLabel(provider: ManagedSession['provider']): string {
   if (provider === 'cursor') return 'Grok Build ACP';
   if (provider === 'devin') return 'devin acp';
   if (provider === 'agy') return 'Antigravity ACP';
+  if (provider === 'muse') return 'Muse Code';
   return 'codex app-server';
 }
 
@@ -504,8 +518,8 @@ async function startManagedSession(
   const id = randomUUID();
   const settings = getSettings();
   const agentProvider = runtime?.provider ?? options?.provider ?? settings.llmProvider;
-  if (agentProvider === 'agy' && (runtime || options?.origin === 'browser'))
-    throw new Error('Antigravity supports local Desktop chat only.');
+  if (isDesktopChatOnlyProvider(agentProvider) && (runtime || options?.origin === 'browser'))
+    throw new Error(`${agentProviderLabel(agentProvider)} supports local Desktop chat only.`);
   const appThread = options?.threadId ? getChatThread(options.threadId) : null;
   if (appThread?.externalAgentConnectionId) {
     throw new Error('This conversation runs through its external AG-UI connection.');
@@ -573,10 +587,12 @@ async function startManagedSession(
   const requestedProfile = options?.permissionProfile ?? 'default';
   if (!isPermissionProfile(requestedProfile))
     throw new Error('Choose a supported permission profile for this provider.');
-  if (agentProvider === 'agy') {
-    assertAntigravityAccess(mode, requestedProfile);
-    assertAntigravityModel(options?.model);
+  if (isDesktopChatOnlyProvider(agentProvider)) {
+    assertDesktopChatAccess(agentProvider, mode, requestedProfile);
+    if (agentProvider === 'agy') assertAntigravityModel(options?.model);
   }
+  if (agentProvider === 'muse' && (repoIds.length !== 1 || options?.scaffold))
+    throw new Error('Select one local repository to chat with Muse Code.');
   const selectedProfile = mode === 'on-request' ? requestedProfile : 'default';
   if (!supportsPermissionProfile(agentProvider, selectedProfile))
     throw new Error('Choose a supported permission profile for this provider.');
@@ -656,6 +672,22 @@ async function startManagedSession(
   // headless Mesh runs get no Mezair server.
   const mcpEndpoint =
     options?.temporaryChat || runtime?.headless ? undefined : await awaitAgentMcpEndpoint();
+  if (provider === 'muse') {
+    if (!mcpEndpoint)
+      throw new Error(
+        'The Mezair MCP server is unavailable. Restart Desktop before using Muse Code.',
+      );
+    assertStartAccess();
+    assertStartupScope();
+  }
+  const museWorkspace =
+    provider === 'muse' ? await confirmMuseWorkspace(repoIds[0], cwd) : undefined;
+  const assertMuseAccess = () => {
+    assertStartAccess();
+    museWorkspace?.assertUnchanged();
+    if (!getSettings().enabledLlmProviders?.includes('muse'))
+      throw new Error('Muse Code is disabled. Enable it in AI connections before continuing.');
+  };
   const mcpToken = mcpEndpoint
     ? mintAgentMcpToken(id, () => getAgentToolSessionContext(id))
     : undefined;
@@ -694,14 +726,19 @@ async function startManagedSession(
     assertStartAccess();
     assertStartupScope();
     proc =
-      provider === 'claude'
-        ? new ClaudeAgentProcess(env, model, assertStartupScope)
-        : spawn(command, args, {
-            cwd,
-            env,
-            stdio: ['pipe', 'pipe', 'pipe'],
-            ...providerProcessSpawnOptions(),
-          });
+      provider === 'muse' && museWorkspace
+        ? new MuseAgentProcess(id, museWorkspace.root, model, () => {
+            assertMuseAccess();
+            assertStartupScope();
+          })
+        : provider === 'claude'
+          ? new ClaudeAgentProcess(env, model, assertStartupScope)
+          : spawn(command, args, {
+              cwd,
+              env,
+              stdio: ['pipe', 'pipe', 'pipe'],
+              ...providerProcessSpawnOptions(),
+            });
   } catch (err) {
     revokeAgentMcpToken(id);
     if (options?.temporaryChat) rmSync(cwd, { recursive: true, force: true });
@@ -737,6 +774,7 @@ async function startManagedSession(
     permissionProfile: selectedProfile,
     effectivePermissionProfile: codexPolicy.sandbox === 'read-only' ? 'default' : selectedProfile,
     accessRevision: 0,
+    assertMuseAccess: museWorkspace ? assertMuseAccess : undefined,
     issuedAccessKey: mcpToken || provider === 'agy' ? `${mode}:${selectedProfile}` : undefined,
     process: proc,
     ...(process.platform !== 'win32' && proc.pid !== undefined ? { processGroupId: proc.pid } : {}),
@@ -747,7 +785,7 @@ async function startManagedSession(
     model,
     systemPrompt,
     agentLabel: isAcpAgentProvider(provider) ? acpProviderLabel(provider) : undefined,
-    acpSystemPromptDelivered: provider === 'claude',
+    acpSystemPromptDelivered: provider === 'claude' || provider === 'muse',
     status: 'starting',
     startedAt: new Date().toISOString(),
     cwd,
@@ -792,7 +830,7 @@ async function startManagedSession(
   proc.stderr?.on('data', () => undefined);
 
   proc.on('exit', (code, signal) => {
-    if (provider === 'agy') clearSessionServerRequests(id);
+    if (isDesktopChatOnlyProvider(provider)) clearSessionServerRequests(id);
     cancelAgentQuestionsForSession(id);
     revokeAgentMcpToken(id);
     removeTemporaryChatDirectory(session);
@@ -935,7 +973,7 @@ async function startManagedSession(
     }
 
     // Wait for thread/started before marking ready
-    await waitForThreadReady(threadReady, id);
+    await waitForThreadReady(threadReady, id, provider);
     if (!isCurrentSession(session)) throw new Error('Provider stopped during startup.');
   } catch (error) {
     if (session.headless) await stopHeadlessSession(id);
@@ -980,16 +1018,16 @@ export async function sendMessage(
   const session = sessions.get(sessionId);
   if (!session) throw new Error(`Session not found: ${sessionId}`);
   if (
-    // A stale renderer may send directly while Claude is still executing. A second
+    // A stale renderer may send directly while the SDK is still executing. A second
     // session/prompt would be rejected and incorrectly settle the active turn.
-    (session.provider === 'claude' && session.status === 'busy') ||
+    ((session.provider === 'claude' || session.provider === 'muse') && session.status === 'busy') ||
     session.companionReply ||
     session.preparingSend ||
     (session.provider === 'agy' && session.agyPromptRequestId)
   )
     throw new Error('This session already has a send in progress. Queue a follow-up instead.');
   session.preparingSend = true;
-  if (session.provider === 'agy') session.agyCancelling = false;
+  if (isDesktopChatOnlyProvider(session.provider)) session.desktopCancelling = false;
   try {
     assertSessionRepositoryScope(session);
     if (session.temporaryChat && attachments.length > 0) {
@@ -1048,9 +1086,17 @@ export async function sendMessage(
         : 'default';
     if (!supportsPermissionProfile(session.agentProvider, profile))
       throw new Error(`${session.agentProvider} does not support this permission profile.`);
-    if (session.provider === 'agy') {
-      assertAntigravityAccess(options?.collaborationMode === 'plan' ? 'read-only' : mode, profile);
-      assertAntigravityModel(options?.model);
+    if (isDesktopChatOnlyProvider(session.provider)) {
+      assertDesktopChatAccess(
+        session.provider,
+        options?.collaborationMode === 'plan' ? 'read-only' : mode,
+        profile,
+      );
+      if (session.provider === 'agy') assertAntigravityModel(options?.model);
+      if (options?.companion)
+        throw new Error(
+          `${agentProviderLabel(session.provider)} supports local Desktop chat only.`,
+        );
     }
     if (session.continuationNeedsRefresh && session.appThreadId)
       session.continuationContext =
@@ -1118,8 +1164,10 @@ export async function sendMessage(
       const { assertNoCheckpointRestore } = await import('./chat-checkpoint.service.js');
       assertNoCheckpointRestore(session.repoIds, getCodexSessionExecutionPaths(session.id));
     }
-    if (session.provider === 'agy' && session.agyCancelling)
-      throw new Error('Antigravity prompt was cancelled before it started.');
+    if (isDesktopChatOnlyProvider(session.provider) && session.desktopCancelling)
+      throw new Error(
+        `${agentProviderLabel(session.provider)} prompt was cancelled before it started.`,
+      );
     // A phone can start or resume a turn without any renderer tracking its session.
     // Keep ownership per turn so a later desktop send returns to renderer persistence.
     const replyThreadId = session.appThreadId;
@@ -1174,17 +1222,24 @@ export async function sendMessage(
           // Restored Antigravity sessions can retain an auto-approval mode.
           modeId: session.provider === 'agy' ? 'default' : acpModeId,
         });
-        if (session.provider === 'agy' && session.agyCancelling)
-          throw new Error('Antigravity prompt was cancelled before it started.');
+        if (isDesktopChatOnlyProvider(session.provider) && session.desktopCancelling)
+          throw new Error(
+            `${agentProviderLabel(session.provider)} prompt was cancelled before it started.`,
+          );
         acceptAccess(acpModeId);
         if (!modelFirst && session.provider !== 'agy') await applyModel();
         assertSessionActive(session);
+        if (session.provider === 'muse' && session.desktopCancelling)
+          throw new Error('Muse Code was stopped before the prompt started.');
         sendFollowUpAwareProviderRequest(
           session,
           'session/prompt',
           {
             sessionId: session.threadId,
             prompt: buildAcpPrompt(session, providerMessage, attachments),
+            ...(session.provider === 'muse' && model !== 'auto' && options?.reasoningEffort
+              ? { _meta: { reasoningEffort: options.reasoningEffort } }
+              : {}),
           },
           followUpTracking,
         );
@@ -1383,8 +1438,10 @@ function sendFollowUpAwareProviderRequest(
  */
 export function getAgentToolSessionContext(sessionId: string): AgentToolSessionContext | undefined {
   const session = sessions.get(sessionId);
-  if (!session || session.temporaryChat || session.stopping) return undefined;
+  if (!session || session.temporaryChat || session.stopping || session.desktopCancelling)
+    return undefined;
   try {
+    session.assertMuseAccess?.();
     assertSessionRepositoryScope(session);
   } catch {
     return undefined;
@@ -1789,7 +1846,10 @@ function buildAcpPrompt(
   for (const attachment of attachments) {
     prompt.push({
       type: 'resource_link',
-      uri: `file://${attachment.path}`,
+      uri:
+        session.provider === 'muse'
+          ? pathToFileURL(attachment.path).href
+          : `file://${attachment.path}`,
       name: attachment.name,
       ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
       ...(attachment.size ? { size: attachment.size } : {}),
@@ -1897,8 +1957,8 @@ export function interruptTurn(sessionId: string): void {
     ) {
       throw new Error(`${acpProviderLabel(session.provider)} could not accept the cancel request.`);
     }
-    if (session.provider === 'agy') {
-      session.agyCancelling = true;
+    if (isDesktopChatOnlyProvider(session.provider)) {
+      session.desktopCancelling = true;
       clearSessionServerRequests(session.id, session.process);
       emitCompanionEvent('approvals');
     }
@@ -2132,7 +2192,7 @@ export function getCodexSessionModel(sessionId: string): string | null {
 /** Transfer persistence ownership when a browser attaches to an idle Desktop session. */
 export function claimSessionForBrowser(sessionId: string): CodexSession | null {
   const session = sessions.get(sessionId);
-  if (!session || session.provider === 'agy') return null;
+  if (!session || isDesktopChatOnlyProvider(session.provider)) return null;
   session.origin = 'browser';
   return sessionToPublic(session);
 }
@@ -2144,7 +2204,7 @@ export function listPendingApprovalRequests(): MobileApprovalRequest[] {
 }
 
 function clearSessionServerRequests(sessionId: string, cancelOn?: AgentProcess): void {
-  const notifyResolution = sessions.get(sessionId)?.provider === 'agy';
+  const notifyResolution = isDesktopChatOnlyProvider(sessions.get(sessionId)?.provider);
   for (const [key, request] of pendingServerRequests) {
     if (request.sessionId !== sessionId) continue;
     pendingServerRequests.delete(key);
@@ -2200,12 +2260,14 @@ export function resolveApproval(
       ? request.permissions.options
       : [];
   let result: Record<string, unknown>;
-  if (session.provider === 'agy') {
-    if (!session.agyPromptRequestId || session.agyCancelling || !isCurrentSession(session))
-      throw new Error('Antigravity approval is no longer active.');
+  if (isDesktopChatOnlyProvider(session.provider)) {
+    const active =
+      session.provider === 'agy' ? session.agyPromptRequestId : session.status === 'busy';
+    if (!active || session.desktopCancelling || !isCurrentSession(session))
+      throw new Error(`${agentProviderLabel(session.provider)} approval is no longer active.`);
     const kind = decision === 'decline' ? 'reject_once' : 'allow_once';
     const choice =
-      decision !== 'cancel' &&
+      (decision === 'accept' || decision === 'acceptForSession' || decision === 'decline') &&
       options.find(
         (option) =>
           option.kind === kind && (optionId === undefined || option.optionId === optionId),
@@ -2241,11 +2303,14 @@ export function resolveApproval(
   emitCompanionEvent('approvals');
 }
 
-function inputCarriesContent(response: CodexInputResponse, questionIds?: string[]): boolean {
+function inputCarriesContent(
+  response: CodexInputResponse,
+  questions?: CodexUserInputQuestion[],
+): boolean {
   if (response.kind === 'user_input')
     return Object.entries(response.answers).some(
       ([id, answers]) =>
-        !questionIds?.includes(id) || !Array.isArray(answers) || answers.length > 0,
+        !questions?.some((q) => q.id === id) || !Array.isArray(answers) || answers.length > 0,
     );
   if (response.kind === 'mcp_elicitation')
     return (
@@ -2267,9 +2332,21 @@ export function resolveInputRequest(
     throw new Error('Input request is no longer active for this session.');
   }
 
-  if (
-    inputCarriesContent(response, request.kind === 'user_input' ? request.questionIds : undefined)
-  )
+  if (request.kind === 'user_input' && response.kind === 'user_input') {
+    for (const question of request.questions ?? []) {
+      if (!question.limits) continue;
+      const values = response.answers[question.id];
+      if (
+        !Array.isArray(values) ||
+        !withinQuestionLimits(values, question.limits) ||
+        (!question.isOther &&
+          values.some((v) => !question.options?.some((option) => option.label === v)))
+      ) {
+        throw new Error('Check the selection count or answer length and try again.');
+      }
+    }
+  }
+  if (inputCarriesContent(response, request.kind === 'user_input' ? request.questions : undefined))
     assertSessionRepositoryScope(session);
   pendingServerRequests.delete(requestKey);
   sendCodexJsonRpcResult(session.process, requestId, buildInputResponse(response));
@@ -2309,9 +2386,7 @@ export function resolveAgentUIQuestion(
     resolution,
     binding.responseKind,
   );
-  if (
-    inputCarriesContent(response, pending.kind === 'user_input' ? pending.questionIds : undefined)
-  )
+  if (inputCarriesContent(response, pending.kind === 'user_input' ? pending.questions : undefined))
     assertSessionRepositoryScope(session);
   sendCodexJsonRpcResult(session.process, binding.requestId, buildInputResponse(response));
   pendingServerRequests.delete(requestKey);
@@ -2620,7 +2695,7 @@ function filterAntigravityMessage(
             (option.kind === 'allow_once' || option.kind === 'reject_once'),
         )
       : [];
-    if (!active || session.agyCancelling || options.length === 0) {
+    if (!active || session.desktopCancelling || options.length === 0) {
       sendCodexJsonRpcResult(session.process, id, { outcome: { outcome: 'cancelled' } });
       return;
     }
@@ -2750,7 +2825,7 @@ function handleServerMessage(session: ManagedSession, line: string): void {
       session.status = 'busy';
     },
     onTurnCompleted: (status) => {
-      if (session.provider === 'agy') {
+      if (isDesktopChatOnlyProvider(session.provider)) {
         clearSessionServerRequests(session.id);
         emitCompanionEvent('approvals');
       }
@@ -2855,7 +2930,7 @@ function handleServerMessage(session: ManagedSession, line: string): void {
             requestId: event.inputRequestId,
             kind,
             ...(event.inputRequest?.kind === 'user_input'
-              ? { questionIds: event.inputRequest.questions?.map((question) => question.id) ?? [] }
+              ? { questions: event.inputRequest.questions }
               : {}),
           });
         }
@@ -2961,6 +3036,7 @@ function handleServerMessage(session: ManagedSession, line: string): void {
       if (
         isAcpAgentProvider(session.provider) &&
         session.provider !== 'claude' &&
+        session.provider !== 'muse' &&
         session.acpResumeAttempted &&
         !session.acpResumeFailed &&
         !session.threadId
@@ -3333,7 +3409,7 @@ function failPendingProviderFollowUp(
   const pending = pendingProviderFollowUps.get(key);
   if (!pending) return false;
   pendingProviderFollowUps.delete(key);
-  if (session.provider === 'agy') {
+  if (isDesktopChatOnlyProvider(session.provider)) {
     clearSessionServerRequests(session.id);
     emitCompanionEvent('approvals');
   }
@@ -3365,7 +3441,7 @@ function failPendingUserTurnRequest(
   const pending = pendingUserTurnRequests.get(key);
   if (!pending) return false;
   pendingUserTurnRequests.delete(key);
-  if (session.provider === 'agy') {
+  if (isDesktopChatOnlyProvider(session.provider)) {
     clearSessionServerRequests(session.id);
     emitCompanionEvent('approvals');
   }
@@ -3435,15 +3511,28 @@ function sessionToPublic(session: ManagedSession): CodexSession {
   };
 }
 
-function waitForThreadReady(threadReady: Promise<void>, sessionId: string): Promise<void> {
-  return Promise.race([
-    threadReady,
-    new Promise<void>((_, reject) => {
-      setTimeout(() => {
-        reject(new Error(`Timed out waiting for Codex thread to start: ${sessionId}`));
-      }, 20_000);
-    }),
-  ]);
+async function waitForThreadReady(
+  threadReady: Promise<void>,
+  sessionId: string,
+  provider: ManagedSession['provider'],
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      threadReady,
+      new Promise<void>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `Timed out waiting for ${provider === 'codex' ? 'Codex' : acpProviderLabel(provider)} thread to start: ${sessionId}`,
+            ),
+          );
+        }, 20_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function codexModeToPolicy(mode: CodexMode): {

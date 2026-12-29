@@ -250,6 +250,29 @@ describe('Agent UI intent service', () => {
     });
   });
 
+  it('keeps a bounded question editable until a valid answer arrives', () => {
+    const question = makeQuestion();
+    const [single, multi] = question.payload.questions;
+    question.payload.questions = [single, multi];
+    single.allowOther = true;
+    single.limits = { minSelections: 1, maxSelections: 1, maxTextLength: 500 };
+    multi.limits = { minSelections: 2, maxSelections: 2, maxTextLength: 500 };
+    multi.options?.push({ id: 'build', label: 'Build', value: 'build' });
+    upsertAgentUIIntent({ intent: question, binding: { provider: 'muse' } });
+    const submit = (multi: string[], single = 'preview') =>
+      recordAgentUIQuestionResolution(question, {
+        intentId: question.id,
+        action: 'submit',
+        answers: { single, multi },
+        answeredAt: new Date().toISOString(),
+      });
+    expect(() => submit(['lint'])).toThrow('selection count');
+    expect(() => submit(['lint', 'lint'])).toThrow('selection count');
+    expect(() => submit(['lint', 'test', 'build'])).toThrow('selection count');
+    expect(() => submit(['lint', 'test'], 'x'.repeat(501))).toThrow('answer length');
+    expect(submit(['lint', 'test'], 'x'.repeat(500)).lifecycle).toBe('resolved');
+  });
+
   it('validates and records all initial question answer kinds without persisting secrets', () => {
     const question = makeQuestion();
     upsertAgentUIIntent({ intent: question, binding: { provider: 'codex' } });

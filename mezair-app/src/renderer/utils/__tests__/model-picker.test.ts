@@ -62,6 +62,16 @@ describe('model picker choices', () => {
     expect(findActiveModelPreset([defaultPreset], 'codex', codex.id, 'medium', options)).toBe(0);
   });
 
+  it('reserves a slot for Muse only when enabled beside a long primary catalogue', () => {
+    const muse = { ...cursor, provider: 'muse' as const, id: 'auto', label: 'Muse Code default' };
+    const models = [codex, { ...codex, id: 'second' }, { ...codex, id: 'third' }, cursor];
+    const original = createModelPickerPresets(models, 'codex', codex.id, 'dropdown');
+    expect(original.map((item) => item.model)).toEqual([codex.id, 'second', 'third']);
+    const presets = createModelPickerPresets([...models, muse], 'codex', codex.id, 'dropdown');
+    expect(presets.map((item) => item.model)).toEqual([codex.id, 'second', 'auto']);
+    expect(presets[2]).not.toHaveProperty('reasoningEffort');
+  });
+
   it('uses distinct actual models and their default reasoning for the simple list defaults', () => {
     const presets = createModelPickerPresets(options, 'codex', codex.id, 'dropdown');
     expect(presets.map((item) => [item.provider, item.model, item.label])).toEqual([

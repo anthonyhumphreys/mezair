@@ -5,11 +5,15 @@ import {
   workflowAccessMode,
   portableAgentAccess,
   inheritedPermissionProfile,
-  assertAntigravityAccess,
+  assertDesktopChatAccess,
   assertWorkerAccessSupported,
   supportsPermissionProfile,
 } from '../agent-access';
-import { ACP_AGENT_PROVIDERS } from '../agent-providers';
+import {
+  ACP_AGENT_PROVIDERS,
+  isDesktopChatOnlyProvider,
+  WORKER_AGENT_PROVIDERS,
+} from '../agent-providers';
 
 describe('provider access contracts', () => {
   it('never translates native Smart or Accept edits into Codex no-escalation sandbox authority', () => {
@@ -27,24 +31,30 @@ describe('provider access contracts', () => {
     });
     expect(() => inheritedPermissionProfile('codex', 'dont-ask')).toThrow('cannot inherit');
   });
-  it.each(ACP_AGENT_PROVIDERS.filter((provider) => provider !== 'agy'))(
+  it.each(ACP_AGENT_PROVIDERS.filter((provider) => !isDesktopChatOnlyProvider(provider)))(
     '%s keeps planning separate from tool approval',
     (provider) => {
       expect(providerAccessMode(provider, 'full-access', 'plan')).toBe('plan');
       expect(providerAccessMode(provider, 'on-request', 'plan')).toBe('plan');
     },
   );
-  it('limits Antigravity to local interactive on-request access with default approvals', () => {
-    expect(providerAccessMode('agy', 'on-request')).toBe('on-request');
-    expect(() => providerAccessMode('agy', 'on-request', 'plan')).toThrow('on-request');
-    for (const mode of ['read-only', 'workspace-auto', 'full-access'] as const)
-      expect(() => assertAntigravityAccess(mode)).toThrow('on-request');
-    expect(supportsPermissionProfile('agy', 'auto-review')).toBe(false);
-    expect(() => assertWorkerAccessSupported('agy', 'on-request')).toThrow('interactive chat only');
-    expect(() => assertWorkerAccessSupported('agy', 'on-request', 'default', true)).toThrow(
-      'interactive chat only',
-    );
-  });
+  it.each(['agy', 'muse'] as const)(
+    'limits %s to local interactive on-request access with default approvals',
+    (provider) => {
+      expect(WORKER_AGENT_PROVIDERS).not.toContain(provider);
+      expect(providerAccessMode(provider, 'on-request')).toBe('on-request');
+      expect(() => providerAccessMode(provider, 'on-request', 'plan')).toThrow('on-request');
+      for (const mode of ['read-only', 'workspace-auto', 'full-access'] as const)
+        expect(() => assertDesktopChatAccess(provider, mode)).toThrow('on-request');
+      expect(supportsPermissionProfile(provider, 'auto-review')).toBe(false);
+      expect(() => assertWorkerAccessSupported(provider, 'on-request')).toThrow(
+        'interactive chat only',
+      );
+      expect(() => assertWorkerAccessSupported(provider, 'on-request', 'default', true)).toThrow(
+        'interactive chat only',
+      );
+    },
+  );
   it('honours the reviewed chat override while retaining the ceiling for saved workflows', () => {
     expect(workflowAccessMode('full-access', 'on-request', true)).toBe('full-access');
     expect(workflowAccessMode('read-only', 'full-access')).toBe('read-only');

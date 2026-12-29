@@ -41,7 +41,16 @@ void app.whenReady().then(async () => {
         else reject(new Error('PTY did not produce expected output'));
       });
     });
-    for (const name of ['globby', 'openai', 'qrcode', 'simple-git', 'typescript', 'yaml', 'yazl']) {
+    for (const name of [
+      '@muse-code/sdk',
+      'globby',
+      'openai',
+      'qrcode',
+      'simple-git',
+      'typescript',
+      'yaml',
+      'yazl',
+    ]) {
       await import(pathToFileURL(require.resolve(name)).href);
     }
     for (const name of ['@mezair/cloud-cli', '@mezair/registry-cli']) {

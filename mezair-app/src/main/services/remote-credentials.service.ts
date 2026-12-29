@@ -262,7 +262,7 @@ async function deliverGrant(
   let kind: string;
   let env: Record<string, string>;
   let codexAuthJson: string | undefined;
-  let provider: Exclude<AgentProvider, 'codex' | 'claude' | 'agy' | 'devin'> | undefined;
+  let provider: Exclude<AgentProvider, 'codex' | 'claude' | 'agy' | 'muse' | 'devin'> | undefined;
   if (input.choice === 'cloud-provider') {
     if (input.provider === 'devin') throw new Error('Devin is retired from Cloud Agents.');
     if (input.provider === 'claude')

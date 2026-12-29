@@ -25,7 +25,7 @@ beforeEach(async () => {
   vi.resetAllMocks();
   mocks.settings.mockReturnValue({
     llmProvider: 'codex',
-    enabledLlmProviders: ['codex', 'claude', 'cursor', 'agy'],
+    enabledLlmProviders: ['codex', 'claude', 'cursor', 'agy', 'muse'],
     openaiModel: 'gpt-6.3-astra',
     openaiApiKey: 'secret-do-not-return',
   });
@@ -163,6 +163,7 @@ describe('companion providers', () => {
   it('rejects unknown, disabled, unavailable and Desktop-only providers', async () => {
     expect(() => service.resolveCompanionProvider('nope')).toThrow('supported provider');
     expect(() => service.resolveCompanionProvider('devin')).toThrow('Devin is not enabled');
+    expect(() => service.resolveCompanionProvider('muse')).toThrow('Desktop chat only');
     expect(() => service.resolveCompanionProvider('agy')).toThrow('Desktop chat only');
     service.listCompanionProviders();
     await vi.waitFor(() => expect(mocks.emit).toHaveBeenCalled());

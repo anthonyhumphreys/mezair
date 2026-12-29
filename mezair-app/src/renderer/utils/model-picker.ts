@@ -10,6 +10,7 @@ export const MODEL_PROVIDER_LABELS: Record<AgentProvider, string> = {
   claude: 'Claude Code',
   devin: 'Devin CLI',
   agy: 'Antigravity',
+  muse: 'Muse Code',
   llmgateway: 'LLMGateway',
 };
 
@@ -58,8 +59,11 @@ export function createModelPickerPresets(
       reasoningEffort: efforts.includes(effort) ? effort : efforts[0],
     }));
   }
-  // Catalog order implies no quality ranking. Name these choices after the models.
+  // Preserve catalogue order. Only reserve a slot when the user enables Muse
+  // and the primary catalogue would otherwise hide it from the simple picker.
   const choices = [selected, ...options.filter((option) => option !== selected)].slice(0, 3);
+  const muse = options.find((option) => option.provider === 'muse');
+  if (muse && !choices.some((option) => option.provider === 'muse')) choices[2] = muse;
   return choices.map((option, index) => ({
     id: `preset-${index + 1}`,
     label: option.label.slice(0, 32),

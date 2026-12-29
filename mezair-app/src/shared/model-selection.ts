@@ -35,7 +35,12 @@ export function resolveThreadModelSelection(
   settings: DefaultModelSettings,
   enabledProviders: readonly AgentProvider[],
 ): ThreadModelSelection & { model: string } {
-  if (!selection || !enabledProviders.includes(selection.provider))
+  // Keep a subscription-backed Muse thread pinned when disabled. Changing
+  // providers would send its next message to a different service and billing account.
+  if (
+    !selection ||
+    (selection.provider !== 'muse' && !enabledProviders.includes(selection.provider))
+  )
     return { provider: settings.llmProvider, model: settings.openaiModel };
   return {
     ...selection,

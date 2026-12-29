@@ -16,6 +16,10 @@ function focusApp(): BrowserWindow | null {
   return win ?? null;
 }
 
+export function openChatThread(target: ChatNavigationTarget): void {
+  focusApp()?.webContents.send('app-window:navigate-to-chat', target);
+}
+
 export function notifyIfUnfocused(title: string, body: string): void {
   if (isAppFocused()) return;
   if (!Notification.isSupported()) return;
@@ -52,10 +56,7 @@ export function notifyChatActivity({ kind, target }: ChatActivityNotification): 
     actions: process.platform === 'darwin' ? [{ type: 'button', text: 'Open thread' }] : undefined,
     closeButtonText: process.platform === 'darwin' ? 'Dismiss' : undefined,
   });
-  const openThread = () => {
-    const win = focusApp();
-    win?.webContents.send('app-window:navigate-to-chat', target);
-  };
+  const openThread = () => openChatThread(target);
 
   notification.on('click', openThread);
   notification.on('action', (_event, actionIndex) => {

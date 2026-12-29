@@ -19,6 +19,7 @@ import {
   listMobileQuickActions,
   startMobileWorkflow,
 } from './mobile-companion.service.js';
+import { openChatThread } from './notification.service.js';
 import { onCompanionEvent } from './companion-events.service.js';
 import { getSettings } from './settings.service.js';
 import { getWorkspace } from './workspace.service.js';
@@ -95,7 +96,7 @@ async function rebuildStatusBarMenu(): Promise<void> {
       })),
     },
     { type: 'separator' },
-    ...approvalItems(approvals),
+    ...approvalItems(approvals, sessions),
     { type: 'separator' },
     ...sessionItems(sessions),
     { type: 'separator' },
@@ -124,12 +125,30 @@ async function rebuildStatusBarMenu(): Promise<void> {
 
 function approvalItems(
   approvals: ReturnType<typeof listPendingApprovalRequests>,
+  sessions: ReturnType<typeof listActiveCodexSessions>,
 ): MenuItemConstructorOptions[] {
   if (approvals.length === 0) {
     return [{ label: 'No pending approvals', enabled: false }];
   }
 
-  return approvals.flatMap((approval) => {
+  return approvals.flatMap<MenuItemConstructorOptions>((approval) => {
+    // Keep the full arguments and the one-time decision together in the chat.
+    const session = sessions.find((s) => s.id === approval.sessionId);
+    if (session?.provider === 'muse') {
+      const { workspaceId, appThreadId, personaId } = session;
+      return [
+        {
+          label: truncate(
+            `Review in Muse Code chat · ${approval.command ?? approval.reason ?? 'Permission requested'}`,
+            70,
+          ),
+          click: () =>
+            workspaceId && appThreadId
+              ? openChatThread({ workspaceId, threadId: appThreadId, personaId })
+              : focusDesktop(),
+        },
+      ];
+    }
     const label =
       approval.kind === 'command'
         ? truncate(`Command: ${approval.command ?? 'requested'}`, 70)

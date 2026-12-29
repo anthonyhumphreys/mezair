@@ -64,7 +64,12 @@ import {
   ChatComposerSurface,
 } from './shared/ChatPresentation';
 import type { ChatAccessOption } from './thread-access';
-import { isAcpAgentProvider, type AcpAgentProvider } from '../../../shared/agent-providers';
+import {
+  agentProviderLabel,
+  isDesktopChatOnlyProvider,
+  isAcpAgentProvider,
+  type AcpAgentProvider,
+} from '../../../shared/agent-providers';
 import { slugForDomId } from '../../utils/dom-id';
 import { getNextListboxIndex } from '../../utils/list-navigation';
 import { EXECUTION_STRATEGIES, type ExecutionStrategy } from '../../utils/execution-strategy';
@@ -157,6 +162,7 @@ interface ChatInputProps {
   ) => void | boolean | Promise<void | boolean>;
   onStop?: () => void;
   destinationBlocked?: boolean;
+  providerRestriction?: string;
   disabled: boolean;
   busy?: boolean;
   followUpCapabilities?: { guide: boolean; queue: boolean };
@@ -236,6 +242,7 @@ function ChatInputImpl({
   onSend,
   onStop,
   destinationBlocked = false,
+  providerRestriction,
   disabled,
   busy,
   followUpCapabilities,
@@ -296,8 +303,10 @@ function ChatInputImpl({
         !attachments.some((entry) => getAttachmentDedupKey(entry) === getAttachmentDedupKey(item)),
     ),
   );
-  const buildModeRequired = modelProvider === 'agy' && collaborationMode === 'plan';
-  const sendBlocked = destinationBlocked || recoveryBlocked || buildModeRequired;
+  const buildModeRequired =
+    isDesktopChatOnlyProvider(modelProvider) && collaborationMode === 'plan';
+  const sendBlocked =
+    destinationBlocked || recoveryBlocked || buildModeRequired || !!providerRestriction;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const allowAttachmentsRef = useRef(allowAttachments);
@@ -1831,9 +1840,10 @@ function ChatInputImpl({
             {voiceError}
           </p>
         )}
-        {buildModeRequired && (
+        {(providerRestriction || buildModeRequired) && (
           <p role="status" className="border-t border-border-subtle px-4 py-2 text-xs text-warning">
-            Select Build before sending a message with Antigravity.
+            {providerRestriction ??
+              `Select Build before sending a message with ${agentProviderLabel(modelProvider)}.`}
           </p>
         )}
         {standardFeedback && (
@@ -2666,6 +2676,11 @@ const ACP_REASONING: Record<
     fallback: 'Claude Code settings',
     hint: 'Mezair does not set reasoning for Claude Code. Your Claude Code settings decide how much it thinks.',
   },
+  muse: {
+    fromModelId: false,
+    fallback: 'Muse Code settings',
+    hint: 'Select a specific Muse model to choose from its supported reasoning levels.',
+  },
   agy: {
     fromModelId: false,
     fallback: 'Antigravity CLI settings',
@@ -2698,6 +2713,7 @@ export function getCompactModelLabel(
 ): string {
   if (!isAcpAgentProvider(provider)) return label;
   if (provider === 'agy') return 'Antigravity default';
+  if (provider === 'muse') return model === 'auto' ? 'Muse default' : label;
   if (model === 'auto')
     return provider === 'claude'
       ? 'Claude default'
@@ -2749,7 +2765,8 @@ function resolveRunEffort(
   reasoningLevel: ReasoningEffort,
   reasoningOptions: ReasoningEffort[],
 ): ReasoningEffort | undefined {
-  if (isAcpAgentProvider(modelProvider)) return getAcpModelReasoningEffort(modelProvider, model);
+  if (isAcpAgentProvider(modelProvider) && modelProvider !== 'muse')
+    return getAcpModelReasoningEffort(modelProvider, model);
   return reasoningOptions.includes(reasoningLevel) ? reasoningLevel : undefined;
 }
 
@@ -2775,9 +2792,10 @@ export function getRunSettingsDetail({
   | 'fastMode'
   | 'fastModeAvailable'
 >): string {
-  const effort = isAcpAgentProvider(modelProvider)
-    ? undefined
-    : resolveRunEffort(model, modelProvider, reasoningLevel, reasoningOptions);
+  const effort =
+    isAcpAgentProvider(modelProvider) && modelProvider !== 'muse'
+      ? undefined
+      : resolveRunEffort(model, modelProvider, reasoningLevel, reasoningOptions);
   return [
     collaborationMode === 'plan' ? 'Plan' : null,
     effort ? formatReasoningLabel(effort) : null,
@@ -2895,9 +2913,11 @@ function RunSettingsFields({
   onFastModeChange,
 }: RunSettingsProps) {
   const reasoningLabelId = useId();
-  const acpReasoning = isAcpAgentProvider(modelProvider)
-    ? getAcpReasoningSummary(modelProvider, model)
-    : null;
+  const acpReasoning =
+    isAcpAgentProvider(modelProvider) &&
+    (modelProvider !== 'muse' || model === 'auto' || !reasoningOptions.length)
+      ? getAcpReasoningSummary(modelProvider, model)
+      : null;
   const segment = (active: boolean, tone: 'neutral' | 'info' = 'neutral') =>
     `flex h-7 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/55 ${
       active
@@ -2929,8 +2949,12 @@ function RunSettingsFields({
             onClick={() => onCollaborationModeChange('plan')}
             className={segment(collaborationMode === 'plan', 'info')}
             aria-pressed={collaborationMode === 'plan'}
-            disabled={modelProvider === 'agy'}
-            title={modelProvider === 'agy' ? 'Plan is unavailable with Antigravity.' : undefined}
+            disabled={isDesktopChatOnlyProvider(modelProvider)}
+            title={
+              isDesktopChatOnlyProvider(modelProvider)
+                ? `Plan is unavailable with ${agentProviderLabel(modelProvider)}.`
+                : undefined
+            }
           >
             <ListChecks size={12} />
             Plan

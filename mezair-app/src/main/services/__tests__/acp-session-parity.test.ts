@@ -94,6 +94,20 @@ vi.mock('../cursor-runtime.js', async (importOriginal) => {
   return { ...actual, resolveCursorRuntime: vi.fn(async () => actual.LEGACY_CURSOR_RUNTIME) };
 });
 
+vi.mock('../muse-workspace.js', () => ({
+  confirmMuseWorkspace: vi.fn(async (_id: string, root: string) => ({
+    root,
+    assertUnchanged: () => {},
+  })),
+}));
+vi.mock('../muse-agent-process.js', () => ({
+  MuseAgentProcess: class {
+    constructor() {
+      return vi.mocked(spawn)('muse', [], { stdio: 'pipe' }) as unknown as FakeAcpProcess;
+    }
+  },
+}));
+
 vi.mock('../claude-agent-process.js', () => ({
   ClaudeAgentProcess: class {
     constructor() {
@@ -186,6 +200,7 @@ vi.mock('../thread-checkout.service.js', () => ({
 
 import { acquireCheckpointPaths, canonicalCheckpointPath } from '../chat-checkpoint-locks.js';
 import { spawn } from 'node:child_process';
+import { confirmMuseWorkspace } from '../muse-workspace.js';
 import { setAgentMcpEndpoint } from '../agent-mcp/registry.js';
 import {
   listPendingApprovalRequests,
@@ -1383,6 +1398,216 @@ describe('ACP session parity (cursor/devin)', () => {
     expect(writtenRequests(proc, 'session/set_mode').at(-1)?.params).toMatchObject({
       modeId: 'auto',
     });
+  });
+});
+
+describe('Muse Code managed sessions', () => {
+  const endpoint = { port: 4455, url: 'http://127.0.0.1:4455/mcp' };
+  const options = { provider: 'muse' as const };
+  const originalSettings = { ...mocks.settings };
+
+  beforeEach(() => {
+    mocks.settings.llmProvider = 'codex';
+    mocks.settings.enabledLlmProviders = ['codex', 'muse'];
+    mocks.settings.codexMode = 'on-request';
+    mocks.threadRepoIds = ['r1'];
+    mocks.workspaceId = undefined;
+    mocks.membershipAllowed = true;
+    mocks.continuation = '';
+    mocks.personas['coder'] = {
+      capabilities: { canWriteFiles: true, canRunCommands: true, canReadFiles: true },
+    };
+    mocks.personas['reader'] = {
+      capabilities: { canWriteFiles: false, canRunCommands: false, canReadFiles: true },
+    };
+    setAgentMcpEndpoint(endpoint);
+  });
+  afterEach(() => {
+    stopAllSessions();
+    setAgentMcpEndpoint(undefined);
+    Object.assign(mocks.settings, originalSettings);
+    vi.clearAllMocks();
+  });
+
+  async function launch(proc: FakeAcpProcess, resume = false) {
+    mocks.spawnResults.push(proc);
+    const started = startSession(['/repo'], ['r1'], 'coder', {
+      ...options,
+      ...(resume ? { providerThreadId: 'native' } : {}),
+    });
+    await waitForSpawn();
+    const init = writtenRequests(proc, 'initialize')[0];
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: init.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
+      },
+    });
+    const request = writtenRequests(proc, resume ? 'session/load' : 'session/new')[0];
+    expect(request.params).toMatchObject({
+      cwd: '/repo',
+      _meta: { systemPrompt: 'system prompt' },
+      mcpServers: [
+        {
+          type: 'http',
+          url: endpoint.url,
+          name: 'mezair',
+          headers: [{ name: 'Authorization', value: expect.stringMatching(/^Bearer .+/) }],
+        },
+      ],
+      ...(resume ? { sessionId: 'native' } : {}),
+    });
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: request.id,
+      result: { sessionId: 'native', modes: { availableModes: [{ id: 'on-request' }] } },
+    });
+    return started;
+  }
+
+  it.each([false, true])(
+    'uses one scoped MCP server, native persona and explicit model effort (resume=%s)',
+    async (resume) => {
+      const proc = createFakeAcpProcess();
+      const session = await launch(proc, resume);
+      expect(session).toMatchObject({
+        provider: 'muse',
+        continuity: resume ? 'resumed' : 'new',
+        resumable: true,
+      });
+      expect(claimSessionForBrowser(session.id)).toBeNull();
+      await expect(
+        sendMessage(session.id, 'no', [], { collaborationMode: 'plan' }),
+      ).rejects.toThrow('on-request');
+      const sending = sendMessage(session.id, 'hello', [], {
+        model: 'muse-spark-1.3',
+        reasoningEffort: 'low',
+      });
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      await acknowledgeLastRequest(proc, 'session/set_config_option');
+      await sending;
+      expect(writtenRequests(proc, 'session/set_mode')[0].params).toMatchObject({
+        modeId: 'on-request',
+      });
+      expect(writtenRequests(proc, 'session/set_config_option')[0].params).toMatchObject({
+        configId: 'model',
+        value: 'muse-spark-1.3',
+      });
+      const prompt = writtenRequests(proc, 'session/prompt')[0];
+      expect(prompt.params).toEqual({
+        sessionId: 'native',
+        prompt: [{ type: 'text', text: 'hello' }],
+        _meta: { reasoningEffort: 'low' },
+      });
+      expect(getAgentToolSessionContext(session.id)).toMatchObject({
+        provider: 'muse',
+        repoIds: ['r1'],
+        mode: 'on-request',
+      });
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: 'invalid',
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'native',
+          options: [{ optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' }],
+        },
+      });
+      resolveApproval(session.id, 'invalid', 'unexpected' as never);
+      expect(JSON.parse(proc.written.at(-1)!)).toMatchObject({
+        id: 'invalid',
+        result: { outcome: { outcome: 'cancelled' } },
+      });
+      mocks.settings.enabledLlmProviders = ['codex'];
+      expect(getAgentToolSessionContext(session.id)).toBeUndefined();
+      mocks.settings.enabledLlmProviders = ['codex', 'muse'];
+      interruptTurn(session.id);
+      expect(writtenRequests(proc, 'session/cancel')).toHaveLength(1);
+      expect(getAgentToolSessionContext(session.id)).toBeUndefined();
+      emit(proc, { jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'cancelled' } });
+      await tick();
+      expect(getSessionStatus(session.id)).toBe('ready');
+    },
+  );
+
+  it('keeps an unbound question open until the submitted selections fit its limits', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await launch(proc);
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: 'pick',
+      method: 'item/tool/requestUserInput',
+      params: {
+        questions: [
+          {
+            id: 'features',
+            header: 'Checks',
+            question: 'Which checks?',
+            allowMultiple: true,
+            options: [{ label: 'Lint' }, { label: 'Test' }],
+            limits: { minSelections: 2, maxSelections: 2, maxTextLength: 500 },
+          },
+        ],
+      },
+    });
+    const answer = (features: string[]) =>
+      resolveInputRequest(session.id, 'pick', { kind: 'user_input', answers: { features } });
+    expect(() => answer(['Lint'])).toThrow('selection count');
+    expect(() => answer(['Lint', 'Other'])).toThrow('selection count');
+    answer(['Lint', 'Test']);
+    expect(JSON.parse(proc.written.at(-1)!)).toMatchObject({
+      id: 'pick',
+      result: { answers: { features: { answers: ['Lint', 'Test'] } } },
+    });
+  });
+
+  it('uses the CLI default without forwarding the primary provider reasoning level', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await launch(proc);
+    const sending = sendMessage(session.id, 'hello', [], {
+      model: 'auto',
+      reasoningEffort: 'persistent',
+    });
+    await acknowledgeLastRequest(proc, 'session/set_mode');
+    await acknowledgeLastRequest(proc, 'session/set_config_option');
+    await sending;
+    expect(writtenRequests(proc, 'session/set_config_option')[0].params).toMatchObject({
+      value: 'auto',
+    });
+    expect(writtenRequests(proc, 'session/prompt')[0].params).not.toHaveProperty('_meta');
+  });
+
+  it('fails closed before trust or startup outside the supported local scope', async () => {
+    for (const codexMode of ['read-only', 'workspace-auto', 'full-access'] as const)
+      await expect(
+        startSession(['/repo'], ['r1'], 'coder', { ...options, codexMode }),
+      ).rejects.toThrow();
+    await expect(startSession(['/repo'], ['r1'], 'reader', options)).rejects.toThrow(
+      'read-only sandbox',
+    );
+    await expect(
+      startSession(['/repo'], ['r1'], 'coder', { ...options, origin: 'browser' }),
+    ).rejects.toThrow('local Desktop');
+    await expect(
+      startSession(['/repo'], ['r1'], 'coder', options, {
+        ...options,
+        headless: true,
+        model: 'auto',
+        codexMode: 'on-request',
+        bypassEnabledProviderGate: true,
+      }),
+    ).rejects.toThrow('local Desktop');
+    await expect(startSession(['/repo', '/repo2'], ['r1', 'r2'], 'coder', options)).rejects.toThrow(
+      'one local repository',
+    );
+    setAgentMcpEndpoint(undefined);
+    await expect(startSession(['/repo'], ['r1'], 'coder', options)).rejects.toThrow('MCP server');
+    mocks.settings.enabledLlmProviders = ['codex'];
+    await expect(startSession(['/repo'], ['r1'], 'coder', options)).rejects.toThrow('not enabled');
+    expect(confirmMuseWorkspace).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 });
 

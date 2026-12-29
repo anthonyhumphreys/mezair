@@ -33,6 +33,8 @@ import {
 } from '../../../cloud/contract/permissions.js';
 import {
   AGENT_PROVIDERS,
+  isDesktopChatOnlyProvider,
+  agentProviderLabel,
   isAcpAgentProvider,
   isAgentProvider,
 } from '../../shared/agent-providers.js';
@@ -381,7 +383,7 @@ function requireScope(context: BrowserWorkspaceExecutionContext, scope: string):
 
 const BROWSER_CHAT_PROVIDERS: readonly BrowserWorkspaceAgentProvider[] = AGENT_PROVIDERS.filter(
   (provider): provider is BrowserWorkspaceAgentProvider =>
-    provider !== 'claude' && provider !== 'agy',
+    provider !== 'claude' && !isDesktopChatOnlyProvider(provider),
 );
 
 function toModelOption(id: string, label = id): BrowserWorkspaceExecutionModelOption {
@@ -733,10 +735,10 @@ function assertSession(context: BrowserWorkspaceExecutionContext, sessionId: str
   if (!session || session.workspaceId !== context.workspaceId) {
     throw new BrowserWorkspaceCommandError('not-found', 'Chat session not found.');
   }
-  if (session.provider === 'agy') {
+  if (isDesktopChatOnlyProvider(session.provider)) {
     throw new BrowserWorkspaceCommandError(
       'unsupported',
-      'Antigravity supports local Desktop chat only.',
+      `${agentProviderLabel(session.provider)} supports local Desktop chat only.`,
     );
   }
   if (session.repoId && !context.repoIds.includes(session.repoId)) {

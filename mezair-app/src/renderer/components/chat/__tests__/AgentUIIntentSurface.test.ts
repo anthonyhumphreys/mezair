@@ -3,10 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { hasQuestionAnswer, formatQuestionAnswer } from '../AgentUIIntentSurface';
 
 describe('hasQuestionAnswer', () => {
+  it('disables submission outside provider selection and text limits', () => {
+    const limits = { minSelections: 2, maxSelections: 2, maxTextLength: 500 };
+    expect(hasQuestionAnswer(['one'], limits)).toBe(false);
+    expect(hasQuestionAnswer(['one', 'two', 'three'], limits)).toBe(false);
+    expect(hasQuestionAnswer(['one', 'two'], limits)).toBe(true);
+    expect(hasQuestionAnswer('x'.repeat(501), limits)).toBe(false);
+  });
   it('accepts semantic false values and rejects empty required answers', () => {
     expect(hasQuestionAnswer(false)).toBe(true);
     expect(hasQuestionAnswer(['test'])).toBe(true);
     expect(hasQuestionAnswer('  ')).toBe(false);
+    expect(hasQuestionAnswer(['   '])).toBe(false);
+    expect(hasQuestionAnswer(['valid', ''])).toBe(false);
     expect(hasQuestionAnswer([])).toBe(false);
     expect(hasQuestionAnswer(undefined)).toBe(false);
   });

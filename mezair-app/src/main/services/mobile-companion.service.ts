@@ -96,7 +96,12 @@ import {
 } from './local-agent-providers.service.js';
 import { resolveReviewRepairPaths } from './change-review.service.js';
 import { constrainPermissionMode } from '../../../cloud/contract/permissions.js';
-import { isAcpAgentProvider, isAgentProvider } from '../../shared/agent-providers.js';
+import {
+  isAcpAgentProvider,
+  isAgentProvider,
+  isDesktopChatOnlyProvider,
+  agentProviderLabel,
+} from '../../shared/agent-providers.js';
 import {
   defaultModelForProvider,
   parseThreadModelSelection,
@@ -3208,18 +3213,21 @@ function interruptCompanionTurn(sessionId: string): void {
 }
 
 function listCompanionSessions() {
-  return listActiveCodexSessions().filter((session) => session.provider !== 'agy');
+  return listActiveCodexSessions().filter(
+    (session) => !isDesktopChatOnlyProvider(session.provider),
+  );
 }
 
 function listCompanionApprovals() {
   return listPendingApprovalRequests().filter(
-    (request) => getCodexSession(request.sessionId)?.provider !== 'agy',
+    (request) => !isDesktopChatOnlyProvider(getCodexSession(request.sessionId)?.provider),
   );
 }
 
 function assertCompanionSessionProvider(sessionId: string): void {
-  if (getCodexSession(sessionId)?.provider === 'agy')
-    throw new Error('Antigravity supports local Desktop chat only.');
+  const provider = getCodexSession(sessionId)?.provider;
+  if (isDesktopChatOnlyProvider(provider))
+    throw new Error(`${agentProviderLabel(provider)} supports local Desktop chat only.`);
 }
 
 export function openMeshCompanionDesktop(): { opened: true } {
@@ -3292,7 +3300,7 @@ async function sendMobileMessage(
   }
   if (session.appThreadId && session.appThreadId !== threadId)
     throw new Error('That agent belongs to a different thread. Refresh and try again.');
-  if (session.provider === 'agy') throw new Error('Antigravity supports local Desktop chat only.');
+  assertCompanionSessionProvider(targetSessionId);
   if (exceedsThreadAccess(session, threadId)) {
     if (session.status !== 'ready' && session.status !== 'error')
       throw new Error(
@@ -3528,7 +3536,7 @@ async function continueMobileThread(
   const previous =
     live?.provider ?? thread.modelSelection?.provider ?? binding?.provider ?? summaryProvider;
   const provider = resolveCompanionProvider(
-    input.provider ?? (previous === 'agy' ? undefined : previous),
+    input.provider ?? (isDesktopChatOnlyProvider(previous) ? undefined : previous),
   );
 
   if (live && live.provider === provider && live.status !== 'error') {

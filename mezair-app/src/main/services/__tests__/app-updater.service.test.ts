@@ -1,6 +1,6 @@
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { NsisUpdater } from 'electron-updater/out/NsisUpdater.js';
@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { updateConfig } from '../desktop-update-feed.js';
 
 const mocks = vi.hoisted(() => ({
-  app: { isPackaged: true },
+  app: { isPackaged: true, once: vi.fn() },
   send: vi.fn(),
   client: undefined as NsisUpdater | undefined,
   native: undefined as EventEmitter | undefined,
@@ -41,13 +41,15 @@ const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
 let client: NsisUpdater;
 let directory: string;
 
-function feed(version: string, target = 'macos/arm64') {
+function feed(version: string, target = 'macos/arm64', content?: string) {
   const payload = JSON.stringify({
     kind: 'mezair.desktop.update.v1',
     target,
     version,
-    size: 15,
-    sha512: Buffer.alloc(64).toString('base64'),
+    size: content?.length ?? 15,
+    sha512: content
+      ? createHash('sha512').update(content).digest('base64')
+      : Buffer.alloc(64).toString('base64'),
     releaseDate: '2026-12-01T00:00:00Z',
     url: 'https://other.example/ignored',
   });
@@ -158,6 +160,36 @@ it.each([
   client.emit('update-downloaded', available.mock.calls[0][0]);
   expect(getUpdateState().phase).toBe('ready');
 });
+
+it.each(['success', 'missing download', 'changed download', 'abnormal quit'])(
+  'preserves the AppImage path on %s',
+  async (outcome) => {
+    host('linux', 'x64');
+    const image = join(directory, 'Mezair-1.2.3.AppImage');
+    const downloadedFile = join(directory, 'Mezair-1.2.4.AppImage');
+    writeFileSync(image, 'old', { mode: 0o750 });
+    const originalMode = statSync(image).mode;
+    if (outcome !== 'missing download') writeFileSync(downloadedFile, 'new');
+    vi.stubEnv('APPIMAGE', image);
+    vi.stubEnv('APPDIR', dirname(process.execPath));
+    fetchFeed.mockResolvedValueOnce(new Response(feed('1.2.4', 'linux/x64', 'new')));
+    const available = vi.fn();
+    client.on('update-available', available);
+    const { initializeAppUpdater, checkForUpdates } = await import('../app-updater.service.js');
+    initializeAppUpdater();
+    await checkForUpdates();
+    client.emit('update-downloaded', { ...available.mock.calls[0][0], downloadedFile });
+    expect(client.autoInstallOnAppQuit).toBe(false);
+    expect(readFileSync(image, 'utf8')).toBe('old');
+    if (outcome === 'changed download') writeFileSync(downloadedFile, 'bad');
+    const [[event, onQuit]] = mocks.app.once.mock.calls;
+    expect(event).toBe('quit');
+    onQuit({}, outcome === 'abnormal quit' ? 1 : 0);
+    expect(readFileSync(image, 'utf8')).toBe(outcome === 'success' ? 'new' : 'old');
+    expect(statSync(image).mode).toBe(originalMode);
+    expect(readdirSync(directory).some((file) => file.startsWith('.mezair-update-'))).toBe(false);
+  },
+);
 
 it('recovers from a bad feed without downloading unsigned, cross-target, preview or older releases', async () => {
   const { initializeAppUpdater, checkForUpdates, getUpdateState } =

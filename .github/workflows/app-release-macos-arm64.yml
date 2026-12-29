@@ -108,6 +108,11 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.tag }}
         run: node "${GITHUB_WORKSPACE}/.github/scripts/resolve-app-release-target.mjs"
 
+      - name: Verify Desktop update source is on main
+        if: steps.release.outputs.tag != '' && env.MEZAIR_UPDATE_ORIGIN != ''
+        shell: bash
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+
       - name: Verify production backend protocol
         if: steps.release_scope.outputs.should_release == 'true'
         run: node --experimental-strip-types scripts/verify-hosted-protocol.mjs
@@ -239,7 +244,11 @@ jobs:
             "${APP_RELEASE_TAG_EXISTED}" \
             "${release_name}" \
             "${notes_file}"
-          gh release upload "${release_tag}" "${assets[@]}" --clobber
+          if [[ -z "$MEZAIR_UPDATE_ORIGIN" ]]; then
+            gh release upload "${release_tag}" "${assets[@]}" --clobber
+          else
+            node ../.github/scripts/publish-desktop-update-assets.mjs "${release_tag}" "${assets[@]}"
+          fi
           gh release edit "${release_tag}" --notes-file "${notes_file}"
 
       - name: Publish verified Desktop update

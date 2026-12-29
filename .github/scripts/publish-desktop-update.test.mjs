@@ -127,7 +127,7 @@ test('rejects wrong tags, preview versions and mismatched keys before contacting
   assert.deepEqual(f.calls, []);
 });
 
-test('publication requires a release, an enabled feed and a completed GitHub upload', () => {
+test('publication requires main ancestry, an enabled feed and verified GitHub assets', () => {
   for (const [name, platform, guard] of [
     ['app-release-macos-arm64', target, "steps.release.outputs.tag != ''"],
     ['app-windows-x64', 'windows/x64', "github.ref_type == 'tag'"],
@@ -135,9 +135,47 @@ test('publication requires a release, an enabled feed and a completed GitHub upl
   ]) {
     const workflow = readFileSync(new URL(`../workflows/${name}.yml`, import.meta.url), 'utf8');
     const [before, publish] = workflow.split('- name: Publish verified Desktop update');
-    assert.match(before, /gh release upload/);
+    const condition = `if: ${guard} && env.MEZAIR_UPDATE_ORIGIN != ''`;
+    const [checkout, build] = before.split('- name: Verify Desktop update source is on main');
+    assert.match(checkout, /fetch-depth: (?:0|.*'0')/);
+    assert.ok(build.includes(condition));
+    assert.match(build, /git merge-base --is-ancestor "\$GITHUB_SHA" refs\/remotes\/origin\/main/);
+    const [, uploads] = build.split('if [[ -z "$MEZAIR_UPDATE_ORIGIN" ]]; then');
+    assert.match(uploads, /^\s+gh release upload .* --clobber\s+else\s+node .*publish-desktop-update-assets\.mjs/);
     assert.doesNotMatch(before, /MEZAIR_UPDATE_PRIVATE_KEY/);
-    assert.ok(publish.includes(`if: ${guard} && env.MEZAIR_UPDATE_ORIGIN != ''`));
+    assert.ok(publish.includes(condition));
     assert.ok(publish.includes('publish-desktop-update.mjs ' + platform));
   }
+});
+
+test('a GitHub retry reuses identical assets, checks the full batch and verifies new uploads', async (t) => {
+  const { uploadDesktopAssets } = await import('./publish-desktop-update-assets.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-assets-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const files = ['installer', 'checksums'].map((name) => join(dir, name));
+  for (const file of files) writeFileSync(file, bytes);
+  const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  const assets = [{ name: 'checksums', digest, state: 'uploaded' }];
+  const uploads = [];
+  const tag = 'app-v1.2.3';
+  const publish = () => uploadDesktopAssets(tag, files, (args) => {
+    if (args[1] === 'upload') {
+      uploads.push(args);
+      return;
+    }
+    assert.deepEqual(args, ['release', 'view', tag, '--json', 'assets']);
+    return JSON.stringify({ assets });
+  });
+
+  writeFileSync(files[1], 'changed');
+  await assert.rejects(publish(), /checksums/);
+  assert.deepEqual(uploads, []);
+  writeFileSync(files[1], bytes);
+  await assert.rejects(publish(), /installer/); // GitHub hasn't confirmed the new upload.
+  assert.deepEqual(uploads, [['release', 'upload', tag, files[0]]]);
+  assets.push({ name: 'installer', digest, state: 'uploaded' });
+  await publish();
+  assert.equal(uploads.length, 1);
+  assets[0].state = 'starter';
+  await assert.rejects(publish(), /checksums/);
 });

@@ -64,6 +64,8 @@ receive an update. Expo Go and debug builds do not exercise this release path.
    including CarPlay, Siri Shortcuts and APNs.
 3. From `mezair-app/mobile/`, build and install the preview first. Use a
    provisioned device and the signing credentials for the app and extensions.
+   The Companion plugin declares `MezairWatch` and `MezairWidgets` with their
+   shared App Group so EAS can prepare credentials before iOS prebuild.
    For a local release build, set the same variables before running Expo
    prebuild and use the existing native signing process. Re-run prebuild when
    switching channels so generated native files match the selected environment.

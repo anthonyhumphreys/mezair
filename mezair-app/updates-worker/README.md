@@ -15,7 +15,9 @@ after Squirrel has verified the signed application. No update forces a restart.
 - Apple Silicon macOS uses the signed, notarized release's `Mezair-<version>-arm64-mac.zip`.
 - Windows x64 uses the NSIS installer `Mezair.Setup.<version>.exe`. The feed
   signature authenticates its digest. This does not add Authenticode signing.
-- Linux x64 updates the running `Mezair-<version>.AppImage`.
+- Linux x64 replaces the running AppImage at its original path on clean quit.
+  It checks the staged copy against the signed digest before renaming it.
+  Shortcuts keep working even if the original filename contains an older version.
 - Windows portable, deb and pacman installations continue to use their original
   installation method. Development, staging and candidate previews skip the feed.
 
@@ -55,7 +57,10 @@ may be absent. Incomplete or invalid settings fail the production build.
 
 ## Publish and recover
 
-The three release jobs independently upload their GitHub assets, then run
+With updates enabled, each release job checks that the commit is on `main`
+before building. It compares the SHA-256 digest of each existing GitHub asset
+with the local file, uploads only missing assets and checks the result. A changed
+or incomplete upload stops the job before it can sign a feed. Each platform then runs
 [`publish-desktop-update.mjs`](../../.github/scripts/publish-desktop-update.mjs).
 The script checks the tag against the package version, verifies the signing key,
 and creates an immutable asset. It streams the download back through the public
@@ -64,8 +69,8 @@ with an R2 conditional write. A concurrent release cannot silently overwrite it.
 A failed promotion may leave a GitHub release and an unreferenced R2 asset.
 Check each platform's job before announcing an update.
 
-Retry with the identical artifact. Rebuilt or changed bytes require a higher
-version. To recover from a bad release, ship corrected code at a higher version.
+Retry with the original artifacts, including checksums and metadata. Use a
+higher version for any changed bytes or to correct a bad release.
 For a suspected key compromise, stop publication and withdraw the affected feeds.
 A replacement trust key or hostname needs a new bootstrap build and a plan for
 the existing pinned clients. Never overwrite an existing version or reuse an

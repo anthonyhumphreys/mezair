@@ -60,7 +60,7 @@ export async function publishR2ImmutableObject(options, dependencies = {}) {
   );
 }
 
-async function sha256File(path) {
+export async function sha256File(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");

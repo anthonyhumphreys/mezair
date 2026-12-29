@@ -48,6 +48,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+
+      - name: Verify Desktop update source is on main
+        if: github.ref_type == 'tag' && env.MEZAIR_UPDATE_ORIGIN != ''
+        shell: bash
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
@@ -172,7 +179,11 @@ jobs:
               --generate-notes \
               || gh release view "${GITHUB_REF_NAME}" >/dev/null
           fi
-          gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber
+          if [[ -z "$MEZAIR_UPDATE_ORIGIN" ]]; then
+            gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber
+          else
+            node ../.github/scripts/publish-desktop-update-assets.mjs "${GITHUB_REF_NAME}" "${assets[@]}"
+          fi
 
       - name: Publish verified Desktop update
         if: github.ref_type == 'tag' && env.MEZAIR_UPDATE_ORIGIN != ''

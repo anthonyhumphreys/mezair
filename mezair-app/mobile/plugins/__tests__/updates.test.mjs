@@ -57,6 +57,12 @@ for (const [profile, environment] of [
     const url = 'https://u.expo.dev/' + projectId;
     const headers = { 'expo-channel-name': profile };
     assert.equal(config.extra.eas.projectId, projectId);
+    const bundle = config.ios.bundleIdentifier;
+    const entitlements = { 'com.apple.security.application-groups': ['group.' + bundle] };
+    assert.deepEqual(config.extra.eas.build?.experimental?.ios?.appExtensions, [
+      { targetName: 'MezairWatch', bundleIdentifier: bundle + '.watchkitapp', entitlements },
+      { targetName: 'MezairWidgets', bundleIdentifier: bundle + '.widgets', entitlements },
+    ]);
     assert.deepEqual(config.runtimeVersion, { policy: 'fingerprint' });
     assert.equal(ios.EXUpdatesEnabled, true);
     assert.equal(ios.EXUpdatesURL, url);

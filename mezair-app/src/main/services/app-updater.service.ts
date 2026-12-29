@@ -1,5 +1,7 @@
 import { app, autoUpdater, BrowserWindow } from 'electron';
-import { dirname, isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import type { AppUpdater, UpdateInfo } from 'electron-updater';
 import type { ProviderRuntimeOptions } from 'electron-updater/out/providers/Provider.js';
 import {
@@ -26,8 +28,9 @@ function installedTarget(): UpdateTarget | null {
     process.platform === 'linux' &&
     isAbsolute(process.env.APPIMAGE ?? '') &&
     process.env.APPDIR === dirname(process.execPath)
-  )
+  ) {
     return 'linux/x64';
+  }
   return null;
 }
 
@@ -67,9 +70,50 @@ async function readFeed(response: Response): Promise<string> {
   }
 }
 
+// The cache may have changed since download. Electron's quit event is synchronous.
+function verifyStagedImage(path: string, sha512: string) {
+  const hash = createHash('sha512');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const file = fs.openSync(path, 'r');
+  try {
+    while (true) {
+      const count = fs.readSync(file, buffer);
+      if (!count) break;
+      hash.update(buffer.subarray(0, count));
+    }
+  } finally {
+    fs.closeSync(file);
+  }
+  if (hash.digest('base64') !== sha512) throw new Error('AppImage checksum mismatch.');
+}
+
+// The stock installer removes a versioned AppImage and changes its filename.
+// A same-directory rename keeps launchers working and the old file intact on failure.
+function installAppImageOnQuit(download: string, installed: string, sha512: string) {
+  app.once('quit', (_event, exitCode) => {
+    if (exitCode !== 0) return;
+    try {
+      const mode = fs.statSync(installed).mode & 0o777;
+      const stage = fs.mkdtempSync(join(dirname(installed), '.mezair-update-'));
+      try {
+        const replacement = join(stage, 'Mezair.AppImage');
+        fs.copyFileSync(download, replacement, fs.constants.COPYFILE_FICLONE);
+        verifyStagedImage(replacement, sha512);
+        fs.chmodSync(replacement, mode);
+        fs.renameSync(replacement, installed);
+      } finally {
+        fs.rmSync(stage, { recursive: true, force: true });
+      }
+    } catch (error) {
+      console.error('[Updater] Could not replace the installed AppImage:', error);
+    }
+  });
+}
+
 async function configureUpdater(
   target: UpdateTarget,
   config: NonNullable<ReturnType<typeof updateConfig>>,
+  appImage: string | undefined,
 ) {
   const { default: library } = await import('electron-updater');
   class SignedProvider extends library.Provider<UpdateInfo> {
@@ -104,7 +148,7 @@ async function configureUpdater(
   client.allowPrerelease = false;
   client.disableWebInstaller = true;
   client.disableDifferentialDownload = true;
-  client.autoInstallOnAppQuit = true;
+  client.autoInstallOnAppQuit = target !== 'linux/x64';
   client.on('error', updateFailed);
   client.on('update-not-available', () => setState({ phase: 'current' }));
   client.on('update-available', ({ version }) => setState({ phase: 'downloading', version }));
@@ -114,7 +158,10 @@ async function configureUpdater(
       if (state.phase === 'downloading') setState({ phase: 'ready', version: state.version });
     });
   } else {
-    client.on('update-downloaded', ({ version }) => setState({ phase: 'ready', version }));
+    client.on('update-downloaded', ({ version, downloadedFile, files }) => {
+      if (appImage) installAppImageOnQuit(downloadedFile, appImage, files[0].sha512);
+      setState({ phase: 'ready', version });
+    });
   }
   return client;
 }
@@ -142,7 +189,8 @@ export function initializeAppUpdater(): void {
       process.env.MEZAIR_UPDATE_PUBLIC_KEY,
     );
     if (!config) return;
-    createUpdater = () => configureUpdater(target, config);
+    const appImage = target === 'linux/x64' ? process.env.APPIMAGE : undefined;
+    createUpdater = () => configureUpdater(target, config, appImage);
   } catch (error) {
     console.error('[Updater] Disabled due to invalid build settings:', error);
     return;

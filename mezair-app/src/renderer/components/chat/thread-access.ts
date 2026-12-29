@@ -2,7 +2,7 @@ import type { AgentProvider, CodexMode, DesktopAccessChoices } from '../../../sh
 import { constrainPermissionMode } from '../../../../cloud/contract/permissions';
 import {
   isAgentProvider,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   isAcpAgentProvider,
   type AcpAgentProvider,
 } from '../../../shared/agent-providers';
@@ -245,7 +245,7 @@ export function chatAccessOptionsForProvider(
       ...sandboxOptions.slice(2),
     ];
   }
-  if (isDesktopChatOnlyProvider(acpProvider)) {
+  if (isLocalChatOnlyProvider(acpProvider)) {
     return [
       {
         level: 'on-request',
@@ -287,10 +287,10 @@ export function expectedAcpAppliedMode(
   permissionProfile?: PermissionProfile,
 ): string | undefined {
   if (!isAcpAgentProvider(provider)) return undefined;
-  if (collaborationMode === 'plan') return isDesktopChatOnlyProvider(provider) ? undefined : 'plan';
+  if (collaborationMode === 'plan') return isLocalChatOnlyProvider(provider) ? undefined : 'plan';
   const effectiveLevel = canWriteFiles === false ? 'read-only' : level;
   if (
-    isDesktopChatOnlyProvider(provider) &&
+    isLocalChatOnlyProvider(provider) &&
     (effectiveLevel !== 'on-request' || (permissionProfile && permissionProfile !== 'default'))
   )
     return undefined;

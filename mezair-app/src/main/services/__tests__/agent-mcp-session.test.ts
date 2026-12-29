@@ -111,6 +111,7 @@ vi.mock('../dojo-analytics.service.js', () => ({
 }));
 vi.mock('../companion-events.service.js', () => ({ emitCompanionEvent: () => undefined }));
 vi.mock('../chat-persistence.service.js', () => ({
+  setChatThreadAccessMode: vi.fn(),
   getChatThread: (id: string) => mocks.threads.get(id) ?? null,
   isTemporaryChatThread: (id: string) => mocks.threads.get(id)?.temporary === true,
   updateChatThreadAttention: () => undefined,
@@ -135,11 +136,13 @@ vi.mock('../llm-gateway-runtime.service.js', () => ({
 }));
 vi.mock('../codex-runtime.service.js', () => ({ resolveCodexRuntime: mocks.runtime }));
 // Thread checkout binding reads the database; these tests cover session behaviour, not checkouts.
+vi.mock('../workspace-trust.js', () => ({ confirmCodexWorkspace: vi.fn() }));
 vi.mock('../thread-checkout.service.js', () => ({
   validateThreadCheckouts: async () => undefined,
 }));
 
 import { spawn } from 'node:child_process';
+import { confirmCodexWorkspace } from '../workspace-trust.js';
 import {
   getAgentToolSessionContext,
   followUpTurn,
@@ -213,6 +216,7 @@ async function startAcp(provider: 'cursor' | 'devin', mcpCapabilities?: Record<s
 
 describe('codex-session agent MCP wiring', () => {
   beforeEach(() => {
+    vi.mocked(confirmCodexWorkspace).mockReset();
     mocks.membershipAllowed = true;
     mocks.settings.activeWorkspaceId = undefined;
     mocks.onSpawn = undefined;
@@ -227,6 +231,21 @@ describe('codex-session agent MCP wiring', () => {
     stopAllSessions();
     vi.clearAllMocks();
   });
+
+  it.each([
+    { paths: ['/folder'], options: { scaffold: { rootPath: '/folder', workspaceId: 'ws' } } },
+    { paths: [], options: { workspace: { cwd: '/folder', workspaceId: 'ws' } } },
+  ])(
+    'checks trust before launching Codex without a repo ID in $options',
+    async ({ paths, options }) => {
+      vi.mocked(confirmCodexWorkspace).mockRejectedValueOnce(new Error('Cancelled'));
+      await expect(startSession(paths, [], 'coder', options)).rejects.toThrow('Cancelled');
+      expect(confirmCodexWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: '/folder', readOnly: false }),
+      );
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['codex', 'cursor'] as const)(
     'fences threadless %s restarts in their originating workspace',

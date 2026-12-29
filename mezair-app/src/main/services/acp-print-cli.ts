@@ -17,7 +17,7 @@
 
 import { resolveClaudeModel } from '../../shared/claude-models.js';
 import {
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   agentProviderLabel,
   type AcpAgentProvider,
 } from '../../shared/agent-providers.js';
@@ -100,7 +100,7 @@ export function buildGrokPrintArgs(
 }
 
 export function acpProviderLabel(provider: AcpAgentProvider): string {
-  if (isDesktopChatOnlyProvider(provider)) return agentProviderLabel(provider)!;
+  if (isLocalChatOnlyProvider(provider)) return agentProviderLabel(provider)!;
   return provider === 'claude' ? 'Claude Code' : provider === 'devin' ? 'Devin' : 'Grok Build';
 }
 
@@ -114,7 +114,7 @@ export function buildAcpPrintInvocation(input: {
   policy: AcpAccessPolicy;
   prompt: string;
 }): AcpPrintInvocation {
-  if (isDesktopChatOnlyProvider(input.provider))
+  if (isLocalChatOnlyProvider(input.provider))
     throw new Error(`${agentProviderLabel(input.provider)} supports local interactive chat only.`);
   const label = acpProviderLabel(input.provider);
   if (

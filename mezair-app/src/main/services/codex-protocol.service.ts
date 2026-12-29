@@ -389,6 +389,13 @@ export function handleCodexServerLine(
       const permissionMeta = isRecord(metadata?.permission) ? metadata.permission : undefined;
       const rawInput = isRecord(toolCall?.rawInput) ? toolCall.rawInput : undefined;
       const toolKind = typeof toolCall?.kind === 'string' ? toolCall.kind : undefined;
+      // Antigravity sends both args and rawInput. Never offer a mobile grant for
+      // conflicting representations or for a display title with no native tool ID.
+      const named =
+        typeof toolCall?.name === 'string' &&
+        toolKind &&
+        rawInput &&
+        (toolCall.args === undefined || JSON.stringify(toolCall.args) === JSON.stringify(rawInput));
       // Keep approvalKind 'permissions': buildApprovalResponse only produces the
       // ACP `outcome.selected` reply for that kind — reclassifying it as
       // 'command' would send the Codex-style `{decision}` response instead.
@@ -401,7 +408,11 @@ export function handleCodexServerLine(
           isRecord(permissionMeta) && typeof permissionMeta.description === 'string'
             ? permissionMeta.description
             : undefined,
-        approvalCommand: extractAcpCommand(rawInput, toolCall?.title, toolKind),
+        ...(named ? { approvalTool: { name: toolCall.name as string, kind: toolKind } } : {}),
+        approvalCommand:
+          toolCall?.name === 'run_command' && typeof rawInput?.CommandLine === 'string'
+            ? rawInput.CommandLine
+            : extractAcpCommand(rawInput, toolCall?.title, toolKind),
         approvalCwd: typeof rawInput?.cwd === 'string' ? rawInput.cwd : undefined,
         toolName:
           typeof toolCall?.title === 'string'

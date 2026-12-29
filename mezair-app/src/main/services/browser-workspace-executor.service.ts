@@ -33,7 +33,7 @@ import {
 } from '../../../cloud/contract/permissions.js';
 import {
   AGENT_PROVIDERS,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   agentProviderLabel,
   isAcpAgentProvider,
   isAgentProvider,
@@ -383,7 +383,7 @@ function requireScope(context: BrowserWorkspaceExecutionContext, scope: string):
 
 const BROWSER_CHAT_PROVIDERS: readonly BrowserWorkspaceAgentProvider[] = AGENT_PROVIDERS.filter(
   (provider): provider is BrowserWorkspaceAgentProvider =>
-    provider !== 'claude' && !isDesktopChatOnlyProvider(provider),
+    provider !== 'claude' && !isLocalChatOnlyProvider(provider),
 );
 
 function toModelOption(id: string, label = id): BrowserWorkspaceExecutionModelOption {
@@ -735,7 +735,7 @@ function assertSession(context: BrowserWorkspaceExecutionContext, sessionId: str
   if (!session || session.workspaceId !== context.workspaceId) {
     throw new BrowserWorkspaceCommandError('not-found', 'Chat session not found.');
   }
-  if (isDesktopChatOnlyProvider(session.provider)) {
+  if (isLocalChatOnlyProvider(session.provider)) {
     throw new BrowserWorkspaceCommandError(
       'unsupported',
       `${agentProviderLabel(session.provider)} supports local Desktop chat only.`,

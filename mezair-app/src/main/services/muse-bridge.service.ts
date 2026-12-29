@@ -1,4 +1,5 @@
 import type { MuseClient } from '@muse-code/sdk';
+import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -79,8 +80,16 @@ export async function launchMuse(options: {
   const { MuseClient } = await import('@muse-code/sdk');
   options.signal.throwIfAborted();
   options.assertTrusted?.();
+  // The SDK can yield again after receiving the resolved binary. Recheck the
+  // trusted checkout synchronously in its child-process hook, with no intervening await.
+  const spawnFn = ((...args: Parameters<typeof spawn>) => {
+    options.signal.throwIfAborted();
+    options.assertTrusted?.();
+    return spawn(...args);
+  }) as typeof spawn;
   const client = await MuseClient.spawn({
     museBin,
+    ...(options.assertTrusted ? { spawnFn } : {}),
     env,
     cwd: options.cwd,
     args: [
@@ -103,7 +112,8 @@ export async function launchMuse(options: {
     refuseDeclaredBreakingSchema: true,
     signal: options.signal,
     shutdownTimeoutMs: 1500,
-  }).catch(() => {
+  }).catch((cause: unknown) => {
+    if (cause instanceof MuseError) throw cause;
     throw new MuseError('Could not start muse serve. ' + UPGRADE, 'incompatible');
   });
   const init = client.initializeResult;

@@ -1,3 +1,8 @@
+import {
+  CHAT_START_TIMEOUT_MS,
+  startWithWorkspaceTrust,
+  type ConfirmWorkspace,
+} from './workspace-trust';
 import { isAgentProvider } from '../../src/shared/agent-providers';
 import {
   isReasoningEffort,
@@ -30,6 +35,7 @@ import type {
   AgentRunSource,
   AgentRunStatus,
   MobileApprovalRequest,
+  MobileChatAnswer,
   MobileChatThreadSummary,
   MobileCompanionClientType,
   MobileCompanionStatus,
@@ -539,6 +545,16 @@ export async function sendThreadMessage(
         ? {}
         : { batchId: attachmentBatch.batchId, attachmentIds: attachmentBatch.attachmentIds }),
     });
+    if (
+      isRecord(result) &&
+      result.accepted === false &&
+      result.sessionId === targetSessionId &&
+      result.restartForAccess === true
+    ) {
+      throw new Error(
+        'Access changed on your computer. Tap Retry to continue with the new access.',
+      );
+    }
     if (attachmentBatch !== null) consumeAttachmentBatch(connection, attachmentBatch);
     if (!isRecord(result) || result.accepted !== true || result.sessionId !== targetSessionId) {
       throw new Error('The host did not confirm the Mesh steer request.');
@@ -595,26 +611,54 @@ export async function fetchChatSkills(
 export async function startWorkflow(
   connection: CompanionConnection,
   input: MobileStartChatInput,
+  confirm?: ConfirmWorkspace,
 ): Promise<MobileStartChatResult> {
   if (connection.authMode === 'account') {
     const attachmentBatch = await resolveAttachmentBatch(connection, input.attachments ?? []);
-    const result = await requestAccountMachine(connection, 'command.submit', {
-      ...input,
-      attachments: [],
-      ...(input.fileMentions === undefined
-        ? {}
-        : { fileMentions: input.fileMentions.map(validateMeshFileMentionReference) }),
-      ...(attachmentBatch === null
-        ? {}
-        : { batchId: attachmentBatch.batchId, attachmentIds: attachmentBatch.attachmentIds }),
-    });
+    const result = await startWithWorkspaceTrust(
+      input,
+      (request) =>
+        requestAccountMachine(connection, 'command.submit', {
+          ...request,
+          attachments: [],
+          ...(input.fileMentions === undefined
+            ? {}
+            : { fileMentions: input.fileMentions.map(validateMeshFileMentionReference) }),
+          ...(attachmentBatch === null
+            ? {}
+            : { batchId: attachmentBatch.batchId, attachmentIds: attachmentBatch.attachmentIds }),
+        }),
+      confirm,
+    );
     if (attachmentBatch !== null) consumeAttachmentBatch(connection, attachmentBatch);
     return mapStartChatResult(result);
   }
-  return fetchJson(connection, '/api/chat/start', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
+  return (await startWithWorkspaceTrust(
+    input,
+    (request) =>
+      fetchJson(connection, '/api/chat/start', {
+        method: 'POST',
+        body: JSON.stringify(request),
+        timeoutMs: CHAT_START_TIMEOUT_MS,
+        timeoutMessage:
+          'The computer did not confirm this start. Refresh your threads before sending again.',
+      }),
+    confirm,
+  )) as MobileStartChatResult;
+}
+
+export async function answerQuestion(
+  connection: CompanionConnection,
+  answer: MobileChatAnswer,
+): Promise<void> {
+  const result =
+    connection.authMode === 'account'
+      ? await requestAccountMachine(connection, 'command.steer', { questionAnswer: answer })
+      : await fetchJson(connection, '/api/chat/answer', {
+          method: 'POST',
+          body: JSON.stringify(answer),
+        });
+  assertOkResult(result, 'The host did not confirm the answer.');
 }
 
 export async function resolveApproval(
@@ -622,7 +666,13 @@ export async function resolveApproval(
   approval: MobileApprovalRequest,
   decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel',
 ): Promise<void> {
-  await resolveApprovalByKey(connection, approval.sessionId, approval.requestKey, decision);
+  await resolveApprovalByKey(
+    connection,
+    approval.sessionId,
+    approval.requestKey,
+    decision,
+    approval.oneTime?.reviewId,
+  );
 }
 
 export async function resolveApprovalByKey(
@@ -630,9 +680,11 @@ export async function resolveApprovalByKey(
   sessionId: string,
   requestKey: string,
   decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel',
+  reviewId?: string,
 ): Promise<void> {
   if (connection.authMode === 'account') {
     const result = await requestAccountMachine(connection, 'command.approve', {
+      ...(reviewId ? { reviewId } : {}),
       sessionId,
       requestKey,
       decision,
@@ -645,7 +697,7 @@ export async function resolveApprovalByKey(
     `/api/approvals/${encodeURIComponent(sessionId)}/${encodeURIComponent(requestKey)}/resolve`,
     {
       method: 'POST',
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({ decision, reviewId }),
     },
   );
 }
@@ -826,7 +878,7 @@ export async function requestPreview(
 async function fetchJson<T>(
   connection: CompanionConnection,
   path: string,
-  init: RequestInit = {},
+  init: TimedFetchInit = {},
 ): Promise<T> {
   if (connection.authMode === 'account') {
     throw accountRestUnavailable(path);
@@ -928,6 +980,7 @@ function mapChatThreads(value: unknown): MobileChatThreadSummary[] {
       ...(typeof item.activeSessionId === 'string'
         ? { activeSessionId: item.activeSessionId }
         : {}),
+      ...(item.restartForAccess === true ? { restartForAccess: true } : {}),
       ...(isSessionStatus(item.activeSessionStatus)
         ? { activeSessionStatus: item.activeSessionStatus }
         : {}),
@@ -1475,6 +1528,7 @@ function normalizeMobileOverview(raw: unknown, hideHostPaths = false): MobileOve
     workspaces,
     activeSessions,
     pendingApprovals,
+    pendingQuestions: arrayValue(overview.pendingQuestions) as MobileOverview['pendingQuestions'],
     threads,
     recentRuns,
     workspaceHealth: normalizeWorkspaceHealth(overview.workspaceHealth),
@@ -1990,6 +2044,13 @@ function createConnectionId(seed: string): string {
     hash = (hash * 31 + normalized.charCodeAt(index)) >>> 0;
   }
   return `host-${hash.toString(36) || 'local'}`;
+}
+
+// QR pairing stores the phone's name. Account enrollment supplies the actual computer name.
+export function computerLabel(connection: CompanionConnection): string {
+  return connection.authMode === 'account' && connection.deviceName
+    ? connection.deviceName
+    : hostLabelFromBaseUrl(connection.baseUrl);
 }
 
 function hostLabelFromBaseUrl(baseUrl: string): string {

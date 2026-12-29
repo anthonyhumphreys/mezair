@@ -10,13 +10,21 @@ import {
 } from 'react';
 import { threadHref } from '@/lib/routes';
 import { createAlertFeed } from '@/lib/companion-alerts';
-import { AppState, Linking, NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import {
+  Alert,
+  AppState,
+  Linking,
+  NativeEventEmitter,
+  NativeModules,
+  Platform,
+} from 'react-native';
 import { router, type RelativePathString } from 'expo-router';
 import type {
   ChatMessage,
   ChatFileMentionSearchResult,
   CodexRegisteredSkill,
   MobileApprovalRequest,
+  MobileChatAnswer,
   MobileChatThreadSummary,
   MobileOverview,
   MobileStartChatInput,
@@ -25,8 +33,10 @@ import type {
 } from '../../src/shared/types';
 import {
   activateConnection,
+  answerQuestion,
   canPollCompanion,
   clearConnection,
+  computerLabel,
   fetchOverview,
   fetchChatSkills,
   fetchThreadHistory,
@@ -115,6 +125,7 @@ interface CompanionContextValue {
   }) => Promise<ChatFileMentionSearchResult[]>;
   searchSkills: (query?: string) => Promise<CodexRegisteredSkill[]>;
   fetchSignalDetail: (signalId: string) => Promise<MobileWorkspaceSignalDetail | null>;
+  answer: (input: MobileChatAnswer) => Promise<void>;
   resolve: (
     approval: MobileApprovalRequest,
     decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel',
@@ -601,7 +612,44 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     async (input: MobileStartChatInput): Promise<MobileStartChatResult> => {
       if (!connection) throw new Error('Connect to your computer first.');
       setError(null);
-      const result = await startCompanionWorkflow(connection, input);
+      const result = await startCompanionWorkflow(connection, input, async (challenge) => {
+        if (connectionIdRef.current !== connection.id || AppState.currentState !== 'active')
+          return false;
+        const current = overviewRef.current;
+        const provider = current?.providers?.find((item) => item.id === challenge.provider)?.label;
+        const repo = current?.activeWorkspace?.repos.find(
+          (item) => item.id === challenge.repoId,
+        )?.name;
+        const folder =
+          repo && repo !== challenge.checkout
+            ? `${repo} (${challenge.checkout})`
+            : challenge.checkout;
+        const details =
+          challenge.provider === 'muse'
+            ? 'Muse Code can load rules, skills, hooks and MCP servers for this checkout. Hooks can run code. This grants access for this chat using your Muse subscription.'
+            : `Codex can save trust for ${challenge.project ? 'the parent project “' + challenge.project + '”' : 'this project'}. Project configuration, hooks and tool servers can run code.`;
+        const title = `Trust this folder for ${provider ?? (challenge.provider === 'muse' ? 'Muse Code' : 'Codex')}?`;
+        const message = `${folder} on ${computerLabel(connection)}\n\n${details}\n\nContinue only if you trust this source.`;
+        const accepted =
+          Platform.OS === 'web'
+            ? globalThis.confirm?.(`${title}\n\n${message}`) === true
+            : await new Promise<boolean>((resolve) =>
+                Alert.alert(
+                  title,
+                  message,
+                  [
+                    { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+                    { text: 'Trust and continue', onPress: () => resolve(true) },
+                  ],
+                  { cancelable: true, onDismiss: () => resolve(false) },
+                ),
+              );
+        return (
+          accepted &&
+          connectionIdRef.current === connection.id &&
+          AppState.currentState === 'active'
+        );
+      });
       // The user may have switched to another computer while this one was answering.
       if (connectionIdRef.current !== connection.id) return result;
       // Show the thread at once instead of holding navigation for another round trip.
@@ -768,9 +816,14 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     ) => {
       if (!connection) throw new Error('Connect to your computer first.');
       setError(null);
-      await sendThreadMessage(connection, threadId, sessionId, input);
-      void refresh();
-      if (focusedThread.current === threadId) await selectThread(threadId);
+      try {
+        await sendThreadMessage(connection, threadId, sessionId, input);
+      } finally {
+        // A stale steer can require a fresh continuation on the next deliberate retry.
+        if (connectionIdRef.current === connection.id) void refresh();
+      }
+      if (connectionIdRef.current === connection.id && focusedThread.current === threadId)
+        await selectThread(threadId);
     },
     [connection, refresh, selectThread],
   );
@@ -806,6 +859,16 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       }
     },
     [connection],
+  );
+
+  const answer = useCallback(
+    async (input: MobileChatAnswer) => {
+      if (!connection || connectionIdRef.current !== connection.id)
+        throw new Error('Connect to your computer first.');
+      await answerQuestion(connection, input);
+      if (connectionIdRef.current === connection.id) await refresh();
+    },
+    [connection, refresh],
   );
 
   const resolve = useCallback(
@@ -868,6 +931,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       searchSkills,
       fetchSignalDetail,
       resolve,
+      answer,
       interrupt,
       openOnDesktop,
     }),
@@ -891,6 +955,7 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
       pairFromQr,
       refresh,
       resolve,
+      answer,
       forgetHost,
       refreshConnections,
       followDesktopWorkspace,

@@ -2,12 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   activityStart,
+  outcomeLabel,
   failedAttempt,
   buildTimelineMessages,
   sameMessages,
 } from '../chat-timeline.ts';
 
 const message = (id, role, event) => ({ id, role, content: id, event, timestamp: '' });
+
+test('an exhausted Muse subscription gives a safe next step independently of the current provider', () => {
+  const failure = { type: 'turn_outcome', turnOutcome: 'failed', errorMessage: 'private details' };
+  assert.match(outcomeLabel({ ...failure, turnFailure: 'muse-quota' }), /muse usage/);
+  assert.equal(outcomeLabel(failure), 'Run failed');
+  assert.equal(outcomeLabel({ ...failure, turnOutcome: 'interrupted' }), 'Run interrupted');
+});
 
 test('groups consecutive activity, shows failed outcomes and puts unsent messages last', () => {
   const history = [
@@ -35,8 +43,16 @@ test('groups consecutive activity, shows failed outcomes and puts unsent message
 });
 
 test('keeps commentary and delegated outcomes between tool groups', () => {
-  const rows = buildTimelineMessages(['command_exec','text','tool_call','subagent_update','file_edit'].map(type => message(type,'system',{type})), []);
-  assert.deepEqual(rows.map(row => row.kind), ['activity','persisted','activity','persisted','activity']);
+  const rows = buildTimelineMessages(
+    ['command_exec', 'text', 'tool_call', 'subagent_update', 'file_edit'].map((type) =>
+      message(type, 'system', { type }),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.kind),
+    ['activity', 'persisted', 'activity', 'persisted', 'activity'],
+  );
 });
 
 test('an activity group only counts as changed when a message in it changed', () => {

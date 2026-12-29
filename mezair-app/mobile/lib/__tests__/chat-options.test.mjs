@@ -41,10 +41,38 @@ test('uses the explicit choice, then the thread or host default', () => {
     undefined,
   );
   assert.equal(
-    effectiveProvider(settings, [option('codex', { available: false }), claude], 'agy').id,
-    'claude',
+    effectiveProvider(settings, [option('codex', { available: false }), claude], 'agy'),
+    undefined,
   );
   assert.equal(effectiveProvider(settings, undefined, 'claude'), undefined);
+});
+
+test('local chats stay pinned, send model-specific effort and never silently change Plan to Build', () => {
+  const build = { collaborationMode: 'default' };
+  const muse = option('muse', {
+    models: [
+      { id: 'auto' },
+      { id: 'spark', supportedReasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' },
+    ],
+  });
+  const agy = option('agy', { models: [{ id: 'auto' }] });
+  assert.equal(effectiveProvider(build, [codex], 'muse'), undefined);
+  assert.deepEqual(
+    chatRequestOptions({ ...build, model: 'spark', reasoningEffort: 'high' }, muse),
+    { ...build, model: 'spark', reasoningEffort: 'high', provider: 'muse' },
+  );
+  for (const provider of [muse, agy]) {
+    assert.throws(() => chatRequestOptions(settings, provider), /Build only/);
+    assert.throws(
+      () => chatRequestOptions({ ...build, provider: provider.id }, undefined),
+      /choose another/,
+    );
+    assert.deepEqual(chatRequestOptions({ ...build, reasoningEffort: 'high' }, provider), {
+      ...build,
+      model: 'auto',
+      provider: provider.id,
+    });
+  }
 });
 
 test('changing provider drops a model that belongs to the old one', () => {
@@ -66,6 +94,7 @@ test('sends an effort only where the provider accepts one', () => {
 test('messages a live agent, hands off in place, and only forks on old hosts', () => {
   const live = { activeSessionId: 's', threadProvider: 'codex' };
   assert.equal(sendRoute({ ...live, provider: codex }), 'message');
+  assert.equal(sendRoute({ ...live, provider: codex, restartForAccess: true }), 'continue');
   assert.equal(sendRoute({ ...live, provider: claude }), 'continue');
   assert.equal(sendRoute({ threadProvider: 'codex', provider: codex }), 'continue');
   assert.equal(sendRoute({ ...live }), 'message');

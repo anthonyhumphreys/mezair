@@ -2,9 +2,9 @@ import { constrainPermissionMode } from '../../cloud/contract/permissions.js';
 import type { AgentProvider, CodexMode } from './types.js';
 import {
   isAcpAgentProvider,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   agentProviderLabel,
-  type DesktopChatOnlyProvider,
+  type LocalChatOnlyProvider,
   type AcpAgentProvider,
 } from './agent-providers.js';
 
@@ -51,7 +51,7 @@ export function portableAgentAccess(
   if (
     mode === 'workspace-auto' &&
     isAcpAgentProvider(provider) &&
-    !isDesktopChatOnlyProvider(provider)
+    !isLocalChatOnlyProvider(provider)
   )
     return {
       mode: 'on-request',
@@ -73,7 +73,7 @@ export function assertWorkerAccessSupported(
   remote = false,
   strictWorkspace = false,
 ): void {
-  if (isDesktopChatOnlyProvider(provider))
+  if (isLocalChatOnlyProvider(provider))
     throw new Error(`${agentProviderLabel(provider)} supports local interactive chat only.`);
   if (remote && profile !== 'default')
     throw new Error(
@@ -93,8 +93,8 @@ export function assertWorkerAccessSupported(
     );
 }
 
-export function assertDesktopChatAccess(
-  provider: DesktopChatOnlyProvider,
+export function assertLocalChatAccess(
+  provider: LocalChatOnlyProvider,
   mode: CodexMode,
   profile: PermissionProfile = 'default',
 ): void {
@@ -124,8 +124,7 @@ export function translateInteractiveAccess(
       : inheritedPermissionProfile(target, requested.permissionProfile);
   if (target === 'devin' && requested.mode === 'on-request' && nextProfile === 'auto-review')
     return { mode: 'workspace-auto', permissionProfile: 'default' };
-  if (isDesktopChatOnlyProvider(target))
-    assertDesktopChatAccess(target, requested.mode, nextProfile);
+  if (isLocalChatOnlyProvider(target)) assertLocalChatAccess(target, requested.mode, nextProfile);
   if (!supportsPermissionProfile(target, nextProfile))
     throw new Error('Choose a replacement access setting for this provider.');
   return { ...requested, permissionProfile: nextProfile };
@@ -146,8 +145,8 @@ export function providerAccessMode(
   collaborationMode?: 'default' | 'plan',
   profile: PermissionProfile = 'default',
 ): string {
-  if (isDesktopChatOnlyProvider(provider)) {
-    assertDesktopChatAccess(provider, collaborationMode === 'plan' ? 'read-only' : mode, profile);
+  if (isLocalChatOnlyProvider(provider)) {
+    assertLocalChatAccess(provider, collaborationMode === 'plan' ? 'read-only' : mode, profile);
     return 'on-request';
   }
   if (collaborationMode === 'plan') return 'plan';

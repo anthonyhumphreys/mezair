@@ -390,6 +390,17 @@ describe('Muse Code session adapter', () => {
     expect((await starting).error?.message).toContain('repository or access changed');
     expect(spawn).not.toHaveBeenCalled();
   });
+  it('rechecks the grant when the SDK is about to create the child process', async () => {
+    spawn.mockImplementationOnce(async ({ spawnFn }) => {
+      await Promise.resolve();
+      scope.mockImplementationOnce(() => {
+        throw new Error('checkout replaced');
+      });
+      return spawnFn('');
+    });
+    expect((await initialize()).error?.message).toContain('repository or access changed');
+    expect(host.client.startSession).not.toHaveBeenCalled();
+  });
   it('refuses an unavailable sandbox', async () => {
     host.client.initializeResult.sandboxAvailability = 'unavailable';
     expect(await initialize()).toHaveProperty('error');
@@ -695,6 +706,21 @@ describe('Muse Code session adapter', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('maps a typed quota failure without forwarding model diagnostics or reset details', async () => {
+    await begin();
+    host.finish('failed', {
+      kind: 'modelError',
+      message: 'private diagnostic ' + token,
+      quota: { limitKind: 'tierLimit', resetsAtMs: 234567890 },
+    });
+    const response = await wait('prompt');
+    expect(response.error).toMatchObject({
+      code: -32029,
+      message: expect.stringContaining('muse usage'),
+    });
+    expect(JSON.stringify(response)).not.toMatch(/private diagnostic|234567890/);
   });
 
   it('interprets failed terminals even when the SDK outcome is completed', async () => {

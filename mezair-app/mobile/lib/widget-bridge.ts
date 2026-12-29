@@ -289,7 +289,11 @@ export async function replyToWatchRequest(
 
 export function buildWatchReplyPayload(overview: MobileOverview | null): WatchReplyPayload {
   return {
-    approvalsJson: JSON.stringify((overview?.pendingApprovals ?? []).map(toWatchApproval)),
+    approvalsJson: JSON.stringify(
+      (overview?.pendingApprovals ?? [])
+        .filter((approval) => !approval.oneTime)
+        .map(toWatchApproval),
+    ),
     threadsJson: JSON.stringify((overview?.threads ?? []).slice(0, 8).map(toWatchThread)),
   };
 }

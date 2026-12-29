@@ -18,6 +18,7 @@ import {
   chatReasoning,
   chooseProvider,
   effectiveProvider,
+  requiresBuild,
   selectedModel,
   type ChatSettings,
 } from '@/lib/chat-options';
@@ -74,6 +75,7 @@ export function ChatSettingsPicker({
   const model = models.find((option) => option.id === modelId);
   const modelLabel = model?.label ?? (modelId || 'Computer default');
   const { efforts, selected } = chatReasoning(value, provider);
+  const buildOnly = requiresBuild(provider?.id);
   const mode = value.collaborationMode === 'plan' ? 'Plan' : 'Build';
   const agentLabel = legacy ? 'Computer default' : (provider?.label ?? 'Choose agent');
   const summary = [prominent ? null : mode, selected ? `${effortLabel(selected)} reasoning` : null]
@@ -199,7 +201,15 @@ export function ChatSettingsPicker({
                       <Option
                         key={option.id}
                         label={option.label}
-                        detail={option.available ? undefined : option.unavailableReason}
+                        detail={
+                          !option.available
+                            ? option.unavailableReason
+                            : option.id === 'muse'
+                              ? 'One repository · Build with your Muse subscription'
+                              : option.id === 'agy'
+                                ? 'Build with the model chosen by Antigravity'
+                                : undefined
+                        }
                         checked={checked}
                         disabled={disabled}
                         onPress={() => {
@@ -273,15 +283,19 @@ export function ChatSettingsPicker({
             {!prominent && (
               <Choices
                 title="Mode"
-                choices={['Build', 'Plan']}
+                choices={buildOnly ? ['Build'] : ['Build', 'Plan']}
                 selected={mode}
                 select={(choice) =>
                   update({ ...value, collaborationMode: choice === 'Plan' ? 'plan' : 'default' })
                 }
                 note={
-                  mode === 'Plan'
-                    ? 'The agent explores and proposes a plan. It does not change files.'
-                    : 'The agent can change files, within the access set on your computer.'
+                  buildOnly
+                    ? mode === 'Plan'
+                      ? 'Choose Build to allow edits or select another agent for Plan.'
+                      : 'Review tool requests individually. Plan is unavailable for this agent.'
+                    : mode === 'Plan'
+                      ? 'The agent explores and proposes a plan. It does not change files.'
+                      : 'The agent can change files, within the access set on your computer.'
                 }
               />
             )}

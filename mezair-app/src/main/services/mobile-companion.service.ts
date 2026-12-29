@@ -38,11 +38,13 @@ import type {
   ChatMessage,
   CodexEvent,
   ChatThread,
+  CodexMode,
   CodexRegisteredSkill,
   CodexSession,
   CompanionEnrollmentPolicy,
   CompanionPolicyState,
   CompanionPolicyTier,
+  MobileChatAnswer,
   MobileChatThreadSummary,
   MobileCompanionAdvertisedAddress,
   MobileCompanionClientType,
@@ -58,6 +60,7 @@ import type {
   MobileStartChatResult,
   MobileWorkQueueItem,
   MobileWorkItemSummary,
+  MobileWorkspaceChallenge,
   MobileWorkspaceHealth,
   MobileWorkspaceSignal,
   MobileWorkspaceSignalDetail,
@@ -78,6 +81,8 @@ import { getSettings } from './settings.service.js';
 import { getWorkspace, listWorkspaces } from './workspace.service.js';
 import { emitCompanionEvent, onCompanionEvent } from './companion-events.service.js';
 import {
+  assertCodexSessionScope,
+  resolvePersonaCodexPolicy,
   followUpTurn,
   getCodexSession,
   getCodexSessionModel,
@@ -94,12 +99,14 @@ import {
   refreshCompanionProviders,
   resolveCompanionProvider,
 } from './local-agent-providers.service.js';
+import { listCompanionQuestions, answerCompanionQuestion } from './companion-questions.js';
+import { authorizeCompanionWorkspace, WorkspaceTrustRequired } from './workspace-trust.js';
 import { resolveReviewRepairPaths } from './change-review.service.js';
 import { constrainPermissionMode } from '../../../cloud/contract/permissions.js';
 import {
   isAcpAgentProvider,
   isAgentProvider,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   agentProviderLabel,
 } from '../../shared/agent-providers.js';
 import {
@@ -1239,6 +1246,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   if (req.method === 'GET' && url.pathname === '/api/overview') {
     if (url.searchParams.get('refreshProviders') === '1') await refreshCompanionProviders();
     const overview = getMobileOverview(url.searchParams.get('workspaceId') ?? undefined);
+    if (authn.auth.kind === 'paired' || authn.auth.tier === 'steer')
+      overview.pendingQuestions = listCompanionQuestions(overview.activeSessions);
     sendJson(res, 200, snapshotResponse(overview, conditionalQuery(url.searchParams)), req);
     return;
   }
@@ -1336,21 +1345,33 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       return;
     }
 
+    if (pathParts[2] === 'answer') {
+      const answer = await readJsonBody<MobileChatAnswer>(req);
+      sendJson(res, 200, answerCompanionQuestion(answer));
+      return;
+    }
+
     if (pathParts[2] === 'start') {
       const body = await readJsonBody<MobileStartChatInput>(req);
-      sendJson(res, 201, await startMobileWorkflow(body));
+      const source =
+        authn.auth.kind === 'paired'
+          ? `paired:${authn.auth.device.id}`
+          : `enrollment:${authn.auth.enrollmentId}`;
+      const result = await startPairedChat(body, { source });
+      sendJson(res, 'workspaceTrustRequired' in result ? 200 : 201, result);
       return;
     }
   }
 
   if (req.method === 'POST' && pathParts[0] === 'api' && pathParts[1] === 'approvals') {
-    const sessionId = pathParts[2];
-    const requestKey = pathParts[3];
+    const sessionId = decodeURIComponent(pathParts[2] ?? '');
+    const requestKey = decodeURIComponent(pathParts[3] ?? '');
     if (sessionId && requestKey && pathParts[4] === 'resolve') {
       const body = await readJsonBody<{
         decision?: 'accept' | 'acceptForSession' | 'decline' | 'cancel';
+        reviewId?: string;
       }>(req);
-      resolveMobileApproval(sessionId, requestKey, body.decision);
+      resolveMobileApproval(sessionId, requestKey, body.decision, undefined, body.reviewId);
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -1490,10 +1511,13 @@ async function handleCarPlayRequest(
 
   if (req.method === 'POST' && pathParts[2] === 'handover') {
     const body = await readJsonBody<{ workspaceId?: string }>(req);
-    const result = await startMobileWorkflow({
-      actionId: 'ship-handoff',
-      workspaceId: body.workspaceId ?? getSettings().activeWorkspaceId ?? undefined,
-    });
+    const result = await startMobileWorkflow(
+      {
+        actionId: 'ship-handoff',
+        workspaceId: body.workspaceId ?? getSettings().activeWorkspaceId ?? undefined,
+      },
+      { source: 'carplay' },
+    );
     pushCompanionNotification(
       'handover',
       'Handover started',
@@ -1929,14 +1953,14 @@ function touchDevice(deviceId: string): void {
 export function getMobileOverview(requestedWorkspaceId?: string): MobileOverview {
   const settings = getSettings();
   const workspaces = listWorkspaces();
-  const activeSessions = listCompanionSessions();
+  const activeSessions = listActiveCodexSessions();
   const activeWorkspace = resolveMobileActiveWorkspace(
     requestedWorkspaceId,
     settings.activeWorkspaceId,
     workspaces,
     activeSessions.map((session) => session.workspaceId),
   );
-  const approvals = listCompanionApprovals();
+  const approvals = listPendingApprovalRequests();
   const pendingApprovals = enrichMobileApprovalRequests(approvals, activeWorkspace, activeSessions);
   const threads = listMobileChatThreads(settings, activeSessions, approvals);
   const recentRuns = activeWorkspace ? listAgentRuns(activeWorkspace.id, 8) : [];
@@ -2108,12 +2132,12 @@ function requireDriveWorkspace(workspaceId: string | undefined): string {
 
 export function getDriveVoiceStatus(workspaceId: string, canSave: boolean): DriveVoiceStatus {
   requireDriveWorkspace(workspaceId);
-  const sessions = listCompanionSessions().filter((s) => s.workspaceId === workspaceId);
+  const sessions = listActiveCodexSessions().filter((s) => s.workspaceId === workspaceId);
   const ids = new Set(sessions.map((s) => s.id));
   const requests = new Set<string>();
   const blocked = new Set<string>();
   let desktop = 0;
-  for (const approval of listCompanionApprovals()) {
+  for (const approval of listPendingApprovalRequests()) {
     if (!ids.has(approval.sessionId)) continue;
     const id = approvalId(approval.sessionId, approval.requestKey);
     if (requests.has(id)) continue;
@@ -2226,7 +2250,7 @@ export function pauseMeshCarPlaySession(sessionId: string): { ok: true } {
 }
 
 export function pauseAllMeshCarPlaySessions(): { ok: true } {
-  const sessions = listCompanionSessions();
+  const sessions = listActiveCodexSessions();
   if (sessions.length === 0) return { ok: true };
   for (const session of sessions) interruptTurn(session.id);
   pushCompanionNotification(
@@ -2296,10 +2320,13 @@ export async function startMeshCarPlayHandover(input: {
   if (input.workspaceId !== undefined && input.workspaceId.length > 128) {
     throw new Error('Workspace id is invalid.');
   }
-  const result = await startMobileWorkflow({
-    actionId: 'ship-handoff',
-    workspaceId: input.workspaceId ?? getSettings().activeWorkspaceId ?? undefined,
-  });
+  const result = await startMobileWorkflow(
+    {
+      actionId: 'ship-handoff',
+      workspaceId: input.workspaceId ?? getSettings().activeWorkspaceId ?? undefined,
+    },
+    { source: 'mesh-carplay' },
+  );
   pushCompanionNotification(
     'handover',
     'Handover started',
@@ -2318,42 +2345,44 @@ export function listCarPlayApprovalRequests(): CarPlayApprovalRequest[] {
       .map((item) => `${item.session_id}:${item.request_key}`),
   );
 
-  return overview.pendingApprovals.map((approval) => {
-    const policy = buildApprovalPolicy(approval);
-    const session = overview.activeSessions.find(
-      (candidate) => candidate.id === approval.sessionId,
-    );
-    const workspace =
-      session?.workspaceId && overview.activeWorkspace?.id === session.workspaceId
-        ? overview.activeWorkspace
-        : overview.activeWorkspace;
-    const repo = session?.repoId
-      ? workspace?.repos.find((candidate) => candidate.id === session.repoId)
-      : undefined;
-    const id = approvalId(approval.sessionId, approval.requestKey);
+  return overview.pendingApprovals
+    .filter((approval) => !approval.oneTime)
+    .map((approval) => {
+      const policy = buildApprovalPolicy(approval);
+      const session = overview.activeSessions.find(
+        (candidate) => candidate.id === approval.sessionId,
+      );
+      const workspace =
+        session?.workspaceId && overview.activeWorkspace?.id === session.workspaceId
+          ? overview.activeWorkspace
+          : overview.activeWorkspace;
+      const repo = session?.repoId
+        ? workspace?.repos.find((candidate) => candidate.id === session.repoId)
+        : undefined;
+      const id = approvalId(approval.sessionId, approval.requestKey);
 
-    return {
-      ...approval,
-      id,
-      title:
-        approval.kind === 'command'
-          ? 'Command approval'
-          : approval.kind === 'file_change'
-            ? 'File change approval'
-            : 'Permission request',
-      workspaceId: workspace?.id,
-      workspaceName: workspace?.name,
-      repo: repo?.name ?? repo?.path ?? approval.repoName,
-      summary: policy.summary,
-      requestedAction: policy.requestedAction,
-      risk: policy.risk,
-      requiresFullReview: policy.requiresFullReview,
-      allowedSurfaces: policy.allowedSurfaces,
-      carPlayApprovable: isCarPlayApprovable(policy),
-      blockedReason: policy.blockedReason,
-      markedForLater: markedLater.has(`${approval.sessionId}:${approval.requestKey}`),
-    };
-  });
+      return {
+        ...approval,
+        id,
+        title:
+          approval.kind === 'command'
+            ? 'Command approval'
+            : approval.kind === 'file_change'
+              ? 'File change approval'
+              : 'Permission request',
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        repo: repo?.name ?? repo?.path ?? approval.repoName,
+        summary: policy.summary,
+        requestedAction: policy.requestedAction,
+        risk: policy.risk,
+        requiresFullReview: policy.requiresFullReview,
+        allowedSurfaces: policy.allowedSurfaces,
+        carPlayApprovable: isCarPlayApprovable(policy),
+        blockedReason: policy.blockedReason,
+        markedForLater: markedLater.has(`${approval.sessionId}:${approval.requestKey}`),
+      };
+    });
 }
 
 export function listCarPlaySessions(): CarPlaySessionSummary[] {
@@ -2393,8 +2422,8 @@ export function listCarPlaySessions(): CarPlaySessionSummary[] {
 
 function listMobileChatThreads(
   settings?: ReturnType<typeof getSettings>,
-  sessions = listCompanionSessions(),
-  approvals = listCompanionApprovals(),
+  sessions = listActiveCodexSessions(),
+  approvals = listPendingApprovalRequests(),
 ): MobileChatThreadSummary[] {
   if (!databaseHasTables(['chat_threads', 'chat_messages'])) {
     return sessions.map((session) => mobileThreadSummaryFromSession(session, approvals));
@@ -2460,6 +2489,7 @@ function listMobileChatThreads(
       attentionUpdatedAt: row.attention_updated_at ?? undefined,
       activeSessionId: activeSession?.id,
       activeSessionStatus: activeSession?.status,
+      ...(needsAccessRestart(activeSession) ? { restartForAccess: true } : {}),
       pendingApprovalCount: activeSession
         ? approvals.filter((approval) => approval.sessionId === activeSession.id).length
         : 0,
@@ -2503,7 +2533,11 @@ function companionThreadModel(
 ): Pick<MobileChatThreadSummary, 'model' | 'reasoningEffort'> {
   return {
     model: (saved?.model ?? defaultModelForProvider(provider, settings)) || undefined,
-    reasoningEffort: saved?.reasoningEffort ?? settings.reasoningLevel,
+    reasoningEffort: isLocalChatOnlyProvider(provider)
+      ? provider === 'muse' && saved?.model && saved.model !== 'auto'
+        ? saved.reasoningEffort
+        : undefined
+      : (saved?.reasoningEffort ?? settings.reasoningLevel),
   };
 }
 
@@ -2521,7 +2555,7 @@ export type MeshCompanionChatMessage = Omit<
 > & {
   event?: Pick<
     NonNullable<ChatMessage['event']>,
-    'type' | 'turnOutcome' | 'exitCode' | 'toolStatus'
+    'type' | 'turnOutcome' | 'turnFailure' | 'exitCode' | 'toolStatus'
   >;
   attachments?: Array<Omit<ChatAttachment, 'path'>>;
   citations?: Citation[];
@@ -2542,7 +2576,13 @@ export function readMeshCompanionThreadHistory(threadId: string): MeshCompanionC
               {
                 ...message,
                 content: activity.turnOutcome === 'failed' ? 'Run failed' : 'Run interrupted',
-                event: { type: activity.type, turnOutcome: activity.turnOutcome },
+                event: {
+                  type: activity.type,
+                  turnOutcome: activity.turnOutcome,
+                  ...(activity.turnFailure === 'muse-quota'
+                    ? { turnFailure: activity.turnFailure }
+                    : {}),
+                },
               },
             ];
           case 'command_exec':
@@ -3145,25 +3185,43 @@ export async function readMeshCompanionAttachmentChunk(input: {
   };
 }
 
+interface PairedChat {
+  source: string;
+  claimAttachments?: () => Promise<ChatAttachmentInput[]>;
+}
+
+async function startPairedChat(
+  input: MobileStartChatInput,
+  client: PairedChat,
+): Promise<MobileStartChatResult | { workspaceTrustRequired: MobileWorkspaceChallenge }> {
+  try {
+    return await startMobileWorkflow(input, client);
+  } catch (error) {
+    if (error instanceof WorkspaceTrustRequired) return { workspaceTrustRequired: error.challenge };
+    throw error;
+  }
+}
+
 export async function startMeshCompanionWorkflow(
   input: MobileStartChatInput,
-  claimedAttachments: ChatAttachmentInput[] = [],
-): Promise<MobileStartChatResult> {
+  sourceEnrollmentId: string,
+  claimAttachments: () => Promise<ChatAttachmentInput[]>,
+) {
   if (input.attachments?.some((attachment) => attachment.path !== undefined)) {
     throw new Error('Mesh workflow attachments must use encrypted upload references.');
   }
   validateMeshInlineAttachments(input.attachments ?? []);
-  return startMobileWorkflow({
-    ...input,
-    attachments: [...(input.attachments ?? []), ...claimedAttachments],
-  });
+  return startPairedChat(input, { source: `mesh:${sourceEnrollmentId}`, claimAttachments });
 }
 
 export async function sendMeshCompanionMessage(
   sessionId: string,
   input: MobileSendChatMessageInput,
-  claimedAttachments: ChatAttachmentInput[] = [],
-): Promise<{ accepted: true; sessionId: string }> {
+  claimAttachments: () => Promise<ChatAttachmentInput[]>,
+): Promise<
+  | { accepted: true; sessionId: string }
+  | { accepted: false; sessionId: string; restartForAccess: true }
+> {
   if (!input.message?.trim() || input.message.length > 32_000) {
     throw new Error('A bounded non-empty message is required.');
   }
@@ -3175,12 +3233,10 @@ export async function sendMeshCompanionMessage(
     (candidate) => candidate.activeSessionId === sessionId,
   );
   if (thread === undefined) throw new Error('This session has no active companion thread.');
-  const usedId = await sendMobileMessage(thread.id, {
-    ...input,
-    sessionId,
-    attachments: [...(input.attachments ?? []), ...claimedAttachments],
-  });
-  return { accepted: true, sessionId: usedId };
+  // A negative receipt distinguishes this safe retry from an interrupted delivery.
+  if (thread.restartForAccess) return { accepted: false, sessionId, restartForAccess: true };
+  await sendMobileMessage(thread.id, { ...input, sessionId }, claimAttachments);
+  return { accepted: true, sessionId };
 }
 
 export function resolveMeshCompanionApproval(
@@ -3188,6 +3244,7 @@ export function resolveMeshCompanionApproval(
   requestKey: string,
   decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel',
   optionId?: string,
+  reviewId?: string,
 ): { ok: true } {
   if (
     sessionId.length > 256 ||
@@ -3196,7 +3253,7 @@ export function resolveMeshCompanionApproval(
   ) {
     throw new Error('Approval request is invalid.');
   }
-  resolveMobileApproval(sessionId, requestKey, decision, optionId);
+  resolveMobileApproval(sessionId, requestKey, decision, optionId, reviewId);
   return { ok: true };
 }
 
@@ -3208,26 +3265,7 @@ export function interruptMeshCompanionSession(sessionId: string): { ok: true } {
 }
 
 function interruptCompanionTurn(sessionId: string): void {
-  assertCompanionSessionProvider(sessionId);
   interruptTurn(sessionId);
-}
-
-function listCompanionSessions() {
-  return listActiveCodexSessions().filter(
-    (session) => !isDesktopChatOnlyProvider(session.provider),
-  );
-}
-
-function listCompanionApprovals() {
-  return listPendingApprovalRequests().filter(
-    (request) => !isDesktopChatOnlyProvider(getCodexSession(request.sessionId)?.provider),
-  );
-}
-
-function assertCompanionSessionProvider(sessionId: string): void {
-  const provider = getCodexSession(sessionId)?.provider;
-  if (isDesktopChatOnlyProvider(provider))
-    throw new Error(`${agentProviderLabel(provider)} supports local Desktop chat only.`);
 }
 
 export function openMeshCompanionDesktop(): { opened: true } {
@@ -3260,6 +3298,7 @@ function mobileThreadSummaryFromSession(
     updatedAt: session.startedAt,
     activeSessionId: session.id,
     activeSessionStatus: session.status,
+    ...(needsAccessRestart(session) ? { restartForAccess: true } : {}),
     pendingApprovalCount,
     provider: session.provider,
   };
@@ -3284,11 +3323,93 @@ function exceedsThreadAccess(session: CodexSession, threadId: string): boolean {
   return Boolean(limit && current && constrainPermissionMode(current, limit) !== current);
 }
 
-/** Returns the session that took the message, which is new when access had to be reissued. */
+function needsAccessRestart(session: CodexSession | undefined): boolean {
+  return (
+    session?.status === 'ready' &&
+    !!session.appThreadId &&
+    exceedsThreadAccess(session, session.appThreadId)
+  );
+}
+
+function checkInteractiveTurn(
+  provider: AgentProvider | undefined,
+  input: MobileSendChatMessageInput,
+) {
+  if (!isLocalChatOnlyProvider(provider)) return;
+  if ('actionId' in input && input.actionId)
+    throw new Error('Choose an interactive chat for this provider.');
+  if (input.collaborationMode && input.collaborationMode !== 'default')
+    throw new Error(
+      `${agentProviderLabel(provider)} supports Build only. Choose a different agent for Plan.`,
+    );
+  if (
+    provider === 'agy' &&
+    ((input.model?.trim() && input.model.trim() !== 'auto') || input.reasoningEffort)
+  )
+    throw new Error('Antigravity selects its own model and reasoning level.');
+}
+
+function mobileAccess(provider: AgentProvider, limit?: CodexMode): CodexMode {
+  const configured = getSettings().codexMode ?? 'on-request';
+  const mode = limit ? constrainPermissionMode(configured, limit) : configured;
+  if (!isLocalChatOnlyProvider(provider)) return mode;
+  if (mode === 'read-only' || mode === 'workspace-auto')
+    throw new Error(
+      `${agentProviderLabel(provider)} cannot enforce ${mode} access. Choose a different agent or select on-request on your computer.`,
+    );
+  return 'on-request';
+}
+
+function prepareMobileStart(
+  provider: AgentProvider,
+  personaId: string,
+  mode: CodexMode,
+  repoPaths: string[],
+  repoIds: string[],
+  workspaceId: string | undefined,
+  input: MobileStartChatInput,
+  client?: PairedChat,
+) {
+  if (isLocalChatOnlyProvider(provider)) {
+    if (!repoIds.length || (provider === 'muse' && repoIds.length !== 1))
+      throw new Error('Select one repository to chat with this agent.');
+    if (resolvePersonaCodexPolicy(mode, personaId).sandbox === 'read-only')
+      throw new Error('Choose a persona that allows edits for this agent.');
+  }
+  if (!client) return undefined;
+  // A workspace chat with no repositories uses an app-owned directory, never a user checkout.
+  if (!repoIds.length) {
+    if (input.workspaceTrust?.token !== undefined)
+      throw new Error('The checkout changed. Refresh and try again.');
+    return undefined;
+  }
+  return authorizeCompanionWorkspace(
+    {
+      provider,
+      repoId: repoIds[0],
+      cwd: repoPaths[0],
+      readOnly: resolvePersonaCodexPolicy(mode, personaId).sandbox === 'read-only',
+    },
+    client.source,
+    { workspaceId, repoIds, threadId: input.threadId, workspaceTrust: input.workspaceTrust },
+  );
+}
+
+// A cancelled trust prompt must leave a one-shot Mesh upload available for the confirmed start.
+async function withClaimedAttachments(
+  input: MobileStartChatInput,
+  claim?: PairedChat['claimAttachments'],
+) {
+  if (!claim) return input.attachments ?? [];
+  return [...(input.attachments ?? []), ...(await claim())];
+}
+
+/** A steer is addressed to exactly one session. Only a thread continuation may replace it. */
 async function sendMobileMessage(
   threadId: string,
   input: MobileSendChatMessageInput,
-): Promise<string> {
+  claimAttachments?: PairedChat['claimAttachments'],
+): Promise<void> {
   const message = input.message;
   if (!message?.trim()) throw new Error('Message is required.');
   const targetSessionId =
@@ -3300,25 +3421,39 @@ async function sendMobileMessage(
   }
   if (session.appThreadId && session.appThreadId !== threadId)
     throw new Error('That agent belongs to a different thread. Refresh and try again.');
-  assertCompanionSessionProvider(targetSessionId);
+  checkInteractiveTurn(session.provider, input);
+  if (isLocalChatOnlyProvider(session.provider)) {
+    resolveCompanionProvider(session.provider);
+    assertCodexSessionScope(targetSessionId);
+    mobileAccess(session.provider, getChatThreadAccessLimit(threadId));
+  }
   if (exceedsThreadAccess(session, threadId)) {
     if (session.status !== 'ready' && session.status !== 'error')
       throw new Error(
         'Access for this thread was reduced on your computer. Stop the run, then send again.',
       );
-    await stopSessionAndWait(targetSessionId);
-    const restarted = await startMobileWorkflow({
-      ...input,
-      threadId,
-      provider: session.provider,
-    });
-    return restarted.session.id;
+    throw new Error('Access changed on your computer. Refresh the thread and try again.');
   }
   const thread = getChatThread(threadId);
   // Delivery receipts name the request, so the saved message must share its id.
   const messageId = randomUUID();
   const timestamp = new Date().toISOString();
-  const attachments = prepareChatAttachments(input.attachments ?? []);
+  const attachments = prepareChatAttachments(
+    claimAttachments
+      ? await withClaimedAttachments(input, claimAttachments)
+      : (input.attachments ?? []),
+  );
+  if (claimAttachments) {
+    const latest = getCodexSession(targetSessionId);
+    if (
+      !latest ||
+      (latest.appThreadId ?? latest.id) !== threadId ||
+      latest.status !== session.status ||
+      exceedsThreadAccess(latest, threadId)
+    )
+      throw new Error('The thread changed during upload. Refresh and send again.');
+    assertCodexSessionScope(targetSessionId);
+  }
   if (thread) {
     saveCompanionMessage(threadId, session.repoId ?? null, session, {
       id: messageId,
@@ -3334,8 +3469,7 @@ async function sendMobileMessage(
   const options = {
     collaborationMode: input.collaborationMode,
     companion: true,
-    reasoningEffort:
-      input.reasoningEffort ?? savedSelection(thread, session.provider)?.reasoningEffort,
+    reasoningEffort: companionEffort(input, thread, session.provider),
     model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
   };
   // A second prompt must not compete with the running turn: guide Codex, queue the others.
@@ -3379,11 +3513,11 @@ async function sendMobileMessage(
     'mobile',
   );
   emitCompanionEvent('sessions');
-  return targetSessionId;
 }
 
 export async function startMobileWorkflow(
   input: MobileStartChatInput,
+  client?: PairedChat,
 ): Promise<MobileStartChatResult> {
   const action = input.actionId
     ? QUICK_ACTIONS.find((candidate) => candidate.id === input.actionId)
@@ -3395,10 +3529,12 @@ export async function startMobileWorkflow(
   const message = input.message?.trim() || action?.prompt;
   if (!message) throw new Error('Message is required.');
 
-  if (input.threadId !== undefined) return continueMobileThread(input.threadId, input, message);
+  if (input.threadId !== undefined)
+    return continueMobileThread(input.threadId, input, message, client);
 
   const settings = getSettings();
   const provider = resolveCompanionProvider(input.provider);
+  checkInteractiveTurn(provider, input);
   const model = companionModel(provider, input.model);
   const activeWorkspaceId = settings.activeWorkspaceId;
   const targetWorkspaceId = input.workspaceId ?? activeWorkspaceId;
@@ -3425,11 +3561,24 @@ export async function startMobileWorkflow(
   // The window reports workspace defaults as it opens. A headless host has no window or defaults.
   if (!hasDesktopReportedAccess() && !isAutomationDaemonMode())
     throw new Error('Mezair is still starting on your computer. Try again in a moment.');
-  const accessLimit = workspace ? getWorkspaceAccessLimit(workspace.id) : undefined;
-
+  const access = () =>
+    mobileAccess(provider, workspace ? getWorkspaceAccessLimit(workspace.id) : undefined);
   const personaId = input.personaId?.trim() || action?.personaId || 'coder';
   const title = input.title?.trim() || action?.title || titleFromMessage(message);
-  const attachments = prepareChatAttachments(input.attachments ?? []);
+  const companionConfirmation = prepareMobileStart(
+    provider,
+    personaId,
+    access(),
+    repoPaths,
+    repoIds,
+    workspace?.id,
+    input,
+    client,
+  );
+  const attachments = prepareChatAttachments(
+    await withClaimedAttachments(input, client?.claimAttachments),
+  );
+  const codexMode = access();
   const thread = createChatThread({
     workspaceId: workspace?.id ?? null,
     personaId,
@@ -3443,9 +3592,8 @@ export async function startMobileWorkflow(
       threadId: thread.id,
       provider,
       model,
-      ...(accessLimit && {
-        codexMode: constrainPermissionMode(settings.codexMode ?? 'on-request', accessLimit),
-      }),
+      codexMode,
+      companionConfirmation,
       workspace: workspace ? { workspaceId: workspace.id } : undefined,
     });
   } catch (err) {
@@ -3504,6 +3652,25 @@ function savedSelection(
   return thread?.modelSelection?.provider === provider ? thread?.modelSelection : undefined;
 }
 
+/** Effort belongs to a single model. In particular, Muse's CLI default takes no override. */
+function companionEffort(
+  input: MobileSendChatMessageInput,
+  thread: Pick<ChatThread, 'modelSelection'> | null,
+  provider: AgentProvider | undefined,
+) {
+  const saved = savedSelection(thread, provider);
+  const requested = input.model?.trim();
+  if (
+    provider === 'agy' ||
+    (provider === 'muse' && (requested || saved?.model || 'auto') === 'auto')
+  )
+    return undefined;
+  return (
+    input.reasoningEffort ??
+    (!requested || requested === saved?.model ? saved?.reasoningEffort : undefined)
+  );
+}
+
 /** ACP agents must not inherit the Codex model from Settings. */
 function companionModel(
   provider: AgentProvider | undefined,
@@ -3521,6 +3688,7 @@ async function continueMobileThread(
   threadId: string,
   input: MobileStartChatInput,
   message: string,
+  client?: PairedChat,
 ): Promise<MobileStartChatResult> {
   const thread = typeof threadId === 'string' ? getChatThread(threadId) : null;
   if (!thread || thread.temporary)
@@ -3530,18 +3698,25 @@ async function continueMobileThread(
   if (input.workspaceId !== undefined && input.workspaceId !== thread.workspaceId)
     throw new Error('This thread belongs to a different workspace. Refresh and try again.');
 
-  const live = listCompanionSessions().find((session) => session.appThreadId === threadId);
+  const live = listActiveCodexSessions().find((session) => session.appThreadId === threadId);
   const binding = getChatThreadProviderBinding(threadId);
   const summaryProvider = listMobileChatThreads().find((item) => item.id === threadId)?.provider;
   const previous =
     live?.provider ?? thread.modelSelection?.provider ?? binding?.provider ?? summaryProvider;
-  const provider = resolveCompanionProvider(
-    input.provider ?? (isDesktopChatOnlyProvider(previous) ? undefined : previous),
-  );
+  const provider = resolveCompanionProvider(input.provider ?? previous);
+  checkInteractiveTurn(provider, input);
 
-  if (live && live.provider === provider && live.status !== 'error') {
-    const usedId = await sendMobileMessage(threadId, { ...input, message, sessionId: live.id });
-    return mobileStartResult(threadId, getCodexSession(usedId) ?? live, message);
+  if (live && live.provider === provider && live.status !== 'error' && !needsAccessRestart(live)) {
+    if (input.workspaceTrust?.token !== undefined)
+      throw new Error(
+        'This session changed during confirmation. Review the thread and send again.',
+      );
+    await sendMobileMessage(
+      threadId,
+      { ...input, message, sessionId: live.id },
+      client?.claimAttachments,
+    );
+    return mobileStartResult(threadId, getCodexSession(live.id) ?? live, message);
   }
   if (live && live.status !== 'ready' && live.status !== 'error')
     throw new Error('Stop the running agent before handing this thread to another provider.');
@@ -3550,21 +3725,45 @@ async function continueMobileThread(
     resolveReviewRepairPaths(threadId, thread.repoIds) ?? threadRepoPaths(thread.repoIds);
   if (repoPaths.length !== thread.repoIds.length)
     throw new Error('A repository in this thread is unavailable. Reconnect it on your computer.');
-  const attachments = prepareChatAttachments(input.attachments ?? []);
+  const access = () =>
+    mobileAccess(
+      provider,
+      thread.purpose === 'side-question' ? 'read-only' : getChatThreadAccessCeiling(threadId),
+    );
+  const companionConfirmation = prepareMobileStart(
+    provider,
+    thread.personaId,
+    access(),
+    repoPaths,
+    thread.repoIds,
+    thread.workspaceId ?? undefined,
+    input,
+    client && { ...client, source: JSON.stringify([client.source, live?.id]) },
+  );
+  const attachments = prepareChatAttachments(
+    client?.claimAttachments
+      ? await withClaimedAttachments(input, client?.claimAttachments)
+      : (input.attachments ?? []),
+  );
+  // Uploads can finish after Desktop has started a different turn. Do not interrupt it.
+  if (client?.claimAttachments) {
+    const current = listActiveCodexSessions().find((s) => s.appThreadId === threadId);
+    if (current?.id !== live?.id || current?.status !== live?.status)
+      throw new Error('The thread changed during upload. Refresh and send again.');
+    access();
+  }
   const saved = savedSelection(thread, provider);
   const model = companionModel(provider, input.model ?? saved?.model);
   if (live) await stopSessionAndWait(live.id);
   // The desktop window owns per-thread access, so never exceed what it last chose. Read it
   // here: startSession fences later changes, and nothing may be awaited in between.
-  const codexMode = constrainPermissionMode(
-    getSettings().codexMode ?? 'on-request',
-    getChatThreadAccessCeiling(threadId),
-  );
+  const codexMode = access();
   const session = await startSession(repoPaths, thread.repoIds, thread.personaId, {
     threadId,
     provider,
     model,
     codexMode,
+    companionConfirmation,
     providerThreadId: binding?.provider === provider ? binding.providerThreadId : undefined,
     workspace: thread.workspaceId ? { workspaceId: thread.workspaceId } : undefined,
   });
@@ -3620,8 +3819,7 @@ async function runMobileTurn(turn: {
     sessionId: session.id,
     threadId: thread.id,
   });
-  const reasoningEffort =
-    input.reasoningEffort ?? savedSelection(thread, session.provider)?.reasoningEffort;
+  const reasoningEffort = companionEffort(input, thread, session.provider);
   if (session.provider)
     saveThreadModel(thread.id, session.id, {
       provider: session.provider,
@@ -4478,13 +4676,26 @@ function resolveMobileApproval(
   requestKey: string,
   decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel' | undefined,
   optionId?: string,
+  reviewId?: string,
 ): void {
-  assertCompanionSessionProvider(sessionId);
   if (!decision) throw new Error('Approval decision is required.');
   const approval = listPendingApprovalRequests().find(
     (candidate) => candidate.sessionId === sessionId && candidate.requestKey === requestKey,
   );
   if (!approval) throw new Error('Approval request is no longer active.');
+  if (approval.oneTime && decision !== 'decline' && decision !== 'cancel') {
+    if (
+      decision !== 'accept' ||
+      !reviewId ||
+      reviewId !== approval.oneTime.reviewId ||
+      optionId !== undefined ||
+      buildApprovalPolicy(approval).requiresFullReview
+    )
+      throw new Error('Review the current one-time request on your phone or computer.');
+    const session = getCodexSession(sessionId);
+    if (!session?.appThreadId || exceedsThreadAccess(session, session.appThreadId))
+      throw new Error('This session no longer has access. Refresh the thread.');
+  }
   if (optionId === undefined) {
     resolveApproval(sessionId, approval.requestId, decision);
   } else {

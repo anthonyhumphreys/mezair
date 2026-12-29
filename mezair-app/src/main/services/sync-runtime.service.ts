@@ -82,6 +82,7 @@ import type {
   ChatAttachmentInput,
   CarPlayNoteRequest,
   MobileSendChatMessageInput,
+  MobileChatAnswer,
   MobileStartChatInput,
 } from '../../shared/types.js';
 import {
@@ -1301,7 +1302,22 @@ async function dispatchMeshHostOperationOnce(
       await refreshCompanionProviders();
     }
     const overview = getMeshCompanionOverview(workspaceId);
-    if (input.principal.kind !== 'dashboard') return snapshotResponse(overview, payload);
+    if (input.principal.kind !== 'dashboard') {
+      if (input.principal.tier === 'steer') {
+        const { listCompanionQuestions } = await import('./companion-questions.js');
+        overview.pendingQuestions = listCompanionQuestions(
+          overview.activeSessions.filter(
+            (session) =>
+              (!input.scope.workspaceIds.length ||
+                (session.workspaceId && input.scope.workspaceIds.includes(session.workspaceId))) &&
+              (!input.scope.repositoryIds.length ||
+                (session.repoIds?.length &&
+                  session.repoIds.every((id) => input.scope.repositoryIds.includes(id)))),
+          ),
+        );
+      }
+      return snapshotResponse(overview, payload);
+    }
     const scopedWorkspaceId = workspaceId;
     if (scopedWorkspaceId === undefined) throw new Error('Dashboard workspace is required.');
     if (overview.activeWorkspace?.id !== scopedWorkspaceId) {
@@ -1518,7 +1534,7 @@ async function dispatchMeshHostOperationOnce(
       return executeDashboardGrantMachineCommand(scope, input.principal.grantId, payload);
     }
     if (isRecord(payload) && !('requestedTarget' in payload)) {
-      requireMeshEnrollmentPrincipal(input, 'steer');
+      const principal = requireMeshEnrollmentPrincipal(input, 'steer');
       const mobileInput = omitMeshAttachmentClaim(payload) as MobileStartChatInput;
       const companion = await import('./mobile-companion.service.js');
       if (mobileInput.threadId !== undefined) {
@@ -1532,16 +1548,21 @@ async function dispatchMeshHostOperationOnce(
       if (mobileInput.attachments?.some((attachment) => attachment.path !== undefined)) {
         throw new Error('Mesh workflow attachments must use encrypted upload references.');
       }
-      const { claimedAttachments, batchId } = await claimMeshCompanionAttachments(input, payload);
-      const fileAttachments = await resolveMeshFileMentions(
-        input,
-        payload,
-        mobileInput.workspaceId,
+      let batchId: string | undefined;
+      const result = await companion.startMeshCompanionWorkflow(
+        mobileInput,
+        principal.sourceEnrollmentId,
+        async () => {
+          const fileAttachments = await resolveMeshFileMentions(
+            input,
+            payload,
+            mobileInput.workspaceId,
+          );
+          const claim = await claimMeshCompanionAttachments(input, payload);
+          batchId = claim.batchId;
+          return [...claim.claimedAttachments, ...fileAttachments];
+        },
       );
-      const result = await companion.startMeshCompanionWorkflow(mobileInput, [
-        ...claimedAttachments,
-        ...fileAttachments,
-      ]);
       return { ...result, ...(batchId === undefined ? {} : { batchId }) };
     }
     if (
@@ -1577,11 +1598,13 @@ async function dispatchMeshHostOperationOnce(
     ) {
       requireMeshEnrollmentPrincipal(input, 'approve');
       const { resolveMeshCompanionApproval } = await import('./mobile-companion.service.js');
+      await assertCompanionSessionScope(input, payload['sessionId']);
       return resolveMeshCompanionApproval(
         payload['sessionId'],
         payload['requestKey'],
         payload['decision'],
         typeof payload['optionId'] === 'string' ? payload['optionId'] : undefined,
+        typeof payload['reviewId'] === 'string' ? payload['reviewId'] : undefined,
       );
     }
     if (
@@ -1614,6 +1637,7 @@ async function dispatchMeshHostOperationOnce(
     if (isRecord(payload) && typeof payload['sessionId'] === 'string') {
       requireMeshEnrollmentPrincipal(input, 'steer');
       const { interruptMeshCompanionSession } = await import('./mobile-companion.service.js');
+      await assertCompanionSessionScope(input, payload['sessionId']);
       return interruptMeshCompanionSession(payload['sessionId']);
     }
     if (!isRecord(payload) || typeof payload['jobId'] !== 'string') {
@@ -1627,6 +1651,20 @@ async function dispatchMeshHostOperationOnce(
     if (input.principal.kind === 'dashboard' && isBrowserWorkspaceCommandEnvelope(payload)) {
       assertDashboardCommandScope(input.scope, payload, 'workspace-write');
       return executeDashboardGrantMachineCommand(scope, input.principal.grantId, payload);
+    }
+    if (isRecord(payload) && 'questionAnswer' in payload) {
+      requireMeshEnrollmentPrincipal(input, 'steer');
+      const answer = payload['questionAnswer'];
+      if (
+        !isRecord(answer) ||
+        typeof answer['threadId'] !== 'string' ||
+        typeof answer['sessionId'] !== 'string'
+      )
+        throw new Error('A question response must name its thread and session.');
+      const { getMeshCompanionThreadAccess } = await import('./mobile-companion.service.js');
+      const { answerCompanionQuestion } = await import('./companion-questions.js');
+      assertMobileThreadScope(input, {}, getMeshCompanionThreadAccess(answer['threadId']));
+      return answerCompanionQuestion(answer as unknown as MobileChatAnswer);
     }
     if (
       !isRecord(payload) ||
@@ -1650,16 +1688,22 @@ async function dispatchMeshHostOperationOnce(
     assertMeshWorkspaceAccess(input, thread.workspaceId);
     if (
       input.scope.repositoryIds.length > 0 &&
-      thread.repoIds.some((repoId) => !input.scope.repositoryIds.includes(repoId))
+      (!thread.repoIds.length ||
+        thread.repoIds.some((repoId) => !input.scope.repositoryIds.includes(repoId)))
     ) {
       throw new Error('This session is outside the Mesh repository scope.');
     }
-    const { claimedAttachments, batchId } = await claimMeshCompanionAttachments(input, payload);
-    const fileAttachments = await resolveMeshFileMentions(input, payload, thread.workspaceId);
-    const result = await companion.sendMeshCompanionMessage(payload['sessionId'], mobileInput, [
-      ...claimedAttachments,
-      ...fileAttachments,
-    ]);
+    let batchId: string | undefined;
+    const result = await companion.sendMeshCompanionMessage(
+      payload['sessionId'],
+      mobileInput,
+      async () => {
+        const fileAttachments = await resolveMeshFileMentions(input, payload, thread.workspaceId);
+        const claim = await claimMeshCompanionAttachments(input, payload);
+        batchId = claim.batchId;
+        return [...claim.claimedAttachments, ...fileAttachments];
+      },
+    );
     return { ...result, ...(batchId === undefined ? {} : { batchId }) };
   }
   if (input.operation === 'command.prepare-attachments') {
@@ -1841,6 +1885,24 @@ function requireMeshWorkspaceForMutation(
   throw new Error('Choose a workspace within the Mesh scope.');
 }
 
+async function assertCompanionSessionScope(input: MeshHostOperationInput, sessionId: string) {
+  if (!input.scope.workspaceIds.length && !input.scope.repositoryIds.length) return;
+  const { getCodexSession } = await import('./codex-session.service.js');
+  const session = getCodexSession(sessionId);
+  if (input.scope.repositoryIds.length && !session?.repoIds?.length && !session?.repoId)
+    throw new Error('Unknown repository scope for this session.');
+  assertMobileThreadScope(
+    input,
+    {},
+    session
+      ? {
+          workspaceId: session.workspaceId,
+          repoIds: session.repoIds ?? (session.repoId ? [session.repoId] : []),
+        }
+      : null,
+  );
+}
+
 function assertMobileWorkflowScope(
   input: MeshHostOperationInput,
   workflow: MobileStartChatInput,
@@ -1865,7 +1927,8 @@ function assertMobileWorkflowScope(
   }
   if (
     input.scope.repositoryIds.length > 0 &&
-    workflow.repoIds?.some((repoId) => !input.scope.repositoryIds.includes(repoId))
+    ((!workflow.threadId && !workflow.repoIds?.length) ||
+      workflow.repoIds?.some((repoId) => !input.scope.repositoryIds.includes(repoId)))
   ) {
     throw new Error('Workflow repositories are outside the Mesh scope.');
   }
@@ -1888,7 +1951,8 @@ export function assertMobileThreadScope(
       (thread.workspaceId === undefined ||
         !input.scope.workspaceIds.includes(thread.workspaceId))) ||
     (input.scope.repositoryIds.length > 0 &&
-      thread.repoIds.some((repoId) => !input.scope.repositoryIds.includes(repoId)))
+      (!thread.repoIds.length ||
+        thread.repoIds.some((repoId) => !input.scope.repositoryIds.includes(repoId))))
   ) {
     throw new Error('This thread is outside the Mesh scope.');
   }
@@ -5043,7 +5107,8 @@ export async function refreshSessionForOneShot(): Promise<void> {
   if (runtimeAccessToken() !== null) return;
   await runSessionRefresh();
   if (sessionExpired) throw new Error('Sync session expired; sign in again.');
-  if (runtimeAccessToken() === null) throw new Error(lastError ?? 'Unable to refresh Sync session.');
+  if (runtimeAccessToken() === null)
+    throw new Error(lastError ?? 'Unable to refresh Sync session.');
 }
 
 /**

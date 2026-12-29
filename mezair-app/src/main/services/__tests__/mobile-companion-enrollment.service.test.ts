@@ -477,6 +477,33 @@ describe('per-enrollment host policy', () => {
     });
   });
 
+  it('decodes real request keys exactly once and requires steering to answer questions', async () => {
+    const { listPendingApprovalRequests, resolveApproval } =
+      await import('../codex-session.service.js');
+    const key = 's-1:string:a/b%2Fc';
+    vi.mocked(listPendingApprovalRequests).mockReturnValueOnce([
+      {
+        sessionId: 's-1',
+        requestKey: key,
+        requestId: 'a/b%2Fc',
+        kind: 'permissions',
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    const result = await api(`/api/approvals/s-1/${encodeURIComponent(key)}/resolve`, {
+      method: 'POST',
+      token: PAIRED_TOKEN,
+      body: { decision: 'decline' },
+    });
+    expect(result.status).toBe(200);
+    expect(resolveApproval).toHaveBeenCalledWith('s-1', 'a/b%2Fc', 'decline');
+    await api('/api/chat/threads', { token: ENROLLMENT_TOKEN });
+    setCompanionEnrollmentPolicy('enr-phone', 'approve');
+    expect(
+      (await api('/api/chat/answer', { method: 'POST', token: ENROLLMENT_TOKEN, body: {} })).status,
+    ).toBe(403);
+  });
+
   it('gates observe/approve/steer by cumulative tier', async () => {
     // Pend the enrollment.
     await api('/api/chat/threads', { token: ENROLLMENT_TOKEN });

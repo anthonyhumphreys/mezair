@@ -6,11 +6,16 @@ WidgetKit live snapshots, and the generated watchOS target.
 ## What It Does
 
 - Pair with the desktop Mobile Companion server by QR code or manual token.
-- Review and resolve Codex approvals without opening the desktop app.
+- Answer agent questions and review eligible commands in Inbox.
+- Select Muse Code or Antigravity for interactive Build chats on a connected Desktop.
+  Enable the CLI under Additional providers on the computer. Muse needs an active
+  subscription and one repository. Antigravity uses its CLI-selected model.
+- Confirm new Muse checkouts and writable Codex projects on the requesting phone.
+  Desktop rechecks checkout identity before launch. Tool approvals remain separate.
 - Refresh from the desktop companion event stream when available, with foreground polling fallback.
 - Launch one-tap workspace workflows: status sweep, code review, missing-test hunt, and ship handoff.
 - Send custom prompts into the active workspace from the phone.
-- Continue, summarise, or interrupt active desktop Codex sessions.
+- Continue, summarise, or interrupt active Desktop chat sessions.
 - Open the desktop app from the companion when a full-screen review is needed.
 - Publish WidgetKit command-deck snapshots with workflow health, approval/session counts, and
   launch links for status sweep, review, test hunt, and handoff.

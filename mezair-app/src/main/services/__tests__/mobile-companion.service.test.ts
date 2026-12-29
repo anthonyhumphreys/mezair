@@ -35,6 +35,8 @@ import {
   followUpTurn,
   getCodexSession,
   listActiveCodexSessions,
+  listPendingApprovalRequests,
+  resolveApproval,
   sendMessage,
   startSession,
   stopSessionAndWait,
@@ -80,6 +82,10 @@ vi.mock('../companion-events.service.js', () => ({
 }));
 
 vi.mock('../codex-session.service.js', () => ({
+  resolvePersonaCodexPolicy: vi.fn((mode: string) => ({
+    sandbox: mode === 'read-only' ? 'read-only' : 'workspace-write',
+  })),
+  assertCodexSessionScope: vi.fn(),
   followUpTurn: vi.fn(async () => ({ status: 'queued' })),
   getCodexSession: vi.fn(),
   getCodexSessionModel: vi.fn(() => null),
@@ -111,9 +117,13 @@ import {
   buildMobileWorkQueue,
   buildWorkflowDigest,
   getMeshCompanionOverview,
+  listMeshCompanionChatThreads,
   readMeshCompanionThreadHistory,
   resolveMeshCompanionFileMentions,
+  resolveMeshCompanionApproval,
   resolveMobileActiveWorkspace,
+  sendMeshCompanionMessage,
+  startMeshCompanionWorkflow,
   startMobileWorkflow,
 } from '../mobile-companion.service.js';
 
@@ -291,14 +301,23 @@ describe('mesh companion history projection', () => {
         ...base,
         id: 'failed',
         content: 'turn_outcome',
-        event: { type: 'turn_outcome', turnOutcome: 'failed' },
+        event: {
+          type: 'turn_outcome',
+          turnOutcome: 'failed',
+          turnFailure: 'muse-quota',
+          errorMessage: 'private',
+        },
       },
     ]);
     const rows = readMeshCompanionThreadHistory('thread-1');
     expect(rows[0].event).toEqual({ type: 'command_exec', exitCode: 1 });
     expect(rows.at(-3)?.event).toEqual({ type: 'tool_call', toolStatus: 'failed' });
     expect(rows.at(-2)?.content).toBe(content);
-    expect(rows.at(-1)?.event?.turnOutcome).toBe('failed');
+    expect(rows.at(-1)?.event).toEqual({
+      type: 'turn_outcome',
+      turnOutcome: 'failed',
+      turnFailure: 'muse-quota',
+    });
     expect(Buffer.from(JSON.stringify(rows)).toString('base64').length).toBeLessThan(512 * 1024);
   });
 
@@ -568,6 +587,196 @@ describe('companion task start and continuation', () => {
     dbMock.prepare = null;
   });
 
+  it('confirms the exact Muse checkout on the initiating phone before consuming uploads or creating a thread', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'mobile-muse-'));
+    try {
+      vi.mocked(getWorkspace).mockReturnValue({
+        ...workspace,
+        repos: [{ ...workspace.repos[0], path: root }],
+      });
+      const claim = vi.fn(async () => []);
+      const input = {
+        provider: 'muse' as const,
+        message: 'Hello',
+        model: 'spark',
+        reasoningEffort: 'high' as const,
+        workspaceTrust: { version: 1 as const },
+      };
+      const first = await startMeshCompanionWorkflow(input, 'phone', claim);
+      if (!('workspaceTrustRequired' in first)) throw new Error('Missing challenge');
+      expect(first.workspaceTrustRequired).toMatchObject({
+        provider: 'muse',
+        checkout: path.basename(root),
+      });
+      expect(claim).not.toHaveBeenCalled();
+      expect(createChatThread).not.toHaveBeenCalled();
+      expect(startSession).not.toHaveBeenCalled();
+      const accepted = {
+        ...input,
+        workspaceTrust: { version: 1 as const, token: first.workspaceTrustRequired.token },
+      };
+      const result = await startMeshCompanionWorkflow(accepted, 'phone', claim);
+      expect(result).toMatchObject({ thread: { provider: 'muse' } });
+      expect(claim).toHaveBeenCalledOnce();
+      const start = vi.mocked(startSession).mock.calls[0]?.[3];
+      expect(start).toMatchObject({ provider: 'muse', model: 'spark', codexMode: 'on-request' });
+      expect(
+        start?.companionConfirmation?.({
+          provider: 'muse',
+          repoId: 'repo-1',
+          cwd: root,
+          readOnly: false,
+        })?.root,
+      ).toBeTruthy();
+      expect(sendMessage).toHaveBeenCalledWith(
+        'new-session',
+        'Hello',
+        [],
+        expect.objectContaining({ companion: true, reasoningEffort: 'high', model: 'spark' }),
+      );
+      await expect(startMeshCompanionWorkflow(accepted, 'phone', claim)).rejects.toThrow('expired');
+      expect(claim).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['muse', 'agy'] as const)(
+    'keeps %s on its own thread and rejects incompatible turns before persistence',
+    async (provider) => {
+      vi.mocked(getChatThreadProviderBinding).mockReturnValue({
+        provider,
+        providerThreadId: 'native',
+      });
+      await expect(
+        startMobileWorkflow({
+          threadId: 'thread-1',
+          message: 'No plan',
+          collaborationMode: 'plan',
+        }),
+      ).rejects.toThrow('Build');
+      vi.mocked(getChatThreadAccessCeiling).mockReturnValueOnce('read-only');
+      await expect(startMobileWorkflow({ threadId: 'thread-1', message: 'Read' })).rejects.toThrow(
+        'read-only',
+      );
+      expect(saveChatEntry).not.toHaveBeenCalled();
+      expect(startSession).not.toHaveBeenCalled();
+      await startMobileWorkflow({ threadId: 'thread-1', message: 'Resume' });
+      expect(vi.mocked(startSession).mock.calls[0]?.[3]).toMatchObject({
+        provider,
+        model: 'auto',
+        providerThreadId: 'native',
+        codexMode: 'on-request',
+      });
+      sessions = [live({ provider, status: 'busy' })];
+      await expect(
+        startMobileWorkflow({ threadId: 'thread-1', actionId: 'status-sweep' }),
+      ).rejects.toThrow('interactive chat');
+      expect(followUpTurn).not.toHaveBeenCalled();
+      await startMobileWorkflow({ threadId: 'thread-1', message: 'Also' });
+      expect(followUpTurn).toHaveBeenCalledWith(
+        expect.objectContaining({ intent: 'queue' }),
+        expect.objectContaining({ companion: true }),
+      );
+      expect(startSession).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['muse', 'agy'] as const)(
+    'checks the current %s permission revision and limits approval to one low-risk command',
+    (provider) => {
+      sessions = [live({ provider, status: 'busy' })];
+      const approval = {
+        sessionId: 'old-session',
+        requestKey: 'key',
+        requestId: 'rpc',
+        createdAt: new Date().toISOString(),
+        kind: 'permissions' as const,
+        command: 'git status',
+        oneTime: { provider, reviewId: 'current' },
+      };
+      vi.mocked(listPendingApprovalRequests).mockReturnValue([approval]);
+      const decide = (id: string, decision: 'acceptForSession' | 'accept' = 'accept') =>
+        resolveMeshCompanionApproval('old-session', 'key', decision, undefined, id);
+      expect(() => decide('stale')).toThrow('current');
+      expect(() => decide('current', 'acceptForSession')).toThrow('one-time');
+      for (const command of [
+        'git status && echo hidden',
+        'pnpm test:other',
+        'git status --output=file',
+        'vitest-runner',
+        'pnpm test --watch',
+      ]) {
+        approval.command = command;
+        expect(() => decide('current')).toThrow('one-time');
+      }
+      approval.command = 'git status';
+      expect(resolveApproval).not.toHaveBeenCalled();
+      decide('current');
+      expect(resolveApproval).toHaveBeenCalledWith('old-session', 'rpc', 'accept');
+      vi.mocked(listPendingApprovalRequests).mockReturnValue([]);
+    },
+  );
+
+  it('does not transfer reasoning effort from an explicit Muse model to Auto or a new model', async () => {
+    vi.mocked(getChatThread).mockReturnValue({
+      ...thread,
+      modelSelection: { provider: 'muse', model: 'spark', reasoningEffort: 'high' },
+    });
+    sessions = [live({ provider: 'muse' })];
+    await startMobileWorkflow({ threadId: thread.id, message: 'Use auto', model: 'auto' });
+    expect(sendMessage).toHaveBeenLastCalledWith(
+      'old-session',
+      'Use auto',
+      [],
+      expect.objectContaining({ model: 'auto', reasoningEffort: undefined }),
+    );
+    sessions = [];
+    await startMobileWorkflow({ threadId: thread.id, message: 'Continue', model: 'ember' });
+    expect(sendMessage).toHaveBeenLastCalledWith(
+      'new-session',
+      'Continue',
+      [],
+      expect.objectContaining({ model: 'ember', reasoningEffort: undefined }),
+    );
+  });
+
+  it('keeps the previous agent running when a strict workspace, a side chat or an intervening turn prevents handoff', async () => {
+    sessions = [live()];
+    const input = { threadId: thread.id, provider: 'agy' as const, message: 'Continue' };
+    vi.mocked(getChatThreadAccessCeiling).mockReturnValueOnce('workspace-auto');
+    await expect(startMobileWorkflow(input)).rejects.toThrow('workspace-auto');
+    vi.mocked(getChatThread).mockReturnValue({ ...thread, purpose: 'side-question' });
+    await expect(startMobileWorkflow(input)).rejects.toThrow('read-only');
+    vi.mocked(getChatThread).mockReturnValue(thread);
+    await expect(
+      startMeshCompanionWorkflow(input, 'phone', async () => {
+        sessions = [live({ status: 'busy' })];
+        return [];
+      }),
+    ).rejects.toThrow('during upload');
+    expect(stopSessionAndWait).not.toHaveBeenCalled();
+    expect(startSession).not.toHaveBeenCalled();
+    expect(saveChatEntry).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-default Antigravity model and multiple Muse repositories before handoff', async () => {
+    sessions = [live()];
+    await expect(
+      startMobileWorkflow({
+        threadId: 'thread-1',
+        message: 'Use agy',
+        provider: 'agy',
+        model: 'codex-model',
+      }),
+    ).rejects.toThrow('selects');
+    vi.mocked(getChatThread).mockReturnValue({ ...thread, repoIds: ['repo-1', 'repo-2'] });
+    await expect(
+      startMobileWorkflow({ threadId: 'thread-1', message: 'Use Muse', provider: 'muse' }),
+    ).rejects.toThrow('one repository');
+    expect(stopSessionAndWait).not.toHaveBeenCalled();
+  });
+
   it('starts a new thread with the chosen provider and never sends it a Codex model', async () => {
     const result = await startMobileWorkflow({ message: 'Hello', provider: 'claude' });
 
@@ -726,6 +935,82 @@ describe('companion task start and continuation', () => {
     await expect(startMobileWorkflow({ message: 'Hello' })).rejects.toThrow('Access changed');
     expect(stopSessionAndWait).toHaveBeenCalledWith('new-session');
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('accepts a live Mesh steer once on the named session', async () => {
+    sessions = [live({ mode: 'on-request' })];
+    const claim = vi.fn(async () => []);
+    const result = await sendMeshCompanionMessage('old-session', { message: 'Go on' }, claim);
+    expect(result).toEqual({ accepted: true, sessionId: 'old-session' });
+    expect(claim).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledWith('old-session', 'Go on', [], expect.anything());
+  });
+
+  it('never delivers a stale Mesh steer to a replacement session', async () => {
+    sessions = [live({ mode: 'full-access' })];
+    vi.mocked(getChatThreadAccessLimit).mockReturnValue('read-only');
+    vi.mocked(getChatThreadAccessCeiling).mockReturnValue('read-only');
+    const input = { message: 'Carry on' };
+    const claim = vi.fn(async () => []);
+    expect(await sendMeshCompanionMessage('old-session', input, claim)).toEqual({
+      accepted: false,
+      restartForAccess: true,
+      sessionId: 'old-session',
+    });
+    expect(claim).not.toHaveBeenCalled();
+    expect(stopSessionAndWait).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    expect(listMeshCompanionChatThreads()[0]?.restartForAccess).toBe(true);
+    const result = await startMeshCompanionWorkflow(
+      { ...input, threadId: thread.id },
+      'phone',
+      claim,
+    );
+    expect(result).toMatchObject({ session: { id: 'new-session' } });
+    expect(claim).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('collects fresh trust before replacing a session after Desktop reduces access', async () => {
+    sessions = [live({ provider: 'llmgateway', mode: 'full-access' })];
+    vi.mocked(getChatThreadAccessLimit).mockReturnValue('on-request');
+    const root = mkdtempSync(path.join(tmpdir(), 'restart-trust-'));
+    try {
+      const prepare = dbMock.prepare!;
+      dbMock.prepare = (sql) =>
+        sql.includes('FROM repos') ? { get: () => ({ path: root }) } : prepare(sql);
+      const input = {
+        threadId: thread.id,
+        message: 'Carry on',
+        workspaceTrust: { version: 1 as const },
+      };
+      const claim = vi.fn(async () => []);
+      expect(await sendMeshCompanionMessage('old-session', input, claim)).toMatchObject({
+        accepted: false,
+        restartForAccess: true,
+      });
+      const first = await startMeshCompanionWorkflow(input, 'phone', claim);
+      if (!('workspaceTrustRequired' in first)) throw new Error('Missing challenge');
+      expect(stopSessionAndWait).not.toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      const result = await startMeshCompanionWorkflow(
+        {
+          ...input,
+          workspaceTrust: { version: 1, token: first.workspaceTrustRequired.token },
+        },
+        'phone',
+        claim,
+      );
+      expect(result).toMatchObject({ session: { id: 'new-session', provider: 'llmgateway' } });
+      expect(stopSessionAndWait).toHaveBeenCalledWith('old-session');
+      expect(claim).toHaveBeenCalledOnce();
+      expect(sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('restarts an idle session that has more access than Desktop now allows', async () => {

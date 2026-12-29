@@ -49,6 +49,10 @@ export function assertMusePermissions(value: unknown): void {
     throw new MuseError(PERMISSION_ERROR);
 }
 
+// Private adapter code. Only the category travels with a failed turn.
+export const MUSE_QUOTA_ERROR_CODE = -32029;
+class MuseQuotaError extends MuseError {}
+
 function terminalResult(outcome: TurnOutcome) {
   if (outcome.kind === 'unqueued') return { stopReason: 'cancelled' };
   if (outcome.kind !== 'completed')
@@ -62,6 +66,10 @@ function terminalResult(outcome: TurnOutcome) {
       throw new MuseError('Muse Code reached its response limit. Ask it to continue.');
     return { stopReason: 'end_turn' };
   }
+  if (error?.quota)
+    throw new MuseQuotaError(
+      'Muse Code reached its usage limit. Run muse usage to check when it resets.',
+    );
   if (error?.kind === 'authRequired') throw new MuseError(MUSE_LOGIN);
   if (error?.kind === 'mcpLinkError') throw new MuseError(TOOLS_ERROR);
   if (error?.kind === 'contextOverflow')
@@ -130,7 +138,8 @@ export class MuseAgentProcess extends EventEmitter implements AgentProcess {
                 error instanceof MuseError
                   ? error.message
                   : 'Muse Code could not complete this request. Check your CLI and reopen the chat.';
-              this.send({ id: message.id, error: { code: -32000, message: detail } });
+              const code = error instanceof MuseQuotaError ? MUSE_QUOTA_ERROR_CODE : -32000;
+              this.send({ id: message.id, error: { code, message: detail } });
             });
           } catch {
             this.kill();

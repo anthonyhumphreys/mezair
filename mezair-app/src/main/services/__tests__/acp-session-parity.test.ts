@@ -94,6 +94,7 @@ vi.mock('../cursor-runtime.js', async (importOriginal) => {
   return { ...actual, resolveCursorRuntime: vi.fn(async () => actual.LEGACY_CURSOR_RUNTIME) };
 });
 
+vi.mock('../workspace-trust.js', () => ({ confirmCodexWorkspace: async () => undefined }));
 vi.mock('../muse-workspace.js', () => ({
   confirmMuseWorkspace: vi.fn(async (_id: string, root: string) => ({
     root,
@@ -101,6 +102,7 @@ vi.mock('../muse-workspace.js', () => ({
   })),
 }));
 vi.mock('../muse-agent-process.js', () => ({
+  MUSE_QUOTA_ERROR_CODE: -32029,
   MuseAgentProcess: class {
     constructor() {
       return vi.mocked(spawn)('muse', [], { stdio: 'pipe' }) as unknown as FakeAcpProcess;
@@ -145,6 +147,7 @@ vi.mock('../dojo-analytics.service.js', () => ({
 }));
 vi.mock('../companion-events.service.js', () => ({ emitCompanionEvent: () => undefined }));
 vi.mock('../chat-persistence.service.js', () => ({
+  setChatThreadAccessMode: vi.fn(),
   getChatThread: (id: string) => ({
     id,
     repoIds: mocks.threadRepoIds,
@@ -1467,6 +1470,31 @@ describe('Muse Code managed sessions', () => {
     return started;
   }
 
+  it('passes only the quota category to turn history', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await launch(proc);
+    const events: CodexEventSubscription[] = [];
+    const unsubscribe = subscribeToCodexEvents((event) => events.push(event));
+    try {
+      const sending = sendMessage(session.id, 'hello', [], { model: 'auto' });
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      await acknowledgeLastRequest(proc, 'session/set_config_option');
+      await sending;
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: writtenRequests(proc, 'session/prompt')[0].id,
+        error: { code: -32029, message: 'provider details' },
+      });
+      expect(events.find(({ event }) => event.type === 'turn_outcome')?.event).toEqual({
+        type: 'turn_outcome',
+        turnOutcome: 'failed',
+        turnFailure: 'muse-quota',
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it.each([false, true])(
     'uses one scoped MCP server, native persona and explicit model effort (resume=%s)',
     async (resume) => {
@@ -1667,7 +1695,22 @@ describe('Antigravity ACP', () => {
     expect(writtenRequests(proc, 'session/new')).toHaveLength(0);
     await initialize(proc);
     const request = writtenRequests(proc, 'session/new')[0];
-    expect(request.params).toEqual({ cwd: '/repo', mcpServers: [] });
+    expect(request.params).toEqual({
+      cwd: '/repo',
+      mcpServers: [
+        {
+          name: 'mezair',
+          command: process.execPath,
+          args: ['/shim'],
+          env: [
+            { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+            { name: 'MEZAIR_MCP_URL', value: 'http://127.0.0.1:4455/mcp' },
+            { name: 'MEZAIR_MCP_TOKEN', value: expect.any(String) },
+          ],
+        },
+      ],
+    });
+    expect(env).not.toHaveProperty('MEZAIR_MCP_TOKEN');
     emit(proc, { jsonrpc: '2.0', id: request.id, result: { sessionId: 'agy-local' } });
     const session = await started;
     expect(session).toMatchObject({
@@ -1720,13 +1763,26 @@ describe('Antigravity ACP', () => {
         method: 'session/request_permission',
         params: {
           sessionId: 'agy-local',
+          toolCall: {
+            title: 'git status',
+            name: 'run_command',
+            kind: 'execute',
+            args: { CommandLine: 'git status', WaitMsBeforeAsync: 5000, toolSummary: 'Git status' },
+            rawInput: {
+              CommandLine: 'git status',
+              WaitMsBeforeAsync: 5000,
+              toolSummary: 'Git status',
+            },
+          },
           options: [
             { optionId: 'always', kind: 'allow_always' },
             { optionId: 'once', kind: 'allow_once' },
           ],
         },
       });
-      expect(listPendingApprovalRequests()).toHaveLength(1);
+      expect(listPendingApprovalRequests()).toMatchObject([
+        { command: 'git status', oneTime: { provider: 'agy', reviewId: expect.any(String) } },
+      ]);
       resolveApproval(session.id, 'permission', 'acceptForSession');
       expect(JSON.parse(proc.written.at(-1)!)).toMatchObject({
         id: 'permission',

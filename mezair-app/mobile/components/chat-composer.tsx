@@ -1,31 +1,37 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import * as Haptics from 'expo-haptics';
-import { memo, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { Alert, Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { companionColors, subtleStyle } from '@/components/companion-ui';
 import { PasteImage } from './paste-image';
 import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_BYTES } from '@/lib/pasted-image';
 import type { OutgoingMessage } from '@/lib/chat-timeline';
+import {
+  restoreThreadDraft,
+  threadDraft,
+  trackThreadDraft,
+  type ComposerAttachment,
+} from '@/lib/thread-draft';
 import type {
   ChatAttachmentInput,
   ChatFileMentionSearchResult,
   CodexRegisteredSkill,
-  MobileCompanionFileMentionReference,
 } from '../../src/shared/types';
 
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
-interface ComposerAttachment extends ChatAttachmentInput {
-  fileMention?: MobileCompanionFileMentionReference;
-}
-
-/** Unsent text by thread, so leaving a thread to check another does not lose it. */
-const drafts = new Map<string, string>();
-
 /** Owns the draft, so typing never re-renders the transcript. */
 export const ChatComposer = memo(function ChatComposer({
-  threadId,
+  draftKey,
   repoIds,
   accountMode,
   placeholder,
@@ -38,14 +44,14 @@ export const ChatComposer = memo(function ChatComposer({
   settings,
   notice,
 }: {
-  threadId: string;
+  draftKey: string;
   repoIds: string[];
   /** Account hosts resolve file mentions themselves and never expose paths. */
   accountMode: boolean;
   placeholder: string;
   sending: boolean;
   stopping: boolean;
-  onSend: (input: OutgoingMessage) => void;
+  onSend: (input: OutgoingMessage, restoreCancelled: () => boolean) => void;
   /** Present only while an agent is working. */
   onStop?: () => void;
   searchFiles: (input: {
@@ -58,17 +64,23 @@ export const ChatComposer = memo(function ChatComposer({
   notice?: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
-  const [draft, setDraft] = useState(() => drafts.get(threadId) ?? '');
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [draft, setDraft] = useState(() => threadDraft(draftKey)?.text ?? '');
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>(
+    () => threadDraft(draftKey)?.attachments ?? [],
+  );
   const [pickingAttachment, setPickingAttachment] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [fileSuggestions, setFileSuggestions] = useState<ChatFileMentionSearchResult[]>([]);
   const [skillSuggestions, setSkillSuggestions] = useState<CodexRegisteredSkill[]>([]);
 
-  useEffect(() => {
-    if (draft) drafts.set(threadId, draft);
-    else drafts.delete(threadId);
-  }, [draft, threadId]);
+  useLayoutEffect(
+    () =>
+      trackThreadDraft(draftKey, { text: draft, attachments }, (saved) => {
+        setDraft(saved.text);
+        setAttachments(saved.attachments);
+      }),
+    [draftKey, draft, attachments],
+  );
 
   const activeTrigger = useMemo(() => activeComposerTrigger(draft), [draft]);
 
@@ -114,15 +126,18 @@ export const ChatComposer = memo(function ChatComposer({
           attachment.fileMention ? [attachment.fileMention] : [],
         )
       : [];
-    onSend({
-      message: draft.trim() || attachmentOnlyMessage(attachments),
-      attachments: attachments.flatMap((attachment) => {
-        if (attachment.fileMention) return [];
-        const { fileMention: _fileMention, ...input } = attachment;
-        return [input];
-      }),
-      ...(fileMentions.length > 0 ? { fileMentions } : {}),
-    });
+    onSend(
+      {
+        message: draft.trim() || attachmentOnlyMessage(attachments),
+        attachments: attachments.flatMap((attachment) => {
+          if (attachment.fileMention) return [];
+          const { fileMention: _fileMention, ...input } = attachment;
+          return [input];
+        }),
+        ...(fileMentions.length > 0 ? { fileMentions } : {}),
+      },
+      () => restoreThreadDraft(draftKey, { text: draft, attachments }),
+    );
     setDraft('');
     setAttachments([]);
     setAttachmentError(null);

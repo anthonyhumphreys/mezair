@@ -91,11 +91,27 @@ export class MuseRequests {
     const { subject, toolName, toolCallId } = request;
     const rawInput = museInput(request.rawArgs);
     const target = subject.host ?? subject.path ?? subject.target;
+    // Name only a tool whose complete request can be reviewed on a paired phone.
+    // Do not give a nested, redirected or broader permission the identity of a simple call.
+    const question =
+      subject.kind === 'tool' &&
+      toolName === 'mcp__mezair__question_ask' &&
+      subject.toolName === toolName &&
+      Object.keys(subject).every((key) => ['kind', 'toolName'].includes(key));
+    const shell =
+      subject.kind === 'shell' &&
+      toolName === 'bash' &&
+      subject.command &&
+      subject.command === rawInput.command &&
+      (!rawInput.cwd || rawInput.cwd === subject.workspaceRoot) &&
+      Object.keys(subject).every((key) => ['kind', 'command', 'workspaceRoot'].includes(key));
+    const named = !request.subagentOrigin && !request.reviewerReason && (question || shell);
     const result = await this.ask(request.approvalId, 'session/request_permission', {
       sessionId: request.sessionId,
       toolCall: {
         toolCallId,
         title: toolName,
+        ...(named ? { name: toolName } : {}),
         kind: subject.command ? 'execute' : 'other',
         rawInput: {
           ...rawInput,

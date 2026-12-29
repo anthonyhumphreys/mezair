@@ -51,6 +51,15 @@ The CLI runs with its sandbox and a human reviewer. It may perform actions
 within that sandbox without asking. Attachments are passed as local paths
 and remain subject to the CLI's file access rules.
 
+## Start from Companion
+
+Connect an updated [Companion](/docs/desktop/companion-surfaces) to the same
+computer. In **New task**, open **Agent**, select **Muse Code** and choose
+one repository. Review the checkout on the phone before starting. If the
+agent asks a question or requests a tool, open **Inbox**. An eligible
+command can be approved once. Open Desktop for requests that need full
+review. Your subscription and sign-in stay on the computer.
+
 ## Usage and continuity
 
 Use **Refresh usage** in Settings to see the latest usage windows and reset
@@ -64,9 +73,9 @@ chat if the CLI has lost the session or the original checkout is unavailable.
 If Mezair cannot connect its tools, check for a conflicting MCP server named
 `mezair` in your Muse configuration.
 
-Muse Code is available for interactive Desktop chat. Choose another provider
-for Plan, strict read-only work, temporary chats, multiple repositories,
-browser or Mesh execution, workflows and unattended jobs.
+Muse Code runs on Desktop, including when you control it from Companion.
+Choose another provider for Plan, strict read-only work, temporary chats,
+multiple repositories, browser sessions, remote workers and unattended jobs.
 
 ## Ask your coding agent to help
 

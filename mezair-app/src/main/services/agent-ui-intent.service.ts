@@ -180,6 +180,22 @@ export function getAgentUIIntentRecord(id: string): AgentUIIntentRecord | null {
   };
 }
 
+/** Only pending questions on live threads. Avoid reading plans or large inline surfaces on each poll. */
+export function pendingQuestionRecords(threadIds: string[]): AgentUIIntentRecord[] {
+  if (!threadIds.length) return [];
+  const rows = getDb()
+    .prepare(
+      `SELECT id, intent_json, binding_json FROM agent_ui_intents
+     WHERE thread_id IN (${threadIds.map(() => '?').join(',')}) AND lifecycle IN ('pending','presented')
+       AND kind = 'question' ORDER BY updated_at DESC LIMIT 32`,
+    )
+    .all(...threadIds) as AgentUIIntentRow[];
+  return rows.flatMap((row) => {
+    const intent = parseIntent(row.intent_json);
+    return intent ? [{ intent, binding: parseBinding(row.binding_json) }] : [];
+  });
+}
+
 export function listAgentUIIntents(
   threadId: string,
   options: { includeInactive?: boolean } = {},

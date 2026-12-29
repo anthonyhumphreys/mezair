@@ -44,5 +44,9 @@ export async function saveCachedOverview(
 ): Promise<void> {
   const path = overviewPath(connectionId);
   if (!path) return;
-  await FileSystem.writeAsStringAsync(path, JSON.stringify(overview));
+  // Answers are tied to live requests, and questions may contain private context.
+  await FileSystem.writeAsStringAsync(
+    path,
+    JSON.stringify({ ...overview, pendingQuestions: undefined }),
+  );
 }

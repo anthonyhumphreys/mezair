@@ -23,7 +23,7 @@ import { DEFAULT_CODEX_MODEL, getCodexModelReasoningOptions } from '../../../sha
 import {
   agentProviderLabel,
   isAcpAgentProvider,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
 } from '../../../shared/agent-providers';
 import { supportsRemoteWorkflowProvider } from '../../../shared/workflow-target';
 import {
@@ -252,9 +252,9 @@ export function OrchestrationPanel({
                         <option
                           key={provider}
                           value={provider}
-                          disabled={isDesktopChatOnlyProvider(provider)}
+                          disabled={isLocalChatOnlyProvider(provider)}
                         >
-                          {isDesktopChatOnlyProvider(provider)
+                          {isLocalChatOnlyProvider(provider)
                             ? agentProviderLabel(provider)
                             : provider}
                         </option>

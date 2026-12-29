@@ -8,7 +8,7 @@ import { RoleHiddenNotice } from '../shared/RoleHiddenNotice';
 import { Button, ConfirmDialog, cx } from '../ui';
 import { SettingsContextProvider, type PendingSettingsEdit } from './SettingsContext';
 import { useSettingsDraft } from './useSettingsDraft';
-import { SETTINGS_CATEGORIES, getSettingsCategory } from './settings-registry';
+import { SETTINGS_CATEGORIES, SETTINGS_GROUPS, getSettingsCategory } from './settings-registry';
 import { CODEX_SELECTION_CHANGED_EVENT } from '../../utils/codex-selection';
 import { buildSettingsPath, parseSettingsLocation, settingsPanelDomId } from './settings-route';
 import { SettingsSearch } from './SettingsSearch';
@@ -267,10 +267,14 @@ export function SettingsView({
                   onChange={(event) => selectCategory(event.target.value)}
                   className="min-w-0 grow max-w-56 rounded-lg border border-border bg-bg-secondary px-2 py-1.5 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @min-[54rem]:hidden"
                 >
-                  {SETTINGS_CATEGORIES.map((category) => (
-                    <option key={category.id} value={category.id}>
-                      {category.label}
-                    </option>
+                  {SETTINGS_GROUPS.map((group) => (
+                    <optgroup key={group.label} label={group.label}>
+                      {group.categories.map((category) => (
+                        <option key={category.id} value={category.id}>
+                          {category.label}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -339,32 +343,39 @@ export function SettingsView({
                 className="sticky top-[calc(var(--settings-header)+1.25rem)] max-h-[calc(100vh-var(--settings-header)-6rem)] space-y-1 overflow-y-auto pr-1"
                 aria-label="Settings sections"
               >
-                {SETTINGS_CATEGORIES.map((category) => {
-                  const Icon = category.icon;
-                  const selected = activeMeta.id === category.id;
-                  return (
-                    <button
-                      key={category.id}
-                      type="button"
-                      title={category.description}
-                      onClick={() => selectCategory(category.id)}
-                      aria-current={selected ? 'page' : undefined}
-                      className={cx(
-                        'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors focus-visible:outline-offset-[-2px]',
-                        selected
-                          ? 'bg-accent/10 font-semibold text-text-primary'
-                          : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
-                      )}
-                    >
-                      <Icon
-                        size={16}
-                        aria-hidden="true"
-                        className={cx('shrink-0', selected && 'text-accent')}
-                      />
-                      {category.label}
-                    </button>
-                  );
-                })}
+                {SETTINGS_GROUPS.map((group) => (
+                  <div key={group.label} role="group" aria-label={group.label} className="pb-3">
+                    <p aria-hidden="true" className="px-3 pb-1 text-xs text-text-tertiary">
+                      {group.label}
+                    </p>
+                    {group.categories.map((category) => {
+                      const Icon = category.icon;
+                      const selected = activeMeta.id === category.id;
+                      return (
+                        <button
+                          key={category.id}
+                          type="button"
+                          title={category.description}
+                          onClick={() => selectCategory(category.id)}
+                          aria-current={selected ? 'page' : undefined}
+                          className={cx(
+                            'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors focus-visible:outline-offset-[-2px]',
+                            selected
+                              ? 'bg-accent/10 font-semibold text-text-primary'
+                              : 'text-text-secondary hover:bg-bg-tertiary hover:text-text-primary',
+                          )}
+                        >
+                          <Icon
+                            size={16}
+                            aria-hidden="true"
+                            className={cx('shrink-0', selected && 'text-accent')}
+                          />
+                          {category.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
               </nav>
             </aside>
 

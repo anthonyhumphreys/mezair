@@ -471,7 +471,7 @@ export function WorkflowsView() {
     const count = draft.nodes.length;
     const provider = defaultWorkflowProvider;
     if (!provider) {
-      setError('Enable a workflow provider in Settings → AI connections.');
+      setError('Enable a workflow provider in Settings → Providers & models.');
       return;
     }
     const node: WorkflowNode = {
@@ -597,7 +597,7 @@ export function WorkflowsView() {
   const loadPreset = (kind: WorkflowPreset) => {
     const provider = defaultWorkflowProvider;
     if (!provider) {
-      setError('Enable a workflow provider in Settings → AI connections.');
+      setError('Enable a workflow provider in Settings → Providers & models.');
       return;
     }
     const model =

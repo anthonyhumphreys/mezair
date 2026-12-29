@@ -405,6 +405,12 @@ function accumulateTurnUsage(
     turn.outputTokens += usage.output;
     const price = event.usagePrice;
     if (
+      typeof event.observedCostUsd === 'number' &&
+      Number.isFinite(event.observedCostUsd) &&
+      event.observedCostUsd >= 0
+    ) {
+      turn.costUsd = (turn.costUsd ?? 0) + event.observedCostUsd;
+    } else if (
       price &&
       [price.input, price.cachedInput, price.output].every((n) => Number.isFinite(n) && n >= 0)
     ) {

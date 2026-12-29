@@ -9,6 +9,7 @@ import type {
   DojoRun,
   DojoTokenUsage,
 } from '../../shared/dojo-types.js';
+import { isAgentProvider } from '../../shared/agent-providers.js';
 import { getDb } from '../db/database.js';
 import { classifyDojoMessage, getDojoConfig, getDojoReport } from './dojo.service.js';
 
@@ -35,7 +36,7 @@ export function listDojoPrices(): DojoPrice[] {
 export function saveDojoPrice(input: Omit<DojoPrice, 'updatedAt'>): DojoPrice[] {
   if (
     !input ||
-    !['codex', 'claude', 'cursor', 'devin', 'openai', 'azure'].includes(input.provider) ||
+    !isAgentProvider(input.provider) ||
     typeof input.model !== 'string' ||
     !input.model.trim() ||
     input.model.length > 160 ||
@@ -115,6 +116,12 @@ export function validDojoUsage(value: unknown): value is DojoTokenUsage {
     [u.input, u.cachedInput, u.output].every((n) => Number.isSafeInteger(n) && n >= 0) &&
     u.cachedInput <= u.input
   );
+}
+
+/** USD the provider itself attached to a usage event. It wins over any saved rate. */
+export function reportedUsageCost(event: CodexEvent): number | null {
+  const cost = event.observedCostUsd;
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null;
 }
 
 function parseEvent(raw: string | null): CodexEvent | null {
@@ -295,7 +302,11 @@ export function getDojoAnalytics(workspaceId: string, days = 30, now = new Date(
         r.usage.input += e.usage.input;
         r.usage.cachedInput += e.usage.cachedInput;
         r.usage.output += e.usage.output;
-        if (
+        const reported = reportedUsageCost(e);
+        if (reported !== null) {
+          r.cost = (r.cost ?? 0) + reported;
+          r.pricedUsageCount++;
+        } else if (
           e.usagePrice &&
           [e.usagePrice.input, e.usagePrice.cachedInput, e.usagePrice.output].every(
             (n) => Number.isFinite(n) && n >= 0,
@@ -333,12 +344,8 @@ export function getDojoAnalytics(workspaceId: string, days = 30, now = new Date(
       if (e.type === 'usage_context') {
         if (e.contextUsage && e.contextUsage.size > 0)
           r.contextPercent = (e.contextUsage.used / e.contextUsage.size) * 100;
-        if (
-          typeof e.observedCostUsd === 'number' &&
-          Number.isFinite(e.observedCostUsd) &&
-          e.observedCostUsd >= 0
-        )
-          r.cost = (r.cost ?? 0) + e.observedCostUsd;
+        const reported = reportedUsageCost(e);
+        if (reported !== null) r.cost = (r.cost ?? 0) + reported;
       }
       if (e.type === 'error' || (e.type === 'status' && e.status === 'error'))
         r.failures.push({

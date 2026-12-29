@@ -1,7 +1,5 @@
 import { KeyboardShortcutsPanel } from '../KeyboardShortcutsPanel';
-import { Compass } from 'lucide-react';
 import type { UserRole } from '../../../../shared/types';
-import { Button } from '../../ui';
 import { ThemeSettingsPanel } from '../ThemeSettingsPanel';
 import { useSettingsContext } from '../SettingsContext';
 import { ButtonGrid, ProviderButton, SettingsPanel } from '../settings-ui';
@@ -14,7 +12,7 @@ const ROLE_OPTIONS: Array<{ id: UserRole; label: string; description: string }> 
 ];
 
 export function ProfileCategory() {
-  const { draft, userRole, onRoleChange, onPreviewOnboarding } = useSettingsContext();
+  const { draft, userRole, onRoleChange } = useSettingsContext();
 
   const selectRole = async (role: UserRole) => {
     if (await draft.saveInstant({ userRole: role })) onRoleChange?.(role);
@@ -22,7 +20,6 @@ export function ProfileCategory() {
 
   return (
     <>
-      <KeyboardShortcutsPanel />
       <SettingsPanel
         panelId="role"
         title="Role"
@@ -57,24 +54,10 @@ export function ProfileCategory() {
             </span>
           </span>
         </label>
-
-        {onPreviewOnboarding && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-text-primary">Preview first-run setup</p>
-              <p className="mt-0.5 text-xs text-text-tertiary">
-                Replay the role and connector screens without changing saved settings.
-              </p>
-            </div>
-            <Button variant="secondary" size="sm" onClick={onPreviewOnboarding}>
-              <Compass size={14} aria-hidden="true" />
-              Preview onboarding
-            </Button>
-          </div>
-        )}
       </SettingsPanel>
 
       <ThemeSettingsPanel />
+      <KeyboardShortcutsPanel />
     </>
   );
 }

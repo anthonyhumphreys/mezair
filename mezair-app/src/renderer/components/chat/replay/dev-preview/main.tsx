@@ -23,6 +23,7 @@ import {
 } from '../SkillsRecommendationsPreview';
 import { FactoriesPreview, installFactoriesPreviewBridge } from '../FactoriesPreview';
 import { MeshPreview, installMeshPreviewBridge } from '../MeshPreview';
+import { SettingsPreview, installSettingsPreviewBridge } from '../SettingsPreview';
 import {
   DeliveryReadinessPreview,
   installDeliveryPreviewBridge,
@@ -300,35 +301,44 @@ if (deliveryPreview) installDeliveryPreviewBridge();
 if (skillsPreview) installSkillsRecommendationsPreview();
 if (factoriesPreview) installFactoriesPreviewBridge();
 if (meshPreview) installMeshPreviewBridge();
+const settingsPreview = new URLSearchParams(window.location.search).get('settings');
+if (settingsPreview !== null) installSettingsPreviewBridge();
 
 const reviewPreview = new URLSearchParams(window.location.search).has('review');
 if (reviewPreview) installReviewPreview();
 createRoot(rootElement).render(
-  <StrictMode>
-    <MemoryRouter>
-      {reviewPreview ? (
-        <ReviewPreview />
-      ) : themesPreview ? (
-        <ThemesPreview />
-      ) : meshPreview ? (
-        <MeshPreview />
-      ) : factoriesPreview ? (
-        <FactoriesPreview />
-      ) : skillsPreview ? (
-        <SkillsRecommendationsPreview />
-      ) : toolbarPreview ? (
-        <PreviewToolbarPreview />
-      ) : interactionsPreview ? (
-        <ChatInteractionPreview />
-      ) : validationPreview ? (
-        <ValidationPreview />
-      ) : composerPreview ? (
-        <ComposerPreview />
-      ) : deliveryPreview ? (
-        <DeliveryReadinessPreview />
-      ) : (
-        <ChatReplayPreview />
-      )}
-    </MemoryRouter>
-  </StrictMode>,
+  settingsPreview !== null ? (
+    // Settings guards unsaved edits with a data router, which cannot nest in MemoryRouter.
+    <StrictMode>
+      <SettingsPreview path={settingsPreview || 'usage'} />
+    </StrictMode>
+  ) : (
+    <StrictMode>
+      <MemoryRouter>
+        {reviewPreview ? (
+          <ReviewPreview />
+        ) : themesPreview ? (
+          <ThemesPreview />
+        ) : meshPreview ? (
+          <MeshPreview />
+        ) : factoriesPreview ? (
+          <FactoriesPreview />
+        ) : skillsPreview ? (
+          <SkillsRecommendationsPreview />
+        ) : toolbarPreview ? (
+          <PreviewToolbarPreview />
+        ) : interactionsPreview ? (
+          <ChatInteractionPreview />
+        ) : validationPreview ? (
+          <ValidationPreview />
+        ) : composerPreview ? (
+          <ComposerPreview />
+        ) : deliveryPreview ? (
+          <DeliveryReadinessPreview />
+        ) : (
+          <ChatReplayPreview />
+        )}
+      </MemoryRouter>
+    </StrictMode>
+  ),
 );

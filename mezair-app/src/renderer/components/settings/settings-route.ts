@@ -1,4 +1,4 @@
-import { resolveSettingsCategoryId } from './settings-registry';
+import { resolveMovedPanel, resolveSettingsCategoryId } from './settings-registry';
 
 /**
  * Deep-link parsing for Settings (ST4).
@@ -49,7 +49,7 @@ export function parseSettingsLocation(
     if (last) panel = decodeURIComponent(last);
   }
 
-  return { category, panel };
+  return resolveMovedPanel(category, panel) ?? { category, panel };
 }
 
 /** Build the canonical `/settings/:category#panel` href. */

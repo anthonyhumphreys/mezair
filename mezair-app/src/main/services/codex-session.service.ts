@@ -171,6 +171,8 @@ type TurnOptions = ChatSendOptions & { companion?: boolean };
 
 interface ManagedSession {
   companionReply?: CompanionReply;
+  /** Cumulative ACP cost baseline, shared with the protocol state. */
+  acpCostUsd?: number;
   id: string;
   repoId?: string;
   /** Every repo in the session's scope; the MCP endpoint enforces tool repo arguments against it. */
@@ -1845,6 +1847,9 @@ function sendAcpStartupRequest(
   }
 }
 function sendAcpSessionNew(session: ManagedSession): void {
+  // ACP cost is cumulative. A new session starts at zero, so its first report is all new
+  // spend. A loaded session has no baseline until its first report arrives.
+  session.acpCostUsd = 0;
   sendAcpStartupRequest(session, 'session/new', {
     cwd: session.cwd,
     mcpServers: acpMcpServers(session),

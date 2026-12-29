@@ -48,7 +48,6 @@ import type {
   SimulatorPreviewStartOptions,
   GateId,
   GateTemplateUpdate,
-  CodexUsageSnapshot,
   RepoIndexProgress,
   TerminalClosedEvent,
   TerminalDataEvent,
@@ -997,8 +996,9 @@ const api: MezairAPI = {
     registerMcp: (input) => ipcRenderer.invoke('codex-registry:register-mcp', input),
   },
 
-  codexUsage: {
-    snapshot: () => ipcRenderer.invoke('codex-usage:snapshot') as Promise<CodexUsageSnapshot>,
+  usage: {
+    dataset: () => ipcRenderer.invoke('usage:dataset'),
+    limits: (provider, force) => ipcRenderer.invoke('usage:limits', provider, force),
   },
 
   syncBackend: {

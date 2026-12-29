@@ -332,7 +332,7 @@ export function ModelPicker({
             )}
             {settingsLink && (advanced || modelLockedReason) && (
               <Link
-                to="/settings/providers#model-picker"
+                to="/settings/chat#model-picker"
                 onClick={() => close(false)}
                 className="flex shrink-0 items-center gap-2 border-t border-border-subtle px-4 py-2.5 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
               >

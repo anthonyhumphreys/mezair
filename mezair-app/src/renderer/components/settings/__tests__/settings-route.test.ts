@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildSettingsPath, parseSettingsLocation } from '../settings-route';
 import { searchSettings } from '../settings-search';
-import { SETTINGS_CATEGORIES } from '../settings-registry';
+import { SETTINGS_CATEGORIES, SETTINGS_GROUPS } from '../settings-registry';
 
 describe('parseSettingsLocation', () => {
   it('parses /settings/:category#panel', () => {
@@ -20,6 +20,15 @@ describe('parseSettingsLocation', () => {
 
   it('resolves the pre-split "ai" alias to providers', () => {
     expect(parseSettingsLocation('/settings/ai', '', '').category).toBe('providers');
+  });
+
+  it.each([
+    ['/settings/providers', '#model-picker', 'chat', 'model-picker'],
+    ['/settings/providers', '#thread-assist', 'chat', 'thread-assist'],
+    ['/settings/agents', '#codex-usage', 'usage', 'usage'],
+    ['/settings/danger', '#reset', 'privacy', 'reset'],
+  ])('sends the old address %s%s to %s', (path, hash, category, panel) => {
+    expect(parseSettingsLocation(path, '', hash)).toEqual({ category, panel });
   });
 
   it('ignores unknown categories', () => {
@@ -96,6 +105,17 @@ describe('searchSettings (ST7)', () => {
 });
 
 describe('settings registry', () => {
+  it('lists every category once, in group order', () => {
+    expect(SETTINGS_GROUPS.flatMap((group) => group.categories)).toEqual(SETTINGS_CATEGORIES);
+  });
+
+  it('finds usage and moved panels by their old names', () => {
+    expect(searchSettings('codex usage')[0]?.category.id).toBe('usage');
+    expect(searchSettings('thread assistance')[0]?.panel?.id).toBe('thread-assist');
+    expect(searchSettings('reset onboarding')[0]?.category.id).toBe('privacy');
+    expect(searchSettings('codex registry')[0]?.panel?.id).toBe('codex-registry');
+  });
+
   it('has unique category ids and unique panel ids within a category', () => {
     const ids = SETTINGS_CATEGORIES.map((category) => category.id);
     expect(new Set(ids).size).toBe(ids.length);

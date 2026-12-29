@@ -12,6 +12,7 @@ import type {
   CloudAgentSettingsSnapshot,
 } from './cloud-agent.js';
 import type { AgentProvider } from './types.js';
+import type { ProviderUsageLimits, UsageDataset } from './usage.js';
 import type {
   CreateRemoteChatInput,
   RemoteChatSelection,
@@ -136,7 +137,6 @@ import type {
   CodexRegistrySnapshot,
   CodexSkillInstallInput,
   CodexSkillSearchResult,
-  CodexUsageSnapshot,
   CodexEvent,
   CodexInputResponse,
   CodexSession,
@@ -1015,8 +1015,9 @@ export interface MezairAPI {
     registerMcp: (input: CodexMcpRegisterInput) => Promise<CodexRegistryActionResult>;
   };
 
-  codexUsage: {
-    snapshot: () => Promise<CodexUsageSnapshot>;
+  usage: {
+    dataset: () => Promise<UsageDataset>;
+    limits: (provider: AgentProvider, force?: boolean) => Promise<ProviderUsageLimits>;
   };
 
   syncBackend: {

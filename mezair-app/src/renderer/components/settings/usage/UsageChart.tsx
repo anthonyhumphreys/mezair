@@ -7,6 +7,7 @@ import {
   formatMeasure,
   MEASURE_LABELS,
   OTHER,
+  sumReported,
   type UsageBucket,
   type UsageGranularity,
   type UsageMeasure,
@@ -35,6 +36,7 @@ function tickLabel(bucket: UsageBucket, granularity: UsageGranularity): string {
 export function UsageChart({
   buckets,
   series,
+  totals,
   slots,
   granularity,
   measure,
@@ -44,6 +46,8 @@ export function UsageChart({
 }: {
   buckets: UsageBucket[];
   series: UsageSeries[];
+  /** Per bucket, across everything. Null where there was activity but no report. */
+  totals: Array<number | null>;
   slots: ReadonlyMap<string, number>;
   granularity: UsageGranularity;
   measure: UsageMeasure;
@@ -71,10 +75,7 @@ export function UsageChart({
     setAnchor(null);
   }, [buckets]);
 
-  const totals = buckets.map((_, index) =>
-    series.reduce((sum, item) => sum + item.values[index], 0),
-  );
-  const ticks = axisTicks(Math.max(0, ...totals), measure !== 'cost');
+  const ticks = axisTicks(Math.max(0, ...totals.map((value) => value ?? 0)), measure !== 'cost');
   const top = ticks[ticks.length - 1] || 1;
   const left = 56;
   const band = Math.max(0, width - left) / Math.max(1, buckets.length);
@@ -120,7 +121,7 @@ export function UsageChart({
       : {
           title: formatBucket(buckets[active], granularity),
           total: totals[active],
-          items: series.filter((item) => item.values[active] > 0),
+          items: series.filter((item) => item.values[active] !== 0),
           x: left + band * (active + 0.5),
         };
 
@@ -223,13 +224,13 @@ export function UsageChart({
           )}
           {buckets.map((bucket, index) => {
             const x = left + band * index + (band - bar) / 2;
-            const visible = series.filter((item) => item.values[index] > 0);
+            const visible = series.filter((item) => (item.values[index] ?? 0) > 0);
             let base = 0;
             return (
               <g key={bucket.start}>
                 {visible.map((item, position) => {
                   const from = y(base);
-                  base += item.values[index];
+                  base += item.values[index] ?? 0;
                   const last = position === visible.length - 1;
                   const height = Math.max(last ? 1 : 0.5, from - y(base) - (last ? 0 : GAP));
                   return (
@@ -272,9 +273,7 @@ export function UsageChart({
               </span>
               <span className="tabular-nums">
                 {formatMeasure(
-                  selecting
-                    ? totals.slice(low, high + 1).reduce((sum, value) => sum + value, 0)
-                    : tip.total,
+                  selecting ? sumReported(totals.slice(low, high + 1)) : tip.total,
                   measure,
                 )}
               </span>
@@ -282,7 +281,7 @@ export function UsageChart({
             {!selecting && tip.items.length > 0 && (
               <ul className="mt-2 space-y-1">
                 {[...tip.items]
-                  .sort((a, b) => b.values[active!] - a.values[active!])
+                  .sort((a, b) => (b.values[active!] ?? 0) - (a.values[active!] ?? 0))
                   .map((item) => (
                     <li key={item.key} className="flex items-center gap-2 text-text-secondary">
                       <span

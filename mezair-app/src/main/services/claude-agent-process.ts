@@ -572,8 +572,23 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       const sequence = this.resultSequence++;
       // Failed startup/limit results may omit accounting; keep the last baseline.
       if (Object.keys(message.modelUsage ?? {}).length > 0) {
-        const costDelta = Math.max(0, (message.total_cost_usd ?? 0) - this.cost);
         const models = Object.entries(message.modelUsage ?? {});
+        // Counters are cumulative for the whole query, so one that shrinks or disappears
+        // means the CLI reset them all, for example after /clear.
+        const reset = [...this.usage].some(([model, before]) => {
+          const now = message.modelUsage?.[model];
+          return (
+            !now ||
+            now.inputTokens + now.cacheReadInputTokens + now.cacheCreationInputTokens <
+              before.inputTokens ||
+            now.outputTokens < before.outputTokens
+          );
+        });
+        if (reset) {
+          this.usage.clear();
+          this.cost = 0;
+        }
+        const costDelta = Math.max(0, (message.total_cost_usd ?? 0) - this.cost);
         // Subagents can use another model. The active model goes last because
         // consumers treat the latest usage event as the session's model.
         const isActive = (model: string) => model === this.activeModel;
@@ -586,15 +601,13 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
             outputTokens: usage.outputTokens,
             cost: usage.costUSD ?? 0,
           };
-          const before = this.usage.get(model);
+          const base = this.usage.get(model) ?? {
+            inputTokens: 0,
+            cachedInputTokens: 0,
+            outputTokens: 0,
+            cost: 0,
+          };
           this.usage.set(model, total);
-          // CLI /clear can reset cumulative counters.
-          const base =
-            before &&
-            total.inputTokens >= before.inputTokens &&
-            total.outputTokens >= before.outputTokens
-              ? before
-              : { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cost: 0 };
           const tokens = {
             inputTokens: total.inputTokens - base.inputTokens,
             cachedInputTokens: total.cachedInputTokens - base.cachedInputTokens,

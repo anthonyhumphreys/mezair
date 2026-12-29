@@ -117,7 +117,14 @@ interface ClaudeUsage {
 export function claudeLimits(usage: ClaudeUsage): Result {
   const plan = usage.subscription_type ?? undefined;
   const limits = usage.rate_limits;
-  if (!usage.rate_limits_available || !limits)
+  if (usage.rate_limits_available && !limits)
+    return {
+      state: 'unavailable',
+      plan,
+      windows: [],
+      message: 'Claude did not return your limits. Refresh to try again.',
+    };
+  if (!limits || !usage.rate_limits_available)
     return {
       state: 'not-applicable',
       plan,

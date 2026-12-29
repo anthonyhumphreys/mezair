@@ -156,8 +156,18 @@ function ConnectionRow({
   attention?: boolean;
   children: ReactNode;
 }) {
+  // Fixing the problem must not close the row while someone is still typing in it.
+  const [open, setOpen] = useState(attention);
+  useEffect(() => {
+    if (attention) setOpen(true);
+  }, [attention]);
   return (
-    <details id={id} open={attention} className="group/row border-b border-border-subtle">
+    <details
+      id={id}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="group/row border-b border-border-subtle"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <ChevronDown
           size={14}

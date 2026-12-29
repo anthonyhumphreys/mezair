@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ChevronRight, ExternalLink, Search } from 'lucide-react';
 import { cx, SegmentedControl } from '../../ui';
 import { seriesColor } from './usage-colors';
@@ -34,6 +33,7 @@ export function UsageBreakdown({
   labelFor,
   onDimension,
   onDrill,
+  onOpenChat,
 }: {
   groups: UsageGroup[];
   dimension: UsageDimension;
@@ -42,6 +42,7 @@ export function UsageBreakdown({
   labelFor: (key: string) => string;
   onDimension: (dimension: UsageDimension) => void;
   onDrill: (key: string) => void;
+  onOpenChat: (threadId: string) => void;
 }) {
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: 'share', down: true });
   const [search, setSearch] = useState('');
@@ -119,7 +120,7 @@ export function UsageBreakdown({
           onChange={onDimension}
           options={DIMENSIONS.map((item) => ({ value: item, label: DIMENSION_LABELS[item] }))}
         />
-        {groups.length > PAGE && (
+        {(groups.length > PAGE || search) && (
           <label className="relative ml-auto">
             <span className="sr-only">Find in breakdown</span>
             <Search
@@ -181,14 +182,15 @@ export function UsageBreakdown({
                         />
                       </button>
                       {dimension === 'chat' && group.key !== UNKNOWN && (
-                        <Link
-                          to={`/chat?thread=${encodeURIComponent(group.key)}`}
+                        <button
+                          type="button"
+                          onClick={() => onOpenChat(group.key)}
                           aria-label={`Open ${label}`}
                           title="Open chat"
                           className="shrink-0 rounded p-1 text-text-tertiary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         >
                           <ExternalLink size={14} aria-hidden="true" />
-                        </Link>
+                        </button>
                       )}
                     </div>
                   </th>

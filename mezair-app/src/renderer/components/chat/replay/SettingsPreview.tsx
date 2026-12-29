@@ -6,7 +6,9 @@ import {
   type UsageDataset,
   type UsageRow,
 } from '../../../../shared/usage';
+import type { DojoPrice } from '../../../../shared/dojo-types';
 import { applyAppTheme } from '../../../utils/app-theme';
+import { WorkspaceProvider } from '../../../contexts/WorkspaceContext';
 import { SettingsView } from '../../settings/SettingsView';
 
 /*
@@ -116,6 +118,20 @@ const limits: Partial<Record<AgentProvider, Omit<ProviderUsageLimits, 'provider'
     muse: { state: 'unavailable', windows: [], message: 'Sign in with muse login in a terminal.' },
   };
 
+/** Applies saved rates the way the main process does. */
+function priced({ rows, prices }: UsageDataset): UsageRow[] {
+  return rows.map((row) => {
+    const rate = prices.find((item) => item.provider === row.provider && item.model === row.model);
+    if (!rate || row.costed || !row.measured) return row;
+    const estimatedCost =
+      ((row.input - row.cachedInput) * rate.input +
+        row.cachedInput * rate.cachedInput +
+        row.output * rate.output) /
+      1_000_000;
+    return { ...row, estimatedCost, costed: 1, unpricedTokens: 0 };
+  });
+}
+
 export function installSettingsPreviewBridge(): void {
   const empty = new URLSearchParams(window.location.search).has('empty');
   const bridge = window.mezair as unknown as Record<string, unknown>;
@@ -153,7 +169,7 @@ export function installSettingsPreviewBridge(): void {
       }),
     }),
     usage: {
-      dataset: async () => (empty ? { ...dataset, rows: [] } : dataset),
+      dataset: async () => ({ ...dataset, rows: empty ? [] : priced(dataset) }),
       limits: async (provider: AgentProvider) => ({
         provider,
         checkedAt: new Date().toISOString(),
@@ -161,8 +177,13 @@ export function installSettingsPreviewBridge(): void {
       }),
     },
     dojo: pending({
-      savePrice: async (price: object) => {
-        dataset.prices = [...dataset.prices, { ...price, updatedAt: '' } as never];
+      savePrice: async (price: Omit<DojoPrice, 'updatedAt'>) => {
+        dataset.prices = [
+          ...dataset.prices.filter(
+            (item) => item.provider !== price.provider || item.model !== price.model,
+          ),
+          { ...price, updatedAt: '' },
+        ];
         return dataset.prices;
       },
     }),
@@ -183,7 +204,9 @@ export function SettingsPreview({ path }: { path: string }) {
   );
   return (
     <div className="h-screen bg-bg-primary text-text-primary">
-      <RouterProvider router={router} />
+      <WorkspaceProvider>
+        <RouterProvider router={router} />
+      </WorkspaceProvider>
     </div>
   );
 }

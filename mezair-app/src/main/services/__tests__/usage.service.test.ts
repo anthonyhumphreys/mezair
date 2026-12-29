@@ -130,6 +130,36 @@ describe('usage dataset', () => {
     expect(getUsageDataset().rows.map((row) => row.model)).toEqual(['model-x', 'model-x']);
   });
 
+  it('credits each turn to the model used at the time, even within one half hour', () => {
+    session('switch', 'codex');
+    const outcome = (model: string, turnOutcome: 'completed' | 'failed'): CodexEvent => ({
+      type: 'turn_outcome',
+      turnOutcome,
+      model,
+    });
+    const record = (event: CodexEvent, minute: number) =>
+      recordDojoExecutionEvent('switch', event, `2026-09-04T10:0${minute}:00Z`);
+    record(outcome('early', 'failed'), 0);
+    record(usage('a', 100, { model: 'model-a' }), 1);
+    record(outcome('model-a', 'completed'), 2);
+    record(usage('b', 100, { model: 'model-b' }), 3);
+    record(outcome('model-b', 'failed'), 4);
+    const rows = getUsageDataset().rows;
+    expect(
+      Object.fromEntries(rows.map((row) => [row.model, [row.turns, row.failedTurns]])),
+    ).toEqual({ early: [1, 1], 'model-a': [1, 0], 'model-b': [1, 1] });
+  });
+
+  it('keeps a saved turn whose telemetry was lost', () => {
+    session('gap', 'codex');
+    const outcome: CodexEvent = { type: 'turn_outcome', turnOutcome: 'completed' };
+    recordDojoExecutionEvent('gap', usage('g'), '2026-09-04T10:01:00Z');
+    recordDojoExecutionEvent('gap', outcome, '2026-09-04T10:02:00.010Z');
+    transcript('gap', 'g1', outcome, '2026-09-04T10:02:00.000Z');
+    transcript('gap', 'g2', outcome, '2026-09-04T10:09:00.000Z');
+    expect(getUsageDataset().rows.reduce((sum, row) => sum + row.turns, 0)).toBe(2);
+  });
+
   it('includes cost attached to usage events in Dojo totals', () => {
     session('claude', 'claude');
     recordDojoExecutionEvent(

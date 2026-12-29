@@ -772,5 +772,28 @@ describe('Claude Code provider', () => {
       ['haiku', 0.01],
     ]);
     expect(new Set(updates().map((update) => update?.usageId)).size).toBe(2);
+
+    // After /clear every counter restarts, including those of models not used again yet.
+    const next = async (total: number, modelUsage: Record<string, unknown>, count: number) => {
+      send('session/prompt', { prompt: [{ type: 'text', text: 'next' }] });
+      messages.push({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: 'OK',
+        total_cost_usd: total,
+        modelUsage,
+      });
+      await vi.waitFor(() => expect(updates()).toHaveLength(count));
+    };
+    await next(0.01, { opus: usage(10, 0.01) }, 3);
+    await next(0.04, { opus: usage(20, 0.02), haiku: usage(8, 0.02) }, 5);
+    expect(
+      updates()
+        .slice(2)
+        .map((update) => (update?.tokens as { inputTokens: number }).inputTokens),
+    ).toEqual([10, 10, 8]);
+    expect(updates()[2]?.costDelta).toBeCloseTo(0.01);
+    expect(updates()[4]?.costDelta).toBeCloseTo(0.02);
   });
 });

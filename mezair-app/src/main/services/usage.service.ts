@@ -26,6 +26,8 @@ interface SessionRow {
 const USAGE_TYPES = "('usage','usage_context','turn_outcome')";
 /** Usage events are tiny. Skipping larger ones avoids parsing every stored diff and log. */
 const MAX_EVENT_BYTES = 4096;
+/** Both stores save a turn's outcome in the same call, moments apart. */
+const SAME_OUTCOME_MS = 5000;
 
 function epoch(value: string): number {
   return Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
@@ -78,25 +80,55 @@ export function getUsageDataset(now = new Date()): UsageDataset {
   const prices = listDojoPrices();
   const priceFor = new Map(prices.map((price) => [`${price.provider}\n${price.model}`, price]));
   const recorded = new Set(telemetry.map((row) => row.session_id));
+  const savedOutcomes = new Map<string, number[]>();
   const seenUsage = new Set<string>();
-  const selectedModel = new Map<string, string>();
   const cells = new Map<string, UsageRow>();
+  /** The latest model each chat got an answer from, and whether that was in this turn. */
+  const answered = new Map<string, { model: string; thisTurn: boolean }>();
+  const lastSetting = new Map<string, string>();
+  /** What a chat setting such as "opus" or "auto" last turned out to be. */
+  const resolved = new Map<string, string>();
 
-  const add = (row: EventRow, fromTranscript: boolean) => {
-    const session = sessions.get(row.session_id);
-    const time = epoch(row.timestamp);
+  const parse = (row: EventRow) => ({
+    session: sessions.get(row.session_id),
+    time: epoch(row.timestamp),
+    event: JSON.parse(row.event_json) as CodexEvent,
+  });
+  type Entry = ReturnType<typeof parse>;
+  const outcomeKey = (session: SessionRow, event: CodexEvent) =>
+    `${session.id}\n${event.turnOutcome}`;
+
+  /** Whether telemetry already has this transcript event. Usage is matched by its ID instead. */
+  const inTelemetry = ({ session, time, event }: Entry): boolean => {
+    if (!session || event.type === 'usage') return false;
+    if (event.type !== 'turn_outcome') return recorded.has(session.id);
+    const saved = savedOutcomes.get(outcomeKey(session, event)) ?? [];
+    const match = saved.findIndex((other) => Math.abs(other - time) <= SAME_OUTCOME_MS);
+    if (match < 0) return false;
+    saved.splice(match, 1);
+    return true;
+  };
+
+  const add = ({ session, time, event }: Entry) => {
     if (!session || !Number.isFinite(time)) return;
-    const event = JSON.parse(row.event_json) as CodexEvent;
-    // Only usage events carry an ID. The others are written to both stores for one session.
-    if (fromTranscript && event.type !== 'usage' && recorded.has(row.session_id)) return;
-
     const provider = session.provider ?? 'unknown';
     const named = event.model && !event.model.startsWith('<') ? event.model : null;
     const chatKey = `${provider}\n${session.thread_id}`;
     // Only usage events name the model that answered. The others carry the chat's setting,
-    // which can be an alias such as "opus" or "auto".
-    const model = event.type === 'usage' ? named : null;
-    if (named && event.type !== 'usage') selectedModel.set(chatKey, named);
+    // so credit them to the model that setting stood for at the time.
+    let model = named;
+    if (event.type !== 'usage') {
+      if (named) lastSetting.set(chatKey, named);
+      const setting = named ?? lastSetting.get(chatKey);
+      const settingKey = `${provider}\n${setting}`;
+      const last = answered.get(chatKey);
+      if (last?.thisTurn) {
+        model = last.model;
+        if (setting) resolved.set(settingKey, model);
+      } else if (setting) model = resolved.get(settingKey) ?? setting;
+      else model = last?.model ?? null;
+      if (event.type === 'turn_outcome' && last) last.thisTurn = false;
+    }
     const at = Math.floor(time / USAGE_BUCKET_MS) * USAGE_BUCKET_MS;
     const cell = (): UsageRow => {
       const key = [at, provider, model, session.id].join('\n');
@@ -148,6 +180,7 @@ export function getUsageDataset(now = new Date()): UsageDataset {
       if (seenUsage.has(key)) return;
       seenUsage.add(key);
     }
+    if (named) answered.set(chatKey, { model: named, thisTurn: true });
     const value = cell();
     value.input += event.usage.input;
     value.cachedInput += event.usage.cachedInput;
@@ -162,21 +195,19 @@ export function getUsageDataset(now = new Date()): UsageDataset {
       value.costed++;
     } else value.unpricedTokens += tokens;
   };
-  for (const row of telemetry) add(row, false);
-  for (const row of transcript) add(row, true);
+  const entries = telemetry.map(parse);
+  for (const { session, time, event } of entries) {
+    if (!session || event.type !== 'turn_outcome') continue;
+    const key = outcomeKey(session, event);
+    const saved = savedOutcomes.get(key);
+    if (saved) saved.push(time);
+    else savedOutcomes.set(key, [time]);
+  }
+  entries.push(...transcript.map(parse).filter((entry) => !inTelemetry(entry)));
+  // In time order, so nothing is credited to a model the chat only used later.
+  for (const entry of entries.sort((a, b) => a.time - b.time)) add(entry);
 
   const rows = [...cells.values()].sort((a, b) => a.at - b.at);
-  // Credit turns to the model their chat was using at the time, so a model filter keeps them.
-  const lastModel = new Map<string, string>();
-  for (const pass of [rows, [...rows].reverse()])
-    for (const row of pass) {
-      const key = `${row.provider}\n${row.threadId}`;
-      if (row.model) lastModel.set(key, row.model);
-      else if (!row.measured) row.model = lastModel.get(key) ?? null;
-    }
-  for (const row of rows)
-    if (!row.model && !row.measured)
-      row.model = selectedModel.get(`${row.provider}\n${row.threadId}`) ?? null;
 
   return {
     generatedAt: now.toISOString(),

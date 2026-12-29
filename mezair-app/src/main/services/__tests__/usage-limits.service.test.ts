@@ -73,6 +73,9 @@ describe('plan limits', () => {
     expect(claudeLimits({ rate_limits_available: false, rate_limits: null }).state).toBe(
       'not-applicable',
     );
+    expect(claudeLimits({ rate_limits_available: true, rate_limits: null }).state).toBe(
+      'unavailable',
+    );
   });
 
   it('shares a cached answer until a refresh is forced', async () => {

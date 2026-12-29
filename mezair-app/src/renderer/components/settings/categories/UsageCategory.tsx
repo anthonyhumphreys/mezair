@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Download, Loader2, RefreshCcw, X } from 'lucide-react';
 import { AGENT_PROVIDERS } from '../../../../shared/agent-providers';
 import type { UsageDataset } from '../../../../shared/usage';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import { Button, cx, SegmentedControl } from '../../ui';
 import { useSettingsContext } from '../SettingsContext';
 import { settingsPanelDomId } from '../settings-route';
@@ -14,9 +15,11 @@ import { UsageRatesDialog } from '../usage/UsageRatesDialog';
 import { SERIES_COUNT } from '../usage/usage-colors';
 import {
   assignSlots,
+  bucketTotals,
   buildBuckets,
   buildSeries,
   byMeasure,
+  clipRange,
   DEFAULT_QUERY,
   dimensionLabel,
   drillInto,
@@ -70,7 +73,9 @@ function Change({ now, before }: { now: number | null; before: number | null }) 
 export function UsageCategory() {
   const { draft } = useSettingsContext();
   const { settings } = draft;
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { activeWorkspace, switchWorkspace } = useWorkspace();
   const query = useMemo(() => parseQuery(params), [params]);
   const [data, setData] = useState<UsageDataset | null>(null);
   const [loading, setLoading] = useState(true);
@@ -79,8 +84,13 @@ export function UsageCategory() {
   const [ratesOpen, setRatesOpen] = useState(false);
   const slotsRef = useRef<{ by: string; slots: Map<string, number> }>({ by: '', slots: new Map() });
 
-  // Each step is a history entry, so Back undoes a drill-down.
-  const go = useCallback((next: UsageQuery) => setParams(serializeQuery(next)), [setParams]);
+  // Each step is a history entry, so Back undoes a drill-down. Older links can open this page
+  // from another address, so always name the path.
+  const go = useCallback(
+    (next: UsageQuery) =>
+      navigate({ pathname: '/settings/usage', search: serializeQuery(next).toString() }),
+    [navigate],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -114,6 +124,7 @@ export function UsageCategory() {
       buckets,
       total: sumRows(rows),
       previous: previousRows.length ? sumRows(previousRows) : null,
+      totals: bucketTotals(rows, buckets, query.measure),
       series: buildSeries(rows, buckets, query.by, query.measure),
       groups: groupRows(rows, query.by).sort(byMeasure(query.measure)),
     };
@@ -157,6 +168,19 @@ export function UsageCategory() {
   const custom = typeof query.range !== 'string' ? query.range : null;
   const labelFor = (key: string) => (data ? dimensionLabel(data, query.by, key) : key);
   const drill = (key: string) => go(drillInto(query, key));
+  // Usage covers every workspace, but a chat only opens in its own.
+  const openChat = async (threadId: string) => {
+    const workspaceId = data?.rows.find((row) => row.threadId === threadId)?.workspaceId;
+    if (workspaceId && workspaceId !== activeWorkspace?.id) {
+      try {
+        await switchWorkspace(workspaceId);
+      } catch {
+        setError('Could not open the workspace for that chat.');
+        return;
+      }
+    }
+    navigate(`/chat?thread=${encodeURIComponent(threadId)}`);
+  };
   const hourSelection =
     query.filters.weekday?.length === 1 && query.filters.hour?.length === 1
       ? { weekday: Number(query.filters.weekday[0]), hour: Number(query.filters.hour[0]) }
@@ -329,6 +353,7 @@ export function UsageCategory() {
               <UsageChart
                 buckets={view.buckets}
                 series={view.series}
+                totals={view.totals}
                 slots={slots}
                 granularity={view.granularity}
                 measure={query.measure}
@@ -337,14 +362,20 @@ export function UsageCategory() {
                 onZoom={
                   view.granularity === 'hour'
                     ? null
-                    : (start, end) => go({ ...query, range: { start, end } })
+                    : (start, end) =>
+                        go({
+                          ...query,
+                          range: custom ? clipRange({ start, end }, custom) : { start, end },
+                        })
                 }
               />
             ) : (
               <p className="py-8 text-sm text-text-secondary">
-                {view.rows.length
-                  ? `${MEASURE_LABELS[query.measure]} isn't reported for this selection.`
-                  : 'Nothing recorded for this selection.'}
+                {!view.rows.length
+                  ? 'Nothing recorded for this selection.'
+                  : measureOf(view.total, query.measure) === null
+                    ? `${MEASURE_LABELS[query.measure]} isn't reported for this selection.`
+                    : `${MEASURE_LABELS[query.measure]} is zero for this selection.`}
               </p>
             )}
           </>
@@ -361,6 +392,7 @@ export function UsageCategory() {
             labelFor={labelFor}
             onDimension={(by) => go({ ...query, by })}
             onDrill={drill}
+            onOpenChat={(threadId) => void openChat(threadId)}
           />
           <UsageHeatmap
             rows={view.rows}

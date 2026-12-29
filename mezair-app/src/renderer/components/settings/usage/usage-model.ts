@@ -1,5 +1,10 @@
 import { agentProviderLabel, isAgentProvider } from '../../../../shared/agent-providers';
-import type { UsageDataset, UsageLimitWindow, UsageRow } from '../../../../shared/usage';
+import {
+  USAGE_BUCKET_MS,
+  type UsageDataset,
+  type UsageLimitWindow,
+  type UsageRow,
+} from '../../../../shared/usage';
 
 /**
  * Pure analysis for the Usage page. The whole dataset is already in memory, so every filter,
@@ -151,11 +156,9 @@ export function resolveWindow(
   }
   if (range === 'all') return { start: startOfDay(firstAt ?? now), end: now, previous: null };
   if (range === '24h') {
-    const end = now;
-    const hour = new Date(now - DAY_MS + 3_600_000);
-    hour.setMinutes(0, 0, 0);
-    const start = hour.getTime();
-    return { start, end, previous: { start: start - DAY_MS, end: end - DAY_MS } };
+    // The first half hour that lies wholly inside the last 24 hours.
+    const start = Math.ceil((now - DAY_MS) / USAGE_BUCKET_MS) * USAGE_BUCKET_MS;
+    return { start, end: now, previous: { start: start - DAY_MS, end: now - DAY_MS } };
   }
   const days = Number.parseInt(range, 10);
   const start = startOfDay(now, 1 - days);
@@ -298,6 +301,17 @@ export function measureOf(total: UsageTotals, measure: UsageMeasure): number | n
   return total.measured ? total[measure] : null;
 }
 
+/** Like `measureOf`, except that nothing happening counts as a real zero. */
+function cellValue(rows: UsageRow[], measure: UsageMeasure): number | null {
+  return rows.length ? measureOf(sumRows(rows), measure) : 0;
+}
+
+/** Null when something in the list was not reported and nothing else adds up to anything. */
+export function sumReported(values: Array<number | null>): number | null {
+  const sum = values.reduce<number>((total, value) => total + (value ?? 0), 0);
+  return sum === 0 && values.includes(null) ? null : sum;
+}
+
 export interface UsageGroup {
   key: string;
   total: UsageTotals;
@@ -327,8 +341,39 @@ export const MAX_SERIES = 7;
 
 export interface UsageSeries {
   key: string;
-  values: number[];
+  /** Null where there was activity but the measure was not reported. */
+  values: Array<number | null>;
   total: number;
+}
+
+function rowsByBucket(rows: UsageRow[], buckets: UsageBucket[]): UsageRow[][] {
+  const cells = buckets.map((): UsageRow[] => []);
+  let index = 0;
+  for (const row of [...rows].sort((a, b) => a.at - b.at)) {
+    while (index < buckets.length && row.at >= buckets[index].end) index++;
+    if (index >= buckets.length) break;
+    if (row.at >= buckets[index].start) cells[index].push(row);
+  }
+  return cells;
+}
+
+export function bucketTotals(
+  rows: UsageRow[],
+  buckets: UsageBucket[],
+  measure: UsageMeasure,
+): Array<number | null> {
+  return rowsByBucket(rows, buckets).map((items) => cellValue(items, measure));
+}
+
+/** Keeps a clicked column inside the exact window on screen, which it can overhang. */
+export function clipRange(
+  range: { start: number; end: number },
+  window: { start: number; end: number },
+): { start: number; end: number } {
+  return {
+    start: Math.max(range.start, window.start),
+    end: Math.min(range.end, window.end),
+  };
 }
 
 export function buildSeries(
@@ -343,24 +388,20 @@ export function buildSeries(
   // One leftover reads better as itself than as "Other".
   const shown = ranked.length <= MAX_SERIES + 1 ? ranked.length : MAX_SERIES;
   const keep = new Set(ranked.slice(0, shown).map((group) => group.key));
-  const cells = new Map<string, UsageRow[][]>();
-  let index = 0;
-  for (const row of [...rows].sort((a, b) => a.at - b.at)) {
-    while (index < buckets.length && row.at >= buckets[index].end) index++;
-    if (index >= buckets.length) break;
-    if (row.at < buckets[index].start) continue;
+  const members = new Map<string, UsageRow[]>();
+  for (const row of rows) {
     const raw = dimensionKey(row, dimension);
     const key = keep.has(raw) ? raw : OTHER;
-    let series = cells.get(key);
-    if (!series) cells.set(key, (series = buckets.map(() => [])));
-    series[index].push(row);
+    const items = members.get(key);
+    if (items) items.push(row);
+    else members.set(key, [row]);
   }
   const order = [...keep, OTHER];
   return order.flatMap((key) => {
-    const series = cells.get(key);
-    if (!series) return [];
-    const values = series.map((items) => measureOf(sumRows(items), measure) ?? 0);
-    const total = values.reduce((sum, value) => sum + value, 0);
+    const items = members.get(key);
+    if (!items) return [];
+    const values = bucketTotals(items, buckets, measure);
+    const total = sumReported(values) ?? 0;
     return total > 0 ? [{ key, values, total }] : [];
   });
 }
@@ -403,14 +444,14 @@ export function axisTicks(max: number, whole = false): number[] {
   return Array.from({ length: count + 1 }, (_, index) => index * step);
 }
 
-/** Totals by local weekday (0 is Sunday) and hour. */
-export function buildHeatmap(rows: UsageRow[], measure: UsageMeasure): number[][] {
+/** Totals by local weekday (0 is Sunday) and hour. Null means active but not reported. */
+export function buildHeatmap(rows: UsageRow[], measure: UsageMeasure): Array<Array<number | null>> {
   const cells = Array.from({ length: 7 }, () => Array.from({ length: 24 }, (): UsageRow[] => []));
   for (const row of rows) {
     const date = new Date(row.at);
     cells[date.getDay()][date.getHours()].push(row);
   }
-  return cells.map((day) => day.map((items) => measureOf(sumRows(items), measure) ?? 0));
+  return cells.map((day) => day.map((items) => cellValue(items, measure)));
 }
 
 // --- Plan limits ------------------------------------------------------------------------------

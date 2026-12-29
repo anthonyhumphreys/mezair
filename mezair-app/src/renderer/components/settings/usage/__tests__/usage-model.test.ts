@@ -5,7 +5,9 @@ import {
   axisTicks,
   buildBuckets,
   buildHeatmap,
+  bucketTotals,
   buildSeries,
+  clipRange,
   DEFAULT_QUERY,
   drillInto,
   filterRows,
@@ -84,6 +86,17 @@ describe('time', () => {
     expect(resolveWindow('all', now, at(1)).previous).toBeNull();
   });
 
+  it('covers the last 24 hours from the first whole half hour, and keeps zooms inside', () => {
+    const now = new Date(2026, 8, 5, 12, 15).getTime();
+    const window = resolveWindow('24h', now, undefined);
+    expect(new Date(window.start)).toEqual(new Date(2026, 8, 4, 12, 30));
+    expect(window.previous!.end).toBeLessThanOrEqual(window.start);
+    expect(clipRange({ start: at(2, 0), end: at(3, 0) }, { start: at(2), end: at(6) })).toEqual({
+      start: at(2),
+      end: at(3, 0),
+    });
+  });
+
   it('shows a zoomed day by the hour and starts weeks on Monday', () => {
     const day = { start: new Date(2026, 8, 4).getTime(), end: new Date(2026, 8, 5).getTime() };
     expect(granularityFor(day)).toBe('hour');
@@ -128,6 +141,14 @@ describe('chart', () => {
     expect(series).toHaveLength(MAX_SERIES + 1);
     expect(series.at(-1)?.key).toBe(OTHER);
     expect(series.reduce((sum, item) => sum + item.total, 0)).toBe(sumRows(rows).tokens);
+  });
+
+  it('keeps unreported cells apart from empty and zero ones', () => {
+    const rows = [row({ at: at(4), costed: 1, reportedCost: 1 }), row({ at: at(5), costed: 0 })];
+    expect(bucketTotals(rows, buckets, 'cost')).toEqual([1, null]);
+    expect(buildSeries(rows, buckets, 'provider', 'cost')[0].values).toEqual([1, null]);
+    expect(bucketTotals([], buckets, 'cost')).toEqual([0, 0]);
+    expect(buildHeatmap([rows[1]], 'cost')[new Date(at(5)).getDay()][12]).toBeNull();
   });
 
   it('keeps colours when other series come and go', () => {

@@ -27,7 +27,7 @@ export function UsageHeatmap({
   onSelect: (weekday: number, hour: number) => void;
 }) {
   const cells = useMemo(() => buildHeatmap(rows, measure), [rows, measure]);
-  const peak = Math.max(...cells.flat());
+  const peak = Math.max(...cells.flat().map((value) => value ?? 0));
   const grid = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState({ row: 0, hour: 9 });
   const [hover, setHover] = useState<{ weekday: number; hour: number } | null>(null);
@@ -94,7 +94,7 @@ export function UsageHeatmap({
                     'h-5 rounded-sm hover:ring-1 hover:ring-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                     on && 'ring-2 ring-text-primary',
                   )}
-                  style={{ background: heatColor(peak ? Math.sqrt(value / peak) : 0) }}
+                  style={{ background: heatColor(peak ? Math.sqrt((value ?? 0) / peak) : 0) }}
                 />
               );
             })}

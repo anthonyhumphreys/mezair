@@ -2,9 +2,7 @@ import { SettingsLink } from '../../shared/SettingsLink';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Cloud, Code2, Loader2, Puzzle, RefreshCcw, Save } from 'lucide-react';
-import type { CodexUsageSnapshot } from '../../../../shared/types';
 import { Button } from '../../ui';
-import { CodexUsagePanel } from '../CodexUsagePanel';
 import { EditableAgentsPanel } from '../EditableAgentsPanel';
 import { useSettingsContext } from '../SettingsContext';
 import { SettingsPanel } from '../settings-ui';
@@ -15,8 +13,6 @@ export function AgentsCategory() {
   const { draft, registerPendingEdit } = useSettingsContext();
   const navigate = useNavigate();
 
-  const [codexUsage, setCodexUsage] = useState<CodexUsageSnapshot | null>(null);
-  const [codexUsageLoading, setCodexUsageLoading] = useState(false);
   const [savedAgentsContent, setSavedAgentsContent] = useState('');
   const [codexAgentsContent, setCodexAgentsContent] = useState('');
   const [codexAgentsPath, setCodexAgentsPath] = useState('~/.codex/AGENTS.md');
@@ -25,15 +21,6 @@ export function AgentsCategory() {
   const [codexAgentsLoading, setCodexAgentsLoading] = useState(false);
   const [codexAgentsSaving, setCodexAgentsSaving] = useState(false);
   const [codexAgentsStatus, setCodexAgentsStatus] = useState<CodexAgentsStatus | null>(null);
-
-  const refreshCodexUsage = useCallback(async () => {
-    setCodexUsageLoading(true);
-    try {
-      setCodexUsage(await window.mezair.codexUsage.snapshot());
-    } finally {
-      setCodexUsageLoading(false);
-    }
-  }, []);
 
   const refreshCodexAgentsFile = useCallback(async () => {
     setCodexAgentsLoading(true);
@@ -103,41 +90,35 @@ export function AgentsCategory() {
   };
 
   useEffect(() => {
-    refreshCodexUsage().catch(console.error);
     refreshCodexAgentsFile().catch(console.error);
-  }, [refreshCodexUsage, refreshCodexAgentsFile]);
+  }, [refreshCodexAgentsFile]);
 
   return (
     <>
       <SettingsPanel
         panelId="codex-registry"
-        title="Codex Registry"
-        description="Browse recommended skill collections, manage your installed library and MCP servers, or search skills.sh."
+        title="Skills & MCP servers"
+        description="Add skills and tools that Codex can use."
       >
         <Button variant="secondary" onClick={() => navigate('/settings/codex-registry')}>
           <Puzzle size={14} />
-          Manage Skills & MCPs
+          Manage skills & MCP servers
         </Button>
       </SettingsPanel>
 
       <SettingsPanel
-        expandable
-        panelId="codex-usage"
-        title="Codex usage"
-        description="Live account usage and quota windows from Codex app-server when the local CLI exposes them."
+        panelId="custom-agents"
+        title="Custom agents"
+        description="Your own agents, available wherever you choose a persona. They sync when Sync & Mesh is on."
       >
-        <CodexUsagePanel
-          snapshot={codexUsage}
-          loading={codexUsageLoading}
-          onRefresh={refreshCodexUsage}
-        />
+        <EditableAgentsPanel />
       </SettingsPanel>
 
       <SettingsPanel
         expandable
         panelId="codex-agents-md"
         title="Personal Codex instructions"
-        description="Edit the global AGENTS.md that Codex reads from your home configuration."
+        description="Guidance Codex follows in every repository. Saved to your global AGENTS.md."
       >
         <div className="space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-border bg-bg-primary p-3">
@@ -215,7 +196,7 @@ export function AgentsCategory() {
 
       <SettingsPanel
         panelId="mezair-cloud"
-        title="Mezair Cloud CLI"
+        title="Cloud workbench"
         description="Inspect local services, Cell artifacts and logs in the workspace."
         saveKeys={['cloudFeaturesEnabled']}
       >
@@ -233,14 +214,6 @@ export function AgentsCategory() {
           This adds local CLI diagnostics and Mezair Lens. Manage hosted worker access in{' '}
           <SettingsLink to="sync#cloud-agents">Cloud agents</SettingsLink>.
         </p>
-      </SettingsPanel>
-
-      <SettingsPanel
-        panelId="custom-agents"
-        title="Custom agents"
-        description="User-defined agents usable anywhere personas are selected. They sync across devices when Sync & Mesh is enabled."
-      >
-        <EditableAgentsPanel />
       </SettingsPanel>
     </>
   );

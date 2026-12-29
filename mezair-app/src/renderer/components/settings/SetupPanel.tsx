@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { CheckCircle, Loader2 } from 'lucide-react';
-import { Button, ConfirmDialog } from '../../ui';
-import { useSettingsContext } from '../SettingsContext';
-import { SettingsPanel } from '../settings-ui';
+import { Button, ConfirmDialog } from '../ui';
+import { useSettingsContext } from './SettingsContext';
+import { SettingsPanel } from './settings-ui';
 
-export function DangerCategory() {
-  const { reportError } = useSettingsContext();
+export function SetupPanel() {
+  const { reportError, onPreviewOnboarding } = useSettingsContext();
   const [confirming, setConfirming] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetDone, setResetDone] = useState(false);
@@ -33,11 +33,15 @@ export function DangerCategory() {
     <>
       <SettingsPanel
         panelId="reset"
-        title="Reset onboarding"
-        description="Run first-run setup again. This clears workspace selections and preferences."
-        tone="danger"
+        title="First-run setup"
+        description="Preview the welcome screens, or reset to go through setup again on next launch."
       >
         <div className="flex flex-wrap items-center gap-3">
+          {onPreviewOnboarding && (
+            <Button variant="secondary" size="sm" onClick={onPreviewOnboarding}>
+              Preview
+            </Button>
+          )}
           <Button variant="danger" size="sm" onClick={() => setConfirming(true)}>
             {resetting && <Loader2 size={12} className="animate-spin" />}
             {resetting ? 'Resetting…' : 'Reset onboarding'}

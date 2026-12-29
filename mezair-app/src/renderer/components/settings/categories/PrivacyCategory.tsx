@@ -4,6 +4,7 @@ import { ShieldCheck } from 'lucide-react';
 import { useSettingsContext } from '../SettingsContext';
 import { SettingsPanel } from '../settings-ui';
 import { CredentialStoragePanel } from '../CredentialStoragePanel';
+import { SetupPanel } from '../SetupPanel';
 
 export function PrivacyCategory() {
   const { draft } = useSettingsContext();
@@ -64,6 +65,7 @@ export function PrivacyCategory() {
           random identifier is used each time Mezair starts; it is never linked to your account.
         </p>
       </SettingsPanel>
+      <SetupPanel />
     </>
   );
 }

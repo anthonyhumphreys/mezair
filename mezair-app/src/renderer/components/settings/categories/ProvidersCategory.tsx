@@ -1,47 +1,28 @@
 import { MuseConnection } from '../MuseConnection';
-import type { MuseCliStatus } from '../../../../shared/muse';
 import { isLocalChatOnlyProvider } from '../../../../shared/agent-providers';
 import { ProviderSetupStatus } from '../../shared/ProviderSetupStatus';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Save } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { AlertTriangle, ChevronDown, Loader2, Save } from 'lucide-react';
 import type {
-  ChatBusyEnterAction,
   AgentProvider,
   AppSettings,
-  CodexCliStatus,
-  CursorCliStatus,
-  DevinCliStatus,
-  ClaudeCliStatus,
-  LocalLlmCapabilities,
   LocalLlmProvider,
   LlmGatewayBillingMode,
-  LlmGatewayStatus,
   ReasoningEffort,
 } from '../../../../shared/types';
-import { supportsThreadAssist } from '../../../../shared/types';
-import {
-  codexChatDefault,
-  DEFAULT_CODEX_MODEL,
-  resolveModelReasoningEffort,
-} from '../../../../shared/codex-models';
+import { DEFAULT_CODEX_MODEL, resolveModelReasoningEffort } from '../../../../shared/codex-models';
 import { AzureCliSetup } from '../../shared/AzureCliSetup';
 import { SettingsLink } from '../../shared/SettingsLink';
 import { azureEndpoint } from '../../../../shared/azure-endpoint';
 import { settingsPanelDomId } from '../settings-route';
-import {
-  CODEX_SELECTION_CHANGED_EVENT,
-  dispatchCodexSelectionChanged,
-} from '../../../utils/codex-selection';
+import { dispatchCodexSelectionChanged } from '../../../utils/codex-selection';
 import { selectPrimaryAgentProvider } from '../../../utils/agent-provider-settings';
-import {
-  buildChatModelOptions,
-  buildProviderModelOptions,
-} from '../../../utils/chat-model-options';
-import { DEFAULT_MODEL_PICKER_PREFERENCES } from '../../../../shared/model-picker';
-import { ModelPickerPreferencesEditor } from '../ModelPickerPreferencesEditor';
-import { Button, SegmentedControl } from '../../ui';
+import { Button } from '../../ui';
 import { CodexRuntimeSetup } from '../CodexRuntimeSetup';
+import { AGENT_PROVIDER_OPTIONS } from '../agent-provider-options';
 import { useSettingsContext } from '../SettingsContext';
+import { useProviderCatalog } from '../useProviderCatalog';
 import {
   AZURE_WORKER_CREDENTIAL_KEYS,
   PROVIDER_CREDENTIAL_KEYS,
@@ -58,58 +39,6 @@ import {
   TestButton,
   type TestStatus,
 } from '../settings-ui';
-
-const AGENT_PROVIDER_OPTIONS: Array<{
-  id: AgentProvider;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: 'codex',
-    label: 'Codex CLI',
-    description: 'Local Codex login, tools, skills, and app-server sessions.',
-  },
-  {
-    id: 'cursor',
-    label: 'Grok Build',
-    description: 'Models and agent tools through Grok Build or the legacy Cursor CLI.',
-  },
-  {
-    id: 'claude',
-    label: 'Claude Code',
-    description: 'Your local Claude Code CLI, sign-in, and choice of Claude models.',
-  },
-  {
-    id: 'devin',
-    label: 'Devin CLI',
-    description: 'Devin models and agent tools through the local Devin CLI.',
-  },
-  {
-    id: 'muse',
-    label: 'Muse Code',
-    description: 'Chat through the local Muse Code CLI with your Meta subscription.',
-  },
-  {
-    id: 'agy',
-    label: 'Antigravity',
-    description: 'Chat through the local Antigravity CLI.',
-  },
-  {
-    id: 'openai',
-    label: 'OpenAI API',
-    description: 'Direct API-key route for app utilities and Codex sessions.',
-  },
-  {
-    id: 'azure',
-    label: 'Azure AI Foundry',
-    description: 'Azure-hosted models registered through your Codex configuration.',
-  },
-  {
-    id: 'llmgateway',
-    label: 'LLMGateway',
-    description: 'DevPass or pay-as-you-go models through one gateway connection.',
-  },
-];
 
 function formatReasoningLabel(effort: ReasoningEffort): string {
   if (effort === 'xhigh') return 'Extra High';
@@ -163,7 +92,7 @@ function AgentProviderManager({
   return (
     <div className="space-y-4">
       <label className="block space-y-1 text-sm text-text-secondary">
-        <span>Primary agent</span>
+        <span>Main agent</span>
         <select
           value={primaryProvider}
           onChange={(event) => onSetPrimary(event.target.value as AgentProvider)}
@@ -186,7 +115,7 @@ function AgentProviderManager({
         </summary>
         <p className="my-3 text-xs text-text-secondary">
           Enabled providers appear in the model picker. Muse Code and Antigravity are available for
-          Desktop and Companion chat. The primary provider stays enabled.
+          Desktop and Companion chat. Your main agent stays enabled.
         </p>
         <div className="space-y-3">
           {AGENT_PROVIDER_OPTIONS.map((option) => (
@@ -201,7 +130,7 @@ function AgentProviderManager({
               <span>
                 <span className="block text-text-primary">
                   {option.label}
-                  {primaryProvider === option.id ? ' (primary)' : ''}
+                  {primaryProvider === option.id ? ' (main)' : ''}
                 </span>
                 <span className="block text-xs text-text-secondary">{option.description}</span>
               </span>
@@ -213,28 +142,76 @@ function AgentProviderManager({
   );
 }
 
+/** One provider's connection: a status line that opens by itself when it needs a hand. */
+function ConnectionRow({
+  id,
+  title,
+  status,
+  attention = false,
+  children,
+}: {
+  id?: string;
+  title: string;
+  status: string;
+  attention?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <details id={id} open={attention} className="group/row border-b border-border-subtle">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded py-2.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        <ChevronDown
+          size={14}
+          aria-hidden="true"
+          className="-rotate-90 text-text-tertiary transition-transform group-open/row:rotate-0 motion-reduce:transition-none"
+        />
+        <span className="font-medium text-text-primary">{title}</span>
+        <span
+          role="status"
+          className="ml-auto inline-flex items-center gap-1.5 text-xs text-text-secondary"
+        >
+          {attention && <AlertTriangle size={13} className="text-warning" aria-hidden="true" />}
+          {status}
+        </span>
+      </summary>
+      <div className="space-y-3 pb-4 pl-6">{children}</div>
+    </details>
+  );
+}
+
 export function ProvidersCategory() {
   const { draft, reportError, registerPendingEdit } = useSettingsContext();
   const [setupRevision, setSetupRevision] = useState(0);
   const { settings } = draft;
+  const {
+    provider,
+    enabledProviders,
+    selectedModelId,
+    modelOptions,
+    modelsFor,
+    codexStatus,
+    setCodexStatus,
+    cursorStatus,
+    claudeStatus,
+    setClaudeStatus,
+    devinStatus,
+    setDevinStatus,
+    museStatus,
+    museChecking,
+    museEnabled,
+    refreshMuse,
+    llmGatewayStatus,
+    setLlmGatewayStatus,
+    localLlmCapabilities,
+    setLocalLlmCapabilities,
+  } = useProviderCatalog(settings);
 
   const [llmStatus, setLlmStatus] = useState<TestStatus>('idle');
   const [localLlmStatus, setLocalLlmStatus] = useState<TestStatus>('idle');
-  const [localLlmCapabilities, setLocalLlmCapabilities] = useState<LocalLlmCapabilities | null>(
-    null,
-  );
-  const [codexStatus, setCodexStatus] = useState<CodexCliStatus | null>(null);
-  const [cursorStatus, setCursorStatus] = useState<CursorCliStatus | null>(null);
-  const [claudeStatus, setClaudeStatus] = useState<ClaudeCliStatus | null>(null);
   const [claudeSigningIn, setClaudeSigningIn] = useState(false);
-  const [devinStatus, setDevinStatus] = useState<DevinCliStatus | null>(null);
   const [devinSigningIn, setDevinSigningIn] = useState(false);
-  const [museStatus, setMuseStatus] = useState<MuseCliStatus | null>(null);
-  const [museChecking, setMuseChecking] = useState(false);
   const [agyStatus, setAgyStatus] = useState<{ installed: boolean; version?: string } | null>(null);
   const [agyChecking, setAgyChecking] = useState(false);
   const [agyStatusError, setAgyStatusError] = useState(false);
-  const [llmGatewayStatus, setLlmGatewayStatus] = useState<LlmGatewayStatus | null>(null);
   const [llmGatewayConnecting, setLlmGatewayConnecting] = useState(false);
   const llmGatewayRequestId = useRef(0);
   const [savedAgentMaxThreads, setSavedAgentMaxThreads] = useState(6);
@@ -244,23 +221,12 @@ export function ProvidersCategory() {
   const [savingCredentialsForTest, setSavingCredentialsForTest] = useState(false);
 
   useEffect(() => {
-    window.mezair.settings
-      .getCodexStatus()
-      .then((status) => {
-        setCodexStatus(status);
-        setAgentMaxThreads(status.agentMaxThreads ?? 6);
-        setSavedAgentMaxThreads(status.agentMaxThreads ?? 6);
-      })
-      .catch(console.warn);
-    window.mezair.settings.getClaudeStatus().then(setClaudeStatus).catch(console.warn);
-    window.mezair.settings.getCursorStatus().then(setCursorStatus).catch(console.warn);
-    window.mezair.settings.getDevinStatus().then(setDevinStatus).catch(console.warn);
-    window.mezair.settings.getLlmGatewayStatus().then(setLlmGatewayStatus).catch(console.warn);
-    window.mezair.settings
-      .getLocalLlmCapabilities()
-      .then(setLocalLlmCapabilities)
-      .catch(console.warn);
-  }, []);
+    if (!codexStatus) return;
+    const detected = codexStatus.agentMaxThreads ?? 6;
+    // A status refresh must not discard a limit the user is still editing.
+    setAgentMaxThreads((current) => (current === savedAgentMaxThreads ? detected : current));
+    setSavedAgentMaxThreads(detected);
+  }, [codexStatus]);
 
   const discardAgentLimit = useCallback(() => {
     setAgentMaxThreads(savedAgentMaxThreads);
@@ -291,29 +257,6 @@ export function ProvidersCategory() {
     setLocalLlmStatus('idle');
   }, [localInputs]);
 
-  const provider = settings.llmProvider ?? 'codex';
-  const enabledProviders = [
-    ...new Set<AgentProvider>([provider, ...(settings.enabledLlmProviders ?? [])]),
-  ];
-  const museEnabled = enabledProviders.includes('muse');
-  const refreshMuse = useCallback(async (force = false) => {
-    setMuseChecking(true);
-    try {
-      setMuseStatus(await window.mezair.settings.getMuseStatus(force));
-      if (force) window.dispatchEvent(new Event(CODEX_SELECTION_CHANGED_EVENT));
-    } catch {
-      setMuseStatus({
-        state: 'unavailable',
-        models: [],
-        message: 'Could not check Muse Code. Try again.',
-      });
-    } finally {
-      setMuseChecking(false);
-    }
-  }, []);
-  useEffect(() => {
-    if (museEnabled) void refreshMuse();
-  }, [museEnabled, refreshMuse]);
   const agyEnabled = enabledProviders.includes('agy');
   const refreshAgyStatus = useCallback(async () => {
     setAgyChecking(true);
@@ -331,21 +274,6 @@ export function ProvidersCategory() {
     if (agyEnabled) void refreshAgyStatus();
   }, [agyEnabled, refreshAgyStatus]);
 
-  const selectedModelId =
-    provider === 'codex'
-      ? codexChatDefault(settings.openaiModel ?? DEFAULT_CODEX_MODEL, codexStatus?.models)
-      : (settings.openaiModel ?? (provider === 'llmgateway' ? '' : DEFAULT_CODEX_MODEL));
-  const modelOptions = buildChatModelOptions(
-    enabledProviders,
-    provider,
-    selectedModelId,
-    codexStatus,
-    cursorStatus,
-    llmGatewayStatus,
-    devinStatus,
-    claudeStatus,
-    museStatus,
-  );
   const providerModels = modelOptions.filter((model) => model.provider === provider);
   const selectedModel = providerModels.find((model) => model.id === selectedModelId);
   const selectedLlmGatewayModel = llmGatewayStatus?.models.find(
@@ -356,27 +284,6 @@ export function ProvidersCategory() {
     selectedModel,
     settings.reasoningLevel,
   );
-  const assistProvider = settings.threadAssistProvider ?? 'off';
-  const assistAgentProvider = AGENT_PROVIDER_OPTIONS.some((option) => option.id === assistProvider)
-    ? (assistProvider as AgentProvider)
-    : null;
-  const assistTarget = assistProvider === 'configured' ? provider : assistAgentProvider;
-  const assistUnsupported = assistTarget !== null && !supportsThreadAssist(assistTarget);
-  const modelsFor = (agent: AgentProvider, model: string | null) =>
-    buildProviderModelOptions(
-      agent,
-      model,
-      codexStatus,
-      cursorStatus,
-      llmGatewayStatus,
-      devinStatus,
-      claudeStatus,
-      museStatus,
-    );
-  const assistModelOptions = assistAgentProvider
-    ? modelsFor(assistAgentProvider, settings.threadAssistModel || null)
-    : [];
-
   const announceSelection = (patch: Partial<AppSettings>) => {
     const merged = { ...settings, ...patch };
     const nextProvider = merged.llmProvider ?? provider;
@@ -601,8 +508,8 @@ export function ProvidersCategory() {
     <>
       <SettingsPanel
         panelId="agent-providers"
-        title="AI connections"
-        description="Choose the default for new chats and app tasks. Existing chats keep their provider and model."
+        title="Providers"
+        description="Your main agent starts new chats and app tasks. Existing chats keep theirs."
         saveKeys={['llmProvider', 'enabledLlmProviders', ...PROVIDER_CREDENTIAL_KEYS]}
       >
         <AgentProviderManager
@@ -614,7 +521,23 @@ export function ProvidersCategory() {
         {llmStatus === 'idle' && <ProviderSetupStatus key={setupRevision} provider={provider} />}
 
         {enabledProviders.includes('claude') && (
-          <div className="space-y-3 rounded-md border border-border bg-bg-primary p-4">
+          <ConnectionRow
+            title="Claude Code"
+            status={
+              !claudeStatus
+                ? 'Checking…'
+                : !claudeStatus.installed
+                  ? 'Not installed'
+                  : claudeStatus.authenticated === false
+                    ? 'Sign-in needed'
+                    : claudeStatus.authenticated
+                      ? 'Signed in'
+                      : 'Installed'
+            }
+            attention={Boolean(
+              claudeStatus && (!claudeStatus.installed || claudeStatus.authenticated === false),
+            )}
+          >
             <p className="text-sm text-text-secondary">
               Claude Code uses your installed CLI and its local sign-in. Use CLI default keeps your
               configured model. You can select another model below or in chat.
@@ -663,19 +586,44 @@ export function ProvidersCategory() {
             <p className="text-xs text-text-tertiary">
               You can also sign in from a terminal with <code>claude auth login</code>.
             </p>
-          </div>
+          </ConnectionRow>
         )}
 
         {enabledProviders.includes('cursor') && (
-          <p className="text-sm text-text-secondary">
-            Sign in with <code>grok login</code> for Grok Build CLI 2.x, or run{' '}
-            <code>cursor-agent login</code> for the legacy Cursor CLI. Mezair uses the legacy CLI
-            for new runs when both are installed.
-          </p>
+          <ConnectionRow
+            title="Grok Build"
+            status={
+              !cursorStatus ? 'Checking…' : cursorStatus.installed ? 'Installed' : 'Not installed'
+            }
+            attention={cursorStatus?.installed === false}
+          >
+            <p className="text-sm text-text-secondary">
+              Sign in with <code>grok login</code> for Grok Build CLI 2.x, or run{' '}
+              <code>cursor-agent login</code> for the legacy Cursor CLI. Mezair uses the legacy CLI
+              for new runs when both are installed.
+            </p>
+          </ConnectionRow>
         )}
 
         {enabledProviders.includes('devin') && (
-          <div className="space-y-3 rounded-md border border-border bg-bg-primary p-4">
+          <ConnectionRow
+            title="Devin"
+            status={
+              !devinStatus
+                ? 'Checking…'
+                : !devinStatus.installed
+                  ? 'Not installed'
+                  : devinStatus.authenticated === false
+                    ? 'Sign-in needed'
+                    : devinStatus.authenticated
+                      ? 'Signed in'
+                      : 'Installed'
+            }
+            attention={Boolean(
+              devinStatus &&
+              (!devinStatus.installed || devinStatus.authenticated === false || devinStatus.error),
+            )}
+          >
             <p className="text-sm text-text-secondary">
               Devin runs locally through the installed Devin CLI (<code>devin acp</code>) and your
               Devin sign-in.
@@ -713,18 +661,42 @@ export function ProvidersCategory() {
               </span>
             </div>
             {devinStatus?.error && <p className="text-xs text-error">{devinStatus.error}</p>}
-          </div>
+          </ConnectionRow>
         )}
 
         {museEnabled && (
-          <MuseConnection
-            status={museStatus}
-            checking={museChecking}
-            refresh={() => void refreshMuse(true)}
-          />
+          <ConnectionRow
+            title="Muse Code"
+            status={
+              museChecking || !museStatus
+                ? 'Checking…'
+                : museStatus.state === 'ready'
+                  ? 'Signed in'
+                  : 'Needs attention'
+            }
+            attention={Boolean(!museChecking && museStatus && museStatus.state !== 'ready')}
+          >
+            <MuseConnection
+              status={museStatus}
+              checking={museChecking}
+              refresh={() => void refreshMuse(true)}
+            />
+          </ConnectionRow>
         )}
         {agyEnabled && (
-          <div className="space-y-2 rounded-md border border-border bg-bg-primary p-4">
+          <ConnectionRow
+            title="Antigravity"
+            status={
+              agyChecking || (!agyStatus && !agyStatusError)
+                ? 'Checking…'
+                : agyStatusError
+                  ? 'Could not check'
+                  : agyStatus?.installed
+                    ? 'Installed'
+                    : 'Not installed'
+            }
+            attention={agyStatusError || agyStatus?.installed === false}
+          >
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 variant="secondary"
@@ -747,14 +719,20 @@ export function ProvidersCategory() {
               Sign in from a local terminal with <code>agy acp --login</code>. Antigravity uses
               on-request tool approvals in Desktop and Companion chat.
             </p>
-          </div>
+          </ConnectionRow>
         )}
 
-        <details id={settingsPanelDomId('openai-key')} open={enabledProviders.includes('openai')}>
-          <summary className="cursor-pointer rounded text-sm font-medium text-text-primary focus-visible:ring-2 focus-visible:ring-accent">
-            OpenAI API key
-          </summary>
-          <p className="mb-3 mt-1 text-xs leading-5 text-text-secondary">
+        <ConnectionRow
+          id={settingsPanelDomId('openai-key')}
+          title="OpenAI API key"
+          status={settings.openaiApiKey ? 'Added' : 'Not added'}
+          attention={
+            enabledProviders.includes('openai') &&
+            !settings.openaiApiKey &&
+            !draft.dirtyKeys.has('openaiApiKey')
+          }
+        >
+          <p className="text-xs leading-5 text-text-secondary">
             Used by the OpenAI API or when you choose to share a key with a Codex worker. Codex CLI
             can use your existing sign-in.
           </p>
@@ -766,10 +744,25 @@ export function ProvidersCategory() {
             placeholder="sk-..."
             saveKey="openaiApiKey"
           />
-        </details>
+        </ConnectionRow>
 
         {enabledProviders.includes('llmgateway') && (
-          <div className="space-y-4 rounded-md border border-border bg-bg-primary p-4">
+          <ConnectionRow
+            title="LLMGateway"
+            status={
+              !llmGatewayStatus
+                ? 'Checking…'
+                : llmGatewayStatus.credentialStatus === 'invalid'
+                  ? 'Needs attention'
+                  : llmGatewayStatus.connected
+                    ? 'Connected'
+                    : 'Not connected'
+            }
+            attention={Boolean(
+              llmGatewayStatus &&
+              (!llmGatewayStatus.connected || llmGatewayStatus.credentialStatus === 'invalid'),
+            )}
+          >
             <div>
               <p className="text-sm font-medium text-text-primary">LLMGateway account</p>
               <p className="mt-1 text-xs text-text-tertiary">
@@ -834,16 +827,16 @@ export function ProvidersCategory() {
             {llmGatewayStatus?.error && (
               <p className="text-xs text-error">{llmGatewayStatus.error}</p>
             )}
-          </div>
+          </ConnectionRow>
         )}
 
         {enabledProviders.includes('azure') && (
-          <>
+          <ConnectionRow title="Azure AI Foundry" status="Set up through the Azure CLI">
             <AzureCliSetup />
             <SettingsLink className="text-xs" to="providers#azure-worker">
               Set up Azure for cloud agents
             </SettingsLink>
-          </>
+          </ConnectionRow>
         )}
 
         <CredentialSaveControls
@@ -868,8 +861,8 @@ export function ProvidersCategory() {
 
       <SettingsPanel
         panelId="model"
-        title="Model & reasoning"
-        description="Primary model and reasoning effort for the active provider."
+        title="Default model"
+        description="What new chats start with. You can switch in any chat."
         saveKeys={['openaiModel', 'reasoningLevel']}
         autosave
       >
@@ -960,8 +953,11 @@ export function ProvidersCategory() {
         {(provider === 'codex' || provider === 'openai' || provider === 'azure') && (
           <div className="space-y-4 rounded-md border border-border bg-bg-primary p-4">
             <div className="space-y-1">
-              <label className="block text-sm text-text-secondary">Codex Model</label>
+              <label htmlFor="settings-codex-model" className="block text-sm text-text-secondary">
+                Model
+              </label>
               <select
+                id="settings-codex-model"
                 value={selectedModelId}
                 onChange={(event) => updateModel(event.target.value)}
                 className="w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent"
@@ -972,6 +968,9 @@ export function ProvidersCategory() {
                   </option>
                 ))}
               </select>
+              {selectedModel?.description && (
+                <p className="text-sm text-text-secondary">{selectedModel.description}</p>
+              )}
               <p className="text-xs text-text-tertiary">
                 {codexStatus?.installed
                   ? `Codex CLI ${codexStatus.version ?? 'installed'}${
@@ -981,111 +980,86 @@ export function ProvidersCategory() {
                     }`
                   : 'Using docs-backed model defaults until Codex CLI is available.'}
               </p>
-              {/* Reserve the chip row while the CLI check runs so the form below doesn't jump. */}
-              {(codexStatus === null || codexStatus.features) && (
-                <div
-                  className="flex flex-wrap gap-2 pt-1"
-                  aria-busy={codexStatus === null || undefined}
-                >
-                  <CapabilityChip
-                    label="Computer use"
-                    active={Boolean(codexStatus?.features?.computer_use?.enabled)}
-                  />
-                  <CapabilityChip
-                    label="Browser use"
-                    active={Boolean(codexStatus?.features?.browser_use?.enabled)}
-                  />
-                  <CapabilityChip
-                    label="Multi-agent"
-                    active={Boolean(codexStatus?.features?.multi_agent?.enabled)}
-                  />
-                  <CapabilityChip
-                    label="Voice"
-                    active={Boolean(codexStatus?.features?.realtime_conversation?.enabled)}
-                  />
-                  <CapabilityChip
-                    label={`Web search: ${codexStatus ? (codexStatus.webSearchMode ?? 'unknown') : 'checking'}`}
-                    active={
-                      Boolean(codexStatus?.webSearchMode) &&
-                      codexStatus?.webSearchMode !== 'disabled'
+              <details className="pt-2">
+                <summary className="cursor-pointer rounded text-sm text-text-secondary hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                  Codex capabilities and agent limit
+                </summary>
+                {(codexStatus === null || codexStatus.features) && (
+                  <div
+                    className="flex flex-wrap gap-2 pt-1"
+                    aria-busy={codexStatus === null || undefined}
+                  >
+                    <CapabilityChip
+                      label="Computer use"
+                      active={Boolean(codexStatus?.features?.computer_use?.enabled)}
+                    />
+                    <CapabilityChip
+                      label="Browser use"
+                      active={Boolean(codexStatus?.features?.browser_use?.enabled)}
+                    />
+                    <CapabilityChip
+                      label="Multi-agent"
+                      active={Boolean(codexStatus?.features?.multi_agent?.enabled)}
+                    />
+                    <CapabilityChip
+                      label="Voice"
+                      active={Boolean(codexStatus?.features?.realtime_conversation?.enabled)}
+                    />
+                    <CapabilityChip
+                      label={`Web search: ${codexStatus ? (codexStatus.webSearchMode ?? 'unknown') : 'checking'}`}
+                      active={
+                        Boolean(codexStatus?.webSearchMode) &&
+                        codexStatus?.webSearchMode !== 'disabled'
+                      }
+                    />
+                  </div>
+                )}
+                <div className="mt-4 flex items-end gap-3">
+                  <div className="min-w-0 flex-1">
+                    <label
+                      htmlFor="codex-agent-max-threads"
+                      className="block text-sm text-text-secondary"
+                    >
+                      Maximum concurrent agents
+                    </label>
+                    <input
+                      id="codex-agent-max-threads"
+                      type="number"
+                      min={1}
+                      max={64}
+                      step={1}
+                      value={agentMaxThreads}
+                      onChange={(event) => setAgentMaxThreads(Number(event.target.value))}
+                      className="mt-1 w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent"
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    onClick={saveAgentMaxThreads}
+                    disabled={
+                      agentMaxThreadsSaving ||
+                      agentMaxThreads === savedAgentMaxThreads ||
+                      !Number.isInteger(agentMaxThreads) ||
+                      agentMaxThreads < 1 ||
+                      agentMaxThreads > 64
                     }
-                  />
-                </div>
-              )}
-              <div className="mt-4 flex items-end gap-3">
-                <div className="min-w-0 flex-1">
-                  <label
-                    htmlFor="codex-agent-max-threads"
-                    className="block text-sm text-text-secondary"
                   >
-                    Maximum concurrent agents
-                  </label>
-                  <input
-                    id="codex-agent-max-threads"
-                    type="number"
-                    min={1}
-                    max={64}
-                    step={1}
-                    value={agentMaxThreads}
-                    onChange={(event) => setAgentMaxThreads(Number(event.target.value))}
-                    className="mt-1 w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent"
-                  />
+                    {agentMaxThreadsSaving ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Save size={14} />
+                    )}
+                    Apply
+                  </Button>
                 </div>
-                <Button
-                  variant="secondary"
-                  onClick={saveAgentMaxThreads}
-                  disabled={
-                    agentMaxThreadsSaving ||
-                    agentMaxThreads === savedAgentMaxThreads ||
-                    !Number.isInteger(agentMaxThreads) ||
-                    agentMaxThreads < 1 ||
-                    agentMaxThreads > 64
-                  }
-                >
-                  {agentMaxThreadsSaving ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <Save size={14} />
-                  )}
-                  Apply
-                </Button>
-              </div>
-              <p className="mt-1 text-xs text-text-tertiary">
-                Writes <code>[agents].max_threads</code> in the active Codex config.toml. The
-                primary agent counts toward this limit.
-              </p>
-              {agentMaxThreadsError && (
-                <p className="mt-1 text-xs text-error">{agentMaxThreadsError}</p>
-              )}
-            </div>
-
-            <div className="grid gap-2 sm:grid-cols-2">
-              {providerModels.map((model) => (
-                <button
-                  key={model.id}
-                  type="button"
-                  onClick={() => updateModel(model.id)}
-                  className={`rounded-lg border p-3 text-left transition-colors ${
-                    selectedModelId === model.id
-                      ? 'border-accent bg-accent/10'
-                      : 'border-border bg-bg-secondary hover:bg-bg-tertiary'
-                  }`}
-                >
-                  <span
-                    className={`text-sm font-medium ${
-                      selectedModelId === model.id ? 'text-accent' : 'text-text-primary'
-                    }`}
-                  >
-                    {model.label}
-                  </span>
-                  <p className="mt-1 text-xs text-text-tertiary">{model.description}</p>
-                  {codexStatus?.models?.some((item) => !item.hidden && item.id === model.id) && (
-                    <p className="mt-2 text-eyebrow uppercase text-text-tertiary">
-                      Detected from Codex CLI
-                    </p>
-                  )}
-                </button>
-              ))}
+                <p className="mt-1 text-xs text-text-tertiary">
+                  Writes <code>[agents].max_threads</code> in the active Codex config.toml. The
+                  primary agent counts toward this limit.
+                </p>
+                {agentMaxThreadsError && (
+                  <p className="mt-1 text-xs text-error">{agentMaxThreadsError}</p>
+                )}
+              </details>
             </div>
           </div>
         )}
@@ -1145,7 +1119,7 @@ export function ProvidersCategory() {
 
         {reasoningOptions.length > 0 && (
           <div className="space-y-1">
-            <label className="block text-sm text-text-secondary">Reasoning Effort</label>
+            <label className="block text-sm text-text-secondary">Reasoning effort</label>
             <div className="grid gap-2 sm:grid-cols-4">
               {reasoningOptions.map((effort) => (
                 <ReasoningButton
@@ -1168,56 +1142,10 @@ export function ProvidersCategory() {
       </SettingsPanel>
 
       <SettingsPanel
-        panelId="model-picker"
-        title="Model picker"
-        description="Choose the models or slider points shown in the simple picker."
-        saveKeys={['modelPicker']}
-        autosave
-      >
-        <ModelPickerPreferencesEditor
-          preferences={settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES}
-          options={modelOptions}
-          provider={provider}
-          model={selectedModelId}
-          onChange={(preferences) => draft.update('modelPicker', preferences)}
-        />
-      </SettingsPanel>
-      <SettingsPanel
-        panelId="composer-enter"
-        title="Sending while an agent works"
-        description="What Enter does in the composer during a running turn. Shift+Enter always adds a line, and Escape stops the run."
-        saveKeys={['chatBusyEnter']}
-        autosave
-      >
-        <SegmentedControl<ChatBusyEnterAction>
-          label="Enter while an agent is working"
-          value={settings.chatBusyEnter ?? 'guide'}
-          onChange={(value) => draft.update('chatBusyEnter', value)}
-          options={[
-            {
-              value: 'guide',
-              label: 'Guide now',
-              title: 'Enter steers the running turn; ⌘/Ctrl+Enter queues',
-            },
-            {
-              value: 'queue',
-              label: 'Queue next',
-              title: 'Enter queues for after this turn; ⌘/Ctrl+Enter guides',
-            },
-            { value: 'newline', label: 'New line', title: 'Enter adds a line; ⌘/Ctrl+Enter sends' },
-          ]}
-        />
-        <p className="text-xs text-text-tertiary">
-          {settings.chatBusyEnter === 'newline'
-            ? 'Enter adds a new line. ⌘/Ctrl+Enter sends with the mode selected on the send button.'
-            : 'This is the initial action. Enter follows the send button if you change it. ⌘/Ctrl+Enter switches between guiding and queuing for this message.'}
-        </p>
-      </SettingsPanel>
-      <SettingsPanel
         expandable
         panelId="azure-worker"
         title="Azure worker connection"
-        description="Save a separate Azure deployment for cloud agents and the theme designer. Local chat keeps its Codex configuration."
+        description="An Azure deployment for cloud agents and the theme designer. Local chat doesn't use it."
         saveKeys={AZURE_WORKER_CREDENTIAL_KEYS}
       >
         <Field
@@ -1262,7 +1190,7 @@ export function ProvidersCategory() {
         expandable
         panelId="local-model"
         title="Local model"
-        description="Route simple, self-contained prompts through a local model, then fall back to the selected backend when the classifier decides tools or deeper reasoning are needed."
+        description="Answer simple prompts on this computer. Anything that needs tools or deeper reasoning still goes to your main agent."
         saveKeys={[
           'localLlmMode',
           'localLlmProvider',
@@ -1438,87 +1366,6 @@ export function ProvidersCategory() {
           onClick={testLocalLlm}
           label="Save and test connection"
         />
-      </SettingsPanel>
-
-      <SettingsPanel
-        expandable
-        panelId="thread-assist"
-        title="Thread assistance"
-        description="Generate a short title and a rolling one-line summary for each thread after a turn completes. Summaries appear under the thread title in the sidebar."
-        saveKeys={['threadAssistProvider', 'threadAssistModel']}
-        autosave
-      >
-        <ButtonGrid>
-          <ProviderButton
-            label="Off"
-            description="Keep first-message titles"
-            active={assistProvider === 'off'}
-            onClick={() => draft.update('threadAssistProvider', 'off')}
-          />
-          <ProviderButton
-            label="Primary provider"
-            description="Use the configured agent model"
-            active={assistProvider === 'configured'}
-            onClick={() => draft.update('threadAssistProvider', 'configured')}
-          />
-          {localLlmCapabilities?.providers.includes('apple') && (
-            <ProviderButton
-              label="Apple Intelligence"
-              description="On-device, free and private"
-              active={assistProvider === 'apple'}
-              onClick={() => draft.update('threadAssistProvider', 'apple')}
-            />
-          )}
-          {AGENT_PROVIDER_OPTIONS.filter(
-            (option) => supportsThreadAssist(option.id) && enabledProviders.includes(option.id),
-          ).map((option) => (
-            <ProviderButton
-              key={option.id}
-              label={option.label}
-              description={option.description}
-              active={assistProvider === option.id}
-              onClick={() => draft.update('threadAssistProvider', option.id)}
-            />
-          ))}
-        </ButtonGrid>
-        {assistUnsupported && (
-          <p className="text-xs text-text-tertiary">
-            Thread assistance is paused because this provider can’t run without tools. Choose
-            another provider above to generate titles.
-          </p>
-        )}
-        {assistAgentProvider && !assistUnsupported && (
-          <div className="space-y-1">
-            <label className="block text-sm text-text-secondary">Thread assistance model</label>
-            <select
-              value={settings.threadAssistModel ?? ''}
-              onChange={(event) => draft.update('threadAssistModel', event.target.value)}
-              className="w-full rounded-md border border-border bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent"
-            >
-              <option value="">Provider default</option>
-              {assistModelOptions.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.label} - {model.id}
-                </option>
-              ))}
-            </select>
-            <p className="text-xs text-text-tertiary">
-              {assistModelOptions.length
-                ? `${assistModelOptions.length} models detected for ${assistAgentProvider}.`
-                : 'No model catalog detected — the provider default will be used.'}
-            </p>
-          </div>
-        )}
-        {(assistProvider === 'ollama' || assistProvider === 'lm-studio') && (
-          <p className="text-xs text-text-tertiary">
-            Currently using the legacy {assistProvider === 'ollama' ? 'Ollama' : 'LM Studio'} server
-            selection. Pick a provider above to switch.
-          </p>
-        )}
-        <p className="text-xs text-text-tertiary">
-          Threads are refreshed periodically as turns complete. Renaming a thread manually locks its
-          title so assistance never overwrites it.
-        </p>
       </SettingsPanel>
     </>
   );

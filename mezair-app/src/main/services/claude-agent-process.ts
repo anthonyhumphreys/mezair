@@ -57,7 +57,11 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
   private replies = new Map<string | number, (result: Record<string, unknown>) => void>();
   private tools = new Map<string, { name: string; input: Record<string, unknown> }>();
   private snapshots = new Map<string, { path: string; text: string | null | undefined }>();
-  private usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  /** Cumulative totals per model, as last reported by the SDK. */
+  private readonly usage = new Map<
+    string,
+    { inputTokens: number; cachedInputTokens: number; outputTokens: number; cost: number }
+  >();
   private cost = 0;
   private activeModel?: string;
 
@@ -568,32 +572,44 @@ export class ClaudeAgentProcess extends EventEmitter implements AgentProcess {
       const sequence = this.resultSequence++;
       // Failed startup/limit results may omit accounting; keep the last baseline.
       if (Object.keys(message.modelUsage ?? {}).length > 0) {
-        const totals = Object.values(message.modelUsage ?? {}).reduce(
-          (sum, usage) => ({
+        const costDelta = Math.max(0, (message.total_cost_usd ?? 0) - this.cost);
+        const models = Object.entries(message.modelUsage ?? {});
+        // Subagents can use another model. The active model goes last because
+        // consumers treat the latest usage event as the session's model.
+        const isActive = (model: string) => model === this.activeModel;
+        models.sort(([a], [b]) => Number(isActive(a)) - Number(isActive(b)));
+        for (const [model, usage] of models) {
+          const total = {
             inputTokens:
-              sum.inputTokens +
-              usage.inputTokens +
-              usage.cacheReadInputTokens +
-              usage.cacheCreationInputTokens,
-            cachedInputTokens: sum.cachedInputTokens + usage.cacheReadInputTokens,
-            outputTokens: sum.outputTokens + usage.outputTokens,
-          }),
-          { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
-        );
-        const delta = {
-          inputTokens: totals.inputTokens - this.usage.inputTokens,
-          cachedInputTokens: totals.cachedInputTokens - this.usage.cachedInputTokens,
-          outputTokens: totals.outputTokens - this.usage.outputTokens,
-        };
-        // CLI /clear can reset cumulative counters.
-        this.update({
-          sessionUpdate: 'usage_update',
-          tokens: delta.inputTokens < 0 || delta.outputTokens < 0 ? totals : delta,
-          usageId: `${this.sessionId}:${id}:${sequence}`,
-          model: this.activeModel,
-          costDelta: Math.max(0, (message.total_cost_usd ?? 0) - this.cost),
-        });
-        this.usage = totals;
+              usage.inputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens,
+            cachedInputTokens: usage.cacheReadInputTokens,
+            outputTokens: usage.outputTokens,
+            cost: usage.costUSD ?? 0,
+          };
+          const before = this.usage.get(model);
+          this.usage.set(model, total);
+          // CLI /clear can reset cumulative counters.
+          const base =
+            before &&
+            total.inputTokens >= before.inputTokens &&
+            total.outputTokens >= before.outputTokens
+              ? before
+              : { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cost: 0 };
+          const tokens = {
+            inputTokens: total.inputTokens - base.inputTokens,
+            cachedInputTokens: total.cachedInputTokens - base.cachedInputTokens,
+            outputTokens: total.outputTokens - base.outputTokens,
+          };
+          const only = models.length === 1;
+          if (!only && tokens.inputTokens + tokens.outputTokens === 0) continue;
+          this.update({
+            sessionUpdate: 'usage_update',
+            tokens,
+            usageId: `${this.sessionId}:${id}:${sequence}${only ? '' : `:${model}`}`,
+            model: only ? (this.activeModel ?? model) : model,
+            costDelta: only ? costDelta : Math.max(0, total.cost - base.cost),
+          });
+        }
         this.cost = message.total_cost_usd ?? 0;
       }
       // Its tokens were still spent, so only the turn outcome is ignored.

@@ -299,7 +299,7 @@ function normalizeTokenUsage(raw: JsonObject | null): CodexUsageTokenSummary | n
         return { startDate, tokens };
       })
       .filter((bucket): bucket is { startDate: string; tokens: number } => Boolean(bucket))
-      .slice(-14),
+      .slice(-30),
   };
 }
 

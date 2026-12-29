@@ -94,6 +94,11 @@ attempt stream, `?mesh=approval` shows a pending bootstrap approval, and
 mid-handoff. Every bridge call is synthetic; unsupported calls throw a labelled
 error. No backend, worker, provider or key is used.
 
+Open `http://127.0.0.1:4179/?settings=usage` for the production **Settings** view
+against in-memory settings and generated usage (`SettingsPreview.tsx`). The value is
+the path after `/settings/`, for example `?settings=providers`; add `&light` for the
+light theme or `&empty` for a profile with no usage. No CLI, provider or account is read.
+
 The native processing preview also has a `showcase` state (open
 `/_dev/processing?showcase`): one complete, realistic turn that writes a failing
 test, fixes it and runs the suite. The website's screenshots use it and the

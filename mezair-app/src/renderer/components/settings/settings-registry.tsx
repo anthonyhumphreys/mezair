@@ -2,12 +2,13 @@ import { lazy } from 'react';
 import type { ComponentType, LazyExoticComponent } from 'react';
 import {
   Bot,
+  ChartColumn,
   ClipboardCheck,
   Cloud,
   FolderGit2,
   Layers,
+  MessageSquare,
   MonitorSmartphone,
-  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   UserRound,
@@ -42,6 +43,8 @@ export interface SettingsPanelMeta {
 export interface SettingsCategoryMeta {
   id: string;
   label: string;
+  /** Heading this category sits under. Categories in a group stay adjacent. */
+  group: string;
   description: string;
   icon: LucideIcon;
   keywords?: string[];
@@ -104,23 +107,21 @@ const WorkspaceCategory = lazy(() =>
     default: module.WorkspaceCategory,
   })),
 );
-const DangerCategory = lazy(() =>
-  import('./categories/DangerCategory').then((module) => ({ default: module.DangerCategory })),
+const ChatCategory = lazy(() =>
+  import('./categories/ChatCategory').then((module) => ({ default: module.ChatCategory })),
+);
+const UsageCategory = lazy(() =>
+  import('./categories/UsageCategory').then((module) => ({ default: module.UsageCategory })),
 );
 
 export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
   {
     id: 'profile',
     label: 'Appearance & tools',
-    description: 'Role, visible tools, and theme.',
+    group: 'You',
+    description: 'Role, visible tools, theme and shortcuts.',
     icon: UserRound,
     panels: [
-      {
-        id: 'keyboard-shortcuts',
-        title: 'Keyboard shortcuts',
-        description: 'Change shortcut keys for this device.',
-        keywords: ['hotkeys', 'keyboard', 'shortcuts', 'keys'],
-      },
       {
         id: 'role',
         title: 'Role',
@@ -150,13 +151,50 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
           'theme designer',
         ],
       },
+      {
+        id: 'keyboard-shortcuts',
+        title: 'Keyboard shortcuts',
+        description: 'Change shortcut keys for this device.',
+        keywords: ['hotkeys', 'keyboard', 'shortcuts', 'keys'],
+      },
     ],
     component: ProfileCategory,
   },
   {
+    id: 'chat',
+    label: 'Chat',
+    group: 'You',
+    description: 'How the composer, model picker and chat list behave.',
+    icon: MessageSquare,
+    panels: [
+      {
+        id: 'composer-enter',
+        title: 'Sending while an agent works',
+        description:
+          'Choose whether Enter guides the running turn, queues the next one, or adds a line.',
+        keywords: ['enter', 'guide', 'steer', 'queue', 'composer', 'keyboard', 'send'],
+      },
+      {
+        id: 'model-picker',
+        title: 'Model picker',
+        description:
+          'Searchable dropdown or a slider with custom provider, model, and reasoning presets.',
+        keywords: ['slider', 'dropdown', 'search', 'preset', 'picker'],
+      },
+      {
+        id: 'thread-assist',
+        title: 'Chat titles and summaries',
+        description: 'Name chats and summarise them in the sidebar.',
+        keywords: ['title', 'summary', 'thread', 'thread assistance'],
+      },
+    ],
+    component: ChatCategory,
+  },
+  {
     id: 'providers',
-    label: 'AI connections & models',
-    description: 'Primary agent, model selection, reasoning, and local routing.',
+    label: 'Providers & models',
+    group: 'Agents',
+    description: 'Your agents, sign-ins and default model.',
     icon: SlidersHorizontal,
     keywords: [
       'ai',
@@ -176,9 +214,10 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
     panels: [
       {
         id: 'agent-providers',
-        title: 'AI connections',
-        description: 'Check sign-in, change the primary agent or add another provider.',
+        title: 'Providers',
+        description: 'Check sign-in, change your main agent or add another provider.',
         keywords: [
+          'ai connections',
           'codex',
           'cursor',
           'devin',
@@ -219,23 +258,9 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
       },
       {
         id: 'model',
-        title: 'Model & reasoning',
-        description: 'Primary model, reasoning effort, and agent concurrency.',
+        title: 'Default model',
+        description: 'Model, reasoning effort and agent limit.',
         keywords: ['model', 'reasoning', 'effort', 'threads', 'gpt'],
-      },
-      {
-        id: 'model-picker',
-        title: 'Model picker',
-        description:
-          'Searchable dropdown or a slider with custom provider, model, and reasoning presets.',
-        keywords: ['slider', 'dropdown', 'search', 'preset', 'picker'],
-      },
-      {
-        id: 'composer-enter',
-        title: 'Sending while an agent works',
-        description:
-          'Choose whether Enter guides the running turn, queues the next one, or adds a line.',
-        keywords: ['enter', 'guide', 'steer', 'queue', 'composer', 'keyboard', 'send'],
       },
       {
         id: 'local-model',
@@ -249,15 +274,71 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
         description: 'Route simple prompts through a local model.',
         keywords: ['ollama', 'lm studio', 'apple intelligence', 'local'],
       },
-      {
-        id: 'thread-assist',
-        title: 'Thread assistance',
-        description: 'Generated thread titles and summaries.',
-        keywords: ['title', 'summary', 'thread'],
-      },
     ],
     credentialKeys: [...PROVIDER_CREDENTIAL_KEYS, ...AZURE_WORKER_CREDENTIAL_KEYS],
     component: ProvidersCategory,
+  },
+  {
+    id: 'agents',
+    label: 'Agents & skills',
+    group: 'Agents',
+    description: 'Skills, MCP servers, custom agents and instructions.',
+    icon: Bot,
+    keywords: ['ai', 'agents', 'skills', 'mcp', 'codex'],
+    panels: [
+      {
+        id: 'codex-registry',
+        title: 'Skills & MCP servers',
+        description: 'Skills and tools that Codex can use.',
+        keywords: ['skills', 'mcp', 'codex registry'],
+      },
+      {
+        id: 'custom-agents',
+        title: 'Custom agents',
+        description: 'User-defined agents usable anywhere personas are selected.',
+        keywords: ['persona', 'custom agent'],
+      },
+      {
+        id: 'codex-agents-md',
+        title: 'Personal Codex instructions',
+        description: 'Global AGENTS.md read from your home configuration.',
+        keywords: ['agents.md', 'instructions'],
+      },
+      {
+        id: 'mezair-cloud',
+        title: 'Cloud workbench',
+        description: 'Local Cloud workbench, CLI diagnostics, Cell checks and Lens.',
+        keywords: ['mezair cloud cli', 'cloud', 'lens', 'cell'],
+      },
+    ],
+    component: AgentsCategory,
+  },
+  {
+    id: 'usage',
+    label: 'Usage',
+    group: 'Agents',
+    description: 'Plan limits, tokens and cost across your agents.',
+    icon: ChartColumn,
+    panels: [
+      {
+        id: 'usage',
+        title: 'Usage',
+        description: 'Plan limits, tokens, cost and activity for every provider.',
+        keywords: [
+          'usage',
+          'quota',
+          'limits',
+          'rate limit',
+          'tokens',
+          'cost',
+          'spend',
+          'rates',
+          'codex usage',
+          'claude usage',
+        ],
+      },
+    ],
+    component: UsageCategory,
   },
   {
     // ST9 / first-plan S3+4.1: workspace-scoped settings — name, repo
@@ -265,6 +346,7 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
     // default consumed by `useThreadAccess`.
     id: 'workspace',
     label: 'Workspace',
+    group: 'Work',
     description: 'Active workspace name, repositories, connections, and chat defaults.',
     icon: Layers,
     keywords: ['workspace', 'repos', 'repositories', 'index', 'access', 'chat access'],
@@ -297,51 +379,12 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
     component: WorkspaceCategory,
   },
   {
-    id: 'agents',
-    label: 'Agents & skills',
-    description: 'Skills, MCPs, usage, custom agents, and agent instructions.',
-    icon: Bot,
-    keywords: ['ai', 'agents', 'skills', 'mcp', 'codex'],
-    panels: [
-      {
-        id: 'codex-registry',
-        title: 'Codex Registry',
-        description: 'Skills and MCP servers.',
-        keywords: ['skills', 'mcp', 'registry'],
-      },
-      {
-        id: 'codex-usage',
-        title: 'Codex usage',
-        description: 'Account usage and quota windows.',
-        keywords: ['quota', 'usage', 'tokens', 'limits'],
-      },
-      {
-        id: 'codex-agents-md',
-        title: 'Personal Codex instructions',
-        description: 'Global AGENTS.md read from your home configuration.',
-        keywords: ['agents.md', 'instructions'],
-      },
-      {
-        id: 'mezair-cloud',
-        title: 'Mezair Cloud CLI',
-        description: 'Local Cloud workbench, CLI diagnostics, Cell checks and Lens.',
-        keywords: ['cloud', 'lens', 'cell'],
-      },
-      {
-        id: 'custom-agents',
-        title: 'Custom agents',
-        description: 'User-defined agents usable anywhere personas are selected.',
-        keywords: ['persona', 'custom agent'],
-      },
-    ],
-    component: AgentsCategory,
-  },
-  {
     id: 'delivery',
-    label: 'Connections',
-    description: 'Work items, docs, Git, and remote credentials.',
+    label: 'Integrations',
+    group: 'Work',
+    description: 'Work items, documentation and Git.',
     icon: FolderGit2,
-    keywords: ['integrations', 'credentials'],
+    keywords: ['connections', 'integrations', 'credentials'],
     panels: [
       {
         id: 'work-items',
@@ -367,7 +410,8 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
   },
   {
     id: 'review',
-    label: 'Review preferences',
+    label: 'Code review',
+    group: 'Work',
     description: 'Rubrics used by code review workflows.',
     icon: ClipboardCheck,
     feature: 'codereview',
@@ -384,6 +428,7 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
   {
     id: 'devices',
     label: 'Devices & local setup',
+    group: 'This computer',
     description:
       'Manage access to this computer, direct pairings and the default repository folder.',
     icon: MonitorSmartphone,
@@ -442,6 +487,7 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
   {
     id: 'sync',
     label: 'Sync & Mesh',
+    group: 'This computer',
     description: 'Sync selected workspaces and choose which devices can run jobs.',
     icon: Cloud,
     keywords: ['sync', 'mesh', 'devices', 'environments', 'cloud environments'],
@@ -490,8 +536,9 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
   },
   {
     id: 'privacy',
-    label: 'Privacy',
-    description: 'Background work, credential storage and optional reporting.',
+    label: 'Privacy & system',
+    group: 'This computer',
+    description: 'Background work, saved credentials, reporting and setup.',
     icon: ShieldCheck,
     panels: [
       {
@@ -521,29 +568,29 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
         description: 'Optional crash reports and anonymous usage statistics.',
         keywords: ['telemetry', 'crash', 'sentry', 'privacy', 'analytics', 'posthog', 'statistics'],
       },
+      {
+        id: 'reset',
+        title: 'First-run setup',
+        description: 'Preview the welcome screens or reset them.',
+        keywords: ['reset onboarding', 'preview onboarding', 'welcome', 'setup', 'danger'],
+      },
     ],
     component: PrivacyCategory,
   },
-  {
-    id: 'danger',
-    label: 'Setup & reset',
-    description: 'First-run setup and reset actions.',
-    icon: ShieldAlert,
-    panels: [
-      {
-        id: 'reset',
-        title: 'Reset onboarding',
-        description: 'Clear first-run setup state and workspace selections.',
-        keywords: ['reset', 'onboarding', 'danger'],
-      },
-    ],
-    component: DangerCategory,
-  },
 ];
 
-/** Categories that existed before the "AI & agents" split, kept as aliases. */
+/** The categories in display order, split under their headings. */
+export const SETTINGS_GROUPS = [...new Set(SETTINGS_CATEGORIES.map(({ group }) => group))].map(
+  (label) => ({
+    label,
+    categories: SETTINGS_CATEGORIES.filter(({ group }) => group === label),
+  }),
+);
+
+/** Categories that were split or merged, kept so saved links still work. */
 const CATEGORY_ALIASES: Record<string, string> = {
   ai: 'providers',
+  danger: 'privacy',
 };
 
 export function getSettingsCategory(id: string): SettingsCategoryMeta | undefined {
@@ -555,4 +602,19 @@ export function resolveSettingsCategoryId(id: string | undefined): string | unde
   if (getSettingsCategory(id)) return id;
   const alias = CATEGORY_ALIASES[id];
   return alias && getSettingsCategory(alias) ? alias : undefined;
+}
+
+/** Panels that moved to another category, keyed by their previous `category#panel` address. */
+const MOVED_PANELS: Record<string, { category: string; panel: string }> = {
+  'providers#model-picker': { category: 'chat', panel: 'model-picker' },
+  'providers#composer-enter': { category: 'chat', panel: 'composer-enter' },
+  'providers#thread-assist': { category: 'chat', panel: 'thread-assist' },
+  'agents#codex-usage': { category: 'usage', panel: 'usage' },
+};
+
+export function resolveMovedPanel(
+  category: string | undefined,
+  panel: string | undefined,
+): { category: string; panel: string } | undefined {
+  return category && panel ? MOVED_PANELS[`${category}#${panel}`] : undefined;
 }

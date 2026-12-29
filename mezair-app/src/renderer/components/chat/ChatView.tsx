@@ -1200,7 +1200,7 @@ export function ChatView({ userRole }: ChatViewProps) {
   const museRestriction = () => {
     if (modelProvider !== 'muse' || runTarget.remote) return;
     if (!modelOptions.some((option) => option.provider === 'muse'))
-      return 'Muse Code is disabled. Enable it in AI connections & models or choose another provider.';
+      return 'Muse Code is disabled. Enable it in Providers & models or choose another provider.';
     if (
       scaffoldModeActive ||
       isTemporaryChat ||

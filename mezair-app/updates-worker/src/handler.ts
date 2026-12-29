@@ -47,10 +47,19 @@ export async function handleRequest(request: Request, env: UpdateServiceEnv): Pr
   }
 
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('Range') ?? '');
-  const object = await env.RELEASES.get(publicObject.key, {
-    onlyIf: request.headers,
-    range: range ? request.headers : undefined,
-  });
+  let object;
+  try {
+    object = await env.RELEASES.get(publicObject.key, {
+      onlyIf: request.headers,
+      range: range ? request.headers : undefined,
+    });
+  } catch (error) {
+    // R2 can reject the range before returning the metadata needed for a 416.
+    if (!range || !(error instanceof Error) || !error.message.endsWith('(10039)')) throw error;
+    const metadata = await env.RELEASES.head(publicObject.key);
+    if (!metadata) return jsonResponse({ error: 'Not found.' }, 404);
+    return unsatisfiableRange(metadata.size);
+  }
   if (!object) return jsonResponse({ error: 'Not found.' }, 404);
 
   if (!('body' in object)) {
@@ -67,10 +76,7 @@ export async function handleRequest(request: Request, env: UpdateServiceEnv): Pr
       (range[2] && Number(range[2]) < Number(range[1])))
   ) {
     await object.body.cancel();
-    return new Response(null, {
-      status: 416,
-      headers: { 'Content-Range': `bytes */${object.size}` },
-    });
+    return unsatisfiableRange(object.size);
   }
   return objectResponse(
     object.body,
@@ -78,6 +84,10 @@ export async function handleRequest(request: Request, env: UpdateServiceEnv): Pr
     publicObject.cacheControl,
     range && object.range ? 206 : 200,
   );
+}
+
+function unsatisfiableRange(size: number): Response {
+  return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
 }
 
 function resolvePublicObject(pathname: string, env: UpdateServiceEnv): PublicObject | null {

@@ -7,7 +7,8 @@ source. The Worker has no public upload endpoint.
 ## Client behaviour
 
 Only production builds with an embedded HTTPS origin **and** Ed25519 public key can
-update. The status bar offers **Check for updates** beside the version. Desktop
+update. Hover over the refresh icon beside the version in the status bar to see
+**Check for updates**. Click the icon for a manual check. Desktop
 checks after 15 seconds and then every four hours. A newer release downloads in
 the background and installs on normal quit. On macOS, **Quit to install** appears
 after Squirrel has verified the signed application. No update forces a restart.

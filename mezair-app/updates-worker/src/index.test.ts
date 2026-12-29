@@ -175,6 +175,24 @@ describe('desktop updates Worker', () => {
     expect(response.headers.get('Accept-Ranges')).toBe('bytes');
     expect(response.headers.get('Content-Range')).toBe('bytes 2-5/10');
     expect(response.headers.get('Content-Length')).toBe('4');
+    expect(env.RELEASES.head).not.toHaveBeenCalled();
+  });
+
+  it('looks up the size only when R2 rejects an unsatisfiable range', async () => {
+    const env = createEnv();
+    const key = 'linux/x64/releases/0.8.31/Mezair-0.8.31.AppImage';
+    const request = new Request(`https://updates.example/v1/${key}`, {
+      headers: { Range: 'bytes=6-' },
+    });
+    env.RELEASES.get.mockRejectedValueOnce(new Error('get: Range not satisfiable (10039)'));
+    const response = await handleRequest(request, env);
+    expect(response.status).toBe(416);
+    expect(response.headers.get('Content-Range')).toBe('bytes */6');
+    expect(env.RELEASES.head).toHaveBeenCalledWith(key);
+
+    env.RELEASES.get.mockRejectedValueOnce(new Error('R2 unavailable'));
+    await expect(handleRequest(request, env)).rejects.toThrow('R2 unavailable');
+    expect(env.RELEASES.head).toHaveBeenCalledTimes(1);
   });
 
   it.each(['bytes=6-', 'bytes=-0', 'bytes=3-1'])('rejects unsatisfiable %s', async (range) => {

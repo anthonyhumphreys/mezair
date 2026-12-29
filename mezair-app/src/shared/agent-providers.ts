@@ -12,15 +12,16 @@ export const AGENT_PROVIDERS = [
   'llmgateway',
 ] as const satisfies readonly AgentProvider[];
 
-export type DesktopChatOnlyProvider = 'agy' | 'muse';
+/** Interactive chats hosted by Desktop, including those controlled from Companion. */
+export type LocalChatOnlyProvider = 'agy' | 'muse';
 
-export function isDesktopChatOnlyProvider(value: unknown): value is DesktopChatOnlyProvider {
+export function isLocalChatOnlyProvider(value: unknown): value is LocalChatOnlyProvider {
   return value === 'agy' || value === 'muse';
 }
 
 /** Providers eligible to run a delegated worker. */
 export const WORKER_AGENT_PROVIDERS: readonly AgentProvider[] = AGENT_PROVIDERS.filter(
-  (provider) => !isDesktopChatOnlyProvider(provider),
+  (provider) => !isLocalChatOnlyProvider(provider),
 );
 
 export function isAgentProvider(value: unknown): value is AgentProvider {

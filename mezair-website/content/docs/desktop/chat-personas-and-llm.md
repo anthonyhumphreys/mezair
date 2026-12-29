@@ -20,7 +20,8 @@ Chat sessions in a workspace draw on your repositories, work items and current b
 | Azure AI Foundry | Configure a provider in `~/.codex/config.toml`, with its API key in the environment variable that config names | For teams with Azure OpenAI deployments. Mezair reads the same config Codex uses. |
 | Codex CLI | Install Codex and sign in | Runs your local `codex` command. Best for agent sessions that need to read and change files. |
 | Claude Code | Install the `claude` CLI, run `claude auth login`, then enable Claude Code in Settings | Uses your local sign-in and selected Claude model. [Setup and limits](/docs/desktop/claude-code). |
-| [Muse Code](/docs/desktop/muse-code) | Install `muse`, run `muse login` with an active Muse Code subscription and enable it under Additional providers | Use Build with Ask for access for one local repository in Desktop chat. |
+| [Muse Code](/docs/desktop/muse-code) | Install `muse`, run `muse login` with an active Muse Code subscription and enable it under Additional providers | Use Build with Ask for access for one local repository on Desktop or Companion. |
+| Antigravity | Install `agy`, run `agy acp --login` and enable Antigravity under Additional providers | Desktop and Companion use Build with the CLI-selected model and individual tool approvals. |
 | Apple Foundation Models | macOS 26 or later with Apple Intelligence turned on. On macOS 27, the built-in `fm` tool (after `sudo fm license`) or a Swift toolchain with `FoundationModels` | Optional, on-device, for short helper prompts. Handles image attachments on macOS 27. No API key. Falls back to your main provider when it can't help. |
 
 Grok Build, Devin and LLMGateway are set up under **Agent providers**; see [Chat, surfaces and agent runs](/docs/desktop/chat-canvas-and-agent-runs).
@@ -38,6 +39,15 @@ Credentials saved through Mezair are encrypted by the main process. Claude Code 
 5. Run the connection test if the provider has one. Apple Foundation Models has its own **Test Apple Models** button.
 
 The provider you choose here is the default for new chats. You can still change reasoning effort for each turn from the composer.
+
+## Folder trust
+
+Before starting a writable chat through Codex in a new repository, Mezair
+asks you to confirm the project on the device that started the chat. Codex
+can remember the decision for the main repository of a linked worktree.
+Mezair respects existing Codex trust settings. Project hooks can run code.
+Check the folder before continuing. Folder trust leaves your selected
+tool approval settings in effect.
 
 ## Reasoning effort
 
@@ -85,7 +95,7 @@ Press **Cmd+K** and choose **Temporary chat** for a throwaway conversation. You 
 
 The transcript and any unsent draft live in memory until you end the chat or quit. Temporary chats don't appear in your thread list, don't get automatic titles and aren't recorded in run history. They run in an empty folder, read-only, with no workspace, repository, governance or MCP context.
 
-Temporary chat is text-only and works with providers that run through Codex. Claude Code, Muse Code, Grok Build, Devin, attachments, pasted images and dropped files aren't available.
+Temporary chat is text-only and works with providers that run through Codex. Claude Code, Muse Code, Antigravity, Grok Build, Devin, attachments, pasted images and dropped files aren't available.
 
 ## Thread titles and summaries
 

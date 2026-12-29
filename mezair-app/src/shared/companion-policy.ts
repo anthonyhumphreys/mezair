@@ -64,18 +64,15 @@ const LOW_RISK_COMMAND_PATTERNS = [
 ];
 
 export type CarPlayApprovalAction =
-  | 'approve'
-  | 'decline'
-  | 'pause'
-  | 'mark-for-later'
-  | 'prepare-handover';
+  'approve' | 'decline' | 'pause' | 'mark-for-later' | 'prepare-handover';
 
 export function buildApprovalPolicy(request: MobileApprovalRequest): CompanionApprovalPolicy {
   const requestedAction = describeRequestedAction(request);
   const risk = classifyApprovalRisk(request);
-  const requiresFullReview = request.kind !== 'command' || risk !== 'low';
+  const requiresFullReview =
+    risk !== 'low' || (request.oneTime ? !request.oneTime.reviewId : request.kind !== 'command');
   const allowedSurfaces: CompanionSurface[] =
-    risk === 'low' && !requiresFullReview
+    risk === 'low' && !requiresFullReview && !request.oneTime
       ? ['desktop', 'mobile', 'carplay', 'siri']
       : ['desktop', 'mobile'];
 
@@ -108,7 +105,20 @@ export function isCarPlayActionAllowed(
 }
 
 export function classifyApprovalRisk(request: MobileApprovalRequest): CompanionApprovalRisk {
-  if (request.kind !== 'command') return 'medium';
+  if (request.kind !== 'command' && !request.oneTime?.reviewId) return 'medium';
+  if (request.oneTime?.purpose === 'question')
+    return request.kind === 'permissions' &&
+      request.oneTime.reviewId &&
+      !request.command &&
+      !request.grantRoot
+      ? 'low'
+      : 'high';
+  if (
+    request.oneTime &&
+    (!/^[a-zA-Z0-9_./@ -]{1,500}$/.test(request.command ?? '') ||
+      /(?:^| )--(?:config|exec|eval|prefix|cwd|dir|require|import)\b/.test(request.command ?? ''))
+  )
+    return 'high';
 
   const command = normalizeCommand(request.command);
   if (!command) return 'high';
@@ -125,11 +135,18 @@ function normalizeCommand(command: string | undefined): string {
 }
 
 function describeRequestedAction(request: MobileApprovalRequest): string {
+  if (request.oneTime?.purpose === 'question') return 'Ask a question';
   if (request.kind === 'file_change') return request.grantRoot ?? 'File change';
   return request.command?.trim() || 'Command approval';
 }
 
 function summarizeApproval(request: MobileApprovalRequest, risk: CompanionApprovalRisk): string {
+  if (request.oneTime?.purpose === 'question' && risk === 'low')
+    return 'Allow the agent to ask a question in Mezair. You can review it before answering.';
+  if (request.oneTime)
+    return risk === 'low'
+      ? 'Review this command and approve once.'
+      : 'Review this tool request on your computer.';
   if (request.kind === 'file_change') {
     return 'File changes need review on the desktop before approval.';
   }

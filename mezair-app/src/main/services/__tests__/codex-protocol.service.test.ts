@@ -440,6 +440,33 @@ describe('codex protocol service', () => {
     ]);
   });
 
+  it('keeps the native command and withholds the tool identity on conflicting inputs', () => {
+    const permissions = (command: string) => ({
+      id: 'approval',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 's',
+        options: [],
+        toolCall: {
+          title: 'git status',
+          name: 'run_command',
+          kind: 'execute',
+          args: { CommandLine: command },
+          rawInput: { CommandLine: 'git status' },
+        },
+      },
+    });
+    const [matching, conflict] = collectEvents(createState(), [
+      permissions('git status'),
+      permissions('git clean'),
+    ]);
+    expect(matching).toMatchObject({
+      approvalCommand: 'git status',
+      approvalTool: { name: 'run_command', kind: 'execute' },
+    });
+    expect(conflict.approvalTool).toBeUndefined();
+  });
+
   it('preserves Cursor ACP permission context and option metadata', () => {
     const events = collectEvents(createState(), [
       {

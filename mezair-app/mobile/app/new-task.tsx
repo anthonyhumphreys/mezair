@@ -24,10 +24,12 @@ import { useCompanion } from '@/contexts/companion-context';
 import {
   chatRequestOptions,
   effectiveProvider,
+  requiresBuild,
   selectedRepoIds,
   settingsForStart,
 } from '@/lib/chat-options';
 import { clearNewTaskDraft, loadNewTaskDraft, saveNewTaskDraft } from '@/lib/new-task-draft';
+import { WorkspaceTrustCancelled } from '@/lib/workspace-trust';
 import { threadHref } from '@/lib/routes';
 import { needsWorkspaceSelection } from '@/lib/workspace-selection';
 
@@ -72,17 +74,22 @@ export default function NewTaskScreen() {
   const repos = detail?.repos ?? [];
   const repoIds = selectedRepoIds(repos, workspaceId, reposOff);
   const provider = effectiveProvider(settings, overview?.providers, overview?.defaultProvider);
+  const buildOnly = requiresBuild(provider?.id);
   const blocked = !workspaceId
     ? 'Choose a workspace.'
     : detail && repos.length === 0
       ? 'Add a repository to this workspace on your computer.'
       : detail && repoIds.length === 0
         ? 'Choose at least one repository.'
-        : overview?.providers && !provider
-          ? 'Choose an agent.'
-          : provider && !provider.available
-            ? `${provider.label} is not ready. ${provider.unavailableReason ?? ''}`
-            : null;
+        : provider?.id === 'muse' && repoIds.length !== 1
+          ? 'Select one repository for Muse Code.'
+          : buildOnly && settings.collaborationMode === 'plan'
+            ? 'Choose Build or select an agent that supports Plan.'
+            : overview?.providers && !provider
+              ? 'Choose an agent.'
+              : provider && !provider.available
+                ? `${provider.label} is not ready. ${provider.unavailableReason ?? ''}`
+                : null;
 
   const chooseWorkspace = (id: string) => {
     void Haptics.selectionAsync();
@@ -116,9 +123,10 @@ export default function NewTaskScreen() {
         threadHref(result.thread.id, { ...options, collaborationMode: settings.collaborationMode }),
       );
     } catch (err) {
+      setSubmitting(false);
+      if (err instanceof WorkspaceTrustCancelled) return;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setError(err instanceof Error ? err.message : 'Could not start this task. Try again.');
-      setSubmitting(false);
     }
   };
 
@@ -250,24 +258,29 @@ export default function NewTaskScreen() {
 
       {workspaceId && (repos.length !== 1 || repoIds.length === 0 || !detail) && (
         <View style={{ gap: 8 }}>
-          <Text style={labelStyle}>Repositories</Text>
+          <Text style={labelStyle}>
+            {provider?.id === 'muse' ? 'Choose one repository' : 'Repositories'}
+          </Text>
           {!detail ? (
             <ActivityIndicator color={colors.subtle} style={{ alignSelf: 'flex-start' }} />
           ) : (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               {repos.map((repo) => {
-                const selected = repoIds.includes(repo.id);
+                const single = provider?.id === 'muse';
+                const selected = (!single || repoIds.length === 1) && repoIds.includes(repo.id);
                 return (
                   <Chip
                     key={repo.id}
-                    role="checkbox"
+                    role={single ? 'radio' : 'checkbox'}
                     label={repo.name}
                     selected={selected}
                     onPress={() => {
                       void Haptics.selectionAsync();
-                      const kept = selected
-                        ? repoIds.filter((id) => id !== repo.id)
-                        : [...repoIds, repo.id];
+                      const kept = single
+                        ? [repo.id]
+                        : selected
+                          ? repoIds.filter((id) => id !== repo.id)
+                          : [...repoIds, repo.id];
                       setReposOff({
                         workspaceId,
                         ids: repos.map((item) => item.id).filter((id) => !kept.includes(id)),
@@ -294,7 +307,7 @@ export default function NewTaskScreen() {
 
       <Choices
         title="Mode"
-        choices={['Build', 'Plan']}
+        choices={buildOnly ? ['Build'] : ['Build', 'Plan']}
         selected={settings.collaborationMode === 'plan' ? 'Plan' : 'Build'}
         select={(choice) =>
           setSettings((current) => ({
@@ -303,9 +316,11 @@ export default function NewTaskScreen() {
           }))
         }
         note={
-          settings.collaborationMode === 'plan'
-            ? 'Proposes a plan first. No files change.'
-            : 'Starts making changes straight away.'
+          buildOnly
+            ? 'This agent can edit files. Review tool requests individually.'
+            : settings.collaborationMode === 'plan'
+              ? 'Proposes a plan first. No files change.'
+              : 'Starts making changes straight away.'
         }
       />
 

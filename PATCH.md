@@ -1094,8 +1094,10 @@ Haiku stream smoke check used a single `OK` response.
 Status: active
 Owner project: `mezair-app`
 
-Desktop keeps Claude Code, Antigravity and Muse Code local for interactive chat. Reject
-remote launches and handoffs before worker preparation or CLI probes. Preserve
+Desktop keeps Claude Code, Antigravity and Muse Code local for interactive chat.
+A paired phone can control that same Desktop over LAN or an authenticated Mesh
+connection. Discover enabled chat providers separately from worker capabilities.
+Reject remote worker launches and handoffs before worker preparation or CLI probes. Preserve
 the chosen destination and error after a failed launch, including when the
 source thread was just created. A hosted entitlement change must not reroute
 a pending draft locally. Show Mesh connection state separately from trust and
@@ -1173,7 +1175,9 @@ on-request access and one-time approval grants. Request the CLI's default
 approval mode before each prompt. Keep the CLI-selected model and
 reject strict sandbox modes, Plan and unattended execution before provider work.
 Offer same-device ACP resume and HTTP MCP only when the CLI advertises support.
-Keep Antigravity outside browser and Mesh execution, cloud credentials and
+Use the bundled stdio shim for standard ACP transport when HTTP is absent.
+Send its per-session credential in the MCP server environment over ACP stdin.
+Keep Antigravity outside browser and Mesh worker execution, cloud credentials and
 factory workers. Desktop settings check only the CLI version and point to
 `agy acp --login` for local sign-in. Enable Antigravity as an additional
 provider. Chat offers Auto model selection and
@@ -1191,7 +1195,22 @@ Require an authenticated tools listing through the session's own loopback HTTP M
 bearer before sending content. On same-device resume verify the Mezair origin,
 workspace and session, replace the connection and refuse pending work. Keep model
 and effort choices tied to the CLI catalogue. Reject Plan, strict read-only,
-temporary, browser, Mesh, unattended and cloud credential paths.
+temporary, browser, Mesh worker, unattended and cloud credential paths.
+
+Companion may start, resume, interrupt and queue replies in local interactive
+Muse Code and Antigravity chats. Preserve provider, model and supported reasoning
+on the same Desktop. Keep Build on request, enforce access ceilings, and never
+reroute an unavailable agent silently. Show bounded questions to controllers
+and reserve secret input for Desktop. Limit mobile grants to individual, current
+low-risk commands and verified calls to Mezair’s question tool. Keep both
+out of watch and driving approvals. Asking and answering are separate.
+
+Ask on the initiating device before trusting a Muse checkout or opening a
+writable interactive Codex project with no recorded trust choice. Codex can
+persist trust at the main repository for a linked worktree. Honor existing
+Codex choices. Phone confirmation is short-lived, single-use and bound to
+the authenticated client, target and checkout identity. Recheck it before
+launch and keep tool permission requests separate from folder consent.
 
 These controls apply to Mezair-managed delegation. Provider-native subprocesses
 and arbitrary shell-launched CLIs remain subject to the provider's own controls

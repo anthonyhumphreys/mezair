@@ -1,19 +1,13 @@
 import { BrowserWindow, dialog } from 'electron';
-import { realpathSync, statSync } from 'node:fs';
+import { checkoutIdentity } from './workspace-trust.js';
 
 /** Trust is opt-in and may only be remembered for this checkout until Desktop exits. */
 const trusted = new Set<string>();
 
-function identity(repoId: string, path: string) {
-  const root = realpathSync(path);
-  const { dev, ino } = statSync(root);
-  return { root, key: JSON.stringify([repoId, root, dev, ino]) };
-}
-
 export async function confirmMuseWorkspace(repoId: string, path: string) {
-  const { root, key } = identity(repoId, path);
+  const { root, key } = checkoutIdentity(repoId, path);
   const assertUnchanged = () => {
-    if (identity(repoId, path).key !== key)
+    if (checkoutIdentity(repoId, path).key !== key)
       throw new Error('The Muse Code checkout changed. Reopen this chat to confirm trust.');
   };
   if (!trusted.has(key)) {

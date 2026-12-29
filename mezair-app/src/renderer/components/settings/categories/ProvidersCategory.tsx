@@ -1,6 +1,6 @@
 import { MuseConnection } from '../MuseConnection';
 import type { MuseCliStatus } from '../../../../shared/muse';
-import { isDesktopChatOnlyProvider } from '../../../../shared/agent-providers';
+import { isLocalChatOnlyProvider } from '../../../../shared/agent-providers';
 import { ProviderSetupStatus } from '../../shared/ProviderSetupStatus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Save } from 'lucide-react';
@@ -87,12 +87,12 @@ const AGENT_PROVIDER_OPTIONS: Array<{
   {
     id: 'muse',
     label: 'Muse Code',
-    description: 'Use your Meta subscription and local Muse Code CLI in Desktop chat.',
+    description: 'Chat through the local Muse Code CLI with your Meta subscription.',
   },
   {
     id: 'agy',
     label: 'Antigravity',
-    description: 'Interactive Desktop chat through the local Antigravity CLI.',
+    description: 'Chat through the local Antigravity CLI.',
   },
   {
     id: 'openai',
@@ -169,7 +169,7 @@ function AgentProviderManager({
           onChange={(event) => onSetPrimary(event.target.value as AgentProvider)}
           className="w-full rounded-md border border-border bg-bg-primary px-3 py-2 text-text-primary focus:border-accent focus:outline-none"
         >
-          {AGENT_PROVIDER_OPTIONS.filter((option) => !isDesktopChatOnlyProvider(option.id)).map(
+          {AGENT_PROVIDER_OPTIONS.filter((option) => !isLocalChatOnlyProvider(option.id)).map(
             (option) => (
               <option key={option.id} value={option.id}>
                 {option.label}
@@ -186,7 +186,7 @@ function AgentProviderManager({
         </summary>
         <p className="my-3 text-xs text-text-secondary">
           Enabled providers appear in the model picker. Muse Code and Antigravity are available for
-          local Desktop chat. The primary provider stays enabled.
+          Desktop and Companion chat. The primary provider stays enabled.
         </p>
         <div className="space-y-3">
           {AGENT_PROVIDER_OPTIONS.map((option) => (
@@ -745,7 +745,7 @@ export function ProvidersCategory() {
             </div>
             <p className="text-xs text-text-tertiary">
               Sign in from a local terminal with <code>agy acp --login</code>. Antigravity uses
-              on-request tool approvals in Desktop chat.
+              on-request tool approvals in Desktop and Companion chat.
             </p>
           </div>
         )}
@@ -851,7 +851,7 @@ export function ProvidersCategory() {
           onSaved={() => setSetupRevision((revision) => revision + 1)}
         />
 
-        {provider !== 'azure' && !isDesktopChatOnlyProvider(provider) && (
+        {provider !== 'azure' && !isLocalChatOnlyProvider(provider) && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <TestButton
               status={llmStatus}

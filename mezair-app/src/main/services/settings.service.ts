@@ -35,7 +35,7 @@ import {
 import { getDb } from '../db/database.js';
 import {
   isAgentProvider,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   agentProviderLabel,
 } from '../../shared/agent-providers.js';
 import { normaliseModelPickerPreferences } from '../../shared/model-picker.js';
@@ -205,12 +205,12 @@ function normaliseThreadAssistProvider(
   if (provider === 'apple' || provider === 'ollama' || provider === 'lm-studio') {
     return provider === 'apple' && process.platform !== 'darwin' ? 'ollama' : provider;
   }
-  if (isAgentProvider(provider) && !isDesktopChatOnlyProvider(provider)) return provider;
+  if (isAgentProvider(provider) && !isLocalChatOnlyProvider(provider)) return provider;
   return 'off';
 }
 
 function normaliseAgentProvider(value: string | null | undefined): AgentProvider {
-  return isAgentProvider(value) && !isDesktopChatOnlyProvider(value) ? value : 'codex';
+  return isAgentProvider(value) && !isLocalChatOnlyProvider(value) ? value : 'codex';
 }
 
 function normaliseLlmGatewayBillingMode(value: string | null | undefined): LlmGatewayBillingMode {
@@ -538,7 +538,7 @@ export function updateSettings(partial: Partial<AppSettings>): void {
   const setClauses: string[] = [];
   const values: unknown[] = [];
 
-  if (isDesktopChatOnlyProvider(partial.llmProvider))
+  if (isLocalChatOnlyProvider(partial.llmProvider))
     throw new Error(
       `Enable ${agentProviderLabel(partial.llmProvider)} as an additional provider for Desktop chat.`,
     );

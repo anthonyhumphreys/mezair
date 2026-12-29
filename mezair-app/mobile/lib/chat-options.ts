@@ -13,6 +13,11 @@ export interface ChatSettings {
   reasoningEffort?: ReasoningEffort;
 }
 
+/** These agents cannot enforce a read-only Plan turn. Keep an existing Plan until the user chooses Build. */
+export function requiresBuild(provider?: AgentProvider) {
+  return provider === 'muse' || provider === 'agy';
+}
+
 /** The provider these settings will use. Undefined when the host does not report any. */
 export function effectiveProvider(
   settings: ChatSettings,
@@ -23,7 +28,7 @@ export function effectiveProvider(
   const wanted = settings.provider ?? fallback;
   return (
     providers.find((provider) => provider.id === wanted) ??
-    (settings.provider ? undefined : providers.find((provider) => provider.available))
+    (wanted ? undefined : providers.find((provider) => provider.available))
   );
 }
 
@@ -140,7 +145,15 @@ export function chatRequestOptions(
 ): Partial<ChatSettings> {
   if (context === 'start') settings = settingsForStart(settings, provider);
   const { collaborationMode, reasoningEffort } = settings;
-  if (!provider) return { collaborationMode, reasoningEffort };
+  if (!provider) {
+    if (requiresBuild(settings.provider))
+      throw new Error('This computer has not offered that agent. Refresh or choose another agent.');
+    return { collaborationMode, reasoningEffort };
+  }
+  if (requiresBuild(provider.id) && collaborationMode === 'plan')
+    throw new Error(
+      `${provider.label} supports Build only. Select Build or choose a different agent.`,
+    );
   // A legacy host may omit an active thread's model. Don't silently switch it.
   if (context === 'thread' && !settings.model && !settings.reasoningEffort)
     return { provider: provider.id, collaborationMode };

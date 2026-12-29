@@ -30,7 +30,8 @@ interface PendingQuestion {
 }
 const pendingQuestions = new Map<string, PendingQuestion>();
 
-export function hasPendingAgentQuestion(sessionId: string): boolean {
+export function hasPendingAgentQuestion(sessionId: string, intentId?: string): boolean {
+  if (intentId !== undefined) return pendingQuestions.get(intentId)?.sessionId === sessionId;
   return [...pendingQuestions.values()].some((pending) => pending.sessionId === sessionId);
 }
 

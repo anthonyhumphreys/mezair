@@ -27,6 +27,7 @@ import {
   screenStyle,
   subtleStyle,
 } from '@/components/companion-ui';
+import { WorkspaceTrustCancelled } from '@/lib/workspace-trust';
 import { useCompanion, useThreadHistory } from '@/contexts/companion-context';
 import {
   changedChoices,
@@ -133,36 +134,49 @@ function ChatThread() {
     }, [selectThread, threadId]),
   );
 
-  const deliver = async (message: OptimisticMessage) => {
+  const deliver = async (message: OptimisticMessage, restoreCancelled?: () => boolean) => {
     if (!thread) return;
-    const options =
-      message.options ?? chatRequestOptions(settings, provider, handoff ? 'start' : 'thread');
-    const input = { ...message.input, ...options };
-    const target = providers?.find((candidate) => candidate.id === options.provider);
-    const route = sendRoute({
-      activeSessionId: thread.activeSessionId,
-      threadProvider: thread.provider,
-      provider: target,
-    });
+    let attempted = message.options;
     setSending(true);
-    setOptimistic((current) => [
-      ...current.filter((item) => item.id !== message.id),
-      { ...message, options, state: 'sending', error: undefined },
-    ]);
     try {
+      const options =
+        attempted ?? chatRequestOptions(settings, provider, handoff ? 'start' : 'thread');
+      attempted = options;
+      if (
+        !provider &&
+        !options.provider &&
+        (thread.provider === 'muse' || thread.provider === 'agy')
+      )
+        throw new Error(
+          'This agent is missing from the computer. Refresh or choose another agent.',
+        );
+      const input = { ...message.input, ...options };
+      const target = providers?.find((candidate) => candidate.id === options.provider);
+      const route = sendRoute({
+        activeSessionId: thread.activeSessionId,
+        threadProvider: thread.provider,
+        provider: target,
+      });
+      setOptimistic((current) => [
+        ...current.filter((item) => item.id !== message.id),
+        { ...message, options, state: 'sending', error: undefined },
+      ]);
       if ((providers || options.provider) && !canSendToThread(target, thread.provider)) {
         throw new Error('Choose an available agent before sending.');
       }
       if (options.model && !target?.models.some(({ id }) => id === options.model)) {
         throw new Error('That model is no longer available. Choose another model and send again.');
       }
+      if (options.provider === 'muse' && thread.repoIds.length !== 1)
+        throw new Error('Muse Code requires a thread with one repository.');
       if (route === 'message') {
         await sendMessage(thread.id, thread.activeSessionId, input);
       } else if (route === 'continue') {
         await startWorkflow({ ...input, threadId: thread.id });
         // The thread now belongs to this provider, so follow it from here on.
+        const usedProvider = options.provider;
         setChoices((current) =>
-          current.provider === options.provider ? { ...current, provider: undefined } : current,
+          current.provider === usedProvider ? { ...current, provider: undefined } : current,
         );
       } else {
         const result = await startWorkflow({
@@ -176,13 +190,17 @@ function ChatThread() {
       }
       setOptimistic((current) => current.filter((item) => item.id !== message.id));
     } catch (err) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      if (err instanceof WorkspaceTrustCancelled && restoreCancelled?.()) {
+        setOptimistic((current) => current.filter((item) => item.id !== message.id));
+        return;
+      }
+      if (!(err instanceof WorkspaceTrustCancelled))
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       const reason = err instanceof Error ? err.message : 'Not sent. Check the connection.';
-      setOptimistic((current) =>
-        current.map((item) =>
-          item.id === message.id ? { ...item, state: 'failed', error: reason } : item,
-        ),
-      );
+      setOptimistic((current) => [
+        ...current.filter((item) => item.id !== message.id),
+        { ...message, options: attempted, state: 'failed', error: reason },
+      ]);
     } finally {
       setSending(false);
     }
@@ -193,14 +211,17 @@ function ChatThread() {
     deliverRef.current = deliver;
   });
   const retry = useCallback((message: OptimisticMessage) => void deliverRef.current(message), []);
-  const send = useCallback((input: OutgoingMessage) => {
+  const send = useCallback((input: OutgoingMessage, restoreCancelled: () => boolean) => {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
-    void deliverRef.current({
-      id: `optimistic:${Date.now()}`,
-      content: input.message,
-      state: 'sending',
-      input,
-    });
+    void deliverRef.current(
+      {
+        id: `optimistic:${Date.now()}`,
+        content: input.message,
+        state: 'sending',
+        input,
+      },
+      restoreCancelled,
+    );
   }, []);
 
   const activeSessionId = thread?.activeSessionId;
@@ -286,11 +307,13 @@ function ChatThread() {
     ],
   );
   const approvals = thread?.pendingApprovalCount ?? 0;
+  const questions =
+    overview?.pendingQuestions?.filter((question) => question.threadId === threadId).length ?? 0;
   const retryHistory = useCallback(() => void selectThread(threadId), [selectThread, threadId]);
   const notice = useMemo(
     () => (
       <>
-        {approvals > 0 && (
+        {approvals + questions > 0 && (
           <Pressable
             accessibilityRole="button"
             onPress={() => push('thread-inbox')}
@@ -298,7 +321,13 @@ function ChatThread() {
           >
             <MaterialIcons name="pending-actions" size={18} color={colors.red} />
             <Text style={[styles.noticeText, { color: colors.red }]}>
-              {approvals} {approvals === 1 ? 'approval' : 'approvals'} waiting
+              {[
+                approvals ? `${approvals} ${approvals === 1 ? 'approval' : 'approvals'}` : null,
+                questions ? `${questions} ${questions === 1 ? 'question' : 'questions'}` : null,
+              ]
+                .filter(Boolean)
+                .join(' and ')}{' '}
+              waiting
             </Text>
             <MaterialIcons name="chevron-right" size={20} color={colors.red} />
           </Pressable>
@@ -308,14 +337,14 @@ function ChatThread() {
             <MaterialIcons name="swap-horiz" size={18} color={colors.blue} />
             <Text style={[styles.noticeText, { color: colors.blue }]}>
               {provider.available
-                ? `${provider.label} takes over from ${from} and gets this conversation.`
+                ? `Sending will share this conversation with ${provider.label} and switch from ${from}.`
                 : `${provider.label} is not ready. ${provider.unavailableReason ?? ''}`}
             </Text>
           </View>
         )}
       </>
     ),
-    [approvals, from, handoff, provider, push],
+    [approvals, questions, from, handoff, provider, push],
   );
 
   return (
@@ -336,7 +365,7 @@ function ChatThread() {
               <Text numberOfLines={1} style={{ color: colors.subtle, fontSize: 12 }}>
                 {[
                   workspace?.name,
-                  provider?.label ?? from,
+                  handoff ? from : (provider?.label ?? from),
                   settings.collaborationMode === 'plan' ? 'Plan' : null,
                 ]
                   .filter(Boolean)

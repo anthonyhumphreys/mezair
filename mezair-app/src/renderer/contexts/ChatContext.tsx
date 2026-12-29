@@ -75,7 +75,7 @@ import {
   type ModelPickerPreferences,
 } from '../../shared/model-picker';
 import { resolveChatFastModeTarget } from '../utils/chat-fast-mode';
-import { isAcpAgentProvider, isDesktopChatOnlyProvider } from '../../shared/agent-providers';
+import { isAcpAgentProvider, isLocalChatOnlyProvider } from '../../shared/agent-providers';
 import { agentEventLabel } from '../utils/agent-display';
 import { buildEmptyThreadLabel, buildThreadTitle } from '../utils/thread-display-title';
 import { shouldReplaceIntent } from '../utils/intent-revision';
@@ -360,7 +360,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     INITIAL_CHAT_MODEL_DEFAULTS,
   );
   const modelSelectionRequestRef = useRef(0);
-  // A Desktop-only provider can be picked before a thread exists. Never write it as the app default.
+  // A local chat provider can be picked before a thread exists. Never write it as the app default.
   const [draftModel, setDraftModel] = useState<ThreadModelSelection>();
   useEffect(() => {
     setDraftModel(undefined);
@@ -1379,14 +1379,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const saveModelSelection = useCallback(
     (selection: Required<ThreadModelSelection>, effortOnly = false) => {
       const thread = activeThreadRef.current;
-      if (!thread && isDesktopChatOnlyProvider(selection.provider)) {
+      if (!thread && isLocalChatOnlyProvider(selection.provider)) {
         setDraftModel(selection);
         return;
       }
       setDraftModel(undefined);
       if (
         thread &&
-        (isDesktopChatOnlyProvider(selection.provider) ||
+        (isLocalChatOnlyProvider(selection.provider) ||
           thread.modelSelection ||
           threadHasStarted(thread, Boolean(liveSessionsByThreadIdRef.current[thread.id])))
       ) {

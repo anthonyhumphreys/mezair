@@ -1,6 +1,11 @@
 import type { DojoCraftedSkill, DojoTokenUsage, DojoPrice } from './dojo-types.js';
 import type { WorkItemReference } from './change-review-types.js';
-import type { AgentUIIntent, AgentUIQuestionLimits } from './agent-ui-intents.js';
+import type {
+  AgentUIIntent,
+  AgentUIQuestionLimits,
+  AgentUIQuestion,
+  AgentUIQuestionResolution,
+} from './agent-ui-intents.js';
 import type { RepoIndexJobState, RepoIndexJobTier, RepoIndexTier } from './index-jobs.js';
 import type { BootstrapRecipe } from '../../cloud/contract/bootstrap.js';
 import type { EnvironmentProviderId } from '../../cloud/contract/environment.js';
@@ -1426,6 +1431,8 @@ export interface CodexEvent {
   approvalCommand?: string;
   approvalCwd?: string;
   approvalGrantRoot?: string;
+  /** Machine-readable ACP identity. A tool title alone cannot authorize a mobile grant. */
+  approvalTool?: { name: string; kind: string };
   approvalPermissions?: Record<string, unknown>;
   inputRequestId?: JsonRpcRequestId;
   resolvedRequestId?: JsonRpcRequestId;
@@ -1634,11 +1641,29 @@ export interface CompanionEvent {
   generatedAt: string;
 }
 
+export interface MobileChatQuestion {
+  sessionId: string;
+  threadId: string;
+  intentId: string;
+  revision: number;
+  /** Absent when the request needs private or unsupported Desktop controls. */
+  questions?: AgentUIQuestion[];
+  title?: string;
+}
+
+export type MobileChatAnswer = Pick<
+  MobileChatQuestion,
+  'sessionId' | 'threadId' | 'intentId' | 'revision'
+> &
+  Pick<AgentUIQuestionResolution, 'answers' | 'action'>;
+
 export interface MobileApprovalRequest {
   sessionId: string;
   requestKey: string;
   requestId: JsonRpcRequestId;
-  /** 'permissions' covers ACP session/request_permission (Cursor/Devin). */
+  /** A new id on every presentation prevents an old screen approving a revised request. */
+  oneTime?: { provider: 'muse' | 'agy'; tool?: string; reviewId?: string; purpose?: 'question' };
+  /** 'permissions' covers ACP session/request_permission. */
   kind: 'command' | 'file_change' | 'permissions';
   reason?: string;
   command?: string;
@@ -1915,7 +1940,19 @@ export interface MobileQuickAction {
   requiresActiveWorkspace: boolean;
 }
 
+/** Only a direct, authenticated chat start may request a checkout confirmation. */
+export interface MobileWorkspaceChallenge {
+  token: string;
+  provider: AgentProvider;
+  repoId: string;
+  checkout: string;
+  /** Codex can record trust at the parent repository of a linked worktree. */
+  project?: string;
+}
+
 export interface MobileStartChatInput {
+  /** A receipt from the same host and device, sent only after the user confirms. */
+  workspaceTrust?: { version: 1; token?: string };
   /**
    * Continue this thread instead of creating one. The thread keeps its own workspace,
    * repositories and persona; a different provider receives the transcript.
@@ -1965,6 +2002,7 @@ export interface MobileOverview {
   workspaces: WorkspaceSummary[];
   activeSessions: CodexSession[];
   pendingApprovals: MobileApprovalRequest[];
+  pendingQuestions?: MobileChatQuestion[];
   threads: MobileChatThreadSummary[];
   recentRuns: AgentRunSummary[];
   workspaceHealth: MobileWorkspaceHealth;

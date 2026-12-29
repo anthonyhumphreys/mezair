@@ -10,6 +10,7 @@ export default function TabLayout() {
   const openThread = useOpenThread();
   const inboxCount =
     (overview?.pendingApprovals.length ?? 0) +
+    (overview?.pendingQuestions?.length ?? 0) +
     (overview?.activeSessions.filter((session) => session.status === 'error').length ?? 0);
 
   useEffect(() => {

@@ -36,6 +36,7 @@ describe('Mesh thread continuation scope', () => {
   it.each([
     ['another workspace', { workspaceId: 'ws-2', repoIds: ['repo-1'] }],
     ['no workspace', { repoIds: ['repo-1'] }],
+    ['unknown repositories', { workspaceId: 'ws-1', repoIds: [] }],
     ['another repository', { workspaceId: 'ws-1', repoIds: ['repo-1', 'repo-2'] }],
   ])('checks the thread itself, not the payload (%s)', (_label, thread) => {
     expect(() => assertMobileThreadScope(scoped, {}, thread)).toThrow('outside the Mesh scope');

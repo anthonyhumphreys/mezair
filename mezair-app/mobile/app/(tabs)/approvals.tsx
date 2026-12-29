@@ -11,9 +11,11 @@ import {
   screenStyle,
   scrollContentStyle,
 } from '@/components/companion-ui';
+import { QuestionCard } from '@/components/question-card';
 import { useCompanion } from '@/contexts/companion-context';
 import { usePullRefresh } from '@/hooks/use-pull-refresh';
 import { useOpenThread } from '@/lib/routes';
+import { agentProviderLabel } from '../../../src/shared/agent-providers';
 import type { MobileApprovalRequest, MobileChatThreadSummary } from '../../../src/shared/types';
 
 type Decision = 'accept' | 'acceptForSession' | 'decline';
@@ -34,12 +36,15 @@ export default function InboxScreen() {
   };
   const approvals = overview?.pendingApprovals ?? [];
   const failed = overview?.activeSessions.filter((session) => session.status === 'error') ?? [];
-  const count = approvals.length + failed.length;
+  const questions = overview?.pendingQuestions ?? [];
+  const count = approvals.length + questions.length + failed.length;
 
   return (
     <ScrollView
       style={screenStyle}
       contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
       refreshControl={<RefreshControl {...pull} />}
       contentContainerStyle={scrollContentStyle}
     >
@@ -47,13 +52,21 @@ export default function InboxScreen() {
       {count === 0 ? (
         <EmptyState
           title="Inbox clear"
-          body="Approvals, blocked sessions, and failures will appear here."
+          body="Questions, approvals, blocked sessions, and failures will appear here."
         />
       ) : (
         <View style={{ gap: 10 }}>
+          {questions.map((question) => (
+            <View
+              key={`${question.sessionId}:${question.intentId}:${question.revision}`}
+              style={itemStyle}
+            >
+              <QuestionCard request={question} onDesktop={() => void openMac()} />
+            </View>
+          ))}
           {approvals.map((approval) => (
             <ApprovalRow
-              key={`${approval.sessionId}:${approval.requestKey}`}
+              key={`${approval.sessionId}:${approval.requestKey}:${approval.oneTime?.reviewId ?? ''}`}
               approval={approval}
               thread={threadFor(approval.sessionId)}
               workspace={
@@ -132,18 +145,23 @@ function ApprovalRow({
       setPending(null);
     }
   };
-  const desktopOnly = Boolean(approval.policy?.requiresFullReview);
+  const desktopOnly = approval.policy?.requiresFullReview ?? Boolean(approval.oneTime);
+  const ask = approval.oneTime?.purpose === 'question';
   return (
     <View style={itemStyle}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <MaterialIcons
-          name={approval.kind === 'command' ? 'terminal' : 'folder-open'}
+          name={ask ? 'help-outline' : approval.kind === 'command' ? 'terminal' : 'folder-open'}
           size={21}
           color={desktopOnly ? companionColors.red : companionColors.accentInk}
         />
         <View style={{ flex: 1 }}>
           <Text style={itemTitleStyle}>
-            {approval.kind === 'command' ? 'Command approval' : 'File access'}
+            {approval.oneTime
+              ? `${agentProviderLabel(approval.oneTime.provider)} · ${ask ? 'Ask a question' : (approval.oneTime.tool ?? 'Tool request')}`
+              : approval.kind === 'command'
+                ? 'Command approval'
+                : 'File access'}
           </Text>
           <Text style={itemDetailStyle}>
             {approval.policy?.summary || approval.reason || 'Review requested'}
@@ -172,8 +190,13 @@ function ApprovalRow({
           <MaterialIcons name="chevron-right" size={18} color={companionColors.blue} />
         </Pressable>
       )}
+      {approval.oneTime && approval.reason && approval.reason !== approval.oneTime.tool && (
+        <Text selectable style={itemDetailStyle}>
+          {approval.reason}
+        </Text>
+      )}
       <Text selectable style={monoStyle}>
-        {approval.command || approval.grantRoot || 'Requested access'}
+        {approval.command || approval.grantRoot || approval.oneTime?.tool || 'Requested access'}
       </Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {workspace && <Tag text={workspace} />}
@@ -188,7 +211,7 @@ function ApprovalRow({
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {desktopOnly ? (
           <ActionButton
-            label="Review on Mac"
+            label="Review on computer"
             variant="secondary"
             onPress={onDesktop}
             style={{ minHeight: 46 }}
@@ -202,13 +225,15 @@ function ApprovalRow({
               onPress={() => void decide('accept')}
               style={{ minHeight: 46, flexGrow: 1 }}
             />
-            <ActionButton
-              label="For session"
-              variant="secondary"
-              disabled={pending !== null}
-              onPress={() => void decide('acceptForSession')}
-              style={{ minHeight: 46, flexGrow: 1 }}
-            />
+            {!approval.oneTime && (
+              <ActionButton
+                label="For session"
+                variant="secondary"
+                disabled={pending !== null}
+                onPress={() => void decide('acceptForSession')}
+                style={{ minHeight: 46, flexGrow: 1 }}
+              />
+            )}
           </>
         )}
         <ActionButton

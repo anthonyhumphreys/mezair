@@ -1,4 +1,4 @@
-import { isAcpAgentProvider, isAgentProvider } from './agent-providers.js';
+import { isLocalChatOnlyProvider, isAcpAgentProvider, isAgentProvider } from './agent-providers.js';
 import { DEFAULT_CODEX_MODEL, isReasoningEffort } from './codex-models.js';
 import type { AgentProvider, AppSettings, ReasoningEffort } from './types.js';
 
@@ -35,11 +35,11 @@ export function resolveThreadModelSelection(
   settings: DefaultModelSettings,
   enabledProviders: readonly AgentProvider[],
 ): ThreadModelSelection & { model: string } {
-  // Keep a subscription-backed Muse thread pinned when disabled. Changing
+  // Keep local interactive threads pinned when disabled. Changing
   // providers would send its next message to a different service and billing account.
   if (
     !selection ||
-    (selection.provider !== 'muse' && !enabledProviders.includes(selection.provider))
+    (!isLocalChatOnlyProvider(selection.provider) && !enabledProviders.includes(selection.provider))
   )
     return { provider: settings.llmProvider, model: settings.openaiModel };
   return {

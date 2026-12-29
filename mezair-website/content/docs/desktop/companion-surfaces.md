@@ -48,7 +48,41 @@ In account mode, the native mobile app uses [LAN-first Mesh routes](/docs/sync/l
 
 Enrollment produces the same device-scoped, revocable credential as desktop enrollment; enrolled companions appear in the account device roster alongside desktops. The enrollment mechanics are in [Devices](/docs/sync/devices); the account side is configured in [Sync and Mesh](/docs/desktop/sync-and-mesh) settings.
 
+## Start a chat on your phone
+
+Open **New task**, choose the workspace and tap **Agent**. Companion lists
+the providers enabled on the connected computer. After installing a CLI or
+signing in, tap **Refresh agents and models**. Account connections need
+**Control** to start a chat or answer questions.
+
+With Desktop 0.8.29 and an updated Companion, you can also use these agents
+under **Settings → AI connections & models → Additional providers** on the computer.
+
+- [Muse Code](/docs/desktop/muse-code) uses your active Muse subscription.
+  Choose one repository. Select **Use CLI default** or a model and its
+  supported reasoning level.
+- **Antigravity** uses the model chosen by its CLI. Sign in on the computer
+  with `agy acp --login`. The connection check detects the installed CLI.
+  The CLI verifies sign-in when it starts a chat.
+
+Both use **Build** and ask for individual tool permissions. They run on
+the connected Desktop. Keep it open. You can reopen the thread, queue a
+follow-up or stop a run from the phone. Choose a different agent for Plan,
+read-only work or an unattended job.
+
+When prompted, check the computer and checkout before you tap **Trust and
+continue**. Muse Code can load project rules, hooks, skills and tool servers.
+A writable Codex chat can save project trust, including for the main
+repository of a linked worktree. Only trust code you know. Cancelling leaves
+the chat unstarted. Tool approvals are separate.
+
 ## Approval limits
+
+Open **Inbox** to answer an agent question or review a request. A phone
+can approve an eligible Muse Code or Antigravity command once. If the agent
+requests permission to ask a question in Mezair, approving that request lets
+it show the question. You choose the answer separately. Private questions,
+unclear requests and high-risk commands need review on Desktop.
 
 Companion approval requests show the command or file change, repository, workspace, reason, and risk metadata that Desktop supplied. Some requests require desktop review and should not offer a remote approval shortcut.
 

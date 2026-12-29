@@ -66,7 +66,7 @@ import {
 import type { ChatAccessOption } from './thread-access';
 import {
   agentProviderLabel,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   isAcpAgentProvider,
   type AcpAgentProvider,
 } from '../../../shared/agent-providers';
@@ -303,8 +303,7 @@ function ChatInputImpl({
         !attachments.some((entry) => getAttachmentDedupKey(entry) === getAttachmentDedupKey(item)),
     ),
   );
-  const buildModeRequired =
-    isDesktopChatOnlyProvider(modelProvider) && collaborationMode === 'plan';
+  const buildModeRequired = isLocalChatOnlyProvider(modelProvider) && collaborationMode === 'plan';
   const sendBlocked =
     destinationBlocked || recoveryBlocked || buildModeRequired || !!providerRestriction;
   const attachmentsRef = useRef(attachments);
@@ -2949,9 +2948,9 @@ function RunSettingsFields({
             onClick={() => onCollaborationModeChange('plan')}
             className={segment(collaborationMode === 'plan', 'info')}
             aria-pressed={collaborationMode === 'plan'}
-            disabled={isDesktopChatOnlyProvider(modelProvider)}
+            disabled={isLocalChatOnlyProvider(modelProvider)}
             title={
-              isDesktopChatOnlyProvider(modelProvider)
+              isLocalChatOnlyProvider(modelProvider)
                 ? `Plan is unavailable with ${agentProviderLabel(modelProvider)}.`
                 : undefined
             }

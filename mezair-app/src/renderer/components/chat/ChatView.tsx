@@ -93,7 +93,7 @@ import {
   resolveThreadAccessDisplay,
   type ChatAccessOption,
 } from './thread-access';
-import { isAcpAgentProvider, isDesktopChatOnlyProvider } from '../../../shared/agent-providers';
+import { isAcpAgentProvider, isLocalChatOnlyProvider } from '../../../shared/agent-providers';
 import { agentProviderLabel } from '../../utils/agent-display';
 import { buildMessageReusePrefill, shouldFocusChatComposerFromKey } from './chat-view-utils';
 import { WORKSPACE_REPOSITORIES_PATH } from '../../utils/sidebar-navigation';
@@ -1179,7 +1179,7 @@ export function ChatView({ userRole }: ChatViewProps) {
   const availableChatModelOptions = useMemo(
     () =>
       modelOptions.filter((option) => {
-        if (runTarget.remote && isDesktopChatOnlyProvider(option.provider)) return false;
+        if (runTarget.remote && isLocalChatOnlyProvider(option.provider)) return false;
         if (option.provider === 'muse' && (scaffoldModeActive || personaReadOnly || isItsmPersona))
           return false;
         if (isTemporaryChat || activeThread?.purpose === 'side-question')

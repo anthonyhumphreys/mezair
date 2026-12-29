@@ -151,6 +151,11 @@ export function recordAgentMcpToolsListed(context: AgentToolSessionContext): voi
   entry.onList?.(true);
 }
 
+/** This session's current bearer completed an authenticated tools/list. */
+export function hasListedAgentMcpTools(sessionId: string): boolean {
+  return bySession.get(sessionId)?.listed === true;
+}
+
 /** A single managed startup waits per bearer. Replacement and shutdown release it immediately. */
 export async function waitForAgentMcpTools(
   sessionId: string,

@@ -390,6 +390,17 @@ describe('Muse Code session adapter', () => {
     expect((await starting).error?.message).toContain('repository or access changed');
     expect(spawn).not.toHaveBeenCalled();
   });
+  it('rechecks the grant when the SDK is about to create the child process', async () => {
+    spawn.mockImplementationOnce(async ({ spawnFn }) => {
+      await Promise.resolve();
+      scope.mockImplementationOnce(() => {
+        throw new Error('checkout replaced');
+      });
+      return spawnFn('');
+    });
+    expect((await initialize()).error?.message).toContain('repository or access changed');
+    expect(host.client.startSession).not.toHaveBeenCalled();
+  });
   it('refuses an unavailable sandbox', async () => {
     host.client.initializeResult.sandboxAvailability = 'unavailable';
     expect(await initialize()).toHaveProperty('error');

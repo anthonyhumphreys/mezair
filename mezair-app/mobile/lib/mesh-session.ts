@@ -32,6 +32,7 @@ import { getAccountConnection, listMeshMachineHosts } from './mezair-account';
 import { readBoundedResponseText } from './bounded-response';
 import { OrderedMeshQueue } from './mesh-ordered-queue';
 import { openMeshSocket, type MeshSocket } from './mesh-socket';
+import { CHAT_START_TIMEOUT_MS } from './workspace-trust';
 import { connectMeshRoutes } from '../../cloud/contract/machine-route-connect';
 import {
   isMeshLoopbackHost,
@@ -1097,11 +1098,16 @@ export class MeshMachineSessionConnection {
           );
         },
         payload.kind === 'request' &&
-          payload.operation === 'read.carplay-snapshot' &&
+          payload.operation === 'command.submit' &&
           isRecord(payload.payload) &&
-          payload.payload.voice === 2
-          ? 35_000
-          : 15_000,
+          !('requestedTarget' in payload.payload)
+          ? CHAT_START_TIMEOUT_MS
+          : payload.kind === 'request' &&
+              payload.operation === 'read.carplay-snapshot' &&
+              isRecord(payload.payload) &&
+              payload.payload.voice === 2
+            ? 35_000
+            : 15_000,
       );
       this.pending.set(id, { resolve, reject, timer, mutating });
       void this.outbound

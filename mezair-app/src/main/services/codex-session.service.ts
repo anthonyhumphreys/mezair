@@ -5,13 +5,15 @@ import { listDojoPrices, recordDojoExecutionEvent } from './dojo-analytics.servi
 import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
 import { MuseAgentProcess } from './muse-agent-process.js';
+import { oneTimeReview } from './companion-approval.js';
 import { confirmMuseWorkspace } from './muse-workspace.js';
+import { confirmCodexWorkspace, type CompanionWorkspaceConfirmation } from './workspace-trust.js';
 import { museSpawnEnv } from './muse-bridge.service.js';
 import { pathToFileURL } from 'node:url';
 import { ClaudeAgentProcess } from './claude-agent-process.js';
 import {
   agentProviderLabel,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   isAcpAgentProvider,
   type AcpAgentProvider,
 } from '../../shared/agent-providers.js';
@@ -132,7 +134,7 @@ import {
 import { supportsNativeResume } from './provider-capability.service.js';
 import {
   ACP_ACCESS_MODES,
-  assertDesktopChatAccess,
+  assertLocalChatAccess,
   advertisedAccessModes,
   providerAccessMode,
   portableAgentAccess,
@@ -161,6 +163,9 @@ import {
 
 const DEVIN_AUTH_METHOD = 'devin-browser';
 
+type SessionStartOptions = ChatStartOptions & {
+  companionConfirmation?: CompanionWorkspaceConfirmation;
+};
 type TurnOptions = ChatSendOptions & { companion?: boolean };
 
 interface ManagedSession {
@@ -212,7 +217,7 @@ interface ManagedSession {
     resumeId?: string;
   };
   desktopCancelling?: boolean;
-  assertMuseAccess?: () => void;
+  assertLocalAccess?: () => void;
   agyPromptRequestId?: string;
   /** True once session/load was sent — a failure falls back to session/new once. */
   acpResumeAttempted?: boolean;
@@ -475,7 +480,7 @@ export async function startSession(
   repoPaths: string[],
   repoIds: string[],
   personaId: string,
-  options?: ChatStartOptions,
+  options?: SessionStartOptions,
   runtime?: RemoteSessionRuntimeOptions,
 ): Promise<CodexSession> {
   if (repoIds.length > 0 && repoPaths.length !== repoIds.length)
@@ -512,13 +517,13 @@ async function startManagedSession(
   repoIds: string[],
   personaId: string,
   assertStartAccess: () => void,
-  options?: ChatStartOptions,
+  options?: SessionStartOptions,
   runtime?: RemoteSessionRuntimeOptions,
 ): Promise<CodexSession> {
   const id = randomUUID();
   const settings = getSettings();
   const agentProvider = runtime?.provider ?? options?.provider ?? settings.llmProvider;
-  if (isDesktopChatOnlyProvider(agentProvider) && (runtime || options?.origin === 'browser'))
+  if (isLocalChatOnlyProvider(agentProvider) && (runtime || options?.origin === 'browser'))
     throw new Error(`${agentProviderLabel(agentProvider)} supports local Desktop chat only.`);
   const appThread = options?.threadId ? getChatThread(options.threadId) : null;
   if (appThread?.externalAgentConnectionId) {
@@ -587,8 +592,8 @@ async function startManagedSession(
   const requestedProfile = options?.permissionProfile ?? 'default';
   if (!isPermissionProfile(requestedProfile))
     throw new Error('Choose a supported permission profile for this provider.');
-  if (isDesktopChatOnlyProvider(agentProvider)) {
-    assertDesktopChatAccess(agentProvider, mode, requestedProfile);
+  if (isLocalChatOnlyProvider(agentProvider)) {
+    assertLocalChatAccess(agentProvider, mode, requestedProfile);
     if (agentProvider === 'agy') assertAntigravityModel(options?.model);
   }
   if (agentProvider === 'muse' && (repoIds.length !== 1 || options?.scaffold))
@@ -680,13 +685,27 @@ async function startManagedSession(
     assertStartAccess();
     assertStartupScope();
   }
-  const museWorkspace =
-    provider === 'muse' ? await confirmMuseWorkspace(repoIds[0], cwd) : undefined;
-  const assertMuseAccess = () => {
+  const target = {
+    provider: agentProvider,
+    repoId: repoIds[0],
+    cwd,
+    readOnly: codexPolicy.sandbox === 'read-only',
+  };
+  const workspace = options?.companionConfirmation
+    ? options.companionConfirmation(target)
+    : provider === 'muse'
+      ? await confirmMuseWorkspace(repoIds[0], cwd)
+      : provider === 'codex' && !runtime && options?.origin !== 'browser' && repoIds.length
+        ? await confirmCodexWorkspace(target)
+        : undefined;
+  if (provider === 'muse' && !workspace) throw new Error('Muse Code requires a trusted checkout.');
+  const assertLocalAccess = () => {
     assertStartAccess();
-    museWorkspace?.assertUnchanged();
-    if (!getSettings().enabledLlmProviders?.includes('muse'))
-      throw new Error('Muse Code is disabled. Enable it in AI connections before continuing.');
+    workspace?.assertUnchanged();
+    if (!getSettings().enabledLlmProviders?.includes(agentProvider))
+      throw new Error(
+        `${agentProviderLabel(agentProvider)} is disabled. Enable it in AI connections before continuing.`,
+      );
   };
   const mcpToken = mcpEndpoint
     ? mintAgentMcpToken(id, () => getAgentToolSessionContext(id))
@@ -725,10 +744,12 @@ async function startManagedSession(
   try {
     assertStartAccess();
     assertStartupScope();
+    if (isLocalChatOnlyProvider(provider)) assertLocalAccess();
+    else workspace?.assertUnchanged();
     proc =
-      provider === 'muse' && museWorkspace
-        ? new MuseAgentProcess(id, museWorkspace.root, model, () => {
-            assertMuseAccess();
+      provider === 'muse' && workspace
+        ? new MuseAgentProcess(id, workspace.root, model, () => {
+            assertLocalAccess();
             assertStartupScope();
           })
         : provider === 'claude'
@@ -774,7 +795,7 @@ async function startManagedSession(
     permissionProfile: selectedProfile,
     effectivePermissionProfile: codexPolicy.sandbox === 'read-only' ? 'default' : selectedProfile,
     accessRevision: 0,
-    assertMuseAccess: museWorkspace ? assertMuseAccess : undefined,
+    assertLocalAccess: isLocalChatOnlyProvider(provider) ? assertLocalAccess : undefined,
     issuedAccessKey: mcpToken || provider === 'agy' ? `${mode}:${selectedProfile}` : undefined,
     process: proc,
     ...(process.platform !== 'win32' && proc.pid !== undefined ? { processGroupId: proc.pid } : {}),
@@ -830,7 +851,7 @@ async function startManagedSession(
   proc.stderr?.on('data', () => undefined);
 
   proc.on('exit', (code, signal) => {
-    if (isDesktopChatOnlyProvider(provider)) clearSessionServerRequests(id);
+    if (isLocalChatOnlyProvider(provider)) clearSessionServerRequests(id);
     cancelAgentQuestionsForSession(id);
     revokeAgentMcpToken(id);
     removeTemporaryChatDirectory(session);
@@ -954,6 +975,7 @@ async function startManagedSession(
           : selectedProfile === 'auto-review'
             ? 'auto-review'
             : mode;
+      workspace?.assertUnchanged();
       if (options?.forkFromProviderThreadId) {
         sendProviderRequest(session, 'thread/fork', {
           threadId: options.forkFromProviderThreadId,
@@ -1027,7 +1049,7 @@ export async function sendMessage(
   )
     throw new Error('This session already has a send in progress. Queue a follow-up instead.');
   session.preparingSend = true;
-  if (isDesktopChatOnlyProvider(session.provider)) session.desktopCancelling = false;
+  if (isLocalChatOnlyProvider(session.provider)) session.desktopCancelling = false;
   try {
     assertSessionRepositoryScope(session);
     if (session.temporaryChat && attachments.length > 0) {
@@ -1086,17 +1108,13 @@ export async function sendMessage(
         : 'default';
     if (!supportsPermissionProfile(session.agentProvider, profile))
       throw new Error(`${session.agentProvider} does not support this permission profile.`);
-    if (isDesktopChatOnlyProvider(session.provider)) {
-      assertDesktopChatAccess(
+    if (isLocalChatOnlyProvider(session.provider)) {
+      assertLocalChatAccess(
         session.provider,
         options?.collaborationMode === 'plan' ? 'read-only' : mode,
         profile,
       );
       if (session.provider === 'agy') assertAntigravityModel(options?.model);
-      if (options?.companion)
-        throw new Error(
-          `${agentProviderLabel(session.provider)} supports local Desktop chat only.`,
-        );
     }
     if (session.continuationNeedsRefresh && session.appThreadId)
       session.continuationContext =
@@ -1164,7 +1182,7 @@ export async function sendMessage(
       const { assertNoCheckpointRestore } = await import('./chat-checkpoint.service.js');
       assertNoCheckpointRestore(session.repoIds, getCodexSessionExecutionPaths(session.id));
     }
-    if (isDesktopChatOnlyProvider(session.provider) && session.desktopCancelling)
+    if (isLocalChatOnlyProvider(session.provider) && session.desktopCancelling)
       throw new Error(
         `${agentProviderLabel(session.provider)} prompt was cancelled before it started.`,
       );
@@ -1222,7 +1240,7 @@ export async function sendMessage(
           // Restored Antigravity sessions can retain an auto-approval mode.
           modeId: session.provider === 'agy' ? 'default' : acpModeId,
         });
-        if (isDesktopChatOnlyProvider(session.provider) && session.desktopCancelling)
+        if (isLocalChatOnlyProvider(session.provider) && session.desktopCancelling)
           throw new Error(
             `${agentProviderLabel(session.provider)} prompt was cancelled before it started.`,
           );
@@ -1441,7 +1459,6 @@ export function getAgentToolSessionContext(sessionId: string): AgentToolSessionC
   if (!session || session.temporaryChat || session.stopping || session.desktopCancelling)
     return undefined;
   try {
-    session.assertMuseAccess?.();
     assertSessionRepositoryScope(session);
   } catch {
     return undefined;
@@ -1783,7 +1800,8 @@ function followUpFingerprint(
 }
 
 function acpMcpServers(session: ManagedSession) {
-  if (session.provider === 'agy' && !session.acpMcpCapabilities?.http) return [];
+  // ACP includes stdio by default. Antigravity supports the shim even when it omits
+  // mcpCapabilities (only optional transports such as HTTP are advertised).
   const endpoint = getAgentMcpEndpoint();
   return buildAcpMcpServers({
     url: endpoint?.url,
@@ -1957,7 +1975,7 @@ export function interruptTurn(sessionId: string): void {
     ) {
       throw new Error(`${acpProviderLabel(session.provider)} could not accept the cancel request.`);
     }
-    if (isDesktopChatOnlyProvider(session.provider)) {
+    if (isLocalChatOnlyProvider(session.provider)) {
       session.desktopCancelling = true;
       clearSessionServerRequests(session.id, session.process);
       emitCompanionEvent('approvals');
@@ -2149,8 +2167,12 @@ export function getCodexSessionExecutionPaths(sessionId: string): string[] {
 }
 
 function assertSessionRepositoryScope(
-  session: Pick<ManagedSession, 'appThreadId' | 'temporaryChat' | 'repoIds' | 'workspaceScopeId'>,
+  session: Pick<
+    ManagedSession,
+    'appThreadId' | 'temporaryChat' | 'repoIds' | 'workspaceScopeId' | 'assertLocalAccess'
+  >,
 ): void {
+  session.assertLocalAccess?.();
   if (session.temporaryChat) return;
   if (!session.appThreadId) {
     if (session.workspaceScopeId)
@@ -2192,7 +2214,7 @@ export function getCodexSessionModel(sessionId: string): string | null {
 /** Transfer persistence ownership when a browser attaches to an idle Desktop session. */
 export function claimSessionForBrowser(sessionId: string): CodexSession | null {
   const session = sessions.get(sessionId);
-  if (!session || isDesktopChatOnlyProvider(session.provider)) return null;
+  if (!session || isLocalChatOnlyProvider(session.provider)) return null;
   session.origin = 'browser';
   return sessionToPublic(session);
 }
@@ -2204,7 +2226,7 @@ export function listPendingApprovalRequests(): MobileApprovalRequest[] {
 }
 
 function clearSessionServerRequests(sessionId: string, cancelOn?: AgentProcess): void {
-  const notifyResolution = isDesktopChatOnlyProvider(sessions.get(sessionId)?.provider);
+  const notifyResolution = isLocalChatOnlyProvider(sessions.get(sessionId)?.provider);
   for (const [key, request] of pendingServerRequests) {
     if (request.sessionId !== sessionId) continue;
     pendingServerRequests.delete(key);
@@ -2260,7 +2282,7 @@ export function resolveApproval(
       ? request.permissions.options
       : [];
   let result: Record<string, unknown>;
-  if (isDesktopChatOnlyProvider(session.provider)) {
+  if (isLocalChatOnlyProvider(session.provider)) {
     const active =
       session.provider === 'agy' ? session.agyPromptRequestId : session.status === 'busy';
     if (!active || session.desktopCancelling || !isCurrentSession(session))
@@ -2825,7 +2847,7 @@ function handleServerMessage(session: ManagedSession, line: string): void {
       session.status = 'busy';
     },
     onTurnCompleted: (status) => {
-      if (isDesktopChatOnlyProvider(session.provider)) {
+      if (isLocalChatOnlyProvider(session.provider)) {
         clearSessionServerRequests(session.id);
         emitCompanionEvent('approvals');
       }
@@ -2888,6 +2910,9 @@ function handleServerMessage(session: ManagedSession, line: string): void {
             requestKey,
             requestId: event.approvalRequestId,
             kind,
+            ...(isLocalChatOnlyProvider(session.provider)
+              ? { oneTime: oneTimeReview(session.provider, session.id, session.cwd, event) }
+              : {}),
             reason: event.approvalReason ?? event.toolName,
             command: event.approvalCommand,
             cwd: event.approvalCwd,
@@ -3409,7 +3434,7 @@ function failPendingProviderFollowUp(
   const pending = pendingProviderFollowUps.get(key);
   if (!pending) return false;
   pendingProviderFollowUps.delete(key);
-  if (isDesktopChatOnlyProvider(session.provider)) {
+  if (isLocalChatOnlyProvider(session.provider)) {
     clearSessionServerRequests(session.id);
     emitCompanionEvent('approvals');
   }
@@ -3441,7 +3466,7 @@ function failPendingUserTurnRequest(
   const pending = pendingUserTurnRequests.get(key);
   if (!pending) return false;
   pendingUserTurnRequests.delete(key);
-  if (isDesktopChatOnlyProvider(session.provider)) {
+  if (isLocalChatOnlyProvider(session.provider)) {
     clearSessionServerRequests(session.id);
     emitCompanionEvent('approvals');
   }

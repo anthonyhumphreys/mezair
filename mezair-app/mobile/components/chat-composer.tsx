@@ -1,6 +1,15 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import * as Haptics from 'expo-haptics';
-import { memo, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { Alert, Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { companionColors, subtleStyle } from '@/components/companion-ui';
@@ -45,7 +54,7 @@ export const ChatComposer = memo(function ChatComposer({
   placeholder: string;
   sending: boolean;
   stopping: boolean;
-  onSend: (input: OutgoingMessage) => void;
+  onSend: (input: OutgoingMessage, restoreCancelled: () => boolean) => void;
   /** Present only while an agent is working. */
   onStop?: () => void;
   searchFiles: (input: {
@@ -105,6 +114,16 @@ export const ChatComposer = memo(function ChatComposer({
     };
   }, [activeTrigger, repoIds, searchFiles, searchSkills]);
 
+  // The user can start typing the next message while the host prepares a question.
+  // Only restore a cancelled send if this composer is still empty on the same thread.
+  const emptyThread = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    emptyThread.current = draft || attachments.length ? null : threadId;
+    return () => {
+      emptyThread.current = null;
+    };
+  }, [draft, attachments, threadId]);
+
   const sendDisabled = sending || pickingAttachment || (!draft.trim() && attachments.length === 0);
   const submit = () => {
     if (sendDisabled) return;
@@ -114,15 +133,23 @@ export const ChatComposer = memo(function ChatComposer({
           attachment.fileMention ? [attachment.fileMention] : [],
         )
       : [];
-    onSend({
-      message: draft.trim() || attachmentOnlyMessage(attachments),
-      attachments: attachments.flatMap((attachment) => {
-        if (attachment.fileMention) return [];
-        const { fileMention: _fileMention, ...input } = attachment;
-        return [input];
-      }),
-      ...(fileMentions.length > 0 ? { fileMentions } : {}),
-    });
+    onSend(
+      {
+        message: draft.trim() || attachmentOnlyMessage(attachments),
+        attachments: attachments.flatMap((attachment) => {
+          if (attachment.fileMention) return [];
+          const { fileMention: _fileMention, ...input } = attachment;
+          return [input];
+        }),
+        ...(fileMentions.length > 0 ? { fileMentions } : {}),
+      },
+      () => {
+        if (emptyThread.current !== threadId) return false;
+        setDraft(draft);
+        setAttachments(attachments);
+        return true;
+      },
+    );
     setDraft('');
     setAttachments([]);
     setAttachmentError(null);

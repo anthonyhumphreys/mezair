@@ -66,7 +66,7 @@ import { resolveLlmGatewayModelConfig } from './llm-gateway.service.js';
 import { triggerWatchtowerEvent } from './automation.service.js';
 import {
   AGENT_PROVIDERS,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   agentProviderLabel,
   WORKER_AGENT_PROVIDERS,
   isAcpAgentProvider,
@@ -175,7 +175,7 @@ export function validateWorkflowGraph(nodes: WorkflowNode[], edges: WorkflowEdge
     if (!node.model?.trim()) throw new Error(`${node.name} needs a model.`);
     if (node.provider && !AGENT_PROVIDERS.includes(node.provider))
       throw new Error('Unknown workflow provider.');
-    if (isDesktopChatOnlyProvider(node.provider))
+    if (isLocalChatOnlyProvider(node.provider))
       throw new Error(`${agentProviderLabel(node.provider)} supports local interactive chat only.`);
     if (!getPersonaById(node.personaId)) throw new Error(`Unknown persona: ${node.personaId}`);
     validateWorkflowTarget(node.target, node.provider ?? 'codex', node.name);
@@ -1288,7 +1288,7 @@ async function runAcpCliThread(input: {
 async function runAgentThread(
   input: Omit<Parameters<typeof runCodexThread>[0], 'provider'> & { provider: AgentProvider },
 ): Promise<CodexThreadResult> {
-  if (isDesktopChatOnlyProvider(input.provider))
+  if (isLocalChatOnlyProvider(input.provider))
     throw new Error(`${agentProviderLabel(input.provider)} supports local interactive chat only.`);
   const paths = input.repoRows.map((repo) => repo.path);
   const cwd = resolveSessionCwd(

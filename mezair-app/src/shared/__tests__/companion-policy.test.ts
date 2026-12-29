@@ -23,6 +23,19 @@ describe('companion CarPlay policy', () => {
     expect(isCarPlayApprovable(policy)).toBe(true);
   });
 
+  it('confines one-time interactive decisions to a phone or Desktop', () => {
+    const policy = buildApprovalPolicy({
+      ...baseApproval,
+      kind: 'permissions',
+      oneTime: { provider: 'muse', reviewId: 'current' },
+    });
+    expect(policy.requiresFullReview).toBe(false);
+    expect(isCarPlayApprovable(policy)).toBe(false);
+    expect(
+      buildApprovalPolicy({ ...baseApproval, kind: 'permissions', oneTime: { provider: 'agy' } })
+        .requiresFullReview,
+    ).toBe(true);
+  });
   it('blocks low-risk approvals not explicitly allowed on CarPlay', () => {
     expect(
       isCarPlayApprovable({

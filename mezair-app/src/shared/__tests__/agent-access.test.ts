@@ -5,13 +5,13 @@ import {
   workflowAccessMode,
   portableAgentAccess,
   inheritedPermissionProfile,
-  assertDesktopChatAccess,
+  assertLocalChatAccess,
   assertWorkerAccessSupported,
   supportsPermissionProfile,
 } from '../agent-access';
 import {
   ACP_AGENT_PROVIDERS,
-  isDesktopChatOnlyProvider,
+  isLocalChatOnlyProvider,
   WORKER_AGENT_PROVIDERS,
 } from '../agent-providers';
 
@@ -31,7 +31,7 @@ describe('provider access contracts', () => {
     });
     expect(() => inheritedPermissionProfile('codex', 'dont-ask')).toThrow('cannot inherit');
   });
-  it.each(ACP_AGENT_PROVIDERS.filter((provider) => !isDesktopChatOnlyProvider(provider)))(
+  it.each(ACP_AGENT_PROVIDERS.filter((provider) => !isLocalChatOnlyProvider(provider)))(
     '%s keeps planning separate from tool approval',
     (provider) => {
       expect(providerAccessMode(provider, 'full-access', 'plan')).toBe('plan');
@@ -45,7 +45,7 @@ describe('provider access contracts', () => {
       expect(providerAccessMode(provider, 'on-request')).toBe('on-request');
       expect(() => providerAccessMode(provider, 'on-request', 'plan')).toThrow('on-request');
       for (const mode of ['read-only', 'workspace-auto', 'full-access'] as const)
-        expect(() => assertDesktopChatAccess(provider, mode)).toThrow('on-request');
+        expect(() => assertLocalChatAccess(provider, mode)).toThrow('on-request');
       expect(supportsPermissionProfile(provider, 'auto-review')).toBe(false);
       expect(() => assertWorkerAccessSupported(provider, 'on-request')).toThrow(
         'interactive chat only',

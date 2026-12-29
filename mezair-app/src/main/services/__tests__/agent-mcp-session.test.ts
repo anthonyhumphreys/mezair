@@ -111,6 +111,7 @@ vi.mock('../dojo-analytics.service.js', () => ({
 }));
 vi.mock('../companion-events.service.js', () => ({ emitCompanionEvent: () => undefined }));
 vi.mock('../chat-persistence.service.js', () => ({
+  setChatThreadAccessMode: vi.fn(),
   getChatThread: (id: string) => mocks.threads.get(id) ?? null,
   isTemporaryChatThread: (id: string) => mocks.threads.get(id)?.temporary === true,
   updateChatThreadAttention: () => undefined,
@@ -135,6 +136,7 @@ vi.mock('../llm-gateway-runtime.service.js', () => ({
 }));
 vi.mock('../codex-runtime.service.js', () => ({ resolveCodexRuntime: mocks.runtime }));
 // Thread checkout binding reads the database; these tests cover session behaviour, not checkouts.
+vi.mock('../workspace-trust.js', () => ({ confirmCodexWorkspace: async () => undefined }));
 vi.mock('../thread-checkout.service.js', () => ({
   validateThreadCheckouts: async () => undefined,
 }));

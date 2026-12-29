@@ -13,7 +13,10 @@ signing identities, hosted resources and profile compatibility.
 
 - Verify a fresh macOS installation, isolated profile startup, restart recovery,
   native dialogs and the configured signing/notarisation path. Confirm the
-  intended release tag and artifact identity. Automatic updates remain disabled.
+  intended release tag and artifact identity. For [update-enabled builds](../mezair-app/updates-worker/README.md),
+  verify the signed feed and public asset for each target, reject an invalid
+  signature, and check that a normal quit installs the update. Confirm previews
+  and manual-only packages make no update requests.
 - Exercise onboarding through the first usable repository and change. Check
   settings save/discard, keyboard navigation, workspace deletion, provider access
   limits, queued messages and per-turn usage with real provider sessions.
@@ -45,6 +48,9 @@ signing identities, hosted resources and profile compatibility.
 - Verify [LAN route selection and session migration](../mezair-app/docs/plans/sync-mesh/lan-first-connectivity.md)
   on physical desktop hosts and native iOS/Android builds, including local-network
   permission, route loss and application backgrounding.
+- For [Companion updates](../mezair-app/mobile/README.md#companion-updates), match each
+  native runtime fingerprint to the published group. Verify preview channel isolation,
+  offline startup, update on cold launch and rollback before production publication.
 - Public mobile rollout requires a bounded native receive path and physical-device
   resource-abuse acceptance. Keep the
   [receive-buffering limit and review coverage discrepancy](../mezair-app/docs/plans/sync-mesh/host-local-implementation-review.md)

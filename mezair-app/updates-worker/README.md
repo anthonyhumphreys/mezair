@@ -1,41 +1,93 @@
-# Mezair Desktop update service
+# Mezair Desktop updates
 
-This Worker serves macOS update metadata and signed update archives from a private R2 bucket. Manual installer downloads remain on GitHub Releases.
+Desktop can download stable releases from a Cloudflare Worker backed by the private
+`mezair-desktop-releases` R2 bucket. GitHub Releases remains the manual download
+source. The Worker has no public upload endpoint.
 
-## Public routes
+## Client behaviour
 
-| Route                                           | R2 key                                      | Cache policy                                      |
-| ----------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
-| `/v1/macos/arm64/feed.json`                     | `macos/arm64/feed.json`                     | 60 seconds in clients, 5 minutes at shared caches |
-| `/v1/macos/arm64/releases/<version>/<asset>`    | `macos/arm64/releases/<version>/<asset>`    | One year, immutable                               |
+Only production builds with an embedded HTTPS origin **and** Ed25519 public key can
+update. The status bar offers **Check for updates** beside the version. Desktop
+checks after 15 seconds and then every four hours. A newer release downloads in
+the background and installs on normal quit. On macOS, **Quit to install** appears
+after Squirrel has verified the signed application. No update forces a restart.
 
-All other R2 keys remain private. `GET` streams object bodies, preserves conditional requests, and supports byte ranges. `HEAD` returns object metadata without reading the body.
+- Apple Silicon macOS uses the signed, notarized release's `Mezair-<version>-arm64-mac.zip`.
+- Windows x64 uses the NSIS installer `Mezair.Setup.<version>.exe`. The feed
+  signature authenticates its digest. This does not add Authenticode signing.
+- Linux x64 updates the running `Mezair-<version>.AppImage`.
+- Windows portable, deb and pacman installations continue to use their original
+  installation method. Development, staging and candidate previews skip the feed.
 
-## Rate limits
+Existing installs without a pinned key need one manual upgrade. Both variables
+may be absent. Incomplete or invalid settings fail the production build.
 
-- Update feed: 120 requests per minute per source IP.
-- ZIP assets: 30 requests per minute per source IP.
+## Activate the first release
 
-These limits are deliberately above normal use. Mezair checks once after startup and then every four hours. The higher feed limit avoids blocking teams behind one NAT address, while the asset limit stops simple download loops without breaking normal range requests.
+1. In the `mezair-production` GitHub environment, configure `CLOUDFLARE_ACCOUNT_ID`
+   and `CLOUDFLARE_DEPLOY_API_TOKEN` for the Mezair account. The deploy token needs
+   permission to deploy the Worker and create or bind its bucket. Run **Mezair
+   Desktop Updates Cloudflare** from `main`. Keep the bucket private, disable
+   its R2 development URL and confirm `GET /health` on the chosen Worker origin.
+2. Set `CLOUDFLARE_R2_ACCESS_KEY_ID` and `CLOUDFLARE_R2_SECRET_ACCESS_KEY` from
+   a read/write token scoped to this bucket. Keep these credentials separate
+   from the Worker deployment token.
+3. Generate a dedicated Ed25519 key pair outside the repository. Back up the
+   private key securely. Set secret `MEZAIR_UPDATE_PRIVATE_KEY` to the base64
+   PKCS#8 DER private key and variable `MEZAIR_UPDATE_PUBLIC_KEY` to the base64
+   SPKI DER public key. Only the final release publication step needs the secret.
+   For example, from a private directory with OpenSSL and an authenticated GitHub CLI, run
 
-## Deploy
+   ```sh
+   umask 077
+   openssl genpkey -algorithm ED25519 -out desktop-updates.pem
+   openssl pkcs8 -topk8 -nocrypt -in desktop-updates.pem -outform DER | openssl base64 -A |
+     gh secret set MEZAIR_UPDATE_PRIVATE_KEY --repo anthonyhumphreys/mezair --env mezair-production
+   openssl pkey -in desktop-updates.pem -pubout -outform DER | openssl base64 -A |
+     gh variable set MEZAIR_UPDATE_PUBLIC_KEY --repo anthonyhumphreys/mezair --env mezair-production
+   ```
 
-From `mezair-app/`:
+4. Set `MEZAIR_UPDATE_ORIGIN` in the same environment to the bare HTTPS origin
+   of the deployed Worker, without a path, query or credentials. Use a stable
+   Mezair-controlled hostname. Verify the origin and matching keys before
+   tagging the [next Desktop release](../AGENTS.md#desktop-versioning-and-releases).
+   A successful Worker deployment alone supplies no installers or feeds.
 
-```bash
+## Publish and recover
+
+The three release jobs independently upload their GitHub assets, then run
+[`publish-desktop-update.mjs`](../../.github/scripts/publish-desktop-update.mjs).
+The script checks the tag against the package version, verifies the signing key,
+and creates an immutable asset. It streams the download back through the public
+Worker and checks the size and SHA-512 digest before promoting the signed feed
+with an R2 conditional write. A concurrent release cannot silently overwrite it.
+A failed promotion may leave a GitHub release and an unreferenced R2 asset.
+Check each platform's job before announcing an update.
+
+Retry with the identical artifact. Rebuilt or changed bytes require a higher
+version. To recover from a bad release, ship corrected code at a higher version.
+For a suspected key compromise, stop publication and withdraw the affected feeds.
+A replacement trust key or hostname needs a new bootstrap build and a plan for
+the existing pinned clients. Never overwrite an existing version or reuse an
+old account's origin.
+
+## Public routes and local checks
+
+`<target>` is exactly `macos/arm64`, `windows/x64` or `linux/x64`. The path after
+`/v1/` is the R2 key. Only these routes allow GET and HEAD access to objects.
+
+- `/v1/<target>/feed.json` caches for 60 seconds on clients and five minutes at
+  shared caches. Each IP can make 120 requests per minute.
+- `/v1/<target>/releases/<version>/<asset>` accepts only the filename for that
+  platform and stable version. Downloads support ranges and conditional reads,
+  cache for one year and allow 30 requests per minute per IP.
+
+Run the following checks from `mezair-app/` without any cloud credentials.
+
+```sh
 pnpm --dir updates-worker run types:check
 pnpm --dir updates-worker run typecheck
 pnpm --dir updates-worker run test
 pnpm --dir updates-worker run dry-run
-pnpm --dir updates-worker run deploy
+node --experimental-strip-types --test ../.github/scripts/publish-desktop-update.test.mjs
 ```
-
-The manual `Mezair Desktop Updates Cloudflare` GitHub workflow creates the `mezair-desktop-releases` bucket when needed and deploys the Worker. Configure these repository secrets first:
-
-- `CLOUDFLARE_ACCOUNT_ID`
-- `CLOUDFLARE_DEPLOY_API_TOKEN`, scoped to deploy this Worker and create or bind the release bucket
-- `CLOUDFLARE_R2_ACCESS_KEY_ID` and `CLOUDFLARE_R2_SECRET_ACCESS_KEY`, generated from a bucket-scoped R2 read/write token
-
-The Worker and R2 routes are deployable, but update publication is not wired into the app release workflow. That workflow currently forces `MEZAIR_UPDATE_ORIGIN` to an empty value and publishes GitHub Release assets only. Setting the repository variable does not enable in-app updates. Keep automatic updates off until a release path generates signed update metadata, uploads the immutable ZIP, verifies it, and updates the feed only after the asset is available.
-
-Keep the R2 development URL disabled. A `workers.dev` origin is suitable for testing the Worker routes. A custom domain can replace it once a Mezair domain is managed by the same Cloudflare account.

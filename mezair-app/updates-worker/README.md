@@ -71,7 +71,9 @@ with an R2 conditional write. A concurrent release cannot silently overwrite it.
 A failed promotion may leave a GitHub release and an unreferenced R2 asset.
 Check each platform's job before announcing an update.
 
-If publication fails, use **Re-run failed jobs** on the original platform run
+If publication fails, confirm that the production origin and signing public key
+still match the values embedded in the original build. Keep both unchanged for
+the retry. Use **Re-run failed jobs** on the original platform run
 (`gh run rerun <run-id> --failed`). This reuses the successful build, including
 timestamps, checksums and metadata. A full rerun rebuilds the installers.
 Use a higher version if the original artifacts have expired, any bytes have

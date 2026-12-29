@@ -44,6 +44,7 @@ import {
 } from '@/lib/chat-options';
 import {
   buildTimelineMessages,
+  outcomeLabel,
   type OptimisticMessage,
   type OutgoingMessage,
   type TimelineMessage,
@@ -154,6 +155,7 @@ function ChatThread() {
       const target = providers?.find((candidate) => candidate.id === options.provider);
       const route = sendRoute({
         activeSessionId: thread.activeSessionId,
+        restartForAccess: thread.restartForAccess,
         threadProvider: thread.provider,
         provider: target,
       });
@@ -245,7 +247,7 @@ function ChatThread() {
             accessibilityLiveRegion="polite"
             style={failed ? [subtleStyle, { color: colors.red }] : subtleStyle}
           >
-            {failed ? 'Run failed' : 'Run interrupted'}
+            {outcomeLabel(item.message.event)}
           </Text>
         );
       }
@@ -467,7 +469,8 @@ function ChatThread() {
         ) : (
           thread && (
             <ChatComposer
-              threadId={thread.id}
+              key={connection?.id}
+              draftKey={JSON.stringify([connection?.id, thread.id])}
               repoIds={thread.repoIds ?? NO_REPOS}
               accountMode={connection?.authMode === 'account'}
               placeholder={

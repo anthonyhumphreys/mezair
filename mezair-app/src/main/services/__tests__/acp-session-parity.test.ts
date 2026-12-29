@@ -102,6 +102,7 @@ vi.mock('../muse-workspace.js', () => ({
   })),
 }));
 vi.mock('../muse-agent-process.js', () => ({
+  MUSE_QUOTA_ERROR_CODE: -32029,
   MuseAgentProcess: class {
     constructor() {
       return vi.mocked(spawn)('muse', [], { stdio: 'pipe' }) as unknown as FakeAcpProcess;
@@ -1468,6 +1469,31 @@ describe('Muse Code managed sessions', () => {
     });
     return started;
   }
+
+  it('passes only the quota category to turn history', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await launch(proc);
+    const events: CodexEventSubscription[] = [];
+    const unsubscribe = subscribeToCodexEvents((event) => events.push(event));
+    try {
+      const sending = sendMessage(session.id, 'hello', [], { model: 'auto' });
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      await acknowledgeLastRequest(proc, 'session/set_config_option');
+      await sending;
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: writtenRequests(proc, 'session/prompt')[0].id,
+        error: { code: -32029, message: 'provider details' },
+      });
+      expect(events.find(({ event }) => event.type === 'turn_outcome')?.event).toEqual({
+        type: 'turn_outcome',
+        turnOutcome: 'failed',
+        turnFailure: 'muse-quota',
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
 
   it.each([false, true])(
     'uses one scoped MCP server, native persona and explicit model effort (resume=%s)',

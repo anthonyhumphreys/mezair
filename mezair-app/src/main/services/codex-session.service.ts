@@ -4,7 +4,7 @@ import { validateThreadCheckouts } from './thread-checkout.service.js';
 import { listDojoPrices, recordDojoExecutionEvent } from './dojo-analytics.service.js';
 import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
-import { MuseAgentProcess } from './muse-agent-process.js';
+import { MuseAgentProcess, MUSE_QUOTA_ERROR_CODE } from './muse-agent-process.js';
 import { oneTimeReview } from './companion-approval.js';
 import { confirmMuseWorkspace } from './muse-workspace.js';
 import { confirmCodexWorkspace, type CompanionWorkspaceConfirmation } from './workspace-trust.js';
@@ -39,6 +39,7 @@ import {
 import { app, BrowserWindow } from 'electron';
 import { withinQuestionLimits } from '../../shared/agent-ui-intents.js';
 import type {
+  AgentUIIntentBinding,
   AgentUIPlanPatch,
   AgentUIQuestionIntent,
   AgentUIQuestionResolution,
@@ -2377,6 +2378,14 @@ export function resolveInputRequest(
   setSessionThreadAttention(session, 'working');
 }
 
+export function hasPendingProviderQuestion(binding: AgentUIIntentBinding): boolean {
+  const { sessionId, requestId, responseKind } = binding;
+  if (!sessionId || requestId === undefined || !responseKind) return false;
+  return (
+    pendingServerRequests.get(buildPendingRequestKey(sessionId, requestId))?.kind === responseKind
+  );
+}
+
 export function resolveAgentUIQuestion(
   intentId: string,
   resolution: AgentUIQuestionResolution,
@@ -3428,9 +3437,19 @@ function clearPendingProviderResponses(sessionId: string, reason: string): void 
   }
 }
 
+function broadcastFailedTurn(session: ManagedSession, code?: number): void {
+  broadcastEvent(session.id, {
+    type: 'turn_outcome',
+    turnOutcome: 'failed',
+    ...(session.provider === 'muse' && code === MUSE_QUOTA_ERROR_CODE
+      ? { turnFailure: 'muse-quota' as const }
+      : {}),
+  });
+}
+
 function failPendingProviderFollowUp(
   session: ManagedSession,
-  error: { requestId: JsonRpcRequestId; message: string },
+  error: { requestId: JsonRpcRequestId; code?: number; message: string },
 ): boolean {
   const key = buildPendingRequestKey(session.id, error.requestId);
   const pending = pendingProviderFollowUps.get(key);
@@ -3452,7 +3471,7 @@ function failPendingProviderFollowUp(
     setSessionThreadAttention(session, 'failed');
     const reason = `${acpProcessLabel(session.provider)} rejected ${pending.method}: ${error.message || 'request failed'}`;
     if (pending.method === 'turn/start' || pending.method === 'session/prompt') {
-      broadcastEvent(session.id, { type: 'turn_outcome', turnOutcome: 'failed' });
+      broadcastFailedTurn(session, error.code);
     }
     broadcastEvent(session.id, { type: 'status', status: 'error', errorMessage: reason });
     failPendingFollowUps(session, 'A queued task was rejected; later tasks were not started.');
@@ -3462,7 +3481,7 @@ function failPendingProviderFollowUp(
 
 function failPendingUserTurnRequest(
   session: ManagedSession,
-  error: { requestId: JsonRpcRequestId; message: string },
+  error: { requestId: JsonRpcRequestId; code?: number; message: string },
 ): boolean {
   const key = buildPendingRequestKey(session.id, error.requestId);
   const pending = pendingUserTurnRequests.get(key);
@@ -3475,7 +3494,7 @@ function failPendingUserTurnRequest(
   const reason = `${acpProcessLabel(session.provider)} rejected ${pending.method}: ${error.message || 'request failed'}`;
   session.status = 'ready';
   setSessionThreadAttention(session, 'failed');
-  broadcastEvent(session.id, { type: 'turn_outcome', turnOutcome: 'failed' });
+  broadcastFailedTurn(session, error.code);
   broadcastEvent(session.id, { type: 'status', status: 'error', errorMessage: reason });
   failPendingFollowUps(session, 'The active task was rejected; queued tasks were not started.');
   return true;

@@ -189,11 +189,13 @@ export type SendRoute = 'message' | 'continue' | 'new-thread';
  */
 export function sendRoute(input: {
   activeSessionId?: string;
+  restartForAccess?: boolean;
   threadProvider?: AgentProvider;
   provider?: MobileProviderOption;
 }): SendRoute {
   const sameProvider =
     !input.provider || !input.threadProvider || input.provider.id === input.threadProvider;
+  if (input.restartForAccess) return 'continue';
   if (input.activeSessionId && sameProvider) return 'message';
   return input.provider ? 'continue' : 'new-thread';
 }

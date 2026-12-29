@@ -10,7 +10,11 @@ import {
 } from '../agent-ui-intent.service.js';
 import { answerCompanionQuestion, listCompanionQuestions } from '../companion-questions.js';
 import { resolveMezairOwnedQuestion } from '../agent-question.service.js';
-import { resolveAgentUIQuestion, assertCodexSessionScope } from '../codex-session.service.js';
+import {
+  resolveAgentUIQuestion,
+  assertCodexSessionScope,
+  hasPendingProviderQuestion,
+} from '../codex-session.service.js';
 
 const db = new Database(':memory:');
 db.exec(SCHEMA_SQL);
@@ -28,6 +32,7 @@ vi.mock('../companion-events.service.js', () => ({ emitCompanionEvent: vi.fn() }
 vi.mock('../codex-session.service.js', () => ({
   getCodexSession: (id: string) => (id === session.id ? session : null),
   assertCodexSessionScope: vi.fn(),
+  hasPendingProviderQuestion: vi.fn(() => true),
   resolveAgentUIQuestion: vi.fn((id, answer) =>
     recordAgentUIQuestionResolution(
       getAgentUIIntentRecord(id)!.intent as AgentUIQuestionIntent,
@@ -95,6 +100,15 @@ beforeEach(() => {
 });
 
 describe('Companion questions', () => {
+  it('hides an interrupted provider request even while its session and intent survive', () => {
+    upsertAgentUIIntent({ intent: question, binding });
+    vi.mocked(hasPendingProviderQuestion).mockReturnValueOnce(false).mockReturnValueOnce(false);
+    expect(listCompanionQuestions([{ ...session, status: 'ready' }])).toEqual([]);
+    expect(hasPendingProviderQuestion).toHaveBeenCalledWith(expect.objectContaining(binding));
+    expect(() => answerCompanionQuestion(answer)).toThrow('no longer available');
+    expect(resolveAgentUIQuestion).not.toHaveBeenCalled();
+  });
+
   it('delivers the live options and validates provider limits and the exact revision before replying once', () => {
     upsertAgentUIIntent({ intent: question, binding });
     expect(listCompanionQuestions([])).toEqual([]);

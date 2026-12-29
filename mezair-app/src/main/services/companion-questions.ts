@@ -9,6 +9,7 @@ import { hasPendingAgentQuestion, resolveMezairOwnedQuestion } from './agent-que
 import {
   assertCodexSessionScope,
   getCodexSession,
+  hasPendingProviderQuestion,
   resolveAgentUIQuestion,
 } from './codex-session.service.js';
 import { emitCompanionEvent } from './companion-events.service.js';
@@ -29,7 +30,10 @@ function questionFor(
   )
     return;
   const owned = binding.provider === 'mezair';
-  if (owned && !hasPendingAgentQuestion(session.id, intent.id)) return;
+  if (
+    owned ? !hasPendingAgentQuestion(session.id, intent.id) : !hasPendingProviderQuestion(binding)
+  )
+    return;
   const question = {
     sessionId: session.id,
     threadId: session.appThreadId,

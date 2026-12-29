@@ -94,6 +94,7 @@ test('sends an effort only where the provider accepts one', () => {
 test('messages a live agent, hands off in place, and only forks on old hosts', () => {
   const live = { activeSessionId: 's', threadProvider: 'codex' };
   assert.equal(sendRoute({ ...live, provider: codex }), 'message');
+  assert.equal(sendRoute({ ...live, provider: codex, restartForAccess: true }), 'continue');
   assert.equal(sendRoute({ ...live, provider: claude }), 'continue');
   assert.equal(sendRoute({ threadProvider: 'codex', provider: codex }), 'continue');
   assert.equal(sendRoute({ ...live }), 'message');

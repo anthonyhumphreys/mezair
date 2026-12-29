@@ -5,6 +5,13 @@ import type {
   MobileCompanionFileMentionReference,
 } from '../../src/shared/types';
 
+export function outcomeLabel(event: ChatMessage['event']) {
+  if (event?.turnOutcome !== 'failed') return 'Run interrupted';
+  return event.turnFailure === 'muse-quota'
+    ? 'Muse Code reached its usage limit. Choose another agent or run muse usage on your computer to check when it resets.'
+    : 'Run failed';
+}
+
 export function failedAttempt(event: ChatMessage['event']) {
   return (
     (event?.type === 'command_exec' || event?.type === 'tool_call') &&

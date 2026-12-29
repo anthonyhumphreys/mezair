@@ -2489,6 +2489,9 @@ function listMobileChatThreads(
       attentionUpdatedAt: row.attention_updated_at ?? undefined,
       activeSessionId: activeSession?.id,
       activeSessionStatus: activeSession?.status,
+      ...(activeSession?.status === 'ready' && exceedsThreadAccess(activeSession, row.id)
+        ? { restartForAccess: true }
+        : {}),
       pendingApprovalCount: activeSession
         ? approvals.filter((approval) => approval.sessionId === activeSession.id).length
         : 0,
@@ -2554,7 +2557,7 @@ export type MeshCompanionChatMessage = Omit<
 > & {
   event?: Pick<
     NonNullable<ChatMessage['event']>,
-    'type' | 'turnOutcome' | 'exitCode' | 'toolStatus'
+    'type' | 'turnOutcome' | 'turnFailure' | 'exitCode' | 'toolStatus'
   >;
   attachments?: Array<Omit<ChatAttachment, 'path'>>;
   citations?: Citation[];
@@ -2575,7 +2578,13 @@ export function readMeshCompanionThreadHistory(threadId: string): MeshCompanionC
               {
                 ...message,
                 content: activity.turnOutcome === 'failed' ? 'Run failed' : 'Run interrupted',
-                event: { type: activity.type, turnOutcome: activity.turnOutcome },
+                event: {
+                  type: activity.type,
+                  turnOutcome: activity.turnOutcome,
+                  ...(activity.turnFailure === 'muse-quota'
+                    ? { turnFailure: activity.turnFailure }
+                    : {}),
+                },
               },
             ];
           case 'command_exec':
@@ -3416,7 +3425,8 @@ async function sendMobileMessage(
       throw new Error(
         'Access for this thread was reduced on your computer. Stop the run, then send again.',
       );
-    await stopSessionAndWait(targetSessionId);
+    // A legacy steer can still restart without a prompt, but must never tear down
+    // the old session before the continuation route has checked the checkout.
     const restarted = await startMobileWorkflow(
       {
         ...input,
@@ -3699,7 +3709,8 @@ async function continueMobileThread(
   const provider = resolveCompanionProvider(input.provider ?? previous);
   checkInteractiveTurn(provider, input);
 
-  if (live && live.provider === provider && live.status !== 'error') {
+  const restartForAccess = live?.status === 'ready' && exceedsThreadAccess(live, threadId);
+  if (live && live.provider === provider && live.status !== 'error' && !restartForAccess) {
     if (input.workspaceTrust?.token !== undefined)
       throw new Error(
         'This session changed during confirmation. Review the thread and send again.',
@@ -3731,7 +3742,7 @@ async function continueMobileThread(
     thread.repoIds,
     thread.workspaceId ?? undefined,
     input,
-    client,
+    client && { ...client, source: JSON.stringify([client.source, live?.id]) },
   );
   const attachments = prepareChatAttachments(
     client?.claimAttachments

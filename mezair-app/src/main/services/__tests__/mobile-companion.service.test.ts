@@ -299,14 +299,23 @@ describe('mesh companion history projection', () => {
         ...base,
         id: 'failed',
         content: 'turn_outcome',
-        event: { type: 'turn_outcome', turnOutcome: 'failed' },
+        event: {
+          type: 'turn_outcome',
+          turnOutcome: 'failed',
+          turnFailure: 'muse-quota',
+          errorMessage: 'private',
+        },
       },
     ]);
     const rows = readMeshCompanionThreadHistory('thread-1');
     expect(rows[0].event).toEqual({ type: 'command_exec', exitCode: 1 });
     expect(rows.at(-3)?.event).toEqual({ type: 'tool_call', toolStatus: 'failed' });
     expect(rows.at(-2)?.content).toBe(content);
-    expect(rows.at(-1)?.event?.turnOutcome).toBe('failed');
+    expect(rows.at(-1)?.event).toEqual({
+      type: 'turn_outcome',
+      turnOutcome: 'failed',
+      turnFailure: 'muse-quota',
+    });
     expect(Buffer.from(JSON.stringify(rows)).toString('base64').length).toBeLessThan(512 * 1024);
   });
 
@@ -924,6 +933,42 @@ describe('companion task start and continuation', () => {
     await expect(startMobileWorkflow({ message: 'Hello' })).rejects.toThrow('Access changed');
     expect(stopSessionAndWait).toHaveBeenCalledWith('new-session');
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('collects fresh trust before replacing a session after Desktop reduces access', async () => {
+    sessions = [live({ provider: 'llmgateway', mode: 'full-access' })];
+    vi.mocked(getChatThreadAccessLimit).mockReturnValue('on-request');
+    const root = mkdtempSync(path.join(tmpdir(), 'restart-trust-'));
+    try {
+      const prepare = dbMock.prepare!;
+      dbMock.prepare = (sql) =>
+        sql.includes('FROM repos') ? { get: () => ({ path: root }) } : prepare(sql);
+      const input = {
+        threadId: thread.id,
+        message: 'Carry on',
+        workspaceTrust: { version: 1 as const },
+      };
+      const claim = vi.fn(async () => []);
+      const first = await startMeshCompanionWorkflow(input, 'phone', claim);
+      if (!('workspaceTrustRequired' in first)) throw new Error('Missing challenge');
+      expect(stopSessionAndWait).not.toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      const result = await startMeshCompanionWorkflow(
+        {
+          ...input,
+          workspaceTrust: { version: 1, token: first.workspaceTrustRequired.token },
+        },
+        'phone',
+        claim,
+      );
+      expect(result).toMatchObject({ session: { id: 'new-session', provider: 'llmgateway' } });
+      expect(stopSessionAndWait).toHaveBeenCalledWith('old-session');
+      expect(claim).toHaveBeenCalledOnce();
+      expect(sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('restarts an idle session that has more access than Desktop now allows', async () => {

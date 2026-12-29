@@ -1413,6 +1413,7 @@ export interface CodexEvent {
   usagePrice?: DojoPrice;
   model?: string;
   turnOutcome?: 'completed' | 'failed' | 'interrupted' | 'inProgress';
+  turnFailure?: 'muse-quota';
   protocolTurnId?: string;
   text?: string;
   filePath?: string;
@@ -1801,6 +1802,8 @@ export interface MobileChatThreadSummary {
   updatedAt: string;
   activeSessionId?: string;
   activeSessionStatus?: CodexSession['status'];
+  /** Continue through chat start so a change to Desktop access can prompt before restart. */
+  restartForAccess?: boolean;
   pendingApprovalCount: number;
   /** Provider of the live session, or the last one that worked on this thread. */
   provider?: AgentProvider;

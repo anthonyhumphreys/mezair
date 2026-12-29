@@ -5,7 +5,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ComponentProps,
   type ReactNode,
@@ -16,25 +15,23 @@ import { companionColors, subtleStyle } from '@/components/companion-ui';
 import { PasteImage } from './paste-image';
 import { MAX_ATTACHMENT_COUNT, MAX_ATTACHMENT_BYTES } from '@/lib/pasted-image';
 import type { OutgoingMessage } from '@/lib/chat-timeline';
+import {
+  restoreThreadDraft,
+  threadDraft,
+  trackThreadDraft,
+  type ComposerAttachment,
+} from '@/lib/thread-draft';
 import type {
   ChatAttachmentInput,
   ChatFileMentionSearchResult,
   CodexRegisteredSkill,
-  MobileCompanionFileMentionReference,
 } from '../../src/shared/types';
 
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
 
-interface ComposerAttachment extends ChatAttachmentInput {
-  fileMention?: MobileCompanionFileMentionReference;
-}
-
-/** Unsent text by thread, so leaving a thread to check another does not lose it. */
-const drafts = new Map<string, string>();
-
 /** Owns the draft, so typing never re-renders the transcript. */
 export const ChatComposer = memo(function ChatComposer({
-  threadId,
+  draftKey,
   repoIds,
   accountMode,
   placeholder,
@@ -47,7 +44,7 @@ export const ChatComposer = memo(function ChatComposer({
   settings,
   notice,
 }: {
-  threadId: string;
+  draftKey: string;
   repoIds: string[];
   /** Account hosts resolve file mentions themselves and never expose paths. */
   accountMode: boolean;
@@ -67,17 +64,23 @@ export const ChatComposer = memo(function ChatComposer({
   notice?: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
-  const [draft, setDraft] = useState(() => drafts.get(threadId) ?? '');
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [draft, setDraft] = useState(() => threadDraft(draftKey)?.text ?? '');
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>(
+    () => threadDraft(draftKey)?.attachments ?? [],
+  );
   const [pickingAttachment, setPickingAttachment] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [fileSuggestions, setFileSuggestions] = useState<ChatFileMentionSearchResult[]>([]);
   const [skillSuggestions, setSkillSuggestions] = useState<CodexRegisteredSkill[]>([]);
 
-  useEffect(() => {
-    if (draft) drafts.set(threadId, draft);
-    else drafts.delete(threadId);
-  }, [draft, threadId]);
+  useLayoutEffect(
+    () =>
+      trackThreadDraft(draftKey, { text: draft, attachments }, (saved) => {
+        setDraft(saved.text);
+        setAttachments(saved.attachments);
+      }),
+    [draftKey, draft, attachments],
+  );
 
   const activeTrigger = useMemo(() => activeComposerTrigger(draft), [draft]);
 
@@ -114,16 +117,6 @@ export const ChatComposer = memo(function ChatComposer({
     };
   }, [activeTrigger, repoIds, searchFiles, searchSkills]);
 
-  // The user can start typing the next message while the host prepares a question.
-  // Only restore a cancelled send if this composer is still empty on the same thread.
-  const emptyThread = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    emptyThread.current = draft || attachments.length ? null : threadId;
-    return () => {
-      emptyThread.current = null;
-    };
-  }, [draft, attachments, threadId]);
-
   const sendDisabled = sending || pickingAttachment || (!draft.trim() && attachments.length === 0);
   const submit = () => {
     if (sendDisabled) return;
@@ -143,12 +136,7 @@ export const ChatComposer = memo(function ChatComposer({
         }),
         ...(fileMentions.length > 0 ? { fileMentions } : {}),
       },
-      () => {
-        if (emptyThread.current !== threadId) return false;
-        setDraft(draft);
-        setAttachments(attachments);
-        return true;
-      },
+      () => restoreThreadDraft(draftKey, { text: draft, attachments }),
     );
     setDraft('');
     setAttachments([]);

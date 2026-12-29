@@ -970,6 +970,7 @@ function mapChatThreads(value: unknown): MobileChatThreadSummary[] {
       ...(typeof item.activeSessionId === 'string'
         ? { activeSessionId: item.activeSessionId }
         : {}),
+      ...(item.restartForAccess === true ? { restartForAccess: true } : {}),
       ...(isSessionStatus(item.activeSessionStatus)
         ? { activeSessionStatus: item.activeSessionStatus }
         : {}),

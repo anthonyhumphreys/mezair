@@ -708,6 +708,21 @@ describe('Muse Code session adapter', () => {
     }
   });
 
+  it('maps a typed quota failure without forwarding model diagnostics or reset details', async () => {
+    await begin();
+    host.finish('failed', {
+      kind: 'modelError',
+      message: 'private diagnostic ' + token,
+      quota: { limitKind: 'tierLimit', resetsAtMs: 234567890 },
+    });
+    const response = await wait('prompt');
+    expect(response.error).toMatchObject({
+      code: -32029,
+      message: expect.stringContaining('muse usage'),
+    });
+    expect(JSON.stringify(response)).not.toMatch(/private diagnostic|234567890/);
+  });
+
   it('interprets failed terminals even when the SDK outcome is completed', async () => {
     await begin();
     host.finish('failed', { kind: 'authRequired', message: 'private diagnostic ' + token });

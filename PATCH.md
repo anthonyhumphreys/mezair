@@ -1209,9 +1209,11 @@ out of watch and driving approvals. Asking and answering are separate.
 
 Keep unavailable Antigravity choices visible until refreshed or replaced.
 Commit a phone's Antigravity message, provider binding and model only after
-confirmed dispatch, including queued sends. Keep queued drafts on the phone
-until delivery. Match the host's receipt by ID. A rejected model can be
-reselected for a deliberate retry. Never forward raw provider errors over Mesh.
+confirmed dispatch, including queued sends. Keep queued drafts in memory per
+pairing and thread across host switches. Match the host's receipt by ID. Clear
+drafts when the pairing is removed or replaced, or its account signs out.
+A rejected model can be reselected for a deliberate retry. Never forward raw
+provider errors over Mesh.
 
 Ask on the initiating device before trusting a Muse checkout or opening a
 writable interactive Codex project with no recorded trust choice. Codex can

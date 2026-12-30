@@ -6,7 +6,11 @@ import { build } from 'esbuild';
 
 const result = await build({
   stdin: {
-    contents: "export * from './account-dial'; export * from './mezair-api';",
+    contents: `
+      export * from './account-dial';
+      export * from './mezair-api';
+      export { threadOutbox, reconcileQueued } from './chat-timeline';
+    `,
     resolveDir: new URL('../', import.meta.url).pathname,
   },
   format: 'cjs',
@@ -170,6 +174,49 @@ test('a QR pairing and account host at the same address retain independent crede
   assert.equal(state.connections.find((c) => c.authMode === 'account').token, '');
   await f.removeAccountConnections();
   assert.equal((await f.loadConnection()).token, 'paired');
+});
+
+test('a queued draft follows its host across switches and is cleared on sign-out or unpairing', async () => {
+  const f = fixture();
+  await f.discover();
+  const mac = await f.loadConnection();
+  const paired = { id: 'direct', baseUrl: url, token: 'test', deviceName: 'Mac' };
+  const draft = { id: 'q', queuedRequestId: 'q', input: { message: 'send me' }, state: 'queued' };
+  f.threadOutbox(mac, 'thread').update(() => [draft]);
+
+  await f.saveConnection(paired);
+  const direct = f.threadOutbox(await f.loadConnection(), 'thread');
+  assert.deepEqual(direct.getSnapshot(), []);
+  direct.update(() => [{ id: 'other' }]);
+  const back = await f.activateConnection(mac.id);
+  assert.notEqual(back, mac);
+  const box = f.threadOutbox(back, 'thread');
+  box.update((messages) => f.reconcileQueued(messages, [{
+    role: 'system',
+    event: { type: 'follow_up_delivery', followUpRequestId: 'q', followUpStatus: 'failed' },
+  }]));
+  assert.equal(box.getSnapshot()[0]?.state, 'failed');
+  assert.equal(box.getSnapshot()[0].input, draft.input);
+
+  await f.removeAccountConnections();
+  assert.deepEqual(box.getSnapshot(), []);
+  await f.discover();
+  assert.deepEqual(f.threadOutbox(await f.activateConnection(mac.id), 'thread').getSnapshot(), []);
+  assert.equal(f.threadOutbox(await f.activateConnection('direct'), 'thread').getSnapshot()[0].id, 'other');
+  await f.removeConnection('direct');
+  assert.deepEqual(direct.getSnapshot(), []);
+  assert.deepEqual(f.threadOutbox(paired, 'thread').getSnapshot(), []);
+});
+
+test('pairing a different token at the same address drops drafts from the previous pairing', async () => {
+  const f = fixture();
+  const paired = { id: 'local', baseUrl: url, token: 'first', deviceName: 'Mac' };
+  await f.saveConnection(paired);
+  const box = f.threadOutbox(await f.loadConnection(), 'chat');
+  box.update(() => [{ id: 'private' }]);
+  await f.saveConnection({ ...paired, token: 'replacement' });
+  assert.deepEqual(box.getSnapshot(), []);
+  assert.deepEqual(f.threadOutbox(await f.loadConnection(), 'chat').getSnapshot(), []);
 });
 
 test('sign-out while a session is opening cannot save the late host', async () => {

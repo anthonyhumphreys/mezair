@@ -60,11 +60,20 @@ function createOutbox() {
   };
 }
 
-// Keep pending inputs across screen changes, in memory only and scoped to this connection.
-const outboxes = new WeakMap<object, Map<string, ReturnType<typeof createOutbox>>>();
-export function threadOutbox(connection: object, threadId: string) {
-  const threads = outboxes.get(connection) ?? new Map<string, ReturnType<typeof createOutbox>>();
-  outboxes.set(connection, threads);
+// Activation and discovery recreate connection objects. Keep drafts by pairing ID, in memory only.
+type ThreadOutboxes = Map<string, ReturnType<typeof createOutbox>>;
+const outboxes = new Map<string, ThreadOutboxes>();
+
+export function clearThreadOutboxes(connectionId: string) {
+  const threads = outboxes.get(connectionId);
+  outboxes.delete(connectionId);
+  threads?.forEach((box) => box.update(() => []));
+}
+
+export function threadOutbox(connection: { id: string } | null, threadId: string) {
+  if (!connection) return createOutbox();
+  const threads: ThreadOutboxes = outboxes.get(connection.id) ?? new Map();
+  outboxes.set(connection.id, threads);
   const box = threads.get(threadId) ?? createOutbox();
   threads.set(threadId, box);
   return box;

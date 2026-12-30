@@ -97,7 +97,7 @@ function ChatThread() {
     collaborationMode: mode === 'plan' ? 'plan' : 'default',
     reasoningEffort: isReasoningEffort(effort) ? effort : undefined,
   }));
-  const box = useMemo(() => threadOutbox(connection ?? {}, threadId), [connection, threadId]);
+  const box = useMemo(() => threadOutbox(connection, threadId), [connection, threadId]);
   const optimistic = useSyncExternalStore(box.subscribe, box.getSnapshot);
   const setOptimistic = box.update;
   useEffect(() => {

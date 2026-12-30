@@ -45,15 +45,15 @@ test('groups consecutive activity, shows failed outcomes and puts unsent message
 });
 
 test('keeps the pending input when reopening a thread without exposing it to another host', () => {
-  const host = {};
+  const host = { id: 'first' };
   const box = threadOutbox(host, 'one');
   let changes = 0;
   const unsubscribe = box.subscribe(() => changes++);
   box.update(() => [{ id: 'waiting', state: 'queued' }]);
   unsubscribe();
-  assert.equal(threadOutbox(host, 'one').getSnapshot()[0].id, 'waiting');
+  assert.equal(threadOutbox({ ...host }, 'one').getSnapshot()[0].id, 'waiting');
   assert.deepEqual(threadOutbox(host, 'two').getSnapshot(), []);
-  assert.deepEqual(threadOutbox({}, 'one').getSnapshot(), []);
+  assert.deepEqual(threadOutbox({ id: 'second' }, 'one').getSnapshot(), []);
   box.update(() => []);
   assert.equal(changes, 1);
 });

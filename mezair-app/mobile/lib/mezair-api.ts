@@ -16,6 +16,7 @@ import {
   MAX_ATTACHMENT_BYTES as MAX_CHAT_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_COUNT as MAX_CHAT_ATTACHMENTS,
 } from './pasted-image';
+import { clearThreadOutboxes } from './chat-timeline';
 import { createConditionalReads, type ConditionalParams } from './mesh-conditional-reads';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
@@ -202,6 +203,9 @@ export async function saveConnection(
     ...state.connections.filter((candidate) => candidate.id !== nextConnection.id),
   ];
   await saveConnectionState({ activeConnectionId: nextConnection.id, connections });
+  if (existingConnection && existingConnection.token !== nextConnection.token) {
+    clearThreadOutboxes(existingConnection.id);
+  }
 }
 
 /**
@@ -237,6 +241,9 @@ export async function saveAccountConnection(
 /** Drops every account-mode connection (used on account sign-out). */
 export async function removeAccountConnections(): Promise<void> {
   const state = await loadConnectionState();
+  for (const connection of state.connections) {
+    if (connection.authMode === 'account') clearThreadOutboxes(connection.id);
+  }
   const connections = state.connections.filter((connection) => connection.authMode !== 'account');
   const activeConnectionId =
     state.activeConnectionId !== null &&
@@ -284,6 +291,7 @@ export async function removeConnection(connectionId: string): Promise<CompanionC
       : state.activeConnectionId;
   const nextState = { activeConnectionId, connections };
   await saveConnectionState(nextState);
+  clearThreadOutboxes(connectionId);
   return nextState;
 }
 

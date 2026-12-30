@@ -34,11 +34,71 @@ export interface OutgoingMessage {
 export interface OptimisticMessage {
   id: string;
   content: string;
-  state: 'sending' | 'failed';
+  state: 'sending' | 'queued' | 'failed';
+  queuedRequestId?: string;
   error?: string;
   input: OutgoingMessage;
-  /** Agent, model and mode at the first attempt, so a retry sends the same request. */
+  /** Preserve the attempted settings unless the host confirms it did not dispatch. */
   options?: ChatRequestOptions;
+}
+
+function createOutbox() {
+  let drafts: OptimisticMessage[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => drafts,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    update(change: (messages: OptimisticMessage[]) => OptimisticMessage[]) {
+      const next = change(drafts);
+      if (drafts === next) return;
+      drafts = next;
+      listeners.forEach((listener) => listener());
+    },
+  };
+}
+
+// Keep pending inputs across screen changes, in memory only and scoped to this connection.
+const outboxes = new WeakMap<object, Map<string, ReturnType<typeof createOutbox>>>();
+export function threadOutbox(connection: object, threadId: string) {
+  const threads = outboxes.get(connection) ?? new Map<string, ReturnType<typeof createOutbox>>();
+  outboxes.set(connection, threads);
+  const box = threads.get(threadId) ?? createOutbox();
+  threads.set(threadId, box);
+  return box;
+}
+
+/** A receipt can arrive before the send response. Match IDs, never prompt text. */
+export function reconcileQueued(drafts: OptimisticMessage[], history: ChatMessage[]) {
+  if (!drafts.some((draft) => draft.queuedRequestId)) return drafts;
+  const sent = new Set<string>();
+  const failed = new Set<string>();
+  for (const { id, role, event } of history) {
+    if (role === 'user') sent.add(id);
+    if (role !== 'system' || event?.type !== 'follow_up_delivery' || !event.followUpRequestId)
+      continue;
+    if (event.followUpStatus === 'delivered') sent.add(event.followUpRequestId);
+    if (event.followUpStatus === 'failed') failed.add(event.followUpRequestId);
+  }
+  let changed = false;
+  const next = drafts.flatMap<OptimisticMessage>((draft) => {
+    const id = draft.queuedRequestId;
+    if (!id || (!sent.has(id) && !failed.has(id))) return [draft];
+    changed = true;
+    if (sent.has(id)) return [];
+    return [
+      {
+        ...draft,
+        state: 'failed',
+        queuedRequestId: undefined,
+        options: undefined,
+        error: 'Queued message was not sent. Check the model and tap Retry.',
+      },
+    ];
+  });
+  return changed ? next : drafts;
 }
 
 export type TimelineMessage =
@@ -55,6 +115,7 @@ export function buildTimelineMessages(
   const timeline: TimelineMessage[] = [];
 
   for (const message of history) {
+    if (message.event?.type === 'follow_up_delivery') continue;
     if (
       message.role !== 'system' ||
       message.event?.type === 'text' ||

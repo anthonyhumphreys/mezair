@@ -318,6 +318,25 @@ test('normalizes old and new desktop catalogues without leaking Codex levels int
   assert.equal(legacy.existingThreadsOnly, true);
 });
 
+test('Mesh returns queue IDs and distinguishes rejected models from an ambiguous send', async () => {
+  const f = fixture();
+  await f.discover();
+  const connection = await f.loadConnection();
+  const input = { provider: 'agy', model: 'variant', message: 'continue' };
+  let reply = { accepted: false, sessionId: 'live', modelRejected: true };
+  f.scope.connect = async () => ({
+    host: { operations: ['command.steer', 'command.submit'] },
+    request: async () => reply,
+  });
+  const send = () => f.sendThreadMessage(connection, 'thread', 'live', input);
+  await assert.rejects(send(), (error) => error instanceof f.ModelRejectedError);
+  await assert.rejects(f.startWorkflow(connection, input), (error) => error instanceof f.ModelRejectedError);
+  reply = { accepted: true, sessionId: 'live', queuedRequestId: 'mobile:123' };
+  assert.equal(await send(), 'mobile:123');
+  reply = { accepted: false, sessionId: 'live' };
+  await assert.rejects(send(), /did not confirm/);
+});
+
 test('a stale steer keeps the upload for a deliberate retry through folder confirmation', async () => {
   const f = fixture();
   await f.discover();

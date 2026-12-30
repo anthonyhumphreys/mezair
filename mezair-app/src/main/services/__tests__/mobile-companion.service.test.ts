@@ -41,6 +41,7 @@ import {
   startSession,
   stopSessionAndWait,
 } from '../codex-session.service.js';
+import { AntigravityModelError } from '../acp-models.js';
 import { listCompanionProviders } from '../local-agent-providers.service.js';
 import { getSettings } from '../settings.service.js';
 import { getWorkspace } from '../workspace.service.js';
@@ -321,6 +322,37 @@ describe('mesh companion history projection', () => {
       turnFailure: 'muse-quota',
     });
     expect(Buffer.from(JSON.stringify(rows)).toString('base64').length).toBeLessThan(512 * 1024);
+  });
+
+  it('exposes only the mobile queue id and final status for Mesh reconciliation', () => {
+    const requestId = 'mobile:02c8629f-32d7-49e2-a72f-cbe6f897c88f';
+    vi.mocked(loadConversationHistory).mockReturnValue(
+      [requestId, 'desktop-only'].map((followUpRequestId) => ({
+        id: 'event',
+        timestamp: 'now',
+        role: 'system',
+        content: '/private/path',
+        event: {
+          type: 'follow_up_delivery',
+          followUpRequestId,
+          followUpStatus: 'failed',
+          followUpError: 'secret provider diagnostic',
+        },
+      })),
+    );
+    expect(readMeshCompanionThreadHistory('thread-1')).toEqual([
+      {
+        id: 'event',
+        timestamp: 'now',
+        role: 'system',
+        content: '',
+        event: {
+          type: 'follow_up_delivery',
+          followUpRequestId: requestId,
+          followUpStatus: 'failed',
+        },
+      },
+    ]);
   });
 
   it('does not expose host paths through event, repo, citation, or attachment metadata', () => {
@@ -813,8 +845,10 @@ describe('companion task start and continuation', () => {
   it('keeps a queued Antigravity selection pending until its own prompt is sent', async () => {
     sessions = [live({ provider: 'agy', status: 'busy' })];
     const model = offerAntigravity();
-    await startMobileWorkflow({ threadId: thread.id, message: 'Next', model });
+    const result = await startMobileWorkflow({ threadId: thread.id, message: 'Next', model });
     const [request, options] = vi.mocked(followUpTurn).mock.calls[0];
+    expect(result.queuedRequestId).toBe(request.requestId);
+    expect(request.requestId).toMatch(/^mobile:/);
     expect(saveChatEntry).not.toHaveBeenCalled();
     expect(updateChatThread).not.toHaveBeenCalled();
     options?.onQueuedDispatch?.();
@@ -825,6 +859,49 @@ describe('companion task start and continuation', () => {
     expect(updateChatThread).toHaveBeenCalledWith(thread.id, {
       modelSelection: { provider: 'agy', model },
     });
+  });
+
+  it('distinguishes a pre-dispatch model rejection from an uncertain send over Mesh', async () => {
+    const input = { provider: 'agy' as const, model: offerAntigravity(), message: 'Review' };
+    const rejection = new AntigravityModelError('private');
+    vi.mocked(sendMessage).mockRejectedValueOnce(rejection);
+    await expect(startMeshCompanionWorkflow(input, 'phone', async () => [])).resolves.toEqual({
+      accepted: false,
+      modelRejected: true,
+    });
+    sessions = [live({ provider: 'agy' })];
+    const send = () => sendMeshCompanionMessage('old-session', input, async () => []);
+    vi.mocked(sendMessage).mockRejectedValueOnce(rejection);
+    await expect(send()).resolves.toEqual({
+      sessionId: 'old-session',
+      accepted: false,
+      modelRejected: true,
+    });
+    vi.mocked(sendMessage).mockRejectedValueOnce(new Error('connection lost'));
+    await expect(send()).rejects.toThrow('connection lost');
+    sessions = [live({ provider: 'agy', status: 'busy' })];
+    await expect(send()).resolves.toMatchObject({
+      sessionId: 'old-session',
+      accepted: true,
+      queuedRequestId: expect.stringMatching(/^mobile:/),
+    });
+  });
+
+  it('adopts a busy live session when the phone dispatches after model confirmation', async () => {
+    sessions = [live({ provider: 'agy' })];
+    vi.mocked(sendMessage).mockImplementationOnce(async () => {
+      sessions = [live({ provider: 'agy', status: 'busy' })];
+    });
+    await startMobileWorkflow({ threadId: thread.id, message: 'Next', model: offerAntigravity() });
+    expect(desktopWindow.send).toHaveBeenCalledWith(
+      'chat:event',
+      expect.objectContaining({
+        type: 'companion_turn',
+        companionTurn: expect.objectContaining({
+          session: expect.objectContaining({ status: 'busy' }),
+        }),
+      }),
+    );
   });
 
   it('passes an advertised Antigravity model from a phone to the Desktop turn', async () => {

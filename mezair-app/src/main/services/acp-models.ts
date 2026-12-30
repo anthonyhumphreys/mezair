@@ -1,3 +1,6 @@
+/** Raised only before writing session/prompt. Safe for a deliberate model change on retry. */
+export class AntigravityModelError extends Error {}
+
 export interface AcpSessionCatalog {
   models: Array<{ id: string; label: string }>;
   defaultModel?: string;

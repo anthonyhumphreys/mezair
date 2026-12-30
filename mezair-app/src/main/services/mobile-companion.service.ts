@@ -73,6 +73,7 @@ import {
   isCarPlayApprovable,
 } from '../../shared/companion-policy.js';
 import { getDb } from '../db/database.js';
+import { AntigravityModelError } from './acp-models.js';
 import {
   clearCompanionAuthCaches,
   registerCompanionAuthCacheInvalidator,
@@ -846,6 +847,10 @@ export async function startMobileCompanionServer(): Promise<void> {
   serverError = null;
   server = createServer((req, res) => {
     void handleRequest(req, res).catch((err) => {
+      if (err instanceof AntigravityModelError) {
+        sendJson(res, 409, { error: 'Antigravity model unavailable.', modelRejected: true });
+        return;
+      }
       sendJson(res, 500, {
         error: err instanceof Error ? err.message : 'Mobile companion request failed',
       });
@@ -1341,8 +1346,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     const threadId = pathParts[3];
     if (pathParts[2] === 'threads' && threadId && pathParts[4] === 'messages') {
       const body = await readJsonBody<MobileSendChatMessageInput>(req);
-      await sendMobileMessage(threadId, body);
-      sendJson(res, 202, { ok: true });
+      const queuedRequestId = await sendMobileMessage(threadId, body);
+      sendJson(res, 202, { ok: true, queuedRequestId });
       return;
     }
 
@@ -2556,7 +2561,13 @@ export type MeshCompanionChatMessage = Omit<
 > & {
   event?: Pick<
     NonNullable<ChatMessage['event']>,
-    'type' | 'turnOutcome' | 'turnFailure' | 'exitCode' | 'toolStatus'
+    | 'type'
+    | 'turnOutcome'
+    | 'turnFailure'
+    | 'exitCode'
+    | 'toolStatus'
+    | 'followUpRequestId'
+    | 'followUpStatus'
   >;
   attachments?: Array<Omit<ChatAttachment, 'path'>>;
   citations?: Citation[];
@@ -2570,6 +2581,24 @@ export function readMeshCompanionThreadHistory(threadId: string): MeshCompanionC
       const activity = message.role === 'system' ? event : undefined;
       if (activity) {
         switch (activity.type) {
+          case 'follow_up_delivery': {
+            const { followUpRequestId, followUpStatus } = activity;
+            if (
+              !followUpRequestId ||
+              !/^mobile:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(followUpRequestId) ||
+              (followUpStatus !== 'failed' && followUpStatus !== 'delivered')
+            )
+              return [];
+            return [
+              {
+                id: message.id,
+                timestamp: message.timestamp,
+                role: 'system',
+                content: '',
+                event: { type: activity.type, followUpRequestId, followUpStatus },
+              },
+            ];
+          }
           case 'turn_outcome':
             if (activity.turnOutcome !== 'failed' && activity.turnOutcome !== 'interrupted')
               return [];
@@ -3212,7 +3241,13 @@ export async function startMeshCompanionWorkflow(
     throw new Error('Mesh workflow attachments must use encrypted upload references.');
   }
   validateMeshInlineAttachments(input.attachments ?? []);
-  return startPairedChat(input, { source: `mesh:${sourceEnrollmentId}`, claimAttachments });
+  try {
+    return await startPairedChat(input, { source: `mesh:${sourceEnrollmentId}`, claimAttachments });
+  } catch (error) {
+    if (error instanceof AntigravityModelError)
+      return { accepted: false, modelRejected: true } as const;
+    throw error;
+  }
 }
 
 export async function sendMeshCompanionMessage(
@@ -3220,7 +3255,8 @@ export async function sendMeshCompanionMessage(
   input: MobileSendChatMessageInput,
   claimAttachments: () => Promise<ChatAttachmentInput[]>,
 ): Promise<
-  | { accepted: true; sessionId: string }
+  | { accepted: true; sessionId: string; queuedRequestId?: string }
+  | { accepted: false; sessionId: string; modelRejected: true }
   | { accepted: false; sessionId: string; restartForAccess: true }
 > {
   if (!input.message?.trim() || input.message.length > 32_000) {
@@ -3236,8 +3272,18 @@ export async function sendMeshCompanionMessage(
   if (thread === undefined) throw new Error('This session has no active companion thread.');
   // A negative receipt distinguishes this safe retry from an interrupted delivery.
   if (thread.restartForAccess) return { accepted: false, sessionId, restartForAccess: true };
-  await sendMobileMessage(thread.id, { ...input, sessionId }, claimAttachments);
-  return { accepted: true, sessionId };
+  try {
+    const queuedRequestId = await sendMobileMessage(
+      thread.id,
+      { ...input, sessionId },
+      claimAttachments,
+    );
+    return { accepted: true, sessionId, ...(queuedRequestId ? { queuedRequestId } : {}) };
+  } catch (error) {
+    if (error instanceof AntigravityModelError)
+      return { accepted: false, sessionId, modelRejected: true };
+    throw error;
+  }
 }
 
 export function resolveMeshCompanionApproval(
@@ -3351,7 +3397,9 @@ function checkInteractiveTurn(
       // Reject a stale or cross-provider choice before stopping the previous agent.
       const agy = listCompanionProviders().find((option) => option.id === 'agy');
       if (!agy?.available || !agy.models.some((option) => option.id === model))
-        throw new Error('That Antigravity model is unavailable. Refresh the list or choose Auto.');
+        throw new AntigravityModelError(
+          'That Antigravity model is unavailable. Refresh the list or choose Auto.',
+        );
     }
   }
 }
@@ -3416,7 +3464,7 @@ async function sendMobileMessage(
   threadId: string,
   input: MobileSendChatMessageInput,
   claimAttachments?: PairedChat['claimAttachments'],
-): Promise<void> {
+): Promise<string | undefined> {
   const message = input.message;
   if (!message?.trim()) throw new Error('Message is required.');
   const targetSessionId =
@@ -3443,7 +3491,8 @@ async function sendMobileMessage(
   }
   const thread = getChatThread(threadId);
   // Delivery receipts name the request, so the saved message must share its id.
-  const messageId = randomUUID();
+  const defer = session.provider === 'agy';
+  const messageId = defer && session.status === 'busy' ? `mobile:${randomUUID()}` : randomUUID();
   const timestamp = new Date().toISOString();
   const attachments = prepareChatAttachments(
     claimAttachments
@@ -3463,7 +3512,8 @@ async function sendMobileMessage(
   }
   const saveMessage = () => {
     if (!thread) return;
-    saveCompanionMessage(threadId, session.repoId ?? null, session, {
+    const current = defer ? (getCodexSession(targetSessionId) ?? session) : session;
+    saveCompanionMessage(threadId, session.repoId ?? null, current, {
       id: messageId,
       role: 'user',
       content: message.trim(),
@@ -3481,7 +3531,6 @@ async function sendMobileMessage(
     model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
   };
   // AGY can reject the model just before dispatch, even for a previously queued turn.
-  const defer = session.provider === 'agy';
   if (!defer) saveMessage();
   const commit = () => {
     if (defer) saveMessage();
@@ -3523,7 +3572,7 @@ async function sendMobileMessage(
     );
     if (result.status === 'failed')
       throw new Error(result.error ?? 'The running agent could not accept this message.');
-    if (defer && result.status === 'queued') return;
+    if (defer && result.status === 'queued') return messageId;
   } else {
     await sendMessage(targetSessionId, message.trim(), attachments, options);
   }
@@ -3726,12 +3775,15 @@ async function continueMobileThread(
       throw new Error(
         'This session changed during confirmation. Review the thread and send again.',
       );
-    await sendMobileMessage(
+    const queuedRequestId = await sendMobileMessage(
       threadId,
       { ...input, message, sessionId: live.id },
       client?.claimAttachments,
     );
-    return mobileStartResult(threadId, getCodexSession(live.id) ?? live, message);
+    return {
+      ...mobileStartResult(threadId, getCodexSession(live.id) ?? live, message),
+      ...(queuedRequestId ? { queuedRequestId } : {}),
+    };
   }
   if (live && live.status !== 'ready' && live.status !== 'error')
     throw new Error('Stop the running agent before handing this thread to another provider.');

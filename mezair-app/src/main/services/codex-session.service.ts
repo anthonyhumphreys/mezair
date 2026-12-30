@@ -4,7 +4,12 @@ import { validateThreadCheckouts } from './thread-checkout.service.js';
 import { listDojoPrices, recordDojoExecutionEvent } from './dojo-analytics.service.js';
 import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
-import { confirmsAgyModel, readAcpSessionCatalog, type AcpSessionCatalog } from './acp-models.js';
+import {
+  AntigravityModelError,
+  confirmsAgyModel,
+  readAcpSessionCatalog,
+  type AcpSessionCatalog,
+} from './acp-models.js';
 import { MuseAgentProcess, MUSE_QUOTA_ERROR_CODE } from './muse-agent-process.js';
 import { oneTimeReview } from './companion-approval.js';
 import { confirmMuseWorkspace } from './muse-workspace.js';
@@ -450,12 +455,14 @@ function antigravityModel(session: ManagedSession, model: string): string | null
   if (model === 'auto') {
     if (!session.agyModelOverridden) return null;
     if (session.agyCatalog?.defaultModel) return session.agyCatalog.defaultModel;
-    throw new Error(
+    throw new AntigravityModelError(
       'Antigravity did not report a default model. Reopen this chat or choose a model.',
     );
   }
   if (!session.agyCatalog?.models.some((choice) => choice.id === model))
-    throw new Error('The Antigravity CLI did not offer this model. Refresh models or choose Auto.');
+    throw new AntigravityModelError(
+      'The Antigravity CLI did not offer this model. Refresh models or choose Auto.',
+    );
   return model;
 }
 
@@ -1463,7 +1470,11 @@ async function sendProviderRequestAndWait(
       method === 'session/set_config_option' && params.configId === 'model'
         ? `model "${String(params.value)}"`
         : method;
-    throw new Error(`${acpProviderLabel(session.provider)} rejected ${control}: ${detail}`, {
+    const Failure =
+      session.provider === 'agy' && method === 'session/set_config_option'
+        ? AntigravityModelError
+        : Error;
+    throw new Failure(`${acpProviderLabel(session.provider)} rejected ${control}: ${detail}`, {
       cause: error,
     });
   });
@@ -1825,6 +1836,8 @@ function setFollowUpResult(
     followUpQueueDepth: result.queueDepth,
     ...(error ? { followUpError: error } : {}),
   });
+  // A failed queued turn produces no new user message to trigger the phone's history refresh.
+  if (status === 'failed' && request.requestId.startsWith('mobile:')) emitCompanionEvent('sessions');
   return result;
 }
 

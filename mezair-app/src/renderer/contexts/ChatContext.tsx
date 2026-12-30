@@ -1913,6 +1913,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         // The reply can arrive before React renders this session.
         sessionRef.current = companionSession;
         setSession(companionSession);
+        // A phone can confirm and dispatch the prompt before this window adopts the session.
+        setBusy(companionSession.status === 'busy' || companionSession.status === 'starting');
         setError(null);
         setEntries((entries) =>
           entries.some((entry) => entry.kind === 'user' && entry.id === message.id)

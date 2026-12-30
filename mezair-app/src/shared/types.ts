@@ -2000,6 +2000,8 @@ export interface MobileCompanionFileMentionReference {
 }
 
 export interface MobileStartChatResult {
+  /** Pending until history confirms dispatch or reports a failed follow-up. */
+  queuedRequestId?: string;
   thread: MobileChatThreadSummary;
   session: CodexSession;
   queuedMessage: string;

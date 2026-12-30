@@ -24,6 +24,7 @@ import {
   getBackendStatus,
   listBackends,
   pinBackend,
+  pinBackendForSignIn,
 } from '../main/services/sync-backend.service.js';
 import {
   activeSyncScope,
@@ -312,7 +313,7 @@ async function cmdSignIn(args: readonly string[]): Promise<void> {
   const conn = await discover(command.apiUrl, {
     allowLoopbackHttp: command.apiUrl.includes('127.0.0.1') || command.apiUrl.includes('localhost'),
   });
-  pinBackend({ baseUrl: conn.baseUrl, descriptor: conn.descriptor });
+  pinBackendForSignIn({ baseUrl: conn.baseUrl, descriptor: conn.descriptor });
 
   const result = await runSignIn({
     start: (signal) => beginDeviceAuthorizationSignIn(signal, { startRuntime: false }),

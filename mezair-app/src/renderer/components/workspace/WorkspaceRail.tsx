@@ -69,7 +69,6 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
     switchWorkspace,
     updateWorkspace,
     deleteWorkspace,
-    refreshWorkspaces,
   } = useWorkspace();
   const [editingLogo, setEditingLogo] = useState<WorkspaceSummary | null>(null);
   const [renaming, setRenaming] = useState<WorkspaceSummary | null>(null);
@@ -132,9 +131,9 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
       <MenuItem icon={<Image size={14} />} onSelect={() => setEditingLogo(workspace)}>
         Change logo…
       </MenuItem>
-      {workspace.definitionState === 'needs-setup' && (
+      {(workspace.definitionState === 'needs-setup' || workspace.syncSelected) && (
         <MenuItem icon={<FolderGit2 size={14} />} onSelect={() => openPanel(workspace, 'setup')}>
-          Set up checkouts…
+          {workspace.definitionState === 'needs-setup' ? 'Set up checkouts…' : 'Manage checkouts…'}
         </MenuItem>
       )}
       {pendingBootstrapIds.has(workspace.id) && (
@@ -219,7 +218,6 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
             setPanelKind(null);
             setPanelWorkspace(null);
           }}
-          onChanged={() => void refreshWorkspaces()}
         />
       )}
     </>

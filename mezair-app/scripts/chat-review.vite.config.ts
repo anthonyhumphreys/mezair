@@ -21,6 +21,7 @@ export default defineConfig({
           new URL('./chat-review-fixture/cloud-agent.html', import.meta.url),
         ),
         recovery: fileURLToPath(new URL('./chat-review-fixture/recovery.html', import.meta.url)),
+        mesh: fileURLToPath(new URL('./chat-review-fixture/mesh.html', import.meta.url)),
         chatView: fileURLToPath(new URL('./chat-review-fixture/chat-view.html', import.meta.url)),
       },
     },

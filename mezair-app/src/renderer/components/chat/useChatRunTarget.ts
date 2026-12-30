@@ -56,6 +56,7 @@ const SYNC_SCOPE_MAX_STALE_MS = 10_000;
 type ChatDestination = SyncDevice & { workerExpiresAt?: string };
 
 interface ChatTargetSyncScope {
+  credentialIssue?: SyncRuntimeStatus['credentialIssue'];
   backendId: string | null;
   accountId: string | null;
   datasetEpoch: string | null;
@@ -110,6 +111,7 @@ function cacheKeyForSyncScope(scope: ChatTargetSyncScope | undefined): string | 
 
 export function useChatRunTarget(input: {
   workspaceId?: string;
+  needsSetup?: boolean;
   threadId: string | null;
   sourceSessionId?: string;
   provider: AgentProvider;
@@ -126,6 +128,10 @@ export function useChatRunTarget(input: {
   latestInput.current = input;
   const [selectedTarget, updateTarget] = useState('local');
   const [devices, setDevices] = useState<ChatDestination[]>([]);
+  const [credentialIssue, setCredentialIssue] = useState<SyncRuntimeStatus['credentialIssue']>();
+  const [sessionIssue, setSessionIssue] = useState<string | null>(null);
+  const [rosterError, setRosterError] = useState(false);
+  const [unmapped, setUnmapped] = useState<string>();
   const [meshHosts, setMeshHosts] = useState<SyncRuntimeStatus['meshHosts']>([]);
   const [providers, setProviders] = useState<CloudAgentProviderStatus[]>([]);
   const [records, setRecords] = useState<RemoteChatRecord[]>([]);
@@ -183,9 +189,9 @@ export function useChatRunTarget(input: {
   const remote = target !== 'local' || record !== undefined || sending;
   const busy = sending || (record !== undefined && !TERMINAL.has(record.state));
   const hosted = target === HOSTED_CHAT_TARGET || record?.environmentId !== undefined;
-  const selectedWorker = devices.find(
-    (device) => device.enrollmentId === target && device.enrollmentClass === 'ephemeral',
-  );
+  const selectedDevice = devices.find((device) => device.enrollmentId === target);
+  const selectedWorker =
+    selectedDevice?.enrollmentClass === 'ephemeral' ? selectedDevice : undefined;
   const customerWorker = !!selectedWorker;
   const cloud = hosted || customerWorker;
   const [review, setReview] = useState<CloudLaunchReview>();
@@ -281,6 +287,7 @@ export function useChatRunTarget(input: {
             window.mezair.syncBackend.status(),
           ]);
           return {
+            credentialIssue: runtime.credentialIssue,
             backendId: backend.backendId,
             accountId: runtime.auth.accountId,
             datasetEpoch: runtime.datasetEpoch,
@@ -293,6 +300,18 @@ export function useChatRunTarget(input: {
         },
         (snapshot) => {
           const current = snapshot.value;
+          setCredentialIssue(current?.credentialIssue);
+          setSessionIssue(
+            current?.authState === 'expired'
+              ? 'Sign in again to reconnect Mesh.'
+              : current?.needsIdentityReview
+                ? 'Review your Sync service before reconnecting Mesh.'
+                : current?.recovering
+                  ? 'Sync is recovering. Your draft stays here.'
+                  : !current && snapshot.error
+                    ? 'Could not check your Sync session.'
+                    : null,
+          );
           const nextKey = cacheKeyForSyncScope(current);
           expected.current =
             nextKey &&
@@ -358,6 +377,7 @@ export function useChatRunTarget(input: {
   useEffect(() => {
     setRecords([]);
     setDevices([]);
+    setRosterError(false);
     setProviders([]);
     setHostedAgentsEnabled(false);
     setError(null);
@@ -384,7 +404,7 @@ export function useChatRunTarget(input: {
       `${cacheKeyPrefix}:trusted-devices`,
       async () => {
         const api = window.mezair.syncRuntime;
-        const devices = await api.listDevices();
+        const devices = await api.listDevices(true);
         if (!devices.some((d) => d.enrollmentClass === 'ephemeral')) return devices;
         const list = await api.listCloudEnvironments(false).catch(() => ({ environments: [] }));
         return devices.flatMap<ChatDestination>((d) => {
@@ -404,6 +424,7 @@ export function useChatRunTarget(input: {
       },
       (snapshot) => {
         if (disposed || activeCacheScopeKey.current !== cacheScopeKey) return;
+        setRosterError(!!snapshot.error && !snapshot.value);
         if (snapshot.value === undefined) {
           setDevices([]);
           return;
@@ -501,30 +522,88 @@ export function useChatRunTarget(input: {
     sending,
   ]);
 
-  const launchError = missingRecord
-    ? 'This remote chat is disconnected. Reconnect Sync or start a new chat to run locally. Your draft is still here.'
-    : !record && remote
-      ? (remoteDestinationError({
-          target,
-          trusted: devices.some((row) => row.enrollmentId === target),
-          hostedEnabled: hostedAgentsEnabled,
-          limits,
-          provider: input.provider,
-          model: input.model,
-          customerWorker,
-          codexAuth,
-          credential,
-          retry: !!pending.current,
-        }) ??
-        remoteLaunchError(input.provider, input.permissionMode, credential, cloud) ??
-        (cloud && !review
-          ? (reviewError ?? 'Checking workspace commits…')
-          : cloud && review?.hasBootstrap && credential !== 'codex-account'
-            ? 'This workspace has a bootstrap recipe. Choose worker sign-in or remove the recipe before launch.'
-            : null))
-      : record
-        ? remoteLaunchError(record.provider, input.permissionMode, record.credentialChoice, cloud)
-        : null;
+  const refreshDestinations = useCallback(async () => {
+    await sharedPollingCache.refresh('chat-run-target:sync-scope');
+    const key = activeCacheScopeKey.current;
+    if (key) await sharedPollingCache.refresh(`chat-run-target:${key}:trusted-devices`);
+  }, []);
+
+  useEffect(() => {
+    const id = input.workspaceId;
+    setUnmapped(undefined);
+    if (!id || !input.needsSetup || !remote || record) return;
+    // A persona or workflow preference can keep needs-setup true after the
+    // last repository connects. Recheck mappings without resetting Run on.
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
+      void window.mezair.workspace
+        .repoDefinitions(id)
+        .then((defs) => {
+          if (request === revision)
+            setUnmapped(defs.some((def) => !def.mappedRepoId) ? id : undefined);
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener('mezair:workspaces-changed', refresh);
+    return () => {
+      revision++;
+      window.removeEventListener('mezair:workspaces-changed', refresh);
+    };
+  }, [input.workspaceId, input.needsSetup, remote, record]);
+  const needsCheckout =
+    !!input.workspaceId &&
+    input.needsSetup &&
+    unmapped === input.workspaceId &&
+    remote &&
+    !record &&
+    !!selectedDevice &&
+    !pending.current;
+  const connectionError =
+    credentialIssue === 'locked'
+      ? 'Unlock the vault on this device to reconnect Mesh.'
+      : credentialIssue
+        ? 'Check credential storage on this device to reconnect Mesh.'
+        : (sessionIssue ??
+          (rosterError
+            ? 'Could not refresh your devices. Check Sync & Mesh and try again.'
+            : null));
+  const launchError =
+    remote && (credentialIssue || sessionIssue || (!record && rosterError && !hosted))
+      ? connectionError
+      : missingRecord
+        ? 'This remote chat is disconnected. Reconnect Sync or start a new chat to run locally. Your draft is still here.'
+        : needsCheckout
+          ? 'Connect your workspace repositories on this device so Mezair can send the exact commits to your worker.'
+          : !record && remote
+            ? (remoteDestinationError({
+                target,
+                trusted: !!selectedDevice,
+                worker: selectedDevice?.worker,
+                hostedEnabled: hostedAgentsEnabled,
+                limits,
+                provider: input.provider,
+                model: input.model,
+                customerWorker,
+                codexAuth,
+                credential,
+                retry: !!pending.current,
+              }) ??
+              remoteLaunchError(input.provider, input.permissionMode, credential, cloud) ??
+              (cloud && !review
+                ? (reviewError ?? 'Checking workspace commits…')
+                : cloud && review?.hasBootstrap && credential !== 'codex-account'
+                  ? 'This workspace has a bootstrap recipe. Choose worker sign-in or remove the recipe before launch.'
+                  : null))
+            : record
+              ? remoteLaunchError(
+                  record.provider,
+                  input.permissionMode,
+                  record.credentialChoice,
+                  cloud,
+                )
+              : null;
   const selection = useRef({
     target,
     credential,
@@ -831,6 +910,11 @@ export function useChatRunTarget(input: {
   }, [records]);
   return {
     target,
+    credentialIssue,
+    connectionError,
+    workerState: selectedDevice?.worker?.state,
+    needsCheckout,
+    refreshDestinations,
     missingRecord,
     setTarget,
     devices,

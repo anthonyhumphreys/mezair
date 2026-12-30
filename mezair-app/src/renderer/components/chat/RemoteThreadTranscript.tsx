@@ -130,13 +130,22 @@ export function RemoteThreadTranscript({
             })}
           </section>
         ))}
-        {record.turns.map((turn) => (
+        {record.turns.map((turn, index) => (
           <section key={turn.id} className="space-y-4" aria-label="Chat turn">
             <UserMessage
               content={turn.prompt}
               timestamp={turn.createdAt}
               disclosureId={`remote:${record.id}:${turn.id}`}
             />
+            {turn.worktreeBranch &&
+              turn.worktreeBranch !== record.turns[index - 1]?.worktreeBranch && (
+                <p className="break-words text-xs leading-5 text-text-secondary">
+                  This chat uses a separate Git worktree on {targetLabel}. Branch{' '}
+                  <code className="select-all break-all font-mono text-text-primary">
+                    {turn.worktreeBranch}
+                  </code>
+                </p>
+              )}
             {turn.response && (
               <div>
                 <AssistantMessage

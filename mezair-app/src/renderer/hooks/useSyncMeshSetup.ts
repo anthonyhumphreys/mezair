@@ -33,6 +33,27 @@ export type SyncSetupBusy =
 const RUNTIME_POLL_INTERVAL_MS = 5_000;
 const SECURITY_REFRESH_INTERVAL_MS = 60_000;
 
+function sessionKey(status: SyncRuntimeStatus) {
+  return JSON.stringify([
+    status.auth.state,
+    status.auth.accountId,
+    status.auth.enrollmentId,
+    status.datasetEpoch,
+    status.sessionExpired,
+    status.credentialIssue,
+    status.backendIdentityReviewRequired,
+  ]);
+}
+
+function canReadAccount(status: SyncRuntimeStatus) {
+  return (
+    status.auth.state === 'signed-in' &&
+    !status.credentialIssue &&
+    !status.sessionExpired &&
+    !status.backendIdentityReviewRequired
+  );
+}
+
 export interface SyncMeshSetupController {
   credentialStorage: CredentialStorageController;
   mode: SyncSetupMode;
@@ -53,6 +74,8 @@ export interface SyncMeshSetupController {
   adoptionPreviewAvailable: boolean;
   conflicts: SyncConflictView[];
   devices: SyncDevice[];
+  rosterUnavailable: boolean;
+  securityUnavailable: boolean;
   discovery: SyncBackendDiscovery | null;
   busy: SyncSetupBusy;
   error: string | null;
@@ -103,6 +126,9 @@ export function useSyncMeshSetup({
   const [adoptionPreviewAvailable, setAdoptionPreviewAvailable] = useState(false);
   const [conflicts, setConflicts] = useState<SyncConflictView[]>([]);
   const [devices, setDevices] = useState<SyncDevice[]>([]);
+  const [rosterUnavailable, setRosterUnavailable] = useState(false);
+  const [securityUnavailable, setSecurityUnavailable] = useState(false);
+  const activeSession = useRef<string | undefined>(undefined);
   const [discovery, setDiscovery] = useState<SyncBackendDiscovery | null>(null);
   const [busy, setBusy] = useState<SyncSetupBusy>(null);
   const [error, setError] = useState<string | null>(null);
@@ -128,33 +154,43 @@ export function useSyncMeshSetup({
         window.mezair.syncRuntime.conflicts().catch(() => []),
         refreshCredentialStorage(),
       ]);
-      const hosted =
-        runtimeNext.auth.state === 'signed-in' && !runtimeNext.sessionExpired
-          ? await window.mezair.syncRuntime
-              .refreshHostedEntitlement()
-              .catch(() => runtimeNext.hosted)
-          : runtimeNext.hosted;
+      const hosted = canReadAccount(runtimeNext)
+        ? await window.mezair.syncRuntime.refreshHostedEntitlement().catch(() => runtimeNext.hosted)
+        : runtimeNext.hosted;
       const runtimeWithHosted = { ...runtimeNext, hosted };
       if (sequence !== fullRefreshSequence.current) return;
       setStatus(statusNext);
       setRuntime(runtimeWithHosted);
-      setSecurity(null);
+      if (activeSession.current !== sessionKey(runtimeNext)) {
+        setSecurity(null);
+        setDevices([]);
+        setRosterUnavailable(false);
+        setSecurityUnavailable(false);
+        securityReady.current = false;
+      }
+      activeSession.current = sessionKey(runtimeNext);
       setAdoptionPreview(previewNext ?? []);
       setAdoptionPreviewAvailable(previewNext !== null);
       setConflicts(conflictsNext);
       const deviceRequest = ++deviceRefreshSequence.current;
-      if (runtimeNext.auth.state === 'signed-in' && !runtimeNext.sessionExpired) {
+      if (canReadAccount(runtimeNext)) {
         const [devicesNext, securityNext] = await Promise.all([
-          window.mezair.syncRuntime.listDevices().catch(() => []),
+          window.mezair.syncRuntime.listDevices(true).catch(() => null),
           window.mezair.syncRuntime.getDeviceSecurityStatus().catch(() => null),
         ]);
         if (sequence !== fullRefreshSequence.current) return;
-        if (deviceRequest === deviceRefreshSequence.current) setDevices(devicesNext);
-        setSecurity(securityNext);
-        securityReady.current = securityNext?.hasAccountKey === true;
+        if (deviceRequest === deviceRefreshSequence.current) {
+          if (devicesNext) setDevices(devicesNext);
+          setRosterUnavailable(!devicesNext);
+        }
+        const verified = securityNext?.accountId === runtimeNext.auth.accountId;
+        if (securityNext) setSecurity(verified ? securityNext : null);
+        setSecurityUnavailable(!verified);
+        securityReady.current = verified && securityNext?.hasAccountKey === true;
         lastSecurityRefresh.current = Date.now();
       } else {
         setDevices([]);
+        setSecurity(null);
         securityReady.current = false;
       }
       if (statusNext.connectionMode !== 'local') setModeState(statusNext.connectionMode);
@@ -195,23 +231,35 @@ export function useSyncMeshSetup({
 
   // A peer identity or host request can arrive while the roster is already open.
   useEffect(() => {
-    if (preview || runtime?.auth.state !== 'signed-in' || runtime.sessionExpired) return;
+    if (preview || !runtime || !canReadAccount(runtime)) return;
     let current = true;
     const unsubscribe = window.mezair.mobileCompanion.onEvent((event) => {
       if (event.type !== 'settings') return;
       const request = ++deviceRefreshSequence.current;
       void window.mezair.syncRuntime
-        .listDevices()
+        .listDevices(true)
         .then((next) => {
-          if (current && request === deviceRefreshSequence.current) setDevices(next);
+          if (current && request === deviceRefreshSequence.current) {
+            setDevices(next);
+            setRosterUnavailable(false);
+          }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (current && request === deviceRefreshSequence.current) setRosterUnavailable(true);
+        });
     });
     return () => {
       current = false;
       unsubscribe();
     };
-  }, [preview, runtime?.auth.state, runtime?.auth.enrollmentId, runtime?.sessionExpired]);
+  }, [
+    preview,
+    runtime?.auth.state,
+    runtime?.auth.enrollmentId,
+    runtime?.sessionExpired,
+    runtime?.credentialIssue,
+    runtime?.backendIdentityReviewRequired,
+  ]);
 
   // Keep connection and worker badges current without re-running the heavier
   // status/preview/entitlement/device load. This is deliberately visibility-
@@ -223,29 +271,39 @@ export function useSyncMeshSetup({
       const readSecurity =
         !securityReady.current ||
         Date.now() - lastSecurityRefresh.current >= SECURITY_REFRESH_INTERVAL_MS;
-      const [next, securityNext] = await Promise.all([
-        window.mezair.syncRuntime.status(),
-        readSecurity
-          ? window.mezair.syncRuntime.getDeviceSecurityStatus().catch(() => null)
-          : Promise.resolve(undefined),
-      ]);
+      const next = await window.mezair.syncRuntime.status();
       if (sequence !== runtimeRefreshSequence.current) return;
+      if (sessionKey(next) !== activeSession.current) {
+        setRuntime(next);
+        setSecurity(null);
+        setDevices([]);
+        securityReady.current = false;
+        await refresh();
+        return;
+      }
       setRuntime((current) =>
         current === null ? next : { ...next, hosted: current.hosted ?? next.hosted },
       );
-      if (next.auth.state !== 'signed-in') {
+      if (!canReadAccount(next)) {
         setSecurity(null);
         securityReady.current = false;
-      } else if (securityNext !== undefined) {
-        const sameAccount = securityNext?.accountId === next.auth.accountId;
-        setSecurity(sameAccount ? securityNext : null);
+      } else if (readSecurity) {
+        const securityNext = await window.mezair.syncRuntime
+          .getDeviceSecurityStatus()
+          .catch(() => null);
+        if (sequence !== runtimeRefreshSequence.current) return;
+        const sameAccount = securityNext !== null && securityNext.accountId === next.auth.accountId;
+        // A failed poll says nothing about key loss. Keep the last known
+        // state only for this exact session and name the connectivity issue.
+        if (securityNext) setSecurity(sameAccount ? securityNext : null);
+        setSecurityUnavailable(!sameAccount);
         securityReady.current = sameAccount && securityNext?.hasAccountKey === true;
         lastSecurityRefresh.current = Date.now();
       }
     } catch {
       // Full refreshes and the next poll remain authoritative.
     }
-  }, []);
+  }, [refresh]);
 
   useEffect(() => {
     const shouldPoll =
@@ -419,8 +477,10 @@ export function useSyncMeshSetup({
     status.state !== 'disconnected';
   const signedIn = runtime?.auth.state === 'signed-in';
   const authModes = status?.authModes ?? discovery?.descriptor.authModes ?? [];
+  // Existing session tokens may still use the vault after switching storage.
+  const storageReady = credentialStorage.isReady && !runtime?.credentialIssue;
   const canEnableSync =
-    credentialStorage.isReady &&
+    storageReady &&
     backendPinned === true &&
     signedIn &&
     adoptionPreviewAvailable &&
@@ -428,7 +488,7 @@ export function useSyncMeshSetup({
     runtime?.sessionExpired !== true;
 
   return {
-    credentialStorage,
+    credentialStorage: { ...credentialStorage, isReady: storageReady },
     mode,
     setMode,
     endpoint,
@@ -447,6 +507,8 @@ export function useSyncMeshSetup({
     adoptionPreviewAvailable,
     conflicts,
     devices,
+    rosterUnavailable,
+    securityUnavailable,
     discovery,
     busy,
     error,

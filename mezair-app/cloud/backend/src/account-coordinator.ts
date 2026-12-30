@@ -92,6 +92,8 @@ import {
   type CompanionEndpoint,
   type DeviceAdvertiseResult,
   type DevicePresenceEntry,
+  type MeshWorkerPresence,
+  type MeshWorkerPresenceResult,
   type DevicePresenceResult,
 } from '../../contract/companion';
 import { AttemptRelay, LIVE_PATH } from './cloud-live';
@@ -2224,7 +2226,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         case 'device.advertise':
           return this.handleDeviceAdvertise(auth, rpc.requestId, rpc.params);
         case 'device.presence':
-          return this.handleDevicePresence(auth, rpc.requestId);
+          return this.handleDevicePresence(auth, rpc.requestId, rpc.params);
         case 'worker.connect':
           return await this.handleWorkerConnect(auth, rpc.requestId);
         case 'worker.describe':
@@ -4542,8 +4544,45 @@ export class AccountCoordinator extends DurableObject<Env> {
    * online or its advertisement is fresh — stale offline endpoints would
    * only produce failed dials.
    */
-  private handleDevicePresence(auth: SpikeAuth, requestId: string): Response {
+  private handleDevicePresence(auth: SpikeAuth, requestId: string, params: unknown): Response {
     const now = Date.now();
+    // Execution and Companion connectivity are independent. Derive this
+    // compact, caller-specific view from the same leases used for placement.
+    if (
+      params &&
+      typeof params === 'object' &&
+      'workersOnly' in params &&
+      params.workersOnly === true
+    ) {
+      const workers: MeshWorkerPresenceResult['workers'] = [];
+      for (const row of this.ctx.storage.sql
+        .exec<WorkerRow>(
+          'SELECT * FROM workers WHERE account_id = ? AND revoked_at IS NULL',
+          auth.accountId,
+        )
+        .toArray()) {
+        const policy = parseStoredDevicePolicy(row.policy);
+        const allowed =
+          policy.worker.allowJobs &&
+          policyAllowsSource(policy, auth.enrollmentId, row.enrollment_id);
+        const live = isLeaseLive(row, now);
+        const reported = allowed && live ? this.currentWorkerCapabilities(row) : null;
+        const worker: MeshWorkerPresence = {
+          state: !allowed ? 'disabled' : !live ? 'offline' : reported ? 'ready' : 'starting',
+        };
+        if (reported) {
+          if (reported.os === 'win32' || reported.os === 'darwin' || reported.os === 'linux')
+            worker.os = reported.os;
+          if (reported.arch === 'arm64' || reported.arch === 'x64') worker.arch = reported.arch;
+          if (reported.memoryMb !== undefined) worker.memoryMb = reported.memoryMb;
+          worker.capabilities = (
+            ['workflow-node', 'start-session', 'ios-simulator'] as const
+          ).filter((capability) => reported.capabilities.includes(capability));
+        }
+        workers.push({ enrollmentId: row.enrollment_id, ...worker });
+      }
+      return rpcSuccessResponse(requestId, { workers });
+    }
     interface PresenceRow extends Record<string, SqlStorageValue> {
       enrollment_id: string;
       last_seen: number;

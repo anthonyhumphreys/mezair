@@ -68,6 +68,10 @@ import { extractFindings, type ExtractedFinding } from '../../utils/finding-pars
 import type { ExecutionStrategy } from '../../utils/execution-strategy';
 import { useChatRunTarget } from './useChatRunTarget';
 import { ChatRunTargetSelect } from './ChatRunTargetSelect';
+import { WorkspaceSetupPanel } from '../workspace/WorkspaceSetupPanel';
+import { CredentialStorageSetup } from '../onboard/CredentialStorageSetup';
+import { Dialog } from '../ui/Dialog';
+import { useCredentialStorage } from '../../hooks/useCredentialStorage';
 import { RemoteThreadTranscript } from './RemoteThreadTranscript';
 import { SettingsLink } from '../shared/SettingsLink';
 import { SessionOwnershipChip } from './SessionOwnershipChip';
@@ -241,6 +245,8 @@ export function ChatView({ userRole }: ChatViewProps) {
   const navigate = useNavigate();
 
   const [showFindings, setShowFindings] = useState(true);
+  const [checkoutReview, setCheckoutReview] = useState<string>();
+  const [unlockMesh, setUnlockMesh] = useState(false);
   const [dismissedFindings, setDismissedFindings] = useState<Set<number>>(new Set());
   const recoveryPersona =
     !isTemporaryChat && chatLayout === 'workitems'
@@ -658,6 +664,7 @@ export function ChatView({ userRole }: ChatViewProps) {
   const runTargetInput = useMemo(
     () => ({
       workspaceId: isTemporaryChat || scaffoldModeActive ? undefined : activeWorkspace?.id,
+      needsSetup: activeWorkspace?.definitionState === 'needs-setup',
       threadId: activeThreadId,
       sourceSessionId: session?.id,
       provider: modelProvider,
@@ -678,6 +685,7 @@ export function ChatView({ userRole }: ChatViewProps) {
       isTemporaryChat,
       scaffoldModeActive,
       activeWorkspace?.id,
+      activeWorkspace?.definitionState,
       activeThreadId,
       session?.id,
       modelProvider,
@@ -694,6 +702,9 @@ export function ChatView({ userRole }: ChatViewProps) {
     ],
   );
   const runTarget = useChatRunTarget(runTargetInput);
+  useEffect(() => {
+    if (runTarget.credentialIssue !== 'locked' || runTarget.remote) setUnlockMesh(false);
+  }, [runTarget.credentialIssue, runTarget.remote]);
   const { showJumpToLatest, jumpToLatest: handleJumpToLatest } = useChatScroll({
     containerRef: messagesContainerRef,
     scopeKey: activeThreadId ? `${activeWorkspace?.id ?? 'no-workspace'}:${activeThreadId}` : null,
@@ -819,11 +830,41 @@ export function ChatView({ userRole }: ChatViewProps) {
             onSelect={handleSwitchPersona}
           />
           <ChatRunTargetSelect run={targetSelect} disabled={busy || !activeWorkspace} />
-          {!targetSelect.record && !targetSelect.localOnly && targetSelect.devices.length === 0 && (
-            <p className="basis-full px-2 text-xs leading-5 text-text-secondary">
-              <SettingsLink to="sync">Set up Mesh</SettingsLink> to run on a trusted device.
-              {!targetSelect.hostedAgentsEnabled && ' Mezair Cloud Agents are unavailable here.'}
-            </p>
+          {!targetSelect.localOnly &&
+          !runTarget.remote &&
+          runTarget.credentialIssue === 'locked' ? (
+            <button
+              type="button"
+              className="px-2 text-xs font-medium text-accent hover:underline"
+              onClick={() => setUnlockMesh(true)}
+            >
+              Unlock Mesh
+            </button>
+          ) : (
+            !targetSelect.record &&
+            !targetSelect.localOnly &&
+            !runTarget.remote &&
+            targetSelect.devices.length === 0 && (
+              <p className="basis-full px-2 text-xs leading-5 text-text-secondary">
+                {runTarget.connectionError ? (
+                  <>
+                    {runTarget.connectionError}{' '}
+                    <button
+                      type="button"
+                      className="mr-2 font-medium text-accent hover:underline"
+                      onClick={() => void runTarget.refreshDestinations()}
+                    >
+                      Refresh
+                    </button>
+                    <SettingsLink to="sync">Open Sync & Mesh</SettingsLink>
+                  </>
+                ) : (
+                  <>
+                    <SettingsLink to="sync">Set up Mesh</SettingsLink> to run on a trusted device.
+                  </>
+                )}
+              </p>
+            )
           )}
         </>
       ) : undefined,
@@ -836,6 +877,10 @@ export function ChatView({ userRole }: ChatViewProps) {
       personaColour,
       handleSwitchPersona,
       targetSelect,
+      runTarget.connectionError,
+      runTarget.refreshDestinations,
+      runTarget.remote,
+      runTarget.credentialIssue,
       busy,
       activeWorkspace,
     ],
@@ -1722,18 +1767,44 @@ export function ChatView({ userRole }: ChatViewProps) {
   if (runTarget.launchError) {
     attentionItems.push({
       id: 'hosted-provider',
-      label: 'Choose a compatible destination',
-      node: (
-        <p className="rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs text-text-secondary">
-          {runTarget.launchError}{' '}
-          {runTarget.target === LOST_CHAT_TARGET && (
-            <SettingsLink to="sync">Open Sync</SettingsLink>
-          )}
-          {runTarget.credential === 'openai-api-key' && !runTarget.codexAuth?.savedApiKey && (
-            <SettingsLink to="providers#openai-key">OpenAI API key</SettingsLink>
-          )}
-        </p>
-      ),
+      label:
+        runTarget.credentialIssue === 'locked'
+          ? 'Unlock Mesh'
+          : runTarget.needsCheckout
+            ? 'Connect repositories'
+            : 'Choose a compatible destination',
+      node:
+        runTarget.credentialIssue === 'locked' ? (
+          <RemoteVaultUnlock onReady={runTarget.refreshDestinations} />
+        ) : (
+          <p className="rounded-xl border border-border bg-bg-secondary px-4 py-2.5 text-xs text-text-secondary">
+            {runTarget.launchError}{' '}
+            {runTarget.needsCheckout && activeWorkspace && (
+              <button
+                type="button"
+                className="font-medium text-accent hover:underline"
+                onClick={() => setCheckoutReview(activeWorkspace.id)}
+              >
+                Set up checkouts
+              </button>
+            )}
+            {!runTarget.needsCheckout && (runTarget.workerState || runTarget.connectionError) && (
+              <button
+                type="button"
+                className="mr-2 font-medium text-accent hover:underline"
+                onClick={() => void runTarget.refreshDestinations()}
+              >
+                Refresh devices
+              </button>
+            )}
+            {(runTarget.target === LOST_CHAT_TARGET || runTarget.connectionError) && (
+              <SettingsLink to="sync">Open Sync</SettingsLink>
+            )}
+            {runTarget.credential === 'openai-api-key' && !runTarget.codexAuth?.savedApiKey && (
+              <SettingsLink to="providers#openai-key">OpenAI API key</SettingsLink>
+            )}
+          </p>
+        ),
     });
   } else if (needsProvider) {
     attentionItems.push({
@@ -2297,6 +2368,37 @@ export function ChatView({ userRole }: ChatViewProps) {
       }
     >
       {content}
+      {unlockMesh && runTarget.credentialIssue === 'locked' && !runTarget.remote && (
+        <Dialog
+          open
+          title="Reconnect Mesh"
+          size="sm"
+          onClose={() => setUnlockMesh(false)}
+          footer={
+            <button
+              type="button"
+              className="text-sm text-text-secondary hover:text-text-primary"
+              onClick={() => setUnlockMesh(false)}
+            >
+              Cancel
+            </button>
+          }
+        >
+          <RemoteVaultUnlock
+            onReady={async () => {
+              await runTarget.refreshDestinations();
+              setUnlockMesh(false);
+            }}
+          />
+        </Dialog>
+      )}
+      {activeWorkspace && checkoutReview === activeWorkspace.id && (
+        <WorkspaceSetupPanel
+          workspaceId={activeWorkspace.id}
+          workspaceName={activeWorkspace.name}
+          onClose={() => setCheckoutReview(undefined)}
+        />
+      )}
     </SurfacesProvider>
   );
 
@@ -2315,5 +2417,17 @@ export function ChatView({ userRole }: ChatViewProps) {
     <ChatReviewFeedbackProvider threadId={activeThreadId} onComposeFeedback={handleComposeFeedback}>
       {surfacesContent}
     </ChatReviewFeedbackProvider>
+  );
+}
+
+function RemoteVaultUnlock({ onReady }: { onReady: () => Promise<void> }) {
+  const storage = useCredentialStorage();
+  return (
+    <CredentialStorageSetup
+      storage={{ ...storage, isReady: storage.status?.vault.state === 'ready' }}
+      forSync
+      actionLabel="reconnect Mesh"
+      onReady={onReady}
+    />
   );
 }

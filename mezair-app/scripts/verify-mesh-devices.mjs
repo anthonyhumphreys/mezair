@@ -141,7 +141,10 @@ async function device(name, bootstrap) {
       child.send({ command, args });
     });
   }
-  const id = await call('enroll', { code });
+  const id = await call('enroll', {
+    code,
+    name: name === 'receiver' ? 'Build-Box' : 'Fixture MacBook Air',
+  });
   assert.ok(id);
   return { call, id };
 }
@@ -501,6 +504,19 @@ try {
   );
   const previous = git('-C', 'seed', 'rev-parse', 'HEAD').toString().trim();
   await writeFile(join(scratch, 'seed', 'source-canary.txt'), privateSource);
+  await writeFile(join(scratch, 'seed', 'mesh-fixture.expected.txt'), privateSource);
+  await writeFile(
+    join(scratch, 'seed', 'mesh-fixture.test.mjs'),
+    [
+      "import { test } from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { readFileSync } from 'node:fs';",
+      "test('received the approved source', () => {",
+      "  const expected = readFileSync('mesh-fixture.expected.txt', 'utf8');",
+      "  assert.equal(readFileSync('source-canary.txt', 'utf8'), expected);",
+      '});',
+    ].join('\n'),
+  );
   await writeFile(join(scratch, 'seed', 'multi-window.bin'), randomBytes(480 * 1024));
   git('-C', 'seed', 'add', '.');
   const commit = (cwd) =>
@@ -559,8 +575,17 @@ try {
   assert.ok(!(await b.call('workspaces')).includes(local), 'local-only workspace crossed devices');
   console.log('PASS Selected workspace decrypted, local workspace withheld');
   assert.equal((await b.call('worker')).enabled, false);
+  assert.equal((await a.call('peerWorker', { peer: b.id })).state, 'disabled');
   await b.call('optIn');
   await eventually(async () => (await b.call('worker')).connected, 'Mesh worker lease');
+  await eventually(async () => {
+    const peer = await a.call('peerWorker', { peer: b.id });
+    return (
+      peer.state === 'ready' &&
+      peer.capabilities.includes('start-session') &&
+      peer.capabilities.includes('workflow-node')
+    );
+  }, 'source can see the opted-in worker and its execution capabilities');
   const id = await a.call('submit', { peer: b.id, canary });
   await eventually(async () => {
     const job = await a.call('job', { id });
@@ -574,6 +599,64 @@ try {
   assert.equal(job.attempts, 1);
   assert.equal(job.sealed, true);
   await b.call('map', { shared });
+  assert.deepEqual(await a.call('lock'), { issue: 'locked', state: 'signed-in', expired: false });
+  await assert.rejects(a.call('peerWorker', { peer: b.id }), /Unlock the device vault/);
+  assert.equal(await a.call('unlock'), a.id);
+  assert.equal((await a.call('peerWorker', { peer: b.id })).state, 'ready');
+  console.log(
+    'PASS Local vault lock and unlock, same enrollment and remote worker ready before sending',
+  );
+  async function checkTask(source, peer, destination, prompt, workload, report) {
+    const taskId = await source.call('namedTask', { shared, peer, destination, prompt, workload });
+    await eventually(async () => {
+      const task = await source.call('pollTask', { id: taskId });
+      if (task.error || ['failed', 'cancelled', 'interrupted'].includes(task.state)) {
+        assert.fail('Named task ' + JSON.stringify(task));
+      }
+      if (task.state !== 'completed') return false;
+      assert.ok(task.output.includes(reviewed));
+      assert.ok(task.output.includes(report));
+      assert.ok(!task.output.includes('synthetic-thread-58'));
+      return true;
+    }, 'named task in separate worktree');
+  }
+  // Reverse direction. Probe the host's real runtime when available, never boot a simulator.
+  const simulatorPrompt = 'simulator-probe-' + randomUUID();
+  const reversePrompt = 'reverse-' + randomUUID();
+  const headlessReport = 'Headless fixture checked a clean worktree';
+  const simulatorReport = 'Simulator fixture confirmed iOS availability';
+  await a.call('optIn');
+  await eventually(
+    async () => (await b.call('peerWorker', { peer: a.id })).state === 'ready',
+    'reverse worker lease',
+  );
+  const mac = await b.call('peerWorker', { peer: a.id });
+  if (mac.capabilities.includes('ios-simulator')) {
+    assert.equal(mac.os, 'darwin');
+    await checkTask(b, a.id, 'macbook air', simulatorPrompt, 'ios-simulator', simulatorReport);
+    console.log('PASS Reverse named job with iOS Simulator capability and runtime check');
+  } else {
+    await assert.rejects(
+      b.call('namedTask', {
+        shared,
+        peer: a.id,
+        destination: 'macbook air',
+        prompt: simulatorPrompt,
+        workload: 'ios-simulator',
+      }),
+      /no confirmed iOS Simulator/,
+    );
+    await checkTask(b, a.id, 'macbook air', reversePrompt, 'headless-tests', headlessReport);
+    console.log(
+      'PASS Unsupported iOS destination refused, separate reverse headless task completed',
+    );
+  }
+  await a.call('optOut');
+  const original = join(scratch, 'receiver', 'checkout');
+  const localNote = join(original, 'local-note.txt');
+  await writeFile(localNote, 'private local edits');
+  const originalBranch = git('-C', original, 'branch', '--show-current').toString().trim();
+  let worktreeBranch;
   delayChatKey = true;
   const chatId = await a.call('chat', { shared, peer: b.id, key, prompt: prompts[0] });
   delayChatKey = false;
@@ -591,11 +674,24 @@ try {
         if (chat.state !== 'completed') return false;
         assert.equal(chat.target, b.id);
         assert.deepEqual(chat.answers, answers.slice(0, index + 1));
+        worktreeBranch ??= chat.branches[0];
+        assert.match(worktreeBranch, /^mesh\/chat\/[a-f0-9]{32}$/);
+        assert.equal(chat.branches[index], worktreeBranch);
         return true;
       },
       'encrypted chat turn ' + (index + 1),
     );
   }
+  assert.equal(await readFile(localNote, 'utf8'), 'private local edits');
+  assert.equal(git('-C', original, 'branch', '--show-current').toString().trim(), originalBranch);
+  assert.equal(git('-C', original, 'rev-parse', worktreeBranch).toString().trim(), reviewed);
+  assert.ok(
+    !observed.some((body) => body.includes(worktreeBranch)),
+    'private branch escaped the encrypted result',
+  );
+  console.log(
+    'PASS Worker discovery and isolated chat resume preserved receiving-device edits and branch',
+  );
   const claims = observed
     .map((body) => JSON.parse(body))
     .filter((entry) => entry.operation === 'job.claim');
@@ -616,6 +712,12 @@ try {
     return true;
   }, 'failed provider turn');
   console.log('PASS Provider failure reported without sharing the raw error');
+  const taskPrompt = 'headless-' + randomUUID();
+  await checkTask(a, b.id, 'build box', taskPrompt, 'headless-tests', headlessReport);
+  assert.equal(await readFile(localNote, 'utf8'), 'private local edits');
+  console.log(
+    'PASS Named chat task, isolated workflow execution, pinned source and encrypted report',
+  );
   await b.call('optOut');
   assert.equal((await b.call('worker')).connected, false);
   assert.equal((await b.call('worker')).enabled, false);
@@ -833,6 +935,12 @@ try {
   );
   const sent = [...observed, ...uploads, ...frames];
   for (const [field, secret] of Object.entries({
+    taskPrompt,
+    simulatorPrompt,
+    reversePrompt,
+    simulatorReport,
+    headlessReport,
+    worktreeBranch,
     shared,
     local,
     canary,

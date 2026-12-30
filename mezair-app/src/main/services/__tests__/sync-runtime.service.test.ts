@@ -73,6 +73,7 @@ import {
   openHostedAccountPage,
   resolveHostedAccountUrl,
   previewAdoption,
+  prepareMeshRequest,
   resumeSyncAfterCredentialStorageReady,
   refreshHostedEntitlement,
   refreshDeviceIdentitiesForOneShot,
@@ -362,9 +363,13 @@ describe('device security runtime integration', () => {
     options: {
       createSocket?: ReturnType<typeof fakeSocketFactory>['createSocket'];
       autoTrustPolicy?: 'auto-trust-authenticated' | 'require-approval';
+      presence?: Record<string, unknown>;
     } = {},
   ) {
-    const backend = fakeBackend({ autoTrustPolicy: options.autoTrustPolicy });
+    const backend = fakeBackend({
+      autoTrustPolicy: options.autoTrustPolicy,
+      presence: options.presence,
+    });
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     initSyncRuntime(dir, { fetchFn: backend.fetchFn, createSocket: options.createSocket });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
@@ -394,6 +399,35 @@ describe('device security runtime integration', () => {
     expect(deviceTrustStateForTest(enrollmentId)).toBe('trusted');
     const devices = await listDevices();
     expect(devices.devices.find((device) => device.self)?.trustState).toBe('trusted');
+  });
+
+  it('joins worker state by enrollment and treats older rosters as unknown, never as job permission', async () => {
+    const presence: Record<string, unknown> = { devices: [] };
+    const { backend } = await enrollEstablishedDevice({ presence });
+    const enrollmentId = 'enr-laptop';
+    backend.sessions.set(enrollmentId, {
+      accountId: SCOPE.accountId,
+      enrollmentId,
+      refreshToken: 'test-refresh',
+      accessToken: 'test-access',
+      generation: 1,
+      accessExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const peer = async (include = true) =>
+      (await listDevices(include)).devices.find((d) => d.enrollmentId === enrollmentId);
+    expect((await peer())?.worker).toBeUndefined();
+    presence.workers = [];
+    expect((await peer())?.worker).toEqual({ state: 'disabled' });
+    presence.workers = [
+      { enrollmentId, state: 'ready', os: 'darwin', capabilities: ['workflow-node'] },
+    ];
+    expect((await peer())?.worker).toEqual({
+      state: 'ready',
+      os: 'darwin',
+      capabilities: ['workflow-node'],
+    });
+    expect((await peer())?.trustState).not.toBe('trusted');
+    expect((await peer(false))?.worker).toBeUndefined();
   });
 
   it('keeps automatic account trust separate from local Sync keys and host requests', async () => {
@@ -599,6 +633,7 @@ interface FakeSession {
 
 function fakeBackend(
   options: {
+    presence?: Record<string, unknown>;
     accessTtlMs?: number;
     /** When set, `session.describe` reports this hosted entitlement (BILL-05). */
     entitlement?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
@@ -881,6 +916,14 @@ function fakeBackend(
               return entitlement === undefined ? {} : { entitlement };
             })(),
           },
+        });
+      }
+      if (operation === 'device.presence' && options.presence) {
+        expect(body['params']).toEqual({ workersOnly: true });
+        return Response.json({
+          requestId,
+          serverTime: new Date().toISOString(),
+          result: options.presence,
         });
       }
       if (operation === 'device.list') {
@@ -1445,6 +1488,30 @@ describe('session backend isolation', () => {
 });
 
 describe('credential storage becoming ready', () => {
+  it('shares a silent refresh between device discovery and a remote prompt after sleep', async () => {
+    const backend = fakeBackend();
+    const dir = mkdtempSync(join(tmpdir(), 'mesh-wake-'));
+    try {
+      await enrollTestSession(dir, backend);
+      const before = getRuntimeStatus().auth;
+      resetSyncRuntimeForTests();
+      const file = join(dir, 'sync-mesh-session.json');
+      const stored = JSON.parse(readFileSync(file, 'utf8'));
+      stored.accessExpiresAt = new Date(Date.now() - 1_000).toISOString();
+      writeFileSync(file, JSON.stringify(stored));
+      initSyncRuntime(dir, { fetchFn: backend.fetchFn, oneShot: true });
+      backend.calls.length = 0;
+      await Promise.all([listDevices(), prepareMeshRequest()]);
+      expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(1);
+      expect(backend.calls[0]?.path).toBe('/v1/session/refresh');
+      expect(getRuntimeStatus().auth.enrollmentId).toBe(before.enrollmentId);
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+    } finally {
+      resetSyncRuntimeForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects user enrollment-code redemption before backend transport when the vault is locked', async () => {
     const previousStorageDir = secretStorageEnvironment.dataDir;
     const storageDir = mkdtempSync(join(tmpdir(), 'sync-runtime-vault-'));
@@ -1480,7 +1547,11 @@ describe('credential storage becoming ready', () => {
     checkVaultResume,
   );
 
-  async function checkVaultResume(active: boolean) {
+  it('still recognises vault-protected Sync keys after switching the default back to the OS keychain', async () => {
+    await checkVaultResume(true, true);
+  });
+
+  async function checkVaultResume(active: boolean, switchBack = false) {
     const previousStorageDir = secretStorageEnvironment.dataDir;
     const storageDir = mkdtempSync(join(tmpdir(), 'sync-runtime-vault-'));
     const runtimeDir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
@@ -1522,6 +1593,7 @@ describe('credential storage becoming ready', () => {
       const serverSession = backend.sessions.get(enrolled.enrollmentId!)!;
       const generationBeforeUnlock = serverSession.generation;
 
+      if (switchBack) selectSecretStorageProvider('keychain');
       lockSecretVault();
       initSyncRuntime(runtimeDir, {
         fetchFn: backend.fetchFn,
@@ -1534,9 +1606,14 @@ describe('credential storage becoming ready', () => {
       });
       expect(sockets.connections).toHaveLength(0);
 
+      expect(getRuntimeStatus().credentialIssue).toBe('locked');
+      await expect(prepareMeshRequest()).rejects.toThrow('Unlock the device vault');
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
       await unlockSecretVault(passphrase);
       const beforeResume = backend.calls.length;
       await resumeSyncAfterCredentialStorageReady();
+      expect(getRuntimeStatus().credentialIssue).toBeUndefined();
+      await expect(prepareMeshRequest()).resolves.toBeUndefined();
 
       expect(getRuntimeStatus().auth).toMatchObject({
         state: 'signed-in',
@@ -1558,6 +1635,17 @@ describe('credential storage becoming ready', () => {
       }
       expect(currentAccountKey(SCOPE)).toEqual(savedAccountKey);
       expect(hasAccountKey(SCOPE)).toBe(true);
+      if (switchBack) {
+        // Refresh wrote the tokens to the current provider. Existing keys
+        // are still in the vault and must keep the unlock route visible.
+        expect(lockSecretVault().state).toBe('ready');
+        expect(getRuntimeStatus().credentialIssue).toBe('locked');
+        await expect(prepareMeshRequest()).rejects.toThrow('Unlock the device vault');
+        await unlockSecretVault(passphrase);
+        await resumeSyncAfterCredentialStorageReady();
+        expect(getRuntimeStatus().credentialIssue).toBeUndefined();
+        expect(currentAccountKey(SCOPE)).toEqual(savedAccountKey);
+      }
     } finally {
       resetSyncRuntimeForTests();
       resetSecretStorageForTests();

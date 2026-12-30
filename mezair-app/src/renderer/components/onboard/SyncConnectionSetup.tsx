@@ -20,6 +20,7 @@ import type { SyncMeshSetupController } from '../../hooks/useSyncMeshSetup';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { DeviceSecurityPanel } from '../settings/DeviceSecurityPanel';
 import { CredentialStorageSetup } from './CredentialStorageSetup';
+import { SyncedWorkspaceCheckouts } from './SyncedWorkspaceCheckouts';
 import { presentSetupError } from '../../utils/setup-error';
 
 const ADVANCED_MODES: SyncBackendConnectionMode[] = ['local', 'cloudflare', 'compatible'];
@@ -474,6 +475,7 @@ export function SyncConnectionSetup({
 
   const runtime = setup.runtime;
   const security = setup.security;
+  const deviceName = setup.devices?.find((device) => device.self)?.displayName;
   const syncEnabled = runtime?.syncEnabled === true;
   const identityReviewRequired = isIdentityReviewRequired(setup);
   const hostedOrLocal = setup.mode === 'local' || setup.mode === 'hosted';
@@ -629,6 +631,22 @@ export function SyncConnectionSetup({
               onReady={setup.signedIn ? setup.refresh : startSignIn}
               disabled={setup.statusLoading || identityReviewRequired || setup.busy !== null}
             />
+            {setup.securityUnavailable &&
+              storage.isReady &&
+              setup.signedIn &&
+              !runtime?.sessionExpired && (
+                <p role="status" className="text-xs text-warning">
+                  Could not refresh device security. Mezair will retry.{' '}
+                  <button
+                    type="button"
+                    className="underline underline-offset-2"
+                    disabled={setup.isBusy}
+                    onClick={() => void setup.refresh()}
+                  >
+                    Retry now
+                  </button>
+                </p>
+              )}
 
             {setup.error && (
               <p
@@ -770,6 +788,20 @@ export function SyncConnectionSetup({
                     remains here.
                   </p>
                 )}
+                {runtime &&
+                  !runtime.recovering &&
+                  !identityReviewRequired &&
+                  !setup.recoveryCodePending && (
+                    <SyncedWorkspaceCheckouts
+                      key={JSON.stringify([
+                        runtime.auth.accountId,
+                        runtime.auth.enrollmentId,
+                        runtime.datasetEpoch,
+                        setup.status?.baseUrl,
+                      ])}
+                      lastPullAt={runtime.lastPullAt}
+                    />
+                  )}
                 <label className="flex items-start gap-2 text-sm text-text-secondary">
                   <input
                     type="checkbox"
@@ -783,8 +815,9 @@ export function SyncConnectionSetup({
                       Allow this device to run Mesh jobs
                     </span>
                     <span className="mt-0.5 block text-xs text-text-tertiary">
-                      To run jobs here, enable Mesh on this computer. On your other device, open a
-                      chat and choose this computer under Run on. Cloud Agents stay separate.
+                      On another device, choose this computer under Run on for a whole chat. To send
+                      one job, keep the chat local and ask by name.
+                      {deviceName && <> “Run the headless tests on {deviceName}.”</>}
                     </span>
                   </span>
                 </label>

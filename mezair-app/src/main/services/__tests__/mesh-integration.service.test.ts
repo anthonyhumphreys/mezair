@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
+import { meshResultRef, meshStorageComponent } from '../mesh-worktree.service';
 
 const db = new Database(':memory:');
 db.exec(SCHEMA_SQL);
@@ -90,13 +91,13 @@ function seedResultRef(input: {
   base: string;
   files: Record<string, string>;
 }): string {
-  const scratch = `scratch/${input.dispatchId}`;
+  const scratch = `scratch/${meshStorageComponent(input.dispatchId)}`;
   git(input.repo, 'checkout', '-b', scratch, input.base);
   for (const [name, content] of Object.entries(input.files)) {
     writeFileSync(join(input.repo, name), content);
   }
   const commit = commitAll(input.repo, `result ${input.dispatchId}`);
-  const ref = `refs/mesh/result/${input.dispatchId}/${input.portableId}`;
+  const ref = meshResultRef(input.dispatchId, input.portableId);
   git(input.repo, 'update-ref', ref, commit);
   git(input.repo, 'checkout', 'main');
   git(input.repo, 'branch', '-D', scratch);
@@ -174,7 +175,7 @@ describe('integrateResults', () => {
         portableId,
         workspaceId,
         base,
-        dispatchId: 'disp-a',
+        dispatchId: 'run-1:node-a:attempt-1',
         files: { 'a.txt': 'base\nfrom-a\n' },
       });
       seedResultRef({
@@ -187,10 +188,10 @@ describe('integrateResults', () => {
       });
 
       const result = await integrateResults({
-        integrationId: 'int-1',
+        integrationId: 'workflow-convergence:run-1',
         runId: 'run-1',
         workspaceId,
-        dispatchIds: ['disp-a', 'disp-b'],
+        dispatchIds: ['run-1:node-a:attempt-1', 'disp-b'],
         verification: ['test -f a.txt && test -f b.txt && grep -q from-a a.txt'],
       });
 
@@ -200,7 +201,12 @@ describe('integrateResults', () => {
       expect(result.verificationAttempt).toBe(1);
       const integrated = result.repositories[0]!;
       expect(integrated.integratedCommit).not.toBeNull();
-      expect(integrated.mergedRefs.map((m) => m.dispatchId)).toEqual(['disp-a', 'disp-b']);
+      expect(integrated.branch).not.toContain(':');
+      expect(integrated.worktreePath).not.toContain('workflow-convergence:');
+      expect(integrated.mergedRefs.map((m) => m.dispatchId)).toEqual([
+        'run-1:node-a:attempt-1',
+        'disp-b',
+      ]);
       expect(result.verification).toHaveLength(1);
       expect(result.verification[0]!.exitCode).toBe(0);
       // Both results landed in the integration worktree — user checkout untouched.
@@ -208,7 +214,7 @@ describe('integrateResults', () => {
       expect(existsSync(join(integrated.worktreePath, 'b.txt'))).toBe(true);
       expect(git(repo, 'status', '--porcelain')).toBe('');
       // The integration ref is inspectable and durable.
-      expect(getIntegration('int-1')!.state).toBe('integrated');
+      expect(getIntegration('workflow-convergence:run-1')!.state).toBe('integrated');
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(userDataDir, { recursive: true, force: true });

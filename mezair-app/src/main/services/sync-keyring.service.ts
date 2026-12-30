@@ -218,6 +218,35 @@ function keyringRows(scope: SyncScope): KeyringRow[] {
     .all(scope.backendId, scope.accountId) as KeyringRow[];
 }
 
+/** Changing the preferred store does not move Sync identity or account keys.
+ * Inspect only the provider tag, without decrypting key material on UI polls. */
+export function syncKeysUseVault(scope: SyncScope, enrollmentId: string): boolean {
+  const prefix = Buffer.from(`${SECRET_ENVELOPE_PREFIX}vault:`);
+  return (
+    getDb()
+      .prepare(
+        `
+    SELECT 1 FROM sync_device_keys WHERE backend_id = ? AND account_id = ? AND enrollment_id = ?
+      AND substr(identity_priv_wrapped, 1, ?) = ?
+    UNION ALL
+    SELECT 1 FROM sync_keyring WHERE backend_id = ? AND account_id = ?
+      AND substr(key_wrapped, 1, ?) = ? LIMIT 1
+  `,
+      )
+      .get(
+        scope.backendId,
+        scope.accountId,
+        enrollmentId,
+        prefix.length,
+        prefix,
+        scope.backendId,
+        scope.accountId,
+        prefix.length,
+        prefix,
+      ) !== undefined
+  );
+}
+
 /** Highest ADK version this device holds, with the key bytes. */
 export function currentAccountKey(scope: SyncScope): { version: number; key: Buffer } | null {
   const rows = keyringRows(scope);

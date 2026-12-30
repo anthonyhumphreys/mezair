@@ -63,6 +63,7 @@ import {
   listMeshJobs,
   observeAttemptActivity,
   previewAdoption,
+  prepareMeshRequest,
   previewDataImportFromFile,
   renameDevice,
   resolveRuntimeConflict,
@@ -214,7 +215,7 @@ export function registerSyncRuntimeHandlers(): void {
     if (!isRecord(payload)) throw new Error('Choose a workspace.');
     return reviewCloudLaunch(requiredText(payload, 'workspaceId'), expectedChatScope(payload));
   });
-  ipcMain.handle('sync-runtime:remote-chat-create', (_event, payload: unknown) => {
+  ipcMain.handle('sync-runtime:remote-chat-create', async (_event, payload: unknown) => {
     if (
       !isRecord(payload) ||
       !isAgentProvider(payload.provider) ||
@@ -278,6 +279,7 @@ export function registerSyncRuntimeHandlers(): void {
     if (payload.reasoningEffort !== undefined && !isReasoningEffort(payload.reasoningEffort)) {
       throw new Error('Remote chat requires a supported reasoning effort');
     }
+    await prepareMeshRequest();
     return createRemoteChat({
       expectedScope: expectedChatScope(payload),
       ...(cloud ? { reviewedPin: requiredText(payload, 'reviewedPin') } : {}),
@@ -317,7 +319,7 @@ export function registerSyncRuntimeHandlers(): void {
     if (!isRecord(payload)) throw new Error('Remote chat get requires an id');
     return getRemoteChat(requiredText(payload, 'id'));
   });
-  ipcMain.handle('sync-runtime:remote-chat-send', (_event, payload: unknown) => {
+  ipcMain.handle('sync-runtime:remote-chat-send', async (_event, payload: unknown) => {
     if (!isRecord(payload)) throw new Error('Remote chat send requires an object');
     if (payload.permissionMode !== undefined && !isPermissionMode(payload.permissionMode)) {
       throw new Error('Remote chat send requires a supported permission mode');
@@ -325,6 +327,7 @@ export function registerSyncRuntimeHandlers(): void {
     if (payload.reasoningEffort !== undefined && !isReasoningEffort(payload.reasoningEffort)) {
       throw new Error('Remote chat send requires a supported reasoning effort');
     }
+    await prepareMeshRequest();
     return sendRemoteChat({
       expectedScope: expectedChatScope(payload),
       sessionId: requiredText(payload, 'sessionId'),
@@ -555,7 +558,11 @@ export function registerSyncRuntimeHandlers(): void {
     return resolveRuntimeConflict(payload['conflictId'], resolution);
   });
 
-  ipcMain.handle('sync-runtime:devices-list', async () => (await listDevices()).devices);
+  ipcMain.handle(
+    'sync-runtime:devices-list',
+    async (_event, includeWorkers?: boolean) =>
+      (await listDevices(includeWorkers === true)).devices,
+  );
 
   ipcMain.handle('sync-runtime:device-rename', (_event, payload: unknown) => {
     if (

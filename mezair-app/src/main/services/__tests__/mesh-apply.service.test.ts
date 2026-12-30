@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -59,6 +59,31 @@ afterEach(() => {
 });
 
 describe('applyVerifiedFastForward', () => {
+  it('preserves files hidden under a gitlink when the incoming commit replaces it', async () => {
+    const { repoDir, baseCommit } = makeRepo();
+    git(repoDir, 'update-index', '--add', '--cacheinfo', '160000', baseCommit, 'sub');
+    git(repoDir, 'commit', '-m', 'gitlink');
+    const base = git(repoDir, 'rev-parse', 'HEAD');
+    git(repoDir, 'rm', '--cached', 'sub');
+    writeFileSync(join(repoDir, 'sub'), 'incoming');
+    git(repoDir, 'add', 'sub');
+    git(repoDir, 'commit', '-m', 'replace gitlink');
+    const target = git(repoDir, 'rev-parse', 'HEAD');
+    git(repoDir, 'reset', '--hard', base);
+    mkdirSync(join(repoDir, 'sub'), { recursive: true });
+    const local = join(repoDir, 'sub', 'local');
+    writeFileSync(local, 'keep');
+    expect(git(repoDir, 'status', '--porcelain', '--ignore-submodules=none')).toBe('');
+    const input = inputFor(repoDir, base, target);
+    expect(await inspectVerifiedFastForward(input)).toMatchObject({
+      status: 'attention',
+      reason: expect.stringContaining('submodule'),
+    });
+    await expect(applyVerifiedFastForward(input)).rejects.toThrow('submodule');
+    expect(readFileSync(local, 'utf8')).toBe('keep');
+    expect(git(repoDir, 'rev-parse', 'HEAD')).toBe(base);
+  });
+
   it('applies the verified target on the expected branch and reconciles repeats', async () => {
     const { repoDir, baseCommit, targetCommit } = makeRepo();
     let preparedCount = 0;

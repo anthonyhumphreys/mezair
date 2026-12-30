@@ -5,6 +5,10 @@ const STASHED: Record<string, string | undefined> = {};
 const VARS = [
   'PATH',
   'HOME',
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'APPDATA',
+  'PATHEXT',
   'GH_TOKEN',
   'AWS_SECRET_ACCESS_KEY',
   'MEZAIR_INTERNAL_TOKEN',
@@ -44,12 +48,18 @@ describe('providerSpawnEnv', () => {
 
   it('keeps base session vars and drops ambient credentials', () => {
     stash();
+    process.env.USERPROFILE = 'C:\\Users\\dev';
+    process.env.APPDATA = 'C:\\Users\\dev\\AppData\\Roaming';
+    process.env.LOCALAPPDATA = 'C:\\Users\\dev\\AppData\\Local';
+    process.env.PATHEXT = '.COM;.EXE;.BAT;.CMD';
     process.env['GH_TOKEN'] = 'gh-secret';
     process.env['AWS_SECRET_ACCESS_KEY'] = 'aws-secret';
     process.env['MEZAIR_INTERNAL_TOKEN'] = 'mezair-secret';
     const env = providerSpawnEnv();
     expect(env['PATH']).toBe(process.env['PATH']);
     expect(env['HOME']).toBe(process.env['HOME']);
+    for (const key of ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATHEXT'])
+      expect(env[key]).toBe(process.env[key]);
     expect(env['GH_TOKEN']).toBeUndefined();
     expect(env['AWS_SECRET_ACCESS_KEY']).toBeUndefined();
     expect(env['MEZAIR_INTERNAL_TOKEN']).toBeUndefined();

@@ -18,6 +18,7 @@ import { AgentToolError, type AgentToolSessionContext } from '../agent-tools/dis
 import { getDb } from '../db/database.js';
 import { requestUserApproval } from '../surfaces/core.js';
 import { discoverDelegationCapabilities } from './delegation-capabilities.service.js';
+import { resolveDelegationDestination } from './delegation-destination.js';
 import {
   captureThreadContinuation,
   prependThreadContinuation,
@@ -62,6 +63,8 @@ import {
   type RemoteReviewCandidate,
 } from '../../shared/remote-review-candidate.js';
 import {
+  assertDelegationScope,
+  delegationScopeKey,
   cancelNodeDispatch,
   getWorkflowDispatch,
   refreshDispatch,
@@ -76,6 +79,8 @@ interface PreparedProposal {
   edges: WorkflowEdge[];
   names: Record<string, string>;
   detail: string;
+  approvedManifest?: ReturnType<typeof assertChatDelegationSources>;
+  delegationScope?: string;
   remoteReviewCandidates?: RemoteReviewCandidate[];
   remoteReviewBaseCommits?: Record<string, string>;
   remoteReviewBackend?: RemoteReviewBackendBinding;
@@ -179,9 +184,15 @@ export function describeChatDelegation(run: WorkflowRun): ChatDelegationRun {
         remoteState: state.remote?.state,
       };
     }),
-    hasRemoteChanges: run.nodes.some(
-      (node) => node.target && node.target.kind !== 'local' && node.permissionMode !== 'read-only',
-    ),
+    hasRemoteChanges:
+      Boolean(integration) ||
+      run.nodes.some(
+        (node) =>
+          node.target &&
+          node.target.kind !== 'local' &&
+          node.permissionMode !== 'read-only' &&
+          run.nodeRuns.find((task) => task.nodeId === node.id)?.remote?.hasChanges !== false,
+      ),
     integrationState: run.convergence?.state,
     ...(integration ? { integration } : {}),
   };
@@ -366,6 +377,7 @@ function fingerprint(
           name: t.name,
           instruction: t.instruction,
           destinationId: t.destinationId,
+          workload: t.workload,
           provider: t.provider,
           model: t.model,
           reasoningEffort: t.reasoningEffort,
@@ -492,10 +504,10 @@ async function prepareProposal(
   if (!sourceSession || signal?.aborted) return null;
   const names: Record<string, string> = {};
   const nodes: WorkflowNode[] = input.tasks.map((task, index) => {
-    const destination = capabilities.destinations.find((d) => d.id === task.destinationId);
+    const destination = resolveDelegationDestination(capabilities.destinations, task);
     const provider = task.provider ?? ctx.provider;
     const config = capabilities.providers.find((p) => p.id === provider);
-    if (!destination || !destination.providers.includes(provider) || !config)
+    if (!destination.providers.includes(provider) || !config)
       throw new AgentToolError(
         `The destination cannot run ${provider} for ${task.name}. Discover capabilities again or choose another destination.`,
         'unavailable',
@@ -522,7 +534,10 @@ async function prepareProposal(
     const model = task.model ?? config.defaultModel;
     if (!model || !config.models.some((m) => m.id === model))
       throw new AgentToolError(`Choose a discovered model for ${task.name}.`, 'invalid-params');
-    names[task.id] = destination.label;
+    names[task.id] =
+      destination.target.kind === 'local' && destination.deviceName
+        ? `This device (${destination.deviceName})`
+        : destination.label;
     return {
       id: task.id,
       name: task.name,
@@ -556,6 +571,11 @@ async function prepareProposal(
   if (source !== 'committed' && source !== 'current-tracked')
     throw new AgentToolError('Choose committed or current tracked source.', 'invalid-params');
   if (source === 'current-tracked') {
+    if (input.tasks.some((task) => task.workload))
+      throw new AgentToolError(
+        'Tests and simulator jobs require committed source. Current tracked source is for read-only review.',
+        'invalid-params',
+      );
     if (nodes.some((node) => node.target === undefined || node.target.kind === 'local'))
       throw new AgentToolError(
         'Current tracked source is available for remote review tasks only.',
@@ -567,11 +587,12 @@ async function prepareProposal(
         'invalid-params',
       );
   }
-  if (
-    nodes.some((node) => node.target && node.target.kind !== 'local') &&
-    source !== 'current-tracked'
-  )
-    assertChatDelegationSources(ctx.workspaceId!, ctx.repoIds);
+  const remote = nodes.some((node) => node.target && node.target.kind !== 'local');
+  const approvedManifest =
+    remote && source === 'committed'
+      ? assertChatDelegationSources(ctx.workspaceId!, ctx.repoIds)
+      : undefined;
+  const delegationScope = approvedManifest ? delegationScopeKey() : undefined;
   const remoteReviewBackend =
     source === 'current-tracked' ? captureRemoteReviewBackendBinding() : undefined;
   const trackedReview =
@@ -588,10 +609,17 @@ async function prepareProposal(
   const detailParts = [
     input.reason,
     `Repositories: ${repositoryNames.join(', ')}`,
-    ...nodes.map(
-      (node) =>
-        `${node.name}\n${names[node.id]} · ${node.provider} · ${node.model} · ${node.permissionMode === 'read-only' ? 'Read only' : 'Within this chat’s access'}${node.permissionProfile && node.permissionProfile !== 'default' ? ` · ${node.permissionProfile}` : ''}\n${node.prompt}`,
-    ),
+    ...(approvedManifest?.repositories.map((pin) => `${pin.repositoryId} · ${pin.commit}`) ?? []),
+    ...nodes.map((node, index) => {
+      const workload = input.tasks[index].workload;
+      const label =
+        workload === 'ios-simulator'
+          ? ' · iOS Simulator'
+          : workload === 'headless-tests'
+            ? ' · Headless tests'
+            : '';
+      return `${node.name}${label}\n${names[node.id]} · ${node.provider} · ${node.model} · ${node.permissionMode === 'read-only' ? 'Read only' : 'Within this chat’s access'}${node.permissionProfile && node.permissionProfile !== 'default' ? ` · ${node.permissionProfile}` : ''}\n${node.prompt}`;
+    }),
     ...(nodes.some((node) => node.target?.kind !== 'local')
       ? [
           source === 'current-tracked'
@@ -635,6 +663,8 @@ async function prepareProposal(
     edges,
     names,
     detail,
+    approvedManifest,
+    delegationScope,
     ...(remoteReviewCandidates ? { remoteReviewCandidates } : {}),
     ...(trackedReview ? { remoteReviewBaseCommits: trackedReview.baseCommits } : {}),
     ...(remoteReviewBackend ? { remoteReviewBackend } : {}),
@@ -803,6 +833,25 @@ async function approveAndStart(
       undefined,
       { keepAcrossTurns: true },
     ));
+  if (!approved) return { status: 'cancelled' };
+  if (prepared.delegationScope) {
+    const discovered = await discoverDelegationCapabilities(ctx);
+    assertDelegationScope(prepared.delegationScope);
+    for (const [index, node] of nodes.entries()) {
+      if (node.target?.kind !== 'device') continue;
+      // Bind approval to the enrollment. A renamed or newly paired machine
+      // must never inherit work intended for a different device.
+      const current = resolveDelegationDestination(discovered.destinations, {
+        ...input.tasks[index],
+        destinationId: `device:${node.target.enrollmentId}`,
+      });
+      if (current.label !== names[node.id] || !current.providers.includes(node.provider ?? 'codex'))
+        throw new AgentToolError(
+          'The approved device or provider changed. Propose the tasks again.',
+          'conflict',
+        );
+    }
+  }
   if (prepared.remoteReviewBackend) {
     try {
       await assertRemoteReviewBackendBinding(prepared.remoteReviewBackend);
@@ -814,7 +863,7 @@ async function approveAndStart(
     }
   }
   const live = getCodexSession(ctx.sessionId);
-  if (!approved || !live || live.appThreadId !== ctx.appThreadId) return { status: 'cancelled' };
+  if (!live || live.appThreadId !== ctx.appThreadId) return { status: 'cancelled' };
   const liveScope = getAgentToolSessionContext(ctx.sessionId);
   if (
     !liveScope ||
@@ -866,6 +915,7 @@ async function approveAndStart(
     return { ...node, permissionMode, permissionProfile };
   });
   const run = startChatWorkflowRun({
+    approvedManifest: prepared.approvedManifest,
     workspaceId: ctx.workspaceId!,
     repoIds: [...ctx.repoIds],
     permissionCeiling,
@@ -880,6 +930,7 @@ async function approveAndStart(
       fingerprintVersion: 2,
       reason: input.reason,
       destinations: names,
+      delegationScope: prepared.delegationScope,
       source: input.source ?? 'committed',
       ...(prepared.remoteReviewBaseCommits
         ? { sourceBaseCommits: prepared.remoteReviewBaseCommits }
@@ -897,7 +948,11 @@ async function approveAndStart(
       orchestration: {
         ...DEFAULT_ORCHESTRATION,
         profiles: [],
-        maxConcurrency: approvedNodes.every((node) => node.permissionMode === 'read-only') ? 2 : 1,
+        maxConcurrency: approvedNodes.every(
+          (node) => node.permissionMode === 'read-only' || node.target?.kind === 'device',
+        )
+          ? 2
+          : 1,
         maxNodes: 8,
         maxDepth: 0,
         maxAttempts: 2,

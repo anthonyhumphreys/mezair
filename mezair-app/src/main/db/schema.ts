@@ -1,4 +1,16 @@
-export const SCHEMA_VERSION = 130;
+export const SCHEMA_VERSION = 131;
+
+// Local only. A crash between updating files, the branch and the index must
+// leave the reviewed commit pair available for inspection. Never replay it.
+const CHECKOUT_UPDATE_SQL = `
+CREATE TABLE IF NOT EXISTS workspace_checkout_updates (
+  repo_id TEXT PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+  branch TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  target_commit TEXT NOT NULL,
+  started_at TEXT NOT NULL
+);
+`;
 
 const CHAT_RUN_INDEXES_SQL = `
 CREATE INDEX IF NOT EXISTS idx_chat_user_messages
@@ -1131,6 +1143,7 @@ CREATE TABLE IF NOT EXISTS mesh_integrations (
   updated_at TEXT NOT NULL
 );
 
+${CHECKOUT_UPDATE_SQL}
 -- WS-02: durable workspace materialisation journal. The op row and its
 -- per-repo stage rows are written BEFORE the matching filesystem mutation so
 -- a crash mid-clone/link/remove is reconstructable. request_key is the
@@ -4335,6 +4348,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_thread ON chat_sessions(thread_id, 
 `,
   129: CHAT_RUN_INDEXES_SQL,
   130: `ALTER TABLE chat_threads ADD COLUMN model_selection_json TEXT;`,
+  131: CHECKOUT_UPDATE_SQL,
 };
 
 // Development builds could stamp v68 or v69 without the sync table migration.

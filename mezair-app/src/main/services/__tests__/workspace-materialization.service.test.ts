@@ -1,10 +1,28 @@
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as gitRunner from '../mesh-worktree.service';
+import { ensureWorktreeCommit } from '../workspace-checkout-git';
+import { acquireCheckpointPaths } from '../chat-checkpoint-locks';
+import {
+  applyWorkspaceCheckoutUpdate,
+  checkWorkspaceCheckoutUpdate,
+  inspectSetupFolders,
+  previewWorkspaceCheckouts,
+  syncedWorkspaceSetups,
+} from '../workspace-checkout-setup.service';
 import { enqueueIndexJobs } from '../repo-index-queue.service';
 import { SCHEMA_SQL } from '../../db/schema';
 import { SYNC_ENTITY_WORKSPACE_DEFINITION } from '../../../shared/sync-mesh';
@@ -34,6 +52,8 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  checkoutBaseName,
+  checkoutFolderMissing,
   linkWorkspaceRepo,
   listWorkspaceMaterializationOps,
   purgeQuarantinedCheckout,
@@ -41,6 +61,7 @@ import {
   removeWorkspaceCheckout,
   setWorkspaceMaterializationRootForTests,
   startWorkspaceClone,
+  transportRejection,
 } from '../workspace-materialization.service';
 import type { WorkspaceMaterializationStage } from '../../../shared/types';
 
@@ -208,6 +229,7 @@ function markWorkspaceSynced(workspaceId: string): void {
 beforeEach(() => {
   vi.mocked(enqueueIndexJobs).mockClear();
   for (const table of [
+    'workspace_checkout_updates',
     'workspace_materialization_repo_stages',
     'workspace_materialization_ops',
     'workspace_repo_definitions',
@@ -235,6 +257,34 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('startWorkspaceClone', () => {
+  it.each(['link', 'clone'])(
+    'blocks a %s mapping after the reviewed account changes',
+    async (kind) => {
+      const { remote, workDir } = makeRemote();
+      const workspaceId = makeWorkspace();
+      const portableId = addDefinition(workspaceId, { name: 'repo', remoteUrl: remote });
+      let signedIn = true;
+      const review = { scopeKey: 'reviewed', isCurrent: () => signedIn };
+      const pending =
+        kind === 'link'
+          ? linkWorkspaceRepo(workspaceId, portableId, workDir, {}, review)
+          : startWorkspaceClone(
+              { workspaceId, destinationRoot: tmpdirOf('mezair-stale-scope-') },
+              'desktop',
+              review,
+            );
+      signedIn = false;
+      expect((await pending).status).toBe('failed');
+      expect(mappedRepoId(workspaceId, portableId)).toBeNull();
+      expect(enqueueIndexJobs).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps hyphens and makes reserved names and portable IDs safe on Windows', () => {
+    expect(checkoutBaseName(null, 'my-repo', 'id')).toBe('my-repo');
+    for (const name of ['NUL', 'COM1.log', 'AUX.', 'lpt2 ', '.git', '.. ', ''])
+      expect(checkoutBaseName(null, name, '../foo:bar')).toMatch(/^repo-[a-f0-9]{8}$/);
+  });
   it('clones to staging, verifies, publishes the mapping, and flips readiness', async () => {
     const { remote, sha } = makeRemote();
     const workspaceId = makeWorkspace();
@@ -674,6 +724,53 @@ describe('concurrent operations', () => {
 // ---------------------------------------------------------------------------
 
 describe('linkWorkspaceRepo', () => {
+  it('rechecks the journaled setup scope when recovering a link after restart', async () => {
+    const { remote, workDir } = makeRemote();
+    const workspaceId = makeWorkspace();
+    const portableId = addDefinition(workspaceId, { remoteUrl: remote });
+    const { opId, status } = await linkWorkspaceRepo(
+      workspaceId,
+      portableId,
+      workDir,
+      {},
+      {
+        scopeKey: 'original-scope',
+        isCurrent: () => true,
+      },
+    );
+    expect(status).toBe('linked');
+    db.prepare(
+      'UPDATE workspace_repo_definitions SET mapped_repo_id = NULL WHERE workspace_id = ?',
+    ).run(workspaceId);
+    db.prepare("UPDATE workspace_materialization_ops SET state = 'running' WHERE id = ?").run(opId);
+    db.prepare(
+      "UPDATE workspace_materialization_repo_stages SET stage = 'pending' WHERE op_id = ?",
+    ).run(opId);
+    const isCurrent = vi.fn(() => false);
+    await recoverWorkspaceMaterializations(isCurrent);
+    expect(isCurrent).toHaveBeenCalledWith(workspaceId, 'original-scope');
+    expect(stageRow(opId, portableId).stage).toBe('failed');
+    expect(mappedRepoId(workspaceId, portableId)).toBeNull();
+  });
+
+  it('matches an SSH username against SCP syntax without allowing embedded credentials', async () => {
+    const { workDir } = makeRemote();
+    const workspaceId = makeWorkspace();
+    const portableId = addDefinition(workspaceId, {
+      remoteUrl: 'ssh://git@git.example.test/team/repo.git',
+    });
+    git(workDir, 'remote', 'set-url', 'origin', 'git@git.example.test:team/repo.git');
+    expect((await linkWorkspaceRepo(workspaceId, portableId, workDir)).status).toBe('linked');
+    for (const remote of [
+      'ssh://git:secret@host/o/r',
+      'https://git@host/o/r',
+      'https://a:b@host/o/r',
+    ])
+      expect(transportRejection(remote, { fromSyncedDefinition: true })).toBe(
+        'embedded-credentials-rejected',
+      );
+  });
+
   it('links an existing checkout whose remote matches the definition', async () => {
     const { remote } = makeRemote();
     const workspaceId = makeWorkspace();
@@ -724,6 +821,28 @@ describe('linkWorkspaceRepo', () => {
     expect(mappedRepoId(workspaceId, portableId)).toBeNull();
     const op = listWorkspaceMaterializationOps(workspaceId).find((o) => o.id === result.opId);
     expect(op?.state).toBe('awaiting-review');
+  });
+
+  it('rejects nested folders and rechecks a corrected origin after a failed match', async () => {
+    const { remote } = makeRemote();
+    const workspaceId = makeWorkspace();
+    const portableId = addDefinition(workspaceId, { name: 'existing', remoteUrl: remote });
+    const checkout = join(tmpdirOf('mezair-ws02-existing-'), 'checkout');
+    git(testRoot, 'clone', remote, checkout);
+    const child = join(checkout, 'child');
+    mkdirSync(child);
+    expect((await linkWorkspaceRepo(workspaceId, portableId, child)).status).toBe('failed');
+    git(checkout, 'remote', 'set-url', 'origin', 'https://example.invalid/other');
+    expect((await linkWorkspaceRepo(workspaceId, portableId, checkout)).status).toBe('divergence');
+    git(checkout, 'remote', 'set-url', 'origin', remote);
+    expect((await linkWorkspaceRepo(workspaceId, portableId, checkout)).status).toBe('linked');
+    const firstRemoval = await removeWorkspaceCheckout(workspaceId, portableId);
+    expect((await linkWorkspaceRepo(workspaceId, portableId, checkout)).status).toBe('linked');
+    expect(mappedRepoId(workspaceId, portableId)).not.toBeNull();
+    const secondRemoval = await removeWorkspaceCheckout(workspaceId, portableId);
+    expect(secondRemoval.status).toBe('detached');
+    expect(secondRemoval.opId).not.toBe(firstRemoval.opId);
+    expect(mappedRepoId(workspaceId, portableId)).toBeNull();
   });
 
   it('fails when the path is not a git repository', async () => {
@@ -902,5 +1021,306 @@ describe('removeWorkspaceCheckout', () => {
     expect(result.refusals).toContain('not-mezair-created');
     expect(existsSync(join(checkout, '.git'))).toBe(true);
     expect(mappedRepoId(workspaceId, portableId)).not.toBeNull();
+  });
+});
+
+describe('guided setup on a second device', () => {
+  const url = 'https://git.example.test/team/repo.git';
+  const scope = { backendId: 'be', accountId: 'ac', datasetEpoch: 'ep' };
+  const runGit = gitRunner.runGit;
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function checkout(prepare?: (dir: string) => void) {
+    const { remote, sha, workDir } = makeRemote('mezair-setup-', prepare);
+    const root = tmpdirOf('mezair-second-device-');
+    const path = join(root, 'repo');
+    git(root, 'clone', '--quiet', remote, 'repo');
+    git(path, 'remote', 'set-url', 'origin', url);
+    git(path, 'config', 'user.email', 'setup@example.invalid');
+    git(path, 'config', 'user.name', 'Setup test');
+    git(path, 'config', 'commit.gpgsign', 'false');
+    const id = makeWorkspace();
+    const pid = addDefinition(id, { remoteUrl: url, defaultBranch: 'main' });
+    db.prepare('UPDATE workspaces SET sync_selected = 1 WHERE id = ?').run(id);
+    markWorkspaceSynced(id);
+    // Only the test changes the validated transport to a local bare fixture.
+    const fetches: string[] = [];
+    vi.spyOn(gitRunner, 'runGit').mockImplementation(async (cwd, args) => {
+      if (!args.includes('fetch')) return runGit(cwd, args);
+      expect(args.at(-2)).toBe(url);
+      expect(args).toContain('--refmap=');
+      expect(args).toContain('--no-write-fetch-head');
+      expect(args).toContain('protocol.allow=never');
+      expect(args.some((arg) => arg.startsWith('core.sshCommand='))).toBe(false);
+      fetches.push(args.at(-1)!);
+      return runGit(cwd, [
+        '-c',
+        'protocol.file.allow=always',
+        ...args.map((arg) => (arg === url ? remote : arg)),
+      ]);
+    });
+    writeFileSync(join(workDir, 'file.txt'), 'new upstream\n');
+    git(workDir, 'commit', '-am', 'upstream');
+    git(workDir, 'push', '--quiet', 'origin', 'main');
+    const target = git(workDir, 'rev-parse', 'HEAD');
+    const link = async () => expect((await linkWorkspaceRepo(id, pid, path)).status).toBe('linked');
+    return { id, pid, path, root, sha, target, fetches, link, workDir };
+  }
+
+  it('can reconnect a moved folder only after checking both the old mapping and the new origin', async () => {
+    const { id, pid, path, root, link, sha } = checkout();
+    await link();
+    const original = mappedRepoId(id, pid)!;
+    const moved = join(root, 'moved');
+    renameSync(path, moved);
+    expect((await inspectSetupFolders(syncedWorkspaceSetups(scope)))[0].missing).toBe(1);
+    expect((await previewWorkspaceCheckouts(id))[0]).toMatchObject({
+      unavailable: true,
+      missingPath: true,
+      mappedRepoId: original,
+    });
+    const replace = { replaceMissingRepoId: original };
+    git(moved, 'remote', 'set-url', 'origin', 'https://example.org/another');
+    expect((await linkWorkspaceRepo(id, pid, moved, replace)).status).toBe('divergence');
+    git(moved, 'remote', 'set-url', 'origin', url);
+    mkdirSync(path);
+    expect((await previewWorkspaceCheckouts(id))[0]).toMatchObject({
+      unavailable: true,
+      missingPath: false,
+    });
+    expect((await linkWorkspaceRepo(id, pid, moved, replace)).status).toBe('failed');
+    expect(mappedRepoId(id, pid)).toBe(original);
+    rmSync(path, { recursive: true });
+    expect((await linkWorkspaceRepo(id, pid, moved, replace)).status).toBe('linked');
+    expect(mappedRepoId(id, pid)).not.toBe(original);
+    expect((await inspectSetupFolders(syncedWorkspaceSetups(scope)))[0].missing).toBe(0);
+    expect(db.prepare('SELECT repo_id FROM workspace_repos WHERE workspace_id=?').all(id)).toEqual([
+      { repo_id: mappedRepoId(id, pid) },
+    ]);
+    expect(git(moved, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('never treats an inaccessible folder as missing', () => {
+    vi.spyOn(fs, 'lstatSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error(), { code: 'EACCES' });
+    });
+    expect(checkoutFolderMissing('unreadable')).toBe(false);
+  });
+
+  it('does not resolve a local path from a synced link definition or trust a credential-bearing URL', async () => {
+    const { id, pid, path } = checkout();
+    for (const [remote, error] of [
+      ['file:///missing/repo', 'local-remote-rejected'],
+      ['https://user:password@git.example.test/team/repo.git', 'embedded-credentials-rejected'],
+    ]) {
+      db.prepare('UPDATE workspace_repo_definitions SET remote_url = ? WHERE workspace_id = ?').run(
+        remote,
+        id,
+      );
+      expect(await linkWorkspaceRepo(id, pid, path)).toMatchObject({ status: 'failed', error });
+      expect(mappedRepoId(id, pid)).toBeNull();
+    }
+  });
+
+  it('refuses to overwrite ignored local files during a fast-forward', async () => {
+    const { id, pid, path, workDir, sha, link } = checkout();
+    await link();
+    writeFileSync(join(path, '.git', 'info', 'exclude'), 'private.txt\n');
+    writeFileSync(join(path, 'private.txt'), 'only on this device');
+    writeFileSync(join(workDir, 'private.txt'), 'from the remote');
+    git(workDir, 'add', '-f', 'private.txt');
+    git(workDir, 'commit', '-m', 'new file');
+    git(workDir, 'push', '--quiet', 'origin', 'main');
+    expect((await checkWorkspaceCheckoutUpdate(id, pid)).status).toBe('attention');
+    expect(readFileSync(join(path, 'private.txt'), 'utf8')).toBe('only on this device');
+    expect(git(path, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('protects ignored children when an incoming file replaces a tracked directory', async () => {
+    const { id, pid, path, workDir, sha, link } = checkout((dir) => {
+      mkdirSync(join(dir, 'config'));
+      writeFileSync(join(dir, 'config', 'example'), 'sample');
+      git(dir, 'add', 'config/example');
+      git(dir, 'commit', '-m', 'tracked directory');
+    });
+    await link();
+    writeFileSync(join(path, '.git', 'info', 'exclude'), 'config/personal\n');
+    writeFileSync(join(path, 'config', 'personal'), 'local');
+    git(workDir, 'rm', '-r', 'config');
+    writeFileSync(join(workDir, 'config'), 'incoming');
+    git(workDir, 'add', 'config');
+    git(workDir, 'commit', '-m', 'replace directory');
+    git(workDir, 'push', '--quiet', 'origin', 'main');
+    expect(await checkWorkspaceCheckoutUpdate(id, pid)).toMatchObject({
+      status: 'attention',
+      reason: expect.stringContaining('ignored files'),
+    });
+    expect(readFileSync(join(path, 'config', 'personal'), 'utf8')).toBe('local');
+    expect(git(path, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('shares checkout leases with checkpoint recovery and rechecks interrupted updates without replay', async () => {
+    const { id, pid, path, link, sha, target } = checkout();
+    await link();
+    const check = await checkWorkspaceCheckoutUpdate(id, pid);
+    if (check.status !== 'behind') throw new Error('missing plan');
+    const release = acquireCheckpointPaths([path]);
+    try {
+      await expect(applyWorkspaceCheckoutUpdate(id, pid, check.planId, () => {})).rejects.toThrow(
+        'Wait for file rewind',
+      );
+    } finally {
+      release();
+    }
+    db.prepare('INSERT INTO workspace_checkout_updates VALUES (?, ?, ?, ?, ?)').run(
+      mappedRepoId(id, pid),
+      'main',
+      sha,
+      target,
+      new Date().toISOString(),
+    );
+    expect((await previewWorkspaceCheckouts(id))[0].attention).toContain('interrupted');
+    expect(git(path, 'rev-parse', 'HEAD')).toBe(sha);
+    git(path, 'merge', '--ff-only', target);
+    expect(await checkWorkspaceCheckoutUpdate(id, pid)).toMatchObject({
+      status: 'current',
+      head: target,
+    });
+    expect((await previewWorkspaceCheckouts(id))[0].attention).toBeUndefined();
+    git(path, 'commit', '--allow-empty', '-m', 'local commit');
+    expect(await checkWorkspaceCheckoutUpdate(id, pid)).toMatchObject({
+      status: 'attention',
+      reason: expect.stringContaining('ahead'),
+    });
+  });
+
+  it('shows only current selected bindings, previews exact roots and never auto-links or fetches', async () => {
+    const { id, pid, root, path, sha, fetches, link } = checkout();
+    addDefinition(makeWorkspace(), { remoteUrl: url });
+    expect(syncedWorkspaceSetups({ ...scope, accountId: 'elsewhere' })).toEqual([]);
+    expect(syncedWorkspaceSetups({ ...scope, datasetEpoch: 'other' })).toEqual([]);
+    const [setup] = syncedWorkspaceSetups(scope);
+    expect(setup).toMatchObject({ id, total: 1, missing: 1 });
+    for (const folder of [root, path]) {
+      const [row] = await previewWorkspaceCheckouts(id, folder);
+      expect(row).toMatchObject({ branch: 'main', head: sha, mappedRepoId: null });
+      expect(row.candidatePath).toMatch(/[/\\]repo$/);
+    }
+    expect(mappedRepoId(id, pid)).toBeNull();
+    git(path, 'remote', 'set-url', 'origin', 'https://git.example.test/unrelated');
+    expect((await previewWorkspaceCheckouts(id, root))[0]).toMatchObject({ occupied: true });
+    git(path, 'remote', 'set-url', 'origin', url);
+    await link();
+    expect(syncedWorkspaceSetups(scope)).toEqual([{ ...setup, missing: 0 }]);
+    expect(fetches).toEqual([]);
+    db.prepare('UPDATE workspace_repo_definitions SET remote_url = ?').run(
+      'https://git.example.test/other',
+    );
+    expect(syncedWorkspaceSetups(scope)[0].scopeKey).not.toBe(setup.scopeKey);
+    db.prepare('UPDATE sync_bindings SET quarantine_json = ?').run('{}');
+    expect(syncedWorkspaceSetups(scope)).toEqual([]);
+  });
+
+  it('fetches only a missing worker pin and leaves the checkout, index, tracking and FETCH_HEAD alone', async () => {
+    const { path, sha, target, fetches } = checkout();
+    git(path, 'switch', '-c', 'my-work');
+    writeFileSync(join(path, 'file.txt'), 'unfinished');
+    git(path, 'add', 'file.txt');
+    writeFileSync(join(path, 'file.txt'), 'more edits');
+    const status = git(path, 'status', '--porcelain');
+    await ensureWorktreeCommit(path, target, url);
+    await ensureWorktreeCommit(path, target, url);
+    expect(fetches).toEqual([target]);
+    expect(git(path, 'rev-parse', 'origin/main')).toBe(sha);
+    expect(git(path, 'rev-parse', 'HEAD')).toBe(sha);
+    expect(git(path, 'branch', '--show-current')).toBe('my-work');
+    expect(git(path, 'status', '--porcelain')).toBe(status);
+    expect(existsSync(join(path, '.git', 'FETCH_HEAD'))).toBe(false);
+  });
+
+  it('requires a reviewed plan to fast-forward and never trusts a renderer-supplied target', async () => {
+    const { id, pid, path, sha, target, link } = checkout();
+    await link();
+    const check = await checkWorkspaceCheckoutUpdate(id, pid);
+    expect(check).toMatchObject({
+      status: 'behind',
+      branch: 'main',
+      baseCommit: sha,
+      targetCommit: target,
+      count: 1,
+    });
+    if (check.status !== 'behind') throw new Error('missing plan');
+    expect(git(path, 'rev-parse', 'HEAD')).toBe(sha);
+    expect((await applyWorkspaceCheckoutUpdate(id, pid, target, vi.fn())).status).toBe('attention');
+    const guard = vi.fn();
+    expect(await applyWorkspaceCheckoutUpdate(id, pid, check.planId, guard)).toMatchObject({
+      status: 'updated',
+      head: target,
+    });
+    expect(guard).toHaveBeenCalledTimes(2);
+    expect(git(path, 'rev-parse', 'HEAD')).toBe(target);
+    expect(readFileSync(join(path, 'file.txt'), 'utf8')).toBe('new upstream\n');
+    expect(git(path, 'status', '--porcelain')).toBe('');
+    expect(db.prepare('SELECT * FROM workspace_checkout_updates').all()).toEqual([]);
+    expect((await checkWorkspaceCheckoutUpdate(id, pid)).status).toBe('current');
+    expect((await applyWorkspaceCheckoutUpdate(id, pid, check.planId, guard)).status).toBe(
+      'attention',
+    );
+  });
+
+  it.each(['dirty', 'switched', 'upstream', 'mapping', 'scope', 'active agent'])(
+    'refuses a stale plan after %s changes',
+    async (mode) => {
+      const { id, pid, path, sha, link } = checkout();
+      await link();
+      const check = await checkWorkspaceCheckoutUpdate(id, pid);
+      if (check.status !== 'behind') throw new Error('missing plan');
+      if (mode === 'dirty') writeFileSync(join(path, 'my-notes'), 'save me');
+      if (mode === 'switched') git(path, 'switch', '-c', 'other');
+      if (mode === 'upstream') git(path, 'update-ref', 'refs/remotes/origin/main', sha);
+      if (mode === 'mapping')
+        db.prepare('UPDATE workspace_repo_definitions SET mapped_repo_id=NULL').run();
+      let checks = 0;
+      const guard = () => {
+        if (mode === 'scope') throw new Error('scope changed');
+        if (mode === 'active agent' && ++checks === 2) throw new Error('agent started');
+      };
+      const applied = await applyWorkspaceCheckoutUpdate(id, pid, check.planId, guard).catch(
+        () => null,
+      );
+      if (mode === 'active agent') expect(checks).toBe(2);
+      expect(applied?.status ?? 'attention').toBe('attention');
+      expect(git(path, 'rev-parse', 'HEAD')).toBe(sha);
+      if (mode === 'dirty') expect(readFileSync(join(path, 'my-notes'), 'utf8')).toBe('save me');
+    },
+  );
+
+  it('declines dirty, detached, untracked, mismatched and divergent branches', async () => {
+    const { id, pid, path, fetches, link } = checkout();
+    await link();
+    const reason = async () => {
+      const state = await checkWorkspaceCheckoutUpdate(id, pid);
+      if (state.status !== 'attention') throw new Error('unexpected plan');
+      return state.reason;
+    };
+    git(path, 'switch', '--detach');
+    expect(await reason()).toContain('local branch');
+    git(path, 'switch', 'main');
+    git(path, 'branch', '--unset-upstream');
+    expect(await reason()).toContain('upstream');
+    git(path, 'branch', '--set-upstream-to=origin/main');
+    git(path, 'remote', 'set-url', 'origin', 'https://git.example.test/another');
+    expect(await reason()).toContain('origin');
+    git(path, 'remote', 'set-url', 'origin', url);
+    writeFileSync(join(path, 'local.txt'), 'local');
+    expect(await reason()).toContain('untracked');
+    git(path, 'add', 'local.txt');
+    expect(await reason()).toContain('staged');
+    expect(fetches).toEqual([]);
+    git(path, 'commit', '-m', 'local work');
+    expect(await reason()).toContain('diverged');
+    expect(readFileSync(join(path, 'local.txt'), 'utf8')).toBe('local');
   });
 });

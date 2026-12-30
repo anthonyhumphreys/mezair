@@ -6,6 +6,8 @@ import { detectScripts } from './run-detection.service.js';
 import { listSavedCommands } from './run-persistence.service.js';
 import {
   allocateAttemptWorktrees,
+  meshResultRef,
+  meshStorageComponent,
   runGit,
   runVerificationCommand,
   withRepoRefLock,
@@ -240,13 +242,14 @@ function loadIntegrationInputs(input: {
       const resultRepo = (output?.resultManifest?.repositories ?? []).find(
         (repository) => repository.repositoryId === adopted.repositoryId,
       );
-      const expectedRef = `refs/mesh/result/${dispatchId}/${adopted.repositoryId}`;
+      const expectedRef = meshResultRef(dispatchId, adopted.repositoryId);
+      const legacyRef = `refs/mesh/result/${dispatchId}/${adopted.repositoryId}`;
       if (
         !pinnedRepo ||
         !resultRepo ||
         pinnedRepo.commit !== resultRepo.baseCommit ||
         adopted.commit !== resultRepo.resultCommit ||
-        adopted.ref !== expectedRef
+        (adopted.ref !== expectedRef && adopted.ref !== legacyRef)
       )
         throw new Error(
           `dispatch ${dispatchId} has an adopted result that does not match its pinned manifest and result manifest`,
@@ -468,7 +471,8 @@ async function integrateResultsLocked(input: {
     return emptyResult;
   }
 
-  const rootDir = join(context.userDataDir, 'mesh-integrations', input.integrationId);
+  const checkoutId = meshStorageComponent(input.integrationId);
+  const rootDir = join(context.userDataDir, 'mesh-integrations', checkoutId);
   let sawConflict = false;
   try {
     for (const [repositoryId, merges] of mergesByRepo) {
@@ -484,7 +488,7 @@ async function integrateResultsLocked(input: {
           throw new Error(`Adopted result ref ${merge.ref} moved after it was recorded.`);
       }
       const [worktree] = await allocateAttemptWorktrees({
-        attemptId: input.integrationId,
+        attemptId: checkoutId,
         rootDir,
         branchPrefix: 'mesh/integrate',
         repositories: [{ repositoryId, sourcePath: repoInfo.repo_path, commit: baseCommit }],

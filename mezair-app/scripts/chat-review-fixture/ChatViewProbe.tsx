@@ -47,6 +47,7 @@ let forks = 0;
 let emptyFork = false;
 let checkpointMode = false;
 let remoteBinding = false;
+let checkoutConnected = false;
 let firstCommitMade = false;
 let reconnected = false;
 const remotePrompt = 'Remote request\n' + 'Review this line.\n'.repeat(44);
@@ -116,6 +117,10 @@ const api = (parts: string[] = []): unknown =>
         });
       if (parts.join('.') === 'syncRuntime.hasRemoteChatBinding')
         return Promise.resolve(remoteBinding);
+      if (parts.join('.') === 'workspace.repoDefinitions')
+        return Promise.resolve([
+          { portableId: 'p', mappedRepoId: checkoutConnected ? repo.id : null },
+        ]);
       if (parts.join('.') === 'syncBackend.status')
         return Promise.resolve({ backendId: 'backend' });
       if (parts.join('.') === 'syncRuntime.status')
@@ -213,7 +218,12 @@ Object.assign(window, {
       hook === 'useWorkspace'
         ? {
             repos: [repo],
-            activeWorkspace: { id: workspaceId, name: 'Synthetic workspace', repos: [repo] },
+            activeWorkspace: {
+              id: workspaceId,
+              name: 'Synthetic workspace',
+              repos: [repo],
+              definitionState: workspaceId === 'checkout' ? 'needs-setup' : 'ready',
+            },
             workspaceAccessDefault: 'workspace-auto',
             setWorkspaceAccessDefault: noop,
             featureAvailability: { chatEnabled: true, repoFeaturesEnabled: true },
@@ -1045,6 +1055,25 @@ Object.assign(window, {
     copy[1].click();
     await frame();
     check(copied === 'Remote **answer**.', 'Copy the original Markdown reply');
+    // The last missing repository can be mapped while a persona preference
+    // still leaves the workspace itself in needs-setup.
+    remoteBinding = false;
+    switchWorkspace('checkout');
+    button('Remount chat view').click();
+    await frame();
+    document.querySelector<HTMLButtonElement>('button[aria-label^="Chat setup:"]')!.click();
+    const runOnPicker = () =>
+      document.querySelector<HTMLSelectElement>('select[aria-label="Run on"]');
+    await until(
+      () => runOnPicker()?.querySelector('option[value="worker"]') && !runOnPicker()?.disabled,
+    );
+    runOnPicker()!.value = 'worker';
+    runOnPicker()!.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => document.body.innerText.includes('Set up checkouts'));
+    checkoutConnected = true;
+    window.dispatchEvent(new Event('mezair:workspaces-changed'));
+    await until(() => !document.body.innerText.includes('Set up checkouts'));
+    check(runOnPicker()?.value === 'worker', 'Recheck mappings without losing the selected worker');
     return { passed: true, assertions };
   },
 });

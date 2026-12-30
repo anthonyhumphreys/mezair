@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "mezair-app/src/renderer/styles/global.css"
+        ],
+        "createdAt": "2026-12-30T12:27:38.766Z",
+        "reason": "Codex review: .markdown-content blockquote uses the neutral border token to distinguish quoted text. The Markdown quote marker predates this branch (e72529ad)."
+      }
+    ]
+  }
+}

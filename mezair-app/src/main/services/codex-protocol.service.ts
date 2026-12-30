@@ -2,6 +2,7 @@ import { isQuestionLimits } from '../../shared/agent-ui-intents.js';
 import type { DojoTokenUsage } from '../../shared/dojo-types.js';
 import type { AgentProcess } from './agent-process.js';
 import { randomUUID } from 'node:crypto';
+import { posix, win32 } from 'node:path';
 import { isReasoningEffort } from '../../shared/codex-models.js';
 import { parseEditorFileLocation } from '../../shared/editor-file-link.js';
 import { markdownLink, markdownLinkLabel, parseWebLink } from '../../shared/markdown-link.js';
@@ -102,16 +103,24 @@ const CLOSED_PIPE_ERROR_CODES = new Set([
 
 /** Find the longest common parent directory of a set of absolute paths. */
 export function commonParentDir(paths: string[]): string {
+  if (!paths.length) throw new Error('Choose a repository before starting a session.');
   if (paths.length === 1) return paths[0];
-  const parts = paths.map((p) => p.split('/'));
-  const common: string[] = [];
-  for (let i = 0; i < parts[0].length; i++) {
-    const seg = parts[0][i];
-    if (parts.every((p) => p[i] === seg)) common.push(seg);
-    else break;
+  const path = /^(?:[a-z]:[\\/]|\\\\)/i.test(paths[0]) ? win32 : posix;
+  let common = path.normalize(paths[0]);
+  for (const checkout of paths.slice(1)) {
+    if (
+      !path.isAbsolute(checkout) ||
+      path.parse(checkout).root.toLowerCase().replaceAll('/', '\\') !==
+        path.parse(common).root.toLowerCase().replaceAll('/', '\\')
+    )
+      throw new Error('Choose checkouts on the same drive or network share for this session.');
+    while (true) {
+      const rel = path.relative(common, checkout);
+      if (rel !== '..' && !rel.startsWith('..' + path.sep)) break;
+      common = path.dirname(common);
+    }
   }
-  const result = common.join('/');
-  return result || '/';
+  return common;
 }
 
 export function sendCodexJsonRpc(

@@ -83,6 +83,9 @@ import { computeBootstrapDigest, getWorkspaceBootstrap } from './bootstrap-polic
 import { workspaceDefinitionRevision } from './sync-entity-domain.js';
 import {
   dispatchWorkflowNode,
+  chatDispatchReport,
+  assertDelegationScope,
+  readDispatchRequest,
   getWorkflowDispatch,
   refreshDispatch,
   cancelNodeDispatch,
@@ -738,7 +741,10 @@ function assertCurrentTrackedRunSources(
   );
 }
 
-export function assertChatDelegationSources(workspaceId: string, repoIds: readonly string[]): void {
+export function assertChatDelegationSources(
+  workspaceId: string,
+  repoIds: readonly string[],
+): WorkflowRunInputManifest {
   const manifest = captureRunInputManifest(workspaceId, [...repoIds]);
   const rows = getDb()
     .prepare(
@@ -758,6 +764,7 @@ export function assertChatDelegationSources(workspaceId: string, repoIds: readon
         manifest.repositories.find((pin) => pin.repositoryId === row.portable_id)?.commit ?? '',
     })),
   );
+  return manifest;
 }
 
 async function requestedTargetFor(
@@ -766,7 +773,12 @@ async function requestedTargetFor(
 ): Promise<RequestedTarget | null> {
   const target = node.target;
   if (target === undefined || target.kind === 'local') return null;
-  if (target.kind === 'device') return { kind: 'device', enrollmentId: target.enrollmentId };
+  if (target.kind === 'device')
+    return {
+      kind: 'device',
+      enrollmentId: target.enrollmentId,
+      ...(target.requirements ? { requirements: target.requirements } : {}),
+    };
   if (target.kind === 'auto') {
     const capabilities = new Set(target.requirements.capabilities);
     capabilities.add(`provider:${node.provider ?? 'codex'}`);
@@ -1389,13 +1401,14 @@ async function executeRemoteWorkflowNode(
   remote?: WorkflowAttempt['remote'];
 }> {
   signal.throwIfAborted();
+  if (run.chatOrigin?.delegationScope !== undefined)
+    assertDelegationScope(run.chatOrigin.delegationScope);
   const dispatchId = state.remote?.dispatchId ?? `${run.id}:${node.id}:${attemptId}`;
   const persistedDispatch = getWorkflowDispatch(dispatchId);
   const persistedTarget =
     persistedDispatch?.requestJson === null || persistedDispatch?.requestJson === undefined
       ? undefined
-      : (JSON.parse(persistedDispatch.requestJson) as { requestedTarget?: RequestedTarget })
-          .requestedTarget;
+      : readDispatchRequest(persistedDispatch.requestJson).requestedTarget;
   const baseManifest = run.inputManifest;
   if (baseManifest === undefined) throw new Error('Workflow run has no frozen input manifest.');
   // `run.repoIds` are local workspace checkout IDs, while the frozen
@@ -1482,6 +1495,7 @@ async function executeRemoteWorkflowNode(
     const remote: WorkflowAttempt['remote'] = {
       dispatchId,
       ...(dispatch.jobId === null ? {} : { jobId: dispatch.jobId }),
+      ...(dispatch.output ? { hasChanges: dispatch.output.adoptedRefs.length > 0 } : {}),
       target: node.target,
       ...(dispatch.resolvedEnrollmentId === undefined
         ? {}
@@ -1517,6 +1531,7 @@ async function executeRemoteWorkflowNode(
       permissionMode: node.permissionMode ?? getSettings().codexMode,
       requestedTarget,
       pinnedManifest: manifest,
+      delegationScope: run.chatOrigin?.delegationScope,
       ...(remoteReviewCandidates?.length ? { remoteReviewCandidates } : {}),
       ...(run.remoteReviewBackend ? { remoteReviewBackend: run.remoteReviewBackend } : {}),
     });
@@ -1536,19 +1551,33 @@ async function executeRemoteWorkflowNode(
   if (signal.aborted) cancelRemote();
   let remote = updateRemote(dispatch);
   runWorkflowPersistForRemote(run);
+  // job.create describes the job before the sender delivers its key. Give
+  // that handoff time to complete without pausing an approved chat task.
+  const keyDeadline = Date.now() + 15_000;
+  let reattaching = Boolean(persistedDispatch);
   try {
     while (true) {
       signal.throwIfAborted();
-      if (dispatch.state === 'awaiting-key-delivery' || dispatch.state === 'awaiting-approval') {
+      if (
+        !reattaching &&
+        (dispatch.state === 'awaiting-approval' ||
+          (dispatch.state === 'awaiting-key-delivery' &&
+            (!run.chatOrigin || Date.now() >= keyDeadline)))
+      ) {
         return {
           output: dispatch.state,
           outcome: 'waiting',
-          error: `Remote dispatch is ${dispatch.state}.`,
+          error:
+            dispatch.state === 'awaiting-approval'
+              ? 'Review the pending action in Settings → Sync & Mesh → Mesh jobs, then resume this job.'
+              : 'Waiting for encrypted key delivery. Check the vault and Sync on both devices, then resume this job.',
           remote,
         };
       }
       if (['completed', 'failed', 'cancelled', 'unknown-outcome'].includes(dispatch.state)) break;
-      await waitForRemoteRefresh(signal, 750);
+      // Resume inspects the existing job before considering another pause.
+      if (!reattaching) await waitForRemoteRefresh(signal, 750);
+      reattaching = false;
       try {
         dispatch = await refreshDispatch(dispatchId);
       } catch (error) {
@@ -1564,12 +1593,17 @@ async function executeRemoteWorkflowNode(
     }
     if (dispatch.state === 'completed' && dispatch.output !== null) {
       return {
-        output: JSON.stringify(dispatch.output),
+        output: run.chatOrigin
+          ? chatDispatchReport(
+              dispatch.output,
+              manifest.repositories.map((repo) => repo.commit),
+            )
+          : JSON.stringify(dispatch.output),
         remote,
       };
     }
     if (dispatch.state === 'failed' || dispatch.state === 'cancelled') {
-      throw new Error(`Remote dispatch ${dispatch.state}.`);
+      throw new Error(dispatch.failure ?? `Remote dispatch ${dispatch.state}.`);
     }
     return {
       output: dispatch.state,
@@ -1751,6 +1785,7 @@ interface WorkflowRunStartInput {
 }
 
 interface ChatWorkflowRunStartInput extends Omit<WorkflowRunStartInput, 'templateId'> {
+  approvedManifest?: WorkflowRunInputManifest;
   remoteReviewCandidates?: RemoteReviewCandidate[];
   remoteReviewBaseCommits?: Record<string, string>;
   remoteReviewBackend?: RemoteReviewBackendBinding;
@@ -1853,6 +1888,7 @@ export function getChatWorkflowRunByRequest(
 
 function startPreparedWorkflowRun(
   input: WorkflowRunStartInput & {
+    approvedManifest?: WorkflowRunInputManifest;
     remoteReviewCandidates?: RemoteReviewCandidate[];
     remoteReviewBaseCommits?: Record<string, string>;
     remoteReviewBackend?: RemoteReviewBackendBinding;
@@ -1893,6 +1929,19 @@ function startPreparedWorkflowRun(
     input.executionPaths,
     input.trigger,
   );
+  if (input.approvedManifest) {
+    const approved = input.approvedManifest;
+    const pins = new Map(approved.repositories.map((pin) => [pin.repositoryId, pin.commit]));
+    if (
+      approved.workspaceDefinitionRevision !== inputManifest.workspaceDefinitionRevision ||
+      approved.bootstrapDigest !== inputManifest.bootstrapDigest ||
+      pins.size !== inputManifest.repositories.length ||
+      inputManifest.repositories.some((pin) => pins.get(pin.repositoryId) !== pin.commit)
+    )
+      throw new Error(
+        'The workspace or commit changed during approval. Propose the tasks again with the updated source.',
+      );
+  }
   if (input.remoteReviewCandidates) {
     validateRemoteReviewCandidates(input.remoteReviewCandidates, { readOnly: true });
     if (

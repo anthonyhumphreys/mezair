@@ -49,7 +49,51 @@ import { ensureGateTemplates } from '../services/lifecycle.service.js';
 import { findWorkspaceLogos } from '../services/workspace-logo.service.js';
 import { getWorkspaceActivityFeed } from '../services/workspace-activity.service.js';
 import { enqueueIndexJobs } from '../services/repo-index-queue.service.js';
-import { onWorkspaceSyncSelectionChanged } from '../services/sync-runtime.service.js';
+import { assertNoWriter } from './git-write-guard.js';
+import {
+  activeSyncScope,
+  getRuntimeStatus,
+  onWorkspaceSyncSelectionChanged,
+} from '../services/sync-runtime.service.js';
+import {
+  applyWorkspaceCheckoutUpdate,
+  checkWorkspaceCheckoutUpdate,
+  inspectSetupFolders,
+  previewWorkspaceCheckouts,
+  syncedWorkspaceSetups,
+} from '../services/workspace-checkout-setup.service.js';
+
+function syncedSetups() {
+  const scope = activeSyncScope();
+  if (!scope) return [];
+  const status = getRuntimeStatus();
+  if (
+    status.auth.state !== 'signed-in' ||
+    !status.syncEnabled ||
+    status.sessionExpired ||
+    status.credentialIssue ||
+    status.recovering ||
+    status.backendIdentityReviewRequired
+  )
+    return [];
+  return syncedWorkspaceSetups(scope);
+}
+
+// The workspace menu also works offline. Onboarding is always scoped to the
+// active account and the reviewed definition, even across a native file picker.
+export function workspaceSetupCurrent(workspaceId: string, scopeKey: string): boolean {
+  return syncedSetups().some((row) => row.id === workspaceId && row.scopeKey === scopeKey);
+}
+
+function assertSetup(workspaceId: string, scopeKey?: string) {
+  if (scopeKey === undefined) return;
+  if (!workspaceSetupCurrent(workspaceId, scopeKey)) {
+    throw new Error(
+      'The signed-in workspace changed. Reopen checkout setup and review its repositories.',
+    );
+  }
+  return { scopeKey, isCurrent: workspaceSetupCurrent };
+}
 
 /** Kick off tiered indexing (mapped → enriched) for repos joining a workspace. */
 function enqueueIndexJobsForRepos(repoIds: string[] | undefined): void {
@@ -227,17 +271,62 @@ export function registerWorkspaceHandlers(options: WorkspaceHandlersOptions = {}
     },
   );
 
-  ipcMain.handle('workspace:start-clone', async (_event, input: WorkspaceCloneRequest) => {
-    try {
-      if (typeof input !== 'object' || input === null) {
-        throw new Error('clone request is required');
-      }
-      return await startWorkspaceClone(input);
-    } catch (err) {
-      console.error('[Workspace IPC] Error starting workspace clone:', err);
-      throw err;
-    }
+  ipcMain.handle('workspace:synced-setups', async () => {
+    const rows = syncedSetups();
+    if (!rows.length) return [];
+    const checked = await inspectSetupFolders(rows);
+    const current = new Set(syncedSetups().map((row) => row.scopeKey));
+    return checked.filter((row) => current.has(row.scopeKey));
   });
+  ipcMain.handle(
+    'workspace:preview-checkouts',
+    async (_event, id: string, root?: string, scopeKey?: string) => {
+      assertSetup(id, scopeKey);
+      const preview = await previewWorkspaceCheckouts(id, root);
+      assertSetup(id, scopeKey);
+      return preview;
+    },
+  );
+  ipcMain.handle(
+    'workspace:check-update',
+    async (_event, id: string, portableId: string, scopeKey?: string) => {
+      assertSetup(id, scopeKey);
+      const result = await checkWorkspaceCheckoutUpdate(id, portableId);
+      assertSetup(id, scopeKey);
+      return result;
+    },
+  );
+  ipcMain.handle(
+    'workspace:apply-update',
+    async (_event, id: string, portableId: string, planId: string, scopeKey?: string) => {
+      assertSetup(id, scopeKey);
+      const result = await applyWorkspaceCheckoutUpdate(id, portableId, planId, (path) => {
+        assertSetup(id, scopeKey);
+        assertNoWriter(path);
+      });
+      if (result.status === 'updated') {
+        const repo = listWorkspaceRepoDefinitions(id).find((def) => def.portableId === portableId);
+        if (repo?.mappedRepoId) enqueueIndexJobsForRepos([repo.mappedRepoId]);
+      }
+      return result;
+    },
+  );
+
+  ipcMain.handle(
+    'workspace:start-clone',
+    async (_event, input: WorkspaceCloneRequest, scopeKey?: string) => {
+      try {
+        if (typeof input !== 'object' || input === null) {
+          throw new Error('clone request is required');
+        }
+        const review = assertSetup(input.workspaceId, scopeKey);
+        return await startWorkspaceClone(input, 'desktop', review);
+      } catch (err) {
+        console.error('[Workspace IPC] Error starting workspace clone:', err);
+        throw err;
+      }
+    },
+  );
 
   ipcMain.handle(
     'workspace:link-repo',
@@ -246,13 +335,21 @@ export function registerWorkspaceHandlers(options: WorkspaceHandlersOptions = {}
       workspaceId: string,
       portableId: string,
       checkoutPath: string,
-      options?: { allowRemoteDivergence?: boolean },
+      options?: { allowRemoteDivergence?: boolean; replaceMissingRepoId?: string },
+      scopeKey?: string,
     ) => {
       try {
         if (typeof checkoutPath !== 'string' || checkoutPath.length === 0) {
           throw new Error('checkoutPath is required');
         }
-        return await linkWorkspaceRepo(workspaceId, portableId, checkoutPath, options ?? {});
+        const review = assertSetup(workspaceId, scopeKey);
+        return await linkWorkspaceRepo(
+          workspaceId,
+          portableId,
+          checkoutPath,
+          options ?? {},
+          review,
+        );
       } catch (err) {
         console.error('[Workspace IPC] Error linking repo:', err);
         throw err;

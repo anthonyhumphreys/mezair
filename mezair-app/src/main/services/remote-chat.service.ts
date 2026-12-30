@@ -1,3 +1,4 @@
+import { openAttemptResult, remoteFailure } from './mesh-attempt-result.js';
 import { downloadCloudPatch } from './mesh-artifact.service.js';
 import type { CloudPatchRequest, CloudTurnReview } from '../../shared/remote-chat.js';
 import { verifyCustomerWorker } from './cloud-worker-access.service.js';
@@ -60,12 +61,7 @@ import {
   prepareStartSessionJob,
   submitPreparedJob,
 } from './mesh-worker.service.js';
-import {
-  deviceTrustState,
-  taskKeyFor,
-  unsealTaskInputs,
-  unsealTaskResult,
-} from './sync-keyring.service.js';
+import { deviceTrustState, taskKeyFor, unsealTaskInputs } from './sync-keyring.service.js';
 import {
   ensureRemoteCredentialGrant,
   validateRemoteCredentialChoice,
@@ -428,8 +424,20 @@ function publicRecord(record: StoredChat): RemoteChatRecord {
     ...(record.handoffId === undefined ? {} : { handoffId: record.handoffId }),
     state: record.state,
     turns: record.turns.map(
-      ({ id, prompt, state, response, responseTruncated, review, jobId, error, createdAt }) => ({
+      ({
+        id,
+        prompt,
+        state,
+        response,
+        responseTruncated,
+        worktreeBranch,
+        review,
+        jobId,
+        error,
+        createdAt,
+      }) => ({
         ...(review ? { review } : {}),
+        ...(worktreeBranch ? { worktreeBranch } : {}),
         id,
         prompt,
         state,
@@ -1528,70 +1536,6 @@ async function readChatJob(
   return result;
 }
 
-function openAttemptResult(
-  scope: SyncScope,
-  { job, attempts }: JobGetResult,
-): Record<string, unknown> | undefined {
-  const attempt = [...attempts]
-    .reverse()
-    .find(
-      (item) => item.state === job.state && (item.jobId === undefined || item.jobId === job.id),
-    );
-  if (!attempt?.sealedResult) return;
-  const key = taskKeyFor(scope, job.id) ?? taskKeyFor(scope, `req:${job.requestId}`);
-  if (!key) return;
-  const opened = unsealTaskResult(scope, job.id, attempt.id, key, attempt.sealedResult);
-  if (typeof opened === 'object' && opened !== null && !Array.isArray(opened))
-    return opened as Record<string, unknown>;
-}
-
-// Never interpolate worker logs or coordinator text. Paths, prompts and
-// provider diagnostics can be embedded in either, including legacy reports.
-function remoteFailure(scope: SyncScope, result: JobGetResult, preparing = false): string {
-  if (result.job.state === 'unknown-outcome')
-    return 'The worker stopped reporting. Check the remote workspace before repeating this task.';
-  if (result.job.stateReason === 'queue-deadline')
-    return 'No worker picked up the task in time. Reconnect the worker and check that it accepts jobs.';
-  let reason: unknown;
-  try {
-    reason = openAttemptResult(scope, result)?.['error'];
-  } catch {
-    // The failure itself is still known when private detail cannot be opened.
-  }
-  if (typeof reason === 'string') {
-    if (
-      reason.startsWith('mapped-checkout-diverged') ||
-      reason.startsWith('provider-session-checkout-')
-    )
-      return 'The worker checkout changed. Check its mapping and commit before starting a new chat.';
-    if (
-      reason.startsWith('Could not transfer the reviewed checkout') ||
-      reason.startsWith('managed-checkout-pin-mismatch')
-    )
-      return 'The worker could not verify the selected commits. Keep the original desktop online through setup and start a new chat.';
-    if (reason.startsWith('clone failed for ') || reason.startsWith('workspace-not-prepared'))
-      return 'The worker could not open the repository. Check its Git access and push the selected commit.';
-    if (
-      reason.startsWith('definition-not-converged') ||
-      reason.startsWith('workspace not replicated')
-    )
-      return 'The workspace has not finished syncing. Check Sync on both devices and try again.';
-    if (reason.startsWith('bootstrap-approval'))
-      return 'Workspace setup needed approval. Start a new chat when you can review the request.';
-    if (reason.startsWith('bootstrap-'))
-      return 'Workspace setup stopped. Check the bootstrap steps and worker permissions before trying again.';
-    if (reason.startsWith('provider-cli-unavailable') || reason.startsWith('provider-spawn-failed'))
-      return 'The worker could not start the provider CLI. Check its installation on the worker.';
-    if (reason.startsWith('provider-') && reason.includes('grant-'))
-      return 'The worker could not use the selected credential. Check the connection and review credentials in Chat setup.';
-    if (reason === 'provider-turn-failed')
-      return 'The provider stopped before returning an answer. Check its sign-in and usage limits on the worker.';
-  }
-  return preparing
-    ? 'The worker could not prepare this workspace. Check the repository mapping and worker settings.'
-    : 'The remote turn failed. Check worker activity before trying again.';
-}
-
 function recordPreparationStop(
   chat: StoredChat,
   active: StoredTurn | undefined,
@@ -1600,7 +1544,9 @@ function recordPreparationStop(
   chat.state =
     result.job.state === 'cancelled' || result.job.state === 'completed' ? 'cancelled' : 'failed';
   chat.error =
-    chat.state === 'failed' ? remoteFailure(assertScope(chat).scope!, result, true) : undefined;
+    chat.state === 'failed'
+      ? remoteFailure(assertScope(chat).scope!, result, 'prepare')
+      : undefined;
   if (active) {
     active.state = chat.state;
     active.error = chat.error;
@@ -1674,6 +1620,14 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
       return;
     }
     turn.response = record['assistantOutput'];
+    if (
+      !chat.cloudTarget &&
+      !chat.handoffId &&
+      typeof record.worktreeBranch === 'string' &&
+      /^mesh\/chat\/[a-f0-9]{32}$/.test(record.worktreeBranch)
+    ) {
+      turn.worktreeBranch = record.worktreeBranch;
+    }
     if (chat.cloudTarget) {
       const attempt = result.attempts.findLast(
         (item) => item.state === 'completed' && item.jobId === job.id,

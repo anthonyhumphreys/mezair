@@ -16,6 +16,7 @@ import { CloudEnvironmentsPanel } from './CloudEnvironmentsPanel';
 import { CloudAgentSettingsPanel } from './CloudAgentSettingsPanel';
 import { MeshExecutionsPanel } from './MeshExecutionsPanel';
 import { deviceAccessLabels } from './device-security-labels';
+import { workerStatusLabel } from '../../../shared/mesh-worker-availability';
 
 function DeviceAccessSummary({ device }: { device: SyncDevice }) {
   const { account, sync, access } = deviceAccessLabels(device);
@@ -23,6 +24,12 @@ function DeviceAccessSummary({ device }: { device: SyncDevice }) {
     <div className="mt-1 space-y-0.5 text-xs text-text-secondary">
       <p>Account · {account}</p>
       <p>Encrypted Sync · {sync}</p>
+      {!device.self && device.worker && (
+        <p>
+          Mesh worker · {workerStatusLabel(device.worker)}
+          {device.worker.capabilities?.includes('ios-simulator') && ' · iOS Simulator'}
+        </p>
+      )}
       {access && <p>Access to this computer · {access}</p>}
     </div>
   );
@@ -300,35 +307,37 @@ export function SyncMeshSettingsPanel(): ReactNode {
   const accessRequests = devices.filter(
     (device) => !device.self && !device.revoked && device.hostAccess === 'pending',
   );
+  const sessionReady =
+    runtime?.auth.state === 'signed-in' &&
+    setup.credentialStorage.isReady &&
+    !runtime.sessionExpired;
   const displayError = error;
 
   return (
     <div className="space-y-3">
-      {runtime?.auth.state === 'signed-in' &&
-        !runtime.sessionExpired &&
-        accessRequests.length > 0 && (
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg-secondary p-3 text-sm text-text-primary"
-          >
-            <span className="min-w-0 break-words">
-              {accessRequests.length === 1
-                ? `${accessRequests[0].displayName?.trim() || 'A device'} requested access to this computer.`
-                : `${accessRequests.length} devices requested access to this computer.`}
-              {accessRequests.length === 1 && (
-                <span className="block text-xs text-text-secondary">
-                  Device ID{' '}
-                  <span className="select-text font-mono">
-                    {accessRequests[0].enrollmentId.slice(0, 12)}
-                  </span>
+      {sessionReady && accessRequests.length > 0 && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg-secondary p-3 text-sm text-text-primary"
+        >
+          <span className="min-w-0 break-words">
+            {accessRequests.length === 1
+              ? `${accessRequests[0].displayName?.trim() || 'A device'} requested access to this computer.`
+              : `${accessRequests.length} devices requested access to this computer.`}
+            {accessRequests.length === 1 && (
+              <span className="block text-xs text-text-secondary">
+                Device ID{' '}
+                <span className="select-text font-mono">
+                  {accessRequests[0].enrollmentId.slice(0, 12)}
                 </span>
-              )}
-            </span>
-            <SettingsLink to="devices#account-device-access">
-              {accessRequests.length === 1 ? 'Review request' : 'Review requests'}
-            </SettingsLink>
-          </div>
-        )}
+              </span>
+            )}
+          </span>
+          <SettingsLink to="devices#account-device-access">
+            {accessRequests.length === 1 ? 'Review request' : 'Review requests'}
+          </SettingsLink>
+        </div>
+      )}
       <SyncConnectionSetup
         setup={setup}
         securityCompact={false}
@@ -358,7 +367,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
         }
       />
 
-      {runtime?.auth.state === 'signed-in' && (
+      {sessionReady && (
         <details
           open={hosted?.restricted || undefined}
           className="rounded-lg border border-border bg-bg-secondary"
@@ -366,7 +375,12 @@ export function SyncMeshSettingsPanel(): ReactNode {
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-text-primary [&::-webkit-details-marker]:hidden">
             <span>Account, devices, and browser access</span>
             <span className="text-xs font-normal text-text-tertiary">
-              {devices.length} device{devices.length === 1 ? '' : 's'} · export and Mesh activity
+              {setup.rosterUnavailable
+                ? 'Device list unavailable'
+                : setup.statusLoading
+                  ? 'Loading devices…'
+                  : `${devices.length} device${devices.length === 1 ? '' : 's'}`}{' '}
+              · export and Mesh activity
             </span>
           </summary>
           <div className="space-y-3 border-t border-border p-3">
@@ -449,9 +463,19 @@ export function SyncMeshSettingsPanel(): ReactNode {
                   <SettingsLink to="devices#account-device-access">
                     Account device access
                   </SettingsLink>
-                  . Comparing codes verifies encrypted Sync keys separately.
+                  . Comparing codes verifies encrypted Sync keys separately.{' '}
+                  {!setup.rosterUnavailable && (
+                    <button
+                      type="button"
+                      disabled={setup.isBusy || setup.statusLoading}
+                      className="font-medium text-accent hover:underline disabled:opacity-50"
+                      onClick={() => void refreshStatus()}
+                    >
+                      Refresh devices
+                    </button>
+                  )}
                 </p>
-                {hosted !== null && (
+                {hosted !== null && !setup.rosterUnavailable && !setup.statusLoading && (
                   <div className="mb-3 rounded-md border border-border bg-bg-primary p-2">
                     <p className="text-xs text-text-secondary">
                       {activeDeviceCount} of {hosted.deviceLimit} configured device slots in use.
@@ -467,7 +491,20 @@ export function SyncMeshSettingsPanel(): ReactNode {
                     )}
                   </div>
                 )}
-                {devices.length === 0 ? (
+                {setup.rosterUnavailable ? (
+                  <p role="status" className="text-sm text-text-secondary">
+                    Could not refresh enrolled devices.{' '}
+                    <button
+                      type="button"
+                      className="text-accent hover:underline"
+                      onClick={() => void refreshStatus()}
+                    >
+                      Retry
+                    </button>
+                  </p>
+                ) : setup.statusLoading ? (
+                  <p className="text-sm text-text-tertiary">Loading devices…</p>
+                ) : devices.length === 0 ? (
                   <p className="text-sm text-text-tertiary">No devices enrolled yet.</p>
                 ) : (
                   <ul className="space-y-2">
@@ -812,7 +849,14 @@ export function SyncMeshSettingsPanel(): ReactNode {
           title="Sync activity"
           description="Current status for this device's encrypted Sync connection."
         >
-          {runtime?.sessionExpired ? (
+          {!setup.credentialStorage.isReady ? (
+            <p className="text-sm text-text-secondary" role="status">
+              {runtime.credentialIssue === 'locked' ||
+              setup.credentialStorage.status?.state === 'locked'
+                ? 'Sync and new Mesh jobs are waiting for you to unlock the vault above. Your account is still signed in.'
+                : 'Sync and new Mesh jobs are waiting for credential storage on this device.'}
+            </p>
+          ) : runtime?.sessionExpired ? (
             <p className="text-sm text-text-secondary">Sync is paused until you sign in again.</p>
           ) : runtime?.syncEnabled === true ? (
             <div className="space-y-2">
@@ -856,7 +900,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
         </Panel>
       )}
 
-      {runtime?.auth.state === 'signed-in' && conflicts.length > 0 && (
+      {sessionReady && conflicts.length > 0 && (
         <Panel
           title="Conflicts"
           description="Both devices touched the same template. Compare the versions, then pick a side — or keep both."
@@ -916,9 +960,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
           </ul>
         </Panel>
       )}
-      {runtime?.auth.state === 'signed-in' && status?.state === 'active' && (
-        <CloudEnvironmentsPanel onError={setError} />
-      )}
+      {sessionReady && status?.state === 'active' && <CloudEnvironmentsPanel onError={setError} />}
 
       <CloudAgentSettingsPanel />
 

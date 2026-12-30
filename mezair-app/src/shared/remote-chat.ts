@@ -58,6 +58,8 @@ export interface CloudPatchRequest {
 
 export interface RemoteChatTurn {
   review?: CloudTurnReview;
+  /** A worker-generated ref from an encrypted device result. No device path. */
+  worktreeBranch?: string;
   id: string;
   prompt: string;
   state: RemoteChatTurnState;

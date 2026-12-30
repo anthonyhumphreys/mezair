@@ -6,6 +6,8 @@ import { MODEL_PROVIDER_LABELS } from '../../utils/model-picker';
 import type { CloudAgentProviderStatus } from '../../../shared/cloud-agent';
 import type { RemoteCredentialChoice } from '../../../shared/remote-chat';
 import type { AgentProvider } from '../../../shared/types';
+import { workerUnavailableReason } from '../../../shared/mesh-worker-availability';
+import type { SyncDevice } from '../../../shared/sync-runtime';
 
 export const HOSTED_CHAT_TARGET = 'mezair-hosted-cloud';
 export const LOST_CHAT_TARGET = 'unavailable-remote';
@@ -21,6 +23,7 @@ export type HostedAvailability = Readonly<Omit<EnvironmentLimitsResult, 'routes'
 export function remoteDestinationError(input: {
   target: string;
   trusted: boolean;
+  worker?: SyncDevice['worker'];
   hostedEnabled: boolean;
   limits: HostedAvailability | 'unavailable' | undefined;
   provider: AgentProvider;
@@ -59,6 +62,11 @@ export function remoteDestinationError(input: {
       return 'All Mezair Cloud sessions are in use. End a session or wait for an idle worker to pause.';
   } else if (!input.trusted) {
     return 'This destination is no longer in the trusted device list. Check Sync or choose another device.';
+  } else if (input.worker && !input.retry) {
+    const unavailable = workerUnavailableReason(input.worker.state);
+    if (unavailable) return unavailable;
+    if (!input.worker.capabilities?.includes('start-session'))
+      return 'This device cannot run chats yet. Update Mezair on the destination and reconnect it.';
   }
   if (input.target !== HOSTED_CHAT_TARGET && input.credential === 'mezair-included')
     return 'Included inference requires a Mezair worker.';

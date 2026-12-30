@@ -14,7 +14,13 @@ import {
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
-import { createSecretEncryptionLease, decryptSecret, encryptSecret } from './auth.service.js';
+import {
+  createSecretEncryptionLease,
+  decryptSecret,
+  encryptSecret,
+  getSecretStorageStatus,
+} from './auth.service.js';
+import { SECRET_ENVELOPE_PREFIX } from './secret-vault.service.js';
 import {
   runWorkOSDeviceFlow,
   type RunWorkOSDeviceFlowOptions,
@@ -918,6 +924,24 @@ export class SyncAuthService {
   installDeviceSession(session: DeviceSession, backendId: string | null): SyncAuthSnapshot {
     this.persistSession(session, backendId);
     return this.getPublicSnapshot();
+  }
+
+  /** A provider switch does not rewrap existing Sync tokens. Check the envelopes
+   * as well as the selected store without decrypting tokens on every status poll. */
+  credentialIssue(
+    storage = getSecretStorageStatus(),
+  ): 'locked' | 'unavailable' | 'invalid' | undefined {
+    this.ensureCacheLoaded();
+    if (this.cached === null) return;
+    if (storage.state !== 'ready') return storage.state;
+    const prefix = `${SECRET_ENVELOPE_PREFIX}vault:`;
+    if (
+      storage.vault.state !== 'ready' &&
+      [this.cached.accessTokenEncrypted, this.cached.refreshTokenEncrypted].some(
+        (payload) => fromEncryptedPayload(payload).subarray(0, prefix.length).toString() === prefix,
+      )
+    )
+      return storage.vault.state;
   }
 
   getAccessToken(): string | null {

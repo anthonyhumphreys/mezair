@@ -262,6 +262,51 @@ html[data-theme='light'] {
   color-scheme: light;
 }
 
+/* Windows Chromium can paint transparent selects on a white popup while
+   inheriting dark-theme text. Give both the group and its rows a solid pair. */
+@layer base {
+  select option,
+  select optgroup {
+    background-color: var(--color-bg-elevated);
+    color: var(--color-text-primary);
+  }
+
+  select option:disabled,
+  select optgroup:disabled {
+    color: var(--color-text-secondary);
+  }
+
+  /* In Electron the popup can use the renderer's palette even when Windows
+     and the app use opposite themes. Keep native selection and keyboard input. */
+  @supports (appearance: base-select) {
+    .chat-run-target,
+    .chat-run-target::picker(select) {
+      appearance: base-select;
+    }
+
+    .chat-run-target::picker(select) {
+      margin-block: 4px;
+      padding: 4px;
+      max-width: calc(100vw - 16px);
+      border: 1px solid var(--color-border);
+      border-radius: 8px;
+      background: var(--color-bg-elevated);
+      color: var(--color-text-primary);
+      font: inherit;
+    }
+
+    .chat-run-target option {
+      padding: 6px 8px;
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+
+    .chat-run-target option:is(:hover, :focus-visible):enabled {
+      background: var(--color-bg-tertiary);
+    }
+  }
+}
+
 /* Focus-visible styles for keyboard navigation */
 :focus-visible {
   outline: 2px solid var(--color-accent);

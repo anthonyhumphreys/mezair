@@ -2,6 +2,7 @@
 // Local app-server double. A correct answer proves that the selected worker
 // received this turn's prompt and the explicit key, never a device default.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { existsSync, writeFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +13,8 @@ if (process.argv[2] === '--version') {
   process.exit(0);
 }
 assert.equal(process.argv[2], 'app-server');
-const device = !process.argv.includes('model_provider="mezair_api"');
+const task = process.cwd().split(/[\\/]/).includes('mesh-worktrees');
+const device = !task && !process.argv.includes('model_provider="mezair_api"');
 const cache = device ? join(process.env.CODEX_HOME, 'auth.json') : null;
 if (device) {
   assert.ok(!process.env.OPENAI_API_KEY);
@@ -87,12 +89,33 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
     }
     assert.equal(params.sandboxPolicy.networkAccess, false);
-    const delta = createHmac(
-      'sha256',
-      device ? 'synthetic-device-access' : process.env.OPENAI_API_KEY,
-    )
-      .update(action + ':' + params.input[0].text)
-      .digest('hex');
+    let report;
+    if (task) {
+      assert.ok(existsSync('source-canary.txt'));
+      assert.ok(!existsSync('local-note.txt'));
+      assert.equal(process.env.OPENAI_API_KEY, 'synthetic-ambient-openai');
+      execFileSync(process.execPath, ['--test', 'mesh-fixture.test.mjs'], { timeout: 5000 });
+      if (params.input[0].text.includes('simulator-probe-')) {
+        const installed = JSON.parse(
+          execFileSync('/usr/bin/xcrun', ['simctl', 'list', 'devices', 'available', '--json'], {
+            timeout: 5000,
+            encoding: 'utf8',
+          }),
+        );
+        assert.ok(
+          Object.entries(installed.devices).some(
+            ([runtime, devices]) =>
+              runtime.includes('SimRuntime.iOS-') && devices.some((entry) => entry.isAvailable),
+          ),
+        );
+        report = 'Simulator fixture confirmed iOS availability';
+      } else report = 'Headless fixture checked a clean worktree';
+    }
+    const delta = task
+      ? report
+      : createHmac('sha256', device ? 'synthetic-device-access' : process.env.OPENAI_API_KEY)
+          .update(action + ':' + params.input[0].text)
+          .digest('hex');
     const turn = { id: 'synthetic-turn', status: 'inProgress' };
     send({ id, result: { turn } });
     send({ method: 'turn/started', params: { turn } });

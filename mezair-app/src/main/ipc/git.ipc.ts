@@ -1,10 +1,5 @@
-import { assertNoManagedWorkerWrites } from '../services/managed-worker-paths.js';
-import {
-  listActiveCodexSessions,
-  getCodexSessionExecutionPaths,
-  hasActiveSessionAtPath,
-} from '../services/codex-session.service.js';
-import { checkpointPathsOverlap } from '../services/chat-checkpoint.service.js';
+import { hasActiveSessionAtPath } from '../services/codex-session.service.js';
+import { assertNoWriter } from './git-write-guard.js';
 import { ipcMain } from 'electron';
 import { getDb } from '../db/database.js';
 import {
@@ -36,18 +31,6 @@ import {
 } from '../services/scoped-git.service.js';
 import { TURN_DELIVERY_MAX_FILES, TURN_DELIVERY_MAX_PATH_LENGTH } from '../../shared/scoped-git.js';
 import type { TurnDeliveryMode } from '../../shared/scoped-git.js';
-
-function assertNoWriter(repoPath: string): void {
-  assertNoManagedWorkerWrites([repoPath]);
-  if (
-    listActiveCodexSessions().some(
-      (session) =>
-        (session.status === 'busy' || session.status === 'starting') &&
-        checkpointPathsOverlap([repoPath], getCodexSessionExecutionPaths(session.id)),
-    )
-  )
-    throw new Error('Wait for the active agent in this checkout before discarding changes.');
-}
 
 /** Resolve a repoId to its disk path from the database. */
 function repoPath(repoId: string): string {

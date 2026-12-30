@@ -17,6 +17,7 @@ import type {
   SyncRuntimeStatus,
 } from '../../../../shared/sync-runtime';
 import { SessionOwnershipChip } from '../SessionOwnershipChip';
+import { ChatRunTargetSelect } from '../ChatRunTargetSelect';
 import { MeshExecutionsPanel } from '../../settings/MeshExecutionsPanel';
 import { SyncMeshSettingsPanel } from '../../settings/SyncMeshSettingsPanel';
 
@@ -26,6 +27,8 @@ import { SyncMeshSettingsPanel } from '../../settings/SyncMeshSettingsPanel';
  * against an in-memory account. No backend, worker, provider or key is used.
  *
  *   ?mesh            full Settings → Sync & Mesh panel
+ *   ?mesh=locked     live socket with a locked vault, then checkout setup
+ *   ?mesh=devices    Run on with a ready Mac and an offline Linux worker
  *   ?mesh=jobs       Mesh jobs with a live attempt stream and a pending approval
  *   ?mesh=session    session ownership: idle with Move open, and mid-handoff
  */
@@ -57,6 +60,7 @@ const devices: SyncDevice[] = [
   {
     enrollmentId: STUDIO,
     displayName: 'studio-mac',
+    worker: { state: 'ready', os: 'darwin', capabilities: ['start-session', 'ios-simulator'] },
     installationId: 'ins_studio',
     revoked: false,
     createdAt: '2026-09-02T09:31:00.000Z',
@@ -69,6 +73,7 @@ const devices: SyncDevice[] = [
   {
     enrollmentId: BUILD,
     displayName: 'build-box (Linux)',
+    worker: { state: 'offline' },
     installationId: 'ins_build',
     revoked: false,
     createdAt: '2026-09-18T17:02:00.000Z',
@@ -354,10 +359,90 @@ const cloudAgents: CloudAgentSettingsSnapshot = {
   ],
 };
 
-export function installMeshPreviewBridge(): void {
+const selectedView = () => new URLSearchParams(window.location.search).get('mesh');
+
+export function installMeshPreviewBridge(view = selectedView()): void {
   const bridge = window.mezair as unknown as Record<string, unknown>;
+  const vault = view === 'locked';
+  let locked = vault;
+  const storage = (): CredentialStorageStatus => ({
+    provider: vault ? 'vault' : 'keychain',
+    state: locked ? 'locked' : 'ready',
+    keychainAvailable: true,
+    keyFileSupported: true,
+    vault: vault
+      ? { configured: true, mode: 'passphrase', state: locked ? 'locked' : 'ready' }
+      : { configured: false, state: 'unavailable' },
+    credentials: {},
+  });
+  const connected = new Set<string>();
+  const root = 'C:\\Code\\Storefront';
+  const checkouts = ['storefront-web', 'storefront-api'];
+  const updated = new Set<string>();
+  bridge.repo = { selectDirectory: async () => root };
+  bridge.workspace = {
+    syncedSetups: async () =>
+      vault
+        ? [
+            {
+              id: 'store',
+              name: 'Storefront',
+              scopeKey: 'preview',
+              total: checkouts.length,
+              missing: checkouts.length - connected.size,
+            },
+          ]
+        : [],
+    previewCheckouts: async (_: string, folder?: string) =>
+      checkouts.map((name, index) => {
+        const mapped = connected.has(name);
+        const path = root + '\\' + name;
+        return {
+          name,
+          portableId: name,
+          remoteUrl: 'https://example.org/acme/' + name,
+          defaultBranch: 'main',
+          folderName: name,
+          mappedRepoId: mapped ? name : null,
+          ...(mapped ? { checkoutPath: path } : folder && !index ? { candidatePath: path } : {}),
+          ...(mapped || (folder && !index)
+            ? { branch: 'main', head: (updated.has(name) ? 'b' : 'a').repeat(40) }
+            : {}),
+        };
+      }),
+    materializationOps: async () => [],
+    linkRepo: async (_: string, id: string) => {
+      connected.add(id);
+      return { status: 'linked' };
+    },
+    startClone: async ({ repos }: { repos: Array<{ portableId: string }> }) => {
+      repos.forEach(({ portableId }) => connected.add(portableId));
+      return { repos };
+    },
+    checkUpdate: async (_: string, id: string) =>
+      updated.has(id)
+        ? { status: 'current', branch: 'main', head: 'b'.repeat(40) }
+        : {
+            status: 'behind',
+            branch: 'main',
+            planId: id,
+            baseCommit: 'a'.repeat(40),
+            targetCommit: 'b'.repeat(40),
+            count: 3,
+          },
+    applyUpdate: async (_: string, id: string) => {
+      updated.add(id);
+      return { status: 'updated', branch: 'main', head: 'b'.repeat(40) };
+    },
+  };
+  bridge.mobileCompanion = { onEvent: () => () => {} };
+  bridge.grokCloud = { hasKey: async () => false, onUpdate: () => () => {} };
   const overrides: Record<string, unknown> = {
-    status: async () => structuredClone(runtimeStatus),
+    status: async () => ({
+      ...structuredClone(runtimeStatus),
+      ...(locked && { credentialIssue: 'locked' }),
+    }),
+    onSessionExpiryChanged: () => () => {},
     refreshHostedEntitlement: async () => null,
     preview: async () => [],
     conflicts: async () => structuredClone(conflicts),
@@ -404,14 +489,11 @@ export function installMeshPreviewBridge(): void {
   };
   bridge.cloudAgentSettings = { get: async () => structuredClone(cloudAgents) };
   bridge.settings = {
-    getSecretStorageStatus: async (): Promise<CredentialStorageStatus> => ({
-      provider: 'keychain',
-      state: 'ready',
-      keychainAvailable: true,
-      keyFileSupported: true,
-      vault: { configured: false, state: 'unavailable' },
-      credentials: {},
-    }),
+    getSecretStorageStatus: async () => storage(),
+    unlockSecretVault: async () => {
+      locked = false;
+      return storage();
+    },
   };
 }
 
@@ -442,6 +524,28 @@ function useOpenAccountDetails() {
     }, 100);
     return () => window.clearInterval(timer);
   }, []);
+}
+
+function DevicesFixture() {
+  const [target, setTarget] = useState('local');
+  return (
+    <Frame width="max-w-3xl">
+      <ChatRunTargetSelect
+        disabled={false}
+        run={{
+          target,
+          setTarget,
+          hosted: false,
+          hostedAgentsEnabled: false,
+          busy: false,
+          record: undefined,
+          localOnly: null,
+          devices: devices.filter((device) => !device.self && !device.revoked),
+          meshHosts: runtimeStatus.meshHosts ?? [],
+        }}
+      />
+    </Frame>
+  );
 }
 
 function SettingsFixture() {
@@ -545,9 +649,9 @@ function SessionFixture() {
   );
 }
 
-export function MeshPreview() {
-  const view = new URLSearchParams(window.location.search).get('mesh');
+export function MeshPreview({ view = selectedView() }: { view?: string | null }) {
   if (view === 'jobs') return <JobsFixture />;
+  if (view === 'devices') return <DevicesFixture />;
   if (view === 'approval') return <ApprovalFixture />;
   if (view === 'session') return <SessionFixture />;
   return <SettingsFixture />;

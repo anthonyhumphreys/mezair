@@ -20,6 +20,31 @@ const base = {
   limits: { maxTtlSeconds: 1800, maxConcurrent: 1, routes: ['codex-account', 'openai-api'] },
 } as const;
 describe('chat destination checks', () => {
+  it('explains worker status without turning an ambiguous submission into a new job', () => {
+    const remote = { ...base, target: 'mac', trusted: true, credential: 'target-local' as const };
+    expect(remoteDestinationError(remote)).toBeNull();
+    expect(remoteDestinationError({ ...remote, worker: { state: 'disabled' } })).toContain(
+      'allow this device',
+    );
+    expect(remoteDestinationError({ ...remote, worker: { state: 'offline' } })).toContain(
+      'offline',
+    );
+    expect(
+      remoteDestinationError({ ...remote, worker: { state: 'offline' }, retry: true }),
+    ).toBeNull();
+    expect(
+      remoteDestinationError({
+        ...remote,
+        worker: { state: 'ready', capabilities: ['start-session'] },
+      }),
+    ).toBeNull();
+    expect(
+      remoteDestinationError({
+        ...remote,
+        worker: { state: 'ready', capabilities: ['workflow-node'] },
+      }),
+    ).toContain('cannot run chats');
+  });
   it('never silently redirects a disconnected device or cloud thread to a local run', () => {
     expect(invalidateDestination('local')).toBe('local');
     for (const current of ['laptop', HOSTED_CHAT_TARGET, LOST_CHAT_TARGET]) {

@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import type { DeviceSession, EnrollmentCodeIssueResult } from '../../contract/auth';
+import type { MeshWorkerPresenceResult } from '../../contract/companion';
 import { isRpcError } from '../../contract/envelope';
 import { WORKER_LEASE_MS } from '../../contract/version';
 import type {
@@ -300,6 +301,47 @@ describe('worker incarnation lifecycle', () => {
       await postRpc('worker.describe', {}, auth),
     );
     expect(described.available).toBe(true);
+  });
+
+  it('reports worker readiness independently from host sockets and filters capability data by source', async () => {
+    const { accountId, enrollmentId } = uniqueIds('worker-presence');
+    const auth = spikeBearer(accountId, enrollmentId);
+    const source = spikeBearer(accountId, 'source');
+    const read = async (caller = source) =>
+      expectSuccess<MeshWorkerPresenceResult>(
+        await postRpc('device.presence', { workersOnly: true }, caller),
+      ).workers;
+    await publishPolicy(auth);
+    expect(await read()).toEqual([{ enrollmentId, state: 'offline' }]);
+    await connectWorker(auth);
+    expect(await read()).toEqual([{ enrollmentId, state: 'starting' }]);
+    expectSuccess(
+      await postRpc(
+        'worker.capabilities.publish',
+        {
+          os: 'darwin',
+          arch: 'arm64',
+          memoryMb: 16384,
+          capabilities: ['workflow-node', 'ios-simulator', 'private-custom-label'],
+        },
+        auth,
+      ),
+    );
+    expect(await read()).toEqual([
+      {
+        enrollmentId,
+        state: 'ready',
+        os: 'darwin',
+        arch: 'arm64',
+        memoryMb: 16384,
+        capabilities: ['workflow-node', 'ios-simulator'],
+      },
+    ]);
+    expect(await read(spikeBearer('separate-account', 'other'))).toEqual([]);
+    await publishPolicy(auth, { worker: { allowJobs: true, allowedSources: ['somebody-else'] } });
+    expect(await read()).toEqual([{ enrollmentId, state: 'disabled' }]);
+    await revokeEnrollmentInternal(accountId, enrollmentId);
+    expect(await read()).toEqual([]);
   });
 
   it('round-trips capabilities and replica summaries through worker.describe', async () => {

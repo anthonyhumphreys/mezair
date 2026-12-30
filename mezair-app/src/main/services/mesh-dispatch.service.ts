@@ -15,10 +15,11 @@
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { getDb } from '../db/database.js';
 import { rpc as backendRpc } from './sync-backend-client.service.js';
 import { downloadMeshArtifact } from './mesh-artifact.service.js';
+import { remoteFailure } from './mesh-attempt-result.js';
 import {
   ensureTaskKeyDelivery,
   prepareSealedJob,
@@ -28,7 +29,7 @@ import {
 import { taskKeyFor, unsealTaskResult, UnsealError } from './sync-keyring.service.js';
 import type { SyncScope } from '../../shared/sync-mesh.js';
 import { requestEnvironment, type RequestEnvironmentInput } from './cloud-environment.service.js';
-import { runGit, withRepoRefLock } from './mesh-worktree.service.js';
+import { meshResultRef, runGit, withRepoRefLock } from './mesh-worktree.service.js';
 import type {
   AttemptResultManifest,
   CapabilityRequirements,
@@ -55,6 +56,45 @@ let contextProvider: (() => DispatchContext | null) | null = null;
 
 export function configureMeshDispatchContext(provider: () => DispatchContext | null): void {
   contextProvider = provider;
+}
+
+/** Bind an approval to the source enrollment, account and reviewed endpoint.
+ * Rotating the session token must not invalidate the approval. */
+export function delegationScopeKey(): string {
+  const ctx = contextProvider?.();
+  if (!ctx?.scope) throw new Error('Reconnect Sync & Mesh before delegating remote work.');
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        ctx.apiUrl,
+        ctx.scope.backendId,
+        ctx.scope.accountId,
+        ctx.scope.datasetEpoch,
+        ctx.enrollmentId,
+      ]),
+    )
+    .digest('hex');
+}
+
+export function assertDelegationScope(key: string | undefined): void {
+  if (key !== undefined && key !== delegationScopeKey())
+    throw new Error(
+      'The Mesh account or device changed. Reconnect the approved account or propose the tasks again.',
+    );
+}
+
+type SavedRequest =
+  | JobCreateParams
+  | {
+      version: 1;
+      params: JobCreateParams;
+      remoteReviewBackend?: import('../../shared/remote-review-candidate.js').RemoteReviewBackendBinding;
+      delegationScope?: string;
+    };
+
+export function readDispatchRequest(json: string): JobCreateParams {
+  const stored = JSON.parse(json) as SavedRequest;
+  return 'version' in stored ? stored.params : stored;
 }
 
 export async function requestWorkflowEnvironment(
@@ -102,6 +142,8 @@ export interface NodeDispatchRecord {
   state: string;
   cancelRequested: boolean;
   output: NodeDispatchOutput | null;
+  /** Safe guidance for a failed job. Never retain raw provider diagnostics. */
+  failure?: string;
   /** Byte-exact job.create params persisted before submission (replay). */
   requestJson: string | null;
   placementExplanation?: string;
@@ -114,6 +156,34 @@ export interface NodeDispatchOutput {
   adoptedRefs: Array<{ repositoryId: string; ref: string; commit: string }>;
   /** Decrypted rich attempt result used to build the workflow handoff. */
   result?: Record<string, unknown>;
+}
+
+/** A chat receives the worker's report and input commits. Provider handles,
+ * local paths and integration refs remain in the private dispatch record. */
+export function chatDispatchReport(output: NodeDispatchOutput, sources: readonly string[]): string {
+  const report = output.result?.assistantOutput;
+  const changes = output.resultManifest.repositories.filter((repo) => repo.changed);
+  const missing = changes.some(
+    (repo) =>
+      !output.adoptedRefs.some(
+        (ref) => ref.repositoryId === repo.repositoryId && ref.commit === repo.resultCommit,
+      ),
+  );
+  return [
+    ...(sources.length
+      ? [`Source ${sources.length === 1 ? 'commit' : 'commits'} · ${sources.join(', ')}`]
+      : []),
+    ...(missing
+      ? [
+          'Some changes remain on the worker. Inspect the task there before retrying or combining results.',
+        ]
+      : changes.length
+        ? ['Returned changes are ready for review. No changes have been applied locally.']
+        : []),
+    typeof report === 'string' && report.trim()
+      ? report.trim()
+      : 'The worker returned no task report. Check execution details before relying on this result.',
+  ].join('\n\n');
 }
 
 interface DispatchRow {
@@ -138,6 +208,12 @@ const NONTERMINAL_STATES = new Set([
   'awaiting-approval',
   'cancel-requested',
 ]);
+
+function dispatchState(job: JobSummary): string {
+  return job.keyDelivery === 'pending' && (job.state === 'queued' || job.state === 'running')
+    ? 'awaiting-key-delivery'
+    : job.state;
+}
 
 function rowToRecord(row: DispatchRow): NodeDispatchRecord {
   return {
@@ -205,7 +281,7 @@ async function submitDispatch(
     )
     .run(
       job.id,
-      job.keyDelivery === 'pending' ? 'awaiting-key-delivery' : job.state,
+      dispatchState(job),
       JSON.stringify(job.inputManifest),
       job.placementExplanation,
       job.targetEnrollmentId,
@@ -243,7 +319,9 @@ export async function dispatchWorkflowNode(input: {
   remoteReviewCandidates?: import('../../shared/remote-review-candidate.js').RemoteReviewCandidate[];
   /** Frozen approval context, retained outside the byte-exact RPC request. */
   remoteReviewBackend?: import('../../shared/remote-review-candidate.js').RemoteReviewBackendBinding;
+  delegationScope?: string;
 }): Promise<NodeDispatchRecord> {
+  assertDelegationScope(input.delegationScope);
   const existing = readDispatch(input.dispatchId);
   if (existing !== null) {
     return existing;
@@ -273,7 +351,9 @@ export async function dispatchWorkflowNode(input: {
   });
   // Seals the sensitive inputs and persists the TCK under the request id;
   // the returned params are byte-stable for replay.
-  const params = prepareSealedJob(await prepared.build(), input.remoteReviewBackend);
+  const request = await prepared.build();
+  assertDelegationScope(input.delegationScope);
+  const params = prepareSealedJob(request, input.remoteReviewBackend);
   const now = new Date().toISOString();
   getDb()
     .prepare(
@@ -291,9 +371,14 @@ export async function dispatchWorkflowNode(input: {
       input.workspaceId,
       JSON.stringify(params.inputManifest),
       JSON.stringify(
-        input.remoteReviewBackend === undefined
+        input.remoteReviewBackend === undefined && input.delegationScope === undefined
           ? params
-          : { version: 1, params, remoteReviewBackend: input.remoteReviewBackend },
+          : {
+              version: 1,
+              params,
+              remoteReviewBackend: input.remoteReviewBackend,
+              delegationScope: input.delegationScope,
+            },
       ),
       now,
       now,
@@ -314,26 +399,21 @@ export async function refreshDispatch(dispatchId: string): Promise<NodeDispatchR
   const row = readDispatch(dispatchId);
   if (row === null) throw new Error(`dispatch not found: ${dispatchId}`);
   if (!NONTERMINAL_STATES.has(row.state) && row.output !== null) return row;
+  const stored = row.requestJson === null ? null : (JSON.parse(row.requestJson) as SavedRequest);
+  if (stored && 'version' in stored) assertDelegationScope(stored.delegationScope);
 
   // Crash between persist and create: replay the byte-exact request.
   if (row.jobId === null) {
-    if (row.requestJson === null) {
+    if (!stored) {
       throw new Error(`dispatch ${dispatchId} has no persisted job.create request`);
     }
-    const stored = JSON.parse(row.requestJson) as
-      | JobCreateParams
-      | {
-          version: 1;
-          params: JobCreateParams;
-          remoteReviewBackend: import('../../shared/remote-review-candidate.js').RemoteReviewBackendBinding;
-        };
     const job =
       'version' in stored
         ? await submitDispatch(dispatchId, stored.params, stored.remoteReviewBackend)
         : await submitDispatch(dispatchId, stored);
     // A cancel persisted while the job was unsubmitted still applies.
     if (!row.cancelRequested) {
-      writeDispatchState(dispatchId, job.state);
+      writeDispatchState(dispatchId, dispatchState(job));
       return readDispatch(dispatchId)!;
     }
   }
@@ -352,11 +432,17 @@ export async function refreshDispatch(dispatchId: string): Promise<NodeDispatchR
 
   const { job, attempts } = await dispatchRpc<JobGetResult>('job.get', { jobId: bound.jobId });
   if (job.id !== bound.jobId) throw new Error('Unexpected job returned by Sync.');
-  void ensureTaskKeyDelivery(job).catch(() => undefined);
-  const effectiveState = job.keyDelivery === 'pending' ? 'awaiting-key-delivery' : job.state;
-  writeDispatchState(dispatchId, effectiveState);
+  if (stored && 'version' in stored) assertDelegationScope(stored.delegationScope);
+  writeDispatchState(dispatchId, dispatchState(job));
+  if (job.state === 'failed') {
+    const failure = remoteFailure(contextProvider?.()?.scope, { job, attempts }, 'task');
+    return { ...readDispatch(dispatchId)!, failure };
+  }
+  if (NONTERMINAL_STATES.has(job.state)) void ensureTaskKeyDelivery(job).catch(() => undefined);
   if (job.state === 'completed' && bound.output === null) {
-    const completed = attempts.find((a) => a.state === 'completed');
+    const completed = attempts.find(
+      (a) => a.state === 'completed' && (!a.jobId || a.jobId === bound.jobId),
+    );
     const ctx = contextProvider?.() ?? null;
     let completedResult: unknown = completed?.result;
     if (completed?.sealedResult !== undefined) {
@@ -385,7 +471,7 @@ export async function refreshDispatch(dispatchId: string): Promise<NodeDispatchR
         dispatchId,
         bound.workspaceId,
         manifest,
-        isRecord(completedResult) ? completedResult : undefined,
+        completed?.sealedResult && isRecord(completedResult) ? completedResult : undefined,
       );
     }
   }
@@ -471,7 +557,7 @@ async function importNodeResults(
     const bundlePath = join(scratch, 'result.bundle');
     try {
       writeFileSync(bundlePath, bytes);
-      const localRef = `refs/mesh/result/${dispatchId}/${repo.repositoryId}`;
+      const localRef = meshResultRef(dispatchId, repo.repositoryId);
       const temporaryRef = `refs/mesh/import/${randomUUID()}`;
       await withRepoRefLock(repoPath, async () => {
         if (!/^[a-f0-9]{40}$/.test(repo.resultCommit) || !/^[a-f0-9]{40}$/.test(repo.baseCommit))

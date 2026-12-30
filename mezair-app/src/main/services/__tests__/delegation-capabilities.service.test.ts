@@ -19,6 +19,7 @@ vi.mock('../cursor-bridge.service.js', () => ({ detectCursorCli: mocks.cursor })
 vi.mock('../devin-bridge.service.js', () => ({ detectDevinCli: mocks.devin }));
 vi.mock('../llm-gateway.service.js', () => ({ getLlmGatewayStatus: mocks.gateway }));
 vi.mock('../cloud-agent-settings.service.js', () => ({ getCloudAgentSettings: mocks.cloud }));
+vi.mock('../mesh-device-tools.js', () => ({ localIOSSimulatorAvailable: async () => true }));
 vi.mock('../sync-runtime.service.js', () => ({
   getRuntimeStatus: mocks.runtime,
   listDevices: mocks.devices,
@@ -85,6 +86,49 @@ beforeEach(() => {
   ]);
 });
 describe('delegation capability discovery', () => {
+  it('discovers names and worker capabilities separately from the Companion link and provider hints', async () => {
+    mocks.devices.mockResolvedValue({
+      devices: [
+        { enrollmentId: 'self', displayName: 'Desk', self: true },
+        {
+          enrollmentId: 'trusted',
+          displayName: 'Studio',
+          trustState: 'trusted',
+          worker: {
+            state: 'ready',
+            os: 'darwin',
+            arch: 'arm64',
+            memoryMb: 32768,
+            capabilities: ['workflow-node', 'ios-simulator'],
+          },
+        },
+        { enrollmentId: 'cloud', trustState: 'trusted', enrollmentClass: 'ephemeral' },
+      ],
+    });
+    const { destinations } = await discoverDelegationCapabilities(ctx);
+    expect(mocks.devices).toHaveBeenCalledWith(true);
+    expect(destinations[0]).toMatchObject({ deviceName: 'Desk', target: { kind: 'local' } });
+    expect(destinations[1]).toMatchObject({
+      deviceName: 'Studio',
+      workerState: 'ready',
+      connectionState: 'online',
+      os: 'darwin',
+      arch: 'arm64',
+      memoryMb: 32768,
+      providers: ['codex'],
+      capabilities: ['workflow-node', 'ios-simulator', 'provider:codex'],
+    });
+    expect(destinations.some((destination) => destination.id === 'device:cloud')).toBe(false);
+  });
+
+  it('keeps local jobs available while the vault is locked', async () => {
+    mocks.runtime.mockReturnValue({ auth: { state: 'signed-in' }, credentialIssue: 'locked' });
+    const { destinations, notices } = await discoverDelegationCapabilities(ctx);
+    expect(destinations.map(({ id }) => id)).toEqual(['local']);
+    expect(notices.join(' ')).toContain('vault');
+    expect(mocks.devices).not.toHaveBeenCalled();
+  });
+
   it('does not copy Cursor auto selection into a Codex task', async () => {
     mocks.settings.mockReturnValue({
       llmProvider: 'cursor',

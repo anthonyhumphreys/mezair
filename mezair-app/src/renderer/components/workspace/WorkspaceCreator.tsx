@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import type { RemoteRepo, WorkItemConnection } from '../../../shared/types';
+import type { RemoteRepo, SyncedWorkspaceSetup, WorkItemConnection } from '../../../shared/types';
+import { pollWhileVisible } from '../../utils/visible-polling';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { Button, Dialog, SegmentedControl } from '../ui';
 import {
@@ -39,7 +40,8 @@ type Phase = 'form' | 'working' | 'done';
  */
 export function WorkspaceCreator({ onCreating, onCreated, onCancel }: WorkspaceCreatorProps) {
   const navigate = useNavigate();
-  const { createWorkspace, refreshWorkspaces } = useWorkspace();
+  const { createWorkspace, refreshWorkspaces, switchWorkspace } = useWorkspace();
+  const [arrivals, setArrivals] = useState<SyncedWorkspaceSetup[]>([]);
   const [name, setName] = useState('');
   const [nameDirty, setNameDirty] = useState(false);
   const [syncSelected, setSyncSelected] = useState(false);
@@ -66,6 +68,28 @@ export function WorkspaceCreator({ onCreating, onCreated, onCancel }: WorkspaceC
   const [workItemConnectionId, setWorkItemConnectionId] = useState('');
   const [workItemConnectionsLoaded, setWorkItemConnectionsLoaded] = useState(false);
   const [isItsmRole, setIsItsmRole] = useState(false);
+
+  // A first pull may finish after the user pressed Continue. Offer to open
+  // the arriving workspace without replacing an in-progress creation form.
+  useEffect(() => {
+    if (onCancel || phase !== 'form') return;
+    let current = true;
+    let stop: (() => void) | undefined;
+    void window.mezair.syncRuntime
+      .status()
+      .then((runtime) => {
+        if (!current || !runtime.syncEnabled || runtime.auth.state !== 'signed-in') return;
+        stop = pollWhileVisible(async () => {
+          const next = await window.mezair.workspace.syncedSetups().catch(() => []);
+          if (current) setArrivals(next);
+        }, 5000);
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+      stop?.();
+    };
+  }, [onCancel, phase]);
 
   useEffect(() => {
     (async () => {
@@ -337,6 +361,31 @@ export function WorkspaceCreator({ onCreating, onCreated, onCancel }: WorkspaceC
         </div>
       ) : (
         <>
+          {arrivals.length > 0 && (
+            <section className="mt-4 space-y-2 border-b border-border pb-4">
+              <h3 className="text-sm font-medium text-text-primary">
+                Your synced workspaces are ready
+              </h3>
+              {arrivals.map((workspace) => (
+                <Button
+                  key={workspace.scopeKey}
+                  size="sm"
+                  variant="secondary"
+                  onClick={async () => {
+                    try {
+                      await switchWorkspace(workspace.id);
+                      onCreated(workspace);
+                      navigate('/workspace');
+                    } catch {
+                      setError('Could not open this workspace. Check Sync and try again.');
+                    }
+                  }}
+                >
+                  Open {workspace.name}
+                </Button>
+              ))}
+            </section>
+          )}
           {/* Name field — auto-fills from the first selected repo */}
           <div className="mt-4">
             <label className="mb-1 block text-sm font-medium text-text-secondary">

@@ -1,13 +1,22 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import hostedTargets from '../cloud/backend/hosted-targets.ci.json' with { type: 'json' };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// Standalone installs have no Desktop environment. Embed only the selected public URL.
+const deployment = (process.env.MEZAIR_DEPLOYMENT_ENV ?? 'production').trim().toLowerCase();
+if (deployment !== 'production' && deployment !== 'staging') {
+  throw new Error('MEZAIR_DEPLOYMENT_ENV must be production or staging.');
+}
 
 export const daemonBundleOptions = {
   bundle: true,
   platform: 'node',
   format: 'esm',
   target: 'node22.13',
+  define: {
+    DAEMON_HOSTED_API_URL: JSON.stringify(hostedTargets.environments[deployment].baseUrl),
+  },
   alias: {
     electron: join(root, 'src/daemon/electron-stub.ts'),
     // Its UMD build shadows require, leaving relative imports outside the bundle.

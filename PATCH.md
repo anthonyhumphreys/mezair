@@ -997,6 +997,11 @@ Managed Tunnel DNS reconciliation must restore proxied CNAMEs even when the
 tunnel target already matches; successful allocation cannot leave DNS-only ingress.
 WorkOS staging has public signup and its waitlist disabled for internal testing;
 production retains waitlist approval.
+Headless `sign-in` defaults to the production hosted API in standalone and
+release builds. Staging builds use the staging target. An explicit `--api-url`
+overrides the default. Authorize against that same discovered backend even
+when an expired session left a different backend active. Code-based
+enrollment still requires its own URL.
 Desktop uses device authorization when the reviewed backend advertises it for
 the WorkOS AuthKit issuer. Keep the complete browser verification URL in main,
 bind enrollment to the reviewed backend, and preserve opt-in for Sync and Mesh.

@@ -17,9 +17,9 @@ export function DeviceSignInGuidance() {
         <p>
           <span className="font-medium">Headless:</span> Run{" "}
           <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
-            mezair-daemon sign-in --api-url https://&lt;backend&gt;
+            mezair-daemon sign-in
           </code>{" "}
-          on the host, then complete sign-in in a browser on another device.
+          on the host with Mezair 0.8.31 or later, then finish in a browser on another device.
         </p>
         <p className="text-muted-foreground">
           New hosted accounts use automatic connection by default. A trusted device must be online

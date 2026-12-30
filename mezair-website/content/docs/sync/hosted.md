@@ -29,8 +29,11 @@ without paying Mezair. Your infrastructure provider bills you directly.
   device, and enter the displayed code.
 
 ```sh
-mezair-daemon sign-in --api-url https://<backend>
+mezair-daemon sign-in
 ```
+
+Version 0.8.31 and later use Mezair hosting by default. For a different
+WorkOS backend, add `--api-url https://sync.example.com`.
 
 After signing in, run `mezair-daemon run` to start the host. Add `--worker`
 to sign-in only if you want that machine to accept Mesh jobs.

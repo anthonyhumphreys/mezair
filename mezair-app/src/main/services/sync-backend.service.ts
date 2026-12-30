@@ -206,6 +206,22 @@ export function pinBackend(input: PinBackendInput): SyncBackendRecord {
   return mapRecord(row);
 }
 
+/** Select a discovered service for a signed-out daemon without enabling Sync. */
+export function pinBackendForSignIn(input: PinBackendInput): void {
+  const db = getDb();
+  db.transaction(() => {
+    const selected = pinBackend(input);
+    // A rejected refresh can leave another backend active. The runtime prefers
+    // the active row, then the newest pin, so preserve the old row's timestamp.
+    db.prepare("UPDATE sync_backends SET state = 'paused' WHERE state = 'active' AND id <> ?").run(
+      selected.id,
+    );
+    if (getBackendStatus().backendId !== selected.id) {
+      throw new Error('Could not select the requested backend for sign-in.');
+    }
+  })();
+}
+
 /** Activates one backend, pausing any previously active row. */
 export function activateBackend(id: string): SyncBackendRecord {
   const run = getDb().transaction((): SyncBackendRecord => {

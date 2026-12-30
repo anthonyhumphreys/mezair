@@ -108,11 +108,20 @@ export function selectedModel(settings: ChatSettings, provider?: MobileProviderO
     : undefined;
 }
 
+// A failed Antigravity CLI probe may temporarily leave only Auto in the list.
+// Preserve the choice on screen and ask before changing the outgoing model.
+export function missingAntigravityModel(settings: ChatSettings, provider?: MobileProviderOption) {
+  return provider?.id === 'agy' && settings.model && !selectedModel(settings, provider)
+    ? settings.model
+    : undefined;
+}
+
 // A refreshed catalogue can retire a draft's choice. A running thread owns its selection.
 export function settingsForStart(
   settings: ChatSettings,
   provider?: MobileProviderOption,
 ): ChatSettings {
+  if (provider?.id === 'agy') return settings;
   return settings.model && provider?.available && !selectedModel(settings, provider)
     ? { ...settings, model: undefined, reasoningEffort: undefined }
     : settings;
@@ -154,6 +163,8 @@ export function chatRequestOptions(
     throw new Error(
       `${provider.label} supports Build only. Select Build or choose a different agent.`,
     );
+  if (missingAntigravityModel(settings, provider))
+    throw new Error('That Antigravity model is unavailable. Refresh or choose another model.');
   // A legacy host may omit an active thread's model. Don't silently switch it.
   if (context === 'thread' && !settings.model && !settings.reasoningEffort)
     return { provider: provider.id, collaborationMode };

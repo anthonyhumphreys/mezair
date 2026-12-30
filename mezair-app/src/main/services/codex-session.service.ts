@@ -168,7 +168,11 @@ const DEVIN_AUTH_METHOD = 'devin-browser';
 type SessionStartOptions = ChatStartOptions & {
   companionConfirmation?: CompanionWorkspaceConfirmation;
 };
-type TurnOptions = ChatSendOptions & { companion?: boolean };
+type TurnOptions = ChatSendOptions & {
+  companion?: boolean;
+  /** In-process only. A queued phone prompt is still waiting for its own ACP checks. */
+  onQueuedDispatch?: () => void;
+};
 
 interface ManagedSession {
   companionReply?: CompanionReply;
@@ -347,6 +351,8 @@ const pendingUserTurnRequests = new Map<string, PendingUserTurnRequest>();
 const pendingAccessTransitions = new Map<string, () => void>();
 const threadAccessRevisions = new Map<string, number>();
 const PROVIDER_RESPONSE_TIMEOUT_MS = 15_000;
+// Live phone sends time out after 12s over LAN and 15s over Mesh. Leave time for the reply.
+const COMPANION_AGY_CONFIRMATION_MS = 10_000;
 
 export interface CodexEventSubscription {
   sessionId: string;
@@ -1063,6 +1069,10 @@ export async function sendMessage(
     (session.provider === 'agy' && session.agyPromptRequestId)
   )
     throw new Error('This session already has a send in progress. Queue a follow-up instead.');
+  const confirmationDeadline =
+    session.provider === 'agy' && options?.companion
+      ? Date.now() + COMPANION_AGY_CONFIRMATION_MS
+      : undefined;
   session.preparingSend = true;
   if (isLocalChatOnlyProvider(session.provider)) session.desktopCancelling = false;
   try {
@@ -1242,24 +1252,34 @@ export async function sendMessage(
           if (acpModel) {
             // A lost or rejected acknowledgement can still leave the CLI on a different model.
             if (session.provider === 'agy') session.agyModelOverridden = true;
-            await sendProviderRequestAndWait(session, 'session/set_config_option', {
-              sessionId: session.threadId,
-              configId: 'model',
-              value: acpModel,
-            });
+            await sendProviderRequestAndWait(
+              session,
+              'session/set_config_option',
+              {
+                sessionId: session.threadId,
+                configId: 'model',
+                value: acpModel,
+              },
+              confirmationDeadline,
+            );
           }
           assertSessionActive(session);
           if (session.provider === 'agy') session.agyModelOverridden = model !== 'auto';
-          session.model = model;
+          else session.model = model;
         };
         // Claude checks Auto eligibility against the currently selected model.
         const modelFirst = session.provider === 'claude' && acpModeId === 'auto';
         if (modelFirst) await applyModel();
-        await sendProviderRequestAndWait(session, 'session/set_mode', {
-          sessionId: session.threadId,
-          // Restored Antigravity sessions can retain an auto-approval mode.
-          modeId: session.provider === 'agy' ? 'default' : acpModeId,
-        });
+        await sendProviderRequestAndWait(
+          session,
+          'session/set_mode',
+          {
+            sessionId: session.threadId,
+            // Restored Antigravity sessions can retain an auto-approval mode.
+            modeId: session.provider === 'agy' ? 'default' : acpModeId,
+          },
+          confirmationDeadline,
+        );
         if (isLocalChatOnlyProvider(session.provider) && session.desktopCancelling)
           throw new Error(
             `${agentProviderLabel(session.provider)} prompt was cancelled before it started.`,
@@ -1271,6 +1291,8 @@ export async function sendMessage(
           throw new Error(
             `${agentProviderLabel(session.provider)} was stopped before the prompt started.`,
           );
+        if (confirmationDeadline !== undefined && Date.now() >= confirmationDeadline)
+          throw new Error('Antigravity confirmation timed out. Send again.');
         sendFollowUpAwareProviderRequest(
           session,
           'session/prompt',
@@ -1283,6 +1305,7 @@ export async function sendMessage(
           },
           followUpTracking,
         );
+        if (session.provider === 'agy') session.model = model;
         session.acpSystemPromptDelivered = true;
         session.continuationContext = undefined;
         session.continuationNeedsRefresh = false;
@@ -1394,15 +1417,18 @@ async function sendProviderRequestAndWait(
   session: ManagedSession,
   method: string,
   params: Record<string, unknown>,
+  deadline?: number,
 ): Promise<unknown> {
   assertSessionActive(session);
+  const timeoutMs = deadline === undefined ? PROVIDER_RESPONSE_TIMEOUT_MS : deadline - Date.now();
+  if (timeoutMs <= 0) throw new Error('Antigravity confirmation timed out. Send again.');
   const requestId = randomUUID();
   const key = buildPendingRequestKey(session.id, requestId);
   const response = new Promise<unknown>((resolve, reject) => {
     const timeout = setTimeout(() => {
       pendingProviderResponses.delete(key);
       reject(new Error(`${acpProcessLabel(session.provider)} did not acknowledge ${method}.`));
-    }, PROVIDER_RESPONSE_TIMEOUT_MS);
+    }, timeoutMs);
     pendingProviderResponses.set(key, {
       expectedAgyModel:
         session.provider === 'agy' &&
@@ -3177,6 +3203,14 @@ async function flushPendingFollowUp(session: ManagedSession): Promise<boolean> {
         : undefined,
     );
     if (next.tracked && receipt?.result?.status !== 'failed') {
+      if (next.options?.onQueuedDispatch) {
+        try {
+          next.options.onQueuedDispatch();
+        } catch (error) {
+          // The provider already received this task. Never report it as safe to resend.
+          console.error('[Companion] Could not save the dispatched follow-up:', error);
+        }
+      }
       if (receipt) {
         setFollowUpResult(
           session.id,

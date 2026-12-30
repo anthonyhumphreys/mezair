@@ -90,6 +90,7 @@ vi.mock('../codex-session.service.js', () => ({
   followUpTurn: vi.fn(async () => ({ status: 'queued' })),
   getCodexSession: vi.fn(),
   getCodexSessionModel: vi.fn(() => null),
+  hasActiveThreadSession: vi.fn(() => false),
   interruptTurn: vi.fn(),
   listActiveCodexSessions: vi.fn(() => []),
   listPendingApprovalRequests: vi.fn(() => []),
@@ -561,6 +562,7 @@ describe('companion task start and continuation', () => {
       codexMode: 'full-access',
     } as ReturnType<typeof getSettings>);
     vi.mocked(getWorkspace).mockReturnValue(workspace);
+    vi.mocked(listCompanionProviders).mockReturnValue([]);
     vi.mocked(createChatThread).mockReturnValue(thread);
     vi.mocked(getChatThread).mockReturnValue(thread);
     vi.mocked(getChatThreadAccessCeiling).mockReturnValue('on-request');
@@ -761,9 +763,9 @@ describe('companion task start and continuation', () => {
     expect(saveChatEntry).not.toHaveBeenCalled();
   });
 
-  it('passes an advertised Antigravity model from a phone to the Desktop turn', async () => {
+  function offerAntigravity() {
     const model = 'gemini-helium-medium';
-    vi.mocked(listCompanionProviders).mockReturnValueOnce([
+    vi.mocked(listCompanionProviders).mockReturnValue([
       {
         id: 'agy',
         label: 'Antigravity',
@@ -773,7 +775,71 @@ describe('companion task start and continuation', () => {
         reasoningEfforts: [],
       },
     ]);
+    return model;
+  }
+
+  it.each(['new', 'handoff', 'live'] as const)(
+    'does not save a rejected Antigravity send or replace the binding (%s)',
+    async (route) => {
+      const model = offerAntigravity();
+      if (route === 'live') sessions = [live({ provider: 'agy' })];
+      if (route === 'handoff') {
+        sessions = [live()];
+        vi.mocked(getChatThreadProviderBinding).mockReturnValue({
+          provider: 'codex',
+          providerThreadId: 'original',
+        });
+      }
+      vi.mocked(sendMessage).mockRejectedValueOnce(new Error('Model not confirmed'));
+      await expect(
+        startMobileWorkflow({
+          threadId: route === 'new' ? undefined : thread.id,
+          message: 'Do this once',
+          provider: 'agy',
+          model,
+        }),
+      ).rejects.toThrow('Model not confirmed');
+      expect(createChatSession).not.toHaveBeenCalled();
+      expect(saveChatEntry).not.toHaveBeenCalled();
+      expect(updateChatThread).not.toHaveBeenCalled();
+      expect(desktopWindow.send).not.toHaveBeenCalled();
+      if (route === 'new') expect(deleteChatThread).toHaveBeenCalledWith(thread.id);
+      else expect(deleteChatThread).not.toHaveBeenCalled();
+      if (route === 'live') expect(stopSessionAndWait).not.toHaveBeenCalled();
+      else expect(stopSessionAndWait).toHaveBeenCalledWith('new-session');
+    },
+  );
+
+  it('keeps a queued Antigravity selection pending until its own prompt is sent', async () => {
+    sessions = [live({ provider: 'agy', status: 'busy' })];
+    const model = offerAntigravity();
+    await startMobileWorkflow({ threadId: thread.id, message: 'Next', model });
+    const [request, options] = vi.mocked(followUpTurn).mock.calls[0];
+    expect(saveChatEntry).not.toHaveBeenCalled();
+    expect(updateChatThread).not.toHaveBeenCalled();
+    options?.onQueuedDispatch?.();
+    expect(vi.mocked(saveChatEntry).mock.calls[0]?.[3]).toMatchObject({
+      id: request.requestId,
+      content: 'Next',
+    });
+    expect(updateChatThread).toHaveBeenCalledWith(thread.id, {
+      modelSelection: { provider: 'agy', model },
+    });
+  });
+
+  it('passes an advertised Antigravity model from a phone to the Desktop turn', async () => {
+    const model = offerAntigravity();
+    vi.mocked(sendMessage).mockImplementationOnce(async () => {
+      expect(createChatSession).not.toHaveBeenCalled();
+      expect(saveChatEntry).not.toHaveBeenCalled();
+      expect(updateChatThread).not.toHaveBeenCalled();
+    });
     await startMobileWorkflow({ message: 'Hello', provider: 'agy', model });
+    expect(createChatSession).toHaveBeenCalledOnce();
+    expect(saveChatEntry).toHaveBeenCalledOnce();
+    expect(updateChatThread).toHaveBeenCalledWith(thread.id, {
+      modelSelection: { provider: 'agy', model },
+    });
     expect(startSession).toHaveBeenCalledWith(
       ['/tmp/mezair'],
       ['repo-1'],

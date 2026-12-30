@@ -10,6 +10,7 @@ import {
   effectiveProvider,
   followThread,
   selectedRepoIds,
+  settingsForStart,
   sendRoute,
   threadModel,
   threadSettings,
@@ -81,6 +82,22 @@ test('sends the exact Antigravity variant on start and resume without a separate
   const selection = { provider: 'agy', collaborationMode: 'default', model };
   for (const context of ['start', 'thread']) {
     assert.deepEqual(chatRequestOptions({ ...selection, reasoningEffort: 'high' }, agy, context), selection);
+  }
+});
+
+test('preserves a missing Antigravity choice across refresh and blocks fallback until reselected', () => {
+  const model = 'gemini-helium-high';
+  const missing = option('agy', { models: [{ id: 'auto' }] });
+  const refreshed = option('agy', { models: [...missing.models, { id: model }] });
+  const choice = { provider: 'agy', collaborationMode: 'default', model };
+  const current = threadSettings({ collaborationMode: 'default' }, choice);
+  assert.deepEqual(settingsForStart(choice, missing), choice);
+  for (const context of ['start', 'thread']) {
+    for (const draft of [choice, current]) {
+      assert.throws(() => chatRequestOptions(draft, missing, context), /Refresh.*choose/i);
+      assert.deepEqual(chatRequestOptions(draft, refreshed, context), choice);
+      assert.equal(chatRequestOptions({ ...draft, model: 'auto' }, missing, context).model, 'auto');
+    }
   }
 });
 

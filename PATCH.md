@@ -1207,6 +1207,10 @@ and reserve secret input for Desktop. Limit mobile grants to individual, current
 low-risk commands and verified calls to Mezair’s question tool. Keep both
 out of watch and driving approvals. Asking and answering are separate.
 
+Keep unavailable Antigravity choices visible until refreshed or replaced.
+Commit a phone's Antigravity message, provider binding and model only after
+confirmed dispatch, including queued sends.
+
 Ask on the initiating device before trusting a Muse checkout or opening a
 writable interactive Codex project with no recorded trust choice. Codex can
 persist trust at the main repository for a linked worktree. Honor existing

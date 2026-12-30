@@ -1775,6 +1775,74 @@ describe('Antigravity ACP', () => {
     expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
   });
 
+  it('shares a deadline across both phone confirmations and ignores a late model reply', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await openWithModels(proc);
+    vi.useFakeTimers();
+    try {
+      const sending = expect(
+        sendMessage(session.id, 'phone', [], { companion: true }),
+      ).rejects.toThrow(/did not acknowledge|timed out/);
+      await vi.advanceTimersByTimeAsync(8_000);
+      const mode = writtenRequests(proc, 'session/set_mode')[0];
+      emit(proc, { jsonrpc: '2.0', id: mode.id, result: {} });
+      await vi.advanceTimersByTimeAsync(3_000);
+      const change = writtenRequests(proc, 'session/set_config_option')[0];
+      await sending;
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: change.id,
+        result: configuration('gemini-4-hydrogen', 'medium'),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])(
+    'only commits queued phone work on confirmed dispatch (accepted=%s)',
+    async (accepted) => {
+      const proc = createFakeAcpProcess();
+      const session = await openWithModels(proc);
+      const first = sendMessage(session.id, 'first', [], { model: 'auto' });
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      await first;
+      const onQueuedDispatch = vi.fn();
+      const request = {
+        sessionId: session.id,
+        requestId: 'phone-2',
+        intent: 'queue' as const,
+        message: 'second',
+      };
+      const queued = await followUpTurn(request, {
+        model: variant,
+        companion: true,
+        onQueuedDispatch,
+      });
+      expect(queued.status).toBe('queued');
+      const firstPrompt = writtenRequests(proc, 'session/prompt')[0];
+      emit(proc, { jsonrpc: '2.0', id: firstPrompt.id, result: { stopReason: 'end_turn' } });
+      await vi.waitFor(() => expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(2));
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      const change = writtenRequests(proc, 'session/set_config_option')[0];
+      expect(onQueuedDispatch).not.toHaveBeenCalled();
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: change.id,
+        result: configuration('gemini-4-hydrogen', accepted ? 'medium' : 'low'),
+      });
+      await vi.waitFor(async () =>
+        expect(await followUpTurn(request)).toMatchObject({
+          status: accepted ? 'delivered' : 'failed',
+        }),
+      );
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(accepted ? 2 : 1);
+      expect(onQueuedDispatch).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    },
+  );
+
   it('honours cancellation while the model confirmation is pending', async () => {
     const proc = createFakeAcpProcess();
     const session = await openWithModels(proc);

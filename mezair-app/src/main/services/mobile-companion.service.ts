@@ -86,6 +86,7 @@ import {
   followUpTurn,
   getCodexSession,
   getCodexSessionModel,
+  hasActiveThreadSession,
   interruptTurn,
   listActiveCodexSessions,
   listPendingApprovalRequests,
@@ -3460,7 +3461,8 @@ async function sendMobileMessage(
       throw new Error('The thread changed during upload. Refresh and send again.');
     assertCodexSessionScope(targetSessionId);
   }
-  if (thread) {
+  const saveMessage = () => {
+    if (!thread) return;
     saveCompanionMessage(threadId, session.repoId ?? null, session, {
       id: messageId,
       role: 'user',
@@ -3471,12 +3473,36 @@ async function sendMobileMessage(
       sessionId: targetSessionId,
       threadId,
     });
-  }
+  };
   const options = {
     collaborationMode: input.collaborationMode,
     companion: true,
     reasoningEffort: companionEffort(input, thread, session.provider),
     model: companionModel(session.provider, input.model, getCodexSessionModel(targetSessionId)),
+  };
+  // AGY can reject the model just before dispatch, even for a previously queued turn.
+  const defer = session.provider === 'agy';
+  if (!defer) saveMessage();
+  const commit = () => {
+    if (defer) saveMessage();
+    if (thread && session.provider && (input.model?.trim() || input.reasoningEffort))
+      saveThreadModel(threadId, targetSessionId, {
+        provider: session.provider,
+        model:
+          input.model?.trim() ||
+          savedSelection(thread, session.provider)?.model ||
+          options.model ||
+          getCodexSessionModel(targetSessionId) ||
+          undefined,
+        reasoningEffort: options.reasoningEffort,
+      });
+    pushCompanionNotification(
+      'sessions',
+      'Session updated',
+      'A companion message was sent to an active session.',
+      'mobile',
+    );
+    emitCompanionEvent('sessions');
   };
   // A second prompt must not compete with the running turn: guide Codex, queue the others.
   // A plan needs a turn of its own, because guidance runs with the current turn's access.
@@ -3493,32 +3519,15 @@ async function sendMobileMessage(
         message: message.trim(),
         attachments,
       },
-      options,
+      defer ? { ...options, onQueuedDispatch: commit } : options,
     );
     if (result.status === 'failed')
       throw new Error(result.error ?? 'The running agent could not accept this message.');
+    if (defer && result.status === 'queued') return;
   } else {
     await sendMessage(targetSessionId, message.trim(), attachments, options);
   }
-  // Desktop reopens the thread on whatever the companion last chose for it.
-  if (thread && session.provider && (input.model?.trim() || input.reasoningEffort))
-    saveThreadModel(threadId, targetSessionId, {
-      provider: session.provider,
-      model:
-        input.model?.trim() ||
-        savedSelection(thread, session.provider)?.model ||
-        options.model ||
-        getCodexSessionModel(targetSessionId) ||
-        undefined,
-      reasoningEffort: options.reasoningEffort,
-    });
-  pushCompanionNotification(
-    'sessions',
-    'Session updated',
-    'A companion message was sent to an active session.',
-    'mobile',
-  );
-  emitCompanionEvent('sessions');
+  commit();
 }
 
 export async function startMobileWorkflow(
@@ -3802,9 +3811,28 @@ async function runMobileTurn(turn: {
   input: MobileStartChatInput;
 }): Promise<MobileStartChatResult> {
   const { thread, session, message, attachments, input } = turn;
-  if (exceedsThreadAccess(session, thread.id)) {
+  const reasoningEffort = companionEffort(input, thread, session.provider);
+  const dispatch = () =>
+    sendMessage(session.id, message, attachments, {
+      collaborationMode: input.collaborationMode,
+      companion: true,
+      reasoningEffort,
+      model: turn.model,
+    });
+  // createChatSession replaces the native binding. Keep the previous one until AGY has
+  // confirmed the exact variant and accepted the prompt write, before any output can arrive.
+  const defer = session.provider === 'agy';
+  try {
+    if (exceedsThreadAccess(session, thread.id))
+      throw new Error('Access changed on your computer while this was starting. Send it again.');
+    if (defer) await dispatch();
+  } catch (error) {
     await stopSessionAndWait(session.id);
-    throw new Error('Access changed on your computer while this was starting. Send it again.');
+    if (input.threadId === undefined && !hasActiveThreadSession(thread.id)) {
+      const current = getChatThread(thread.id);
+      if (current && !current.checkoutLocked && !current.messageCount) deleteChatThread(thread.id);
+    }
+    throw error;
   }
   const repoId = thread.repoIds[0] ?? null;
   createChatSession(
@@ -3815,7 +3843,8 @@ async function runMobileTurn(turn: {
     session.providerThreadId ?? null,
     session.provider,
   );
-  saveCompanionMessage(thread.id, repoId, session, {
+  const active = defer ? (getCodexSession(session.id) ?? session) : session;
+  saveCompanionMessage(thread.id, repoId, active, {
     id: randomUUID(),
     role: 'user',
     content: message,
@@ -3825,19 +3854,13 @@ async function runMobileTurn(turn: {
     sessionId: session.id,
     threadId: thread.id,
   });
-  const reasoningEffort = companionEffort(input, thread, session.provider);
   if (session.provider)
     saveThreadModel(thread.id, session.id, {
       provider: session.provider,
       model: getCodexSessionModel(session.id) ?? turn.model,
       reasoningEffort,
     });
-  await sendMessage(session.id, message, attachments, {
-    collaborationMode: input.collaborationMode,
-    companion: true,
-    reasoningEffort,
-    model: turn.model,
-  });
+  if (!defer) await dispatch();
   pushCompanionNotification(
     'sessions',
     'Workflow started',
@@ -3845,7 +3868,7 @@ async function runMobileTurn(turn: {
     'mobile',
   );
   emitCompanionEvent('sessions');
-  return mobileStartResult(thread.id, session, message);
+  return mobileStartResult(thread.id, active, message);
 }
 
 function mobileStartResult(

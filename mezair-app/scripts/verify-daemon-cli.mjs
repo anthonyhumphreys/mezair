@@ -8,6 +8,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import hostedTargets from '../cloud/backend/hosted-targets.ci.json' with { type: 'json' };
 
 const cli = resolve(process.argv[2] ?? 'dist-daemon/mezair-daemon.mjs');
 const home = mkdtempSync(join(tmpdir(), 'mezair-daemon-cli-'));
@@ -27,6 +28,13 @@ function invoke(args, expected = 0) {
   return result;
 }
 try {
+  const deployment = (process.env.MEZAIR_DEPLOYMENT_ENV ?? 'production').trim().toLowerCase();
+  const signInHelp = invoke(['sign-in', '--help']).stdout;
+  assert.ok(signInHelp.includes('mezair-daemon sign-in [--api-url <url>] [--worker]'));
+  assert.ok(signInHelp.includes(hostedTargets.environments[deployment].baseUrl));
+  assert.match(invoke(['sign-in', '--api-url'], 1).stderr, /--api-url requires a URL/);
+  console.log('PASS Sign-in advertises the hosted default and rejects a missing override value');
+
   const status = () => JSON.parse(invoke(['status', '--json']).stdout);
   assert.equal(status().auth.state, 'signed-out');
   db = new Database(join(data, 'mezair.db'), { fileMustExist: true });

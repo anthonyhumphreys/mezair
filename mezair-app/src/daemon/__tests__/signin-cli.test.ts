@@ -42,34 +42,42 @@ function flow(overrides: Partial<SignInDeviceFlow> = {}): SignInDeviceFlow {
 }
 
 describe('daemon sign-in command parsing', () => {
-  it('requires an API URL and accepts an explicit worker opt-in', () => {
-    expect(parseSignInCommand(['--api-url', 'https://sync.example', '--worker'])).toEqual({
+  const hosted = 'https://hosted.example';
+
+  it('uses the hosted backend by default and keeps worker execution opt-in', () => {
+    expect(parseSignInCommand([], hosted)).toEqual({ apiUrl: hosted, worker: false });
+    expect(parseSignInCommand(['--worker'], hosted)).toEqual({ apiUrl: hosted, worker: true });
+  });
+
+  it('uses an explicit API URL instead of the hosted backend in either flag order', () => {
+    expect(parseSignInCommand(['--api-url', 'https://sync.example', '--worker'], hosted)).toEqual({
       apiUrl: 'https://sync.example',
       worker: true,
     });
-    expect(parseSignInCommand(['--worker', '--api-url', 'https://sync.example'])).toEqual({
+    expect(parseSignInCommand(['--worker', '--api-url', 'https://sync.example'], hosted)).toEqual({
       apiUrl: 'https://sync.example',
       worker: true,
     });
   });
 
   it('rejects missing values, duplicate flags, positional values, and secret-like options', () => {
-    expect(() => parseSignInCommand([])).toThrow('requires --api-url <url>');
-    expect(() => parseSignInCommand(['--api-url'])).toThrow('requires --api-url <url>');
+    expect(() => parseSignInCommand(['--api-url'], hosted)).toThrow('requires a URL');
+    expect(() => parseSignInCommand(['--api-url', ''], hosted)).toThrow('requires a URL');
+    expect(() => parseSignInCommand(['--api-url', '--worker'], hosted)).toThrow('requires a URL');
     expect(() =>
-      parseSignInCommand(['--api-url', 'https://sync.example', '--api-url', 'x']),
+      parseSignInCommand(['--api-url', 'https://sync.example', '--api-url', 'x'], hosted),
     ).toThrow('one --api-url');
-    expect(() => parseSignInCommand(['--api-url', 'https://sync.example', 'DEVICE-CODE'])).toThrow(
-      'unknown sign-in option',
-    );
     expect(() =>
-      parseSignInCommand(['--api-url', 'https://sync.example', '--device-code', 'secret']),
+      parseSignInCommand(['--api-url', 'https://sync.example', 'DEVICE-CODE'], hosted),
     ).toThrow('unknown sign-in option');
-    expect(() => parseSignInCommand(['--api-url', 'https://sync.example/?token=private'])).toThrow(
-      'must not embed credentials, a query, or a fragment',
-    );
     expect(() =>
-      parseSignInCommand(['--api-url', 'https://sync.example/?token=private']),
+      parseSignInCommand(['--api-url', 'https://sync.example', '--device-code', 'secret'], hosted),
+    ).toThrow('unknown sign-in option');
+    expect(() =>
+      parseSignInCommand(['--api-url', 'https://sync.example/?token=private'], hosted),
+    ).toThrow('must not embed credentials, a query, or a fragment');
+    expect(() =>
+      parseSignInCommand(['--api-url', 'https://sync.example/?token=private'], hosted),
     ).not.toThrowError(expect.stringContaining('private'));
   });
 });

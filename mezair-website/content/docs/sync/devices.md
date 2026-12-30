@@ -55,11 +55,11 @@ this device** after reviewing what Sync will upload. New workspaces remain
 Local unless you choose Sync; repository contents and local checkouts are
 not copied. Running Mesh jobs on this device needs its separate opt-in.
 
-For a hosted headless machine, run this on the host and complete WorkOS device
-authorization in a browser on another device:
+On a headless host running Mezair 0.8.31 or later, sign in to Mezair hosting
+and complete WorkOS device authorization in a browser on another device.
 
 ```sh
-mezair-daemon sign-in --api-url https://<backend>
+mezair-daemon sign-in
 mezair-daemon security status
 ```
 

@@ -504,13 +504,17 @@ try {
   );
   const previous = git('-C', 'seed', 'rev-parse', 'HEAD').toString().trim();
   await writeFile(join(scratch, 'seed', 'source-canary.txt'), privateSource);
+  await writeFile(join(scratch, 'seed', 'mesh-fixture.expected.txt'), privateSource);
   await writeFile(
     join(scratch, 'seed', 'mesh-fixture.test.mjs'),
     [
       "import { test } from 'node:test';",
       "import assert from 'node:assert/strict';",
       "import { readFileSync } from 'node:fs';",
-      `test('received the approved source', () => assert.equal(readFileSync('source-canary.txt', 'utf8'), ${JSON.stringify(privateSource)}));`,
+      "test('received the approved source', () => {",
+      "  const expected = readFileSync('mesh-fixture.expected.txt', 'utf8');",
+      "  assert.equal(readFileSync('source-canary.txt', 'utf8'), expected);",
+      '});',
     ].join('\n'),
   );
   await writeFile(join(scratch, 'seed', 'multi-window.bin'), randomBytes(480 * 1024));

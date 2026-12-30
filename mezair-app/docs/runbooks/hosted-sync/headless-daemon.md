@@ -15,7 +15,7 @@ modules are unavailable, npm also needs Python and a C++ toolchain. This
 example uses the GitHub CLI and a user-owned prefix on macOS or Linux.
 
 ```sh
-version=0.8.12  # replace with the release you selected
+version=0.8.31  # replace with the release you selected
 archive="mezair-daemon-$version.tgz"
 gh release download "app-v$version" -R anthonyhumphreys/mezair -p "$archive" -p "$archive.sha256"
 shasum -a 256 -c "$archive.sha256" || exit 1  # or sha256sum -c on Linux
@@ -91,9 +91,11 @@ for migration, locking and backup/restore instructions.
 
 ## Sign in
 
-The hosted daemon uses WorkOS Device Authorization. It does not open a browser
-and it does not bind a loopback callback; use any browser-capable device to
-visit the verification URI printed by the command.
+From 0.8.31, `mezair-daemon sign-in` uses the Mezair-hosted API by default.
+Run `mezair-daemon sign-in --help` to see the URL for your build. To use a
+different WorkOS backend, run `mezair-daemon sign-in --api-url https://sync.example.com`.
+The daemon uses WorkOS Device Authorization. Open the verification URL it
+prints on any device with a browser.
 
 Before using this flow, the backend descriptor must advertise
 `workos-device`, and its WorkOS AuthKit application must be a public client.
@@ -105,7 +107,7 @@ provider-side setup and polling contract.
 
 ```sh
 export MEZAIR_DATA_DIR=~/.mezair-daemon   # optional; this is the default
-mezair-daemon sign-in --api-url https://<backend>
+mezair-daemon sign-in
 ```
 
 The command discovers and pins the backend, prints the verification URI and
@@ -120,7 +122,7 @@ before starting a new sign-in.
 Pass `--worker` only when this host should opt into Mesh execution:
 
 ```sh
-mezair-daemon sign-in --api-url https://<backend> --worker
+mezair-daemon sign-in --worker
 ```
 
 The worker choice is device-local and independent of authentication. Without

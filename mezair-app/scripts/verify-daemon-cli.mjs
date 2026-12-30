@@ -8,14 +8,16 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import hostedTargets from '../cloud/backend/hosted-targets.ci.json' with { type: 'json' };
+import descriptor from '../cloud/contract/fixtures/valid-descriptor.json' with { type: 'json' };
 
 const cli = resolve(process.argv[2] ?? 'dist-daemon/mezair-daemon.mjs');
 const home = mkdtempSync(join(tmpdir(), 'mezair-daemon-cli-'));
 const data = join(home, 'profile');
 const portOwner = createServer();
 let db;
-function invoke(args, expected = 0) {
-  const result = spawnSync(process.execPath, [cli, ...args], {
+function invoke(args, expected = 0, nodeArgs = []) {
+  const result = spawnSync(process.execPath, [...nodeArgs, cli, ...args], {
     cwd: home,
     env: { HOME: home, PATH: process.env.PATH, MEZAIR_DATA_DIR: data },
     encoding: 'utf8',
@@ -27,9 +29,53 @@ function invoke(args, expected = 0) {
   return result;
 }
 try {
+  const deployment = (process.env.MEZAIR_DEPLOYMENT_ENV ?? 'production').trim().toLowerCase();
+  const hosted = hostedTargets.environments[deployment].baseUrl;
+  const signInHelp = invoke(['sign-in', '--help']).stdout;
+  assert.ok(signInHelp.includes('mezair-daemon sign-in [--api-url <url>] [--worker]'));
+  assert.ok(signInHelp.includes(hosted));
+  assert.match(invoke(['sign-in', '--api-url'], 1).stderr, /--api-url requires a URL/);
+  console.log('PASS Sign-in advertises the hosted default and rejects a missing override value');
+
   const status = () => JSON.parse(invoke(['status', '--json']).stdout);
   assert.equal(status().auth.state, 'signed-out');
   db = new Database(join(data, 'mezair.db'), { fileMustExist: true });
+  // A rejected refresh can leave a signed-out profile with a different active backend.
+  // Capture discovery and the public WorkOS client ID, stopping before any real network I/O.
+  const custom = 'https://custom.example.test/prefix';
+  writeFileSync(
+    join(home, 'sign-in.mjs'),
+    `
+    globalThis.fetch = async (url, init) => {
+      if (init.method === 'GET') {
+        console.log(url);
+        const id = url.startsWith('${custom}/') ? 'custom' : 'hosted';
+        return Response.json({
+          ...${JSON.stringify(descriptor)}, deploymentId: id, authModes: ['workos-device'],
+          auth: { issuer: 'https://api.workos.com/user_management', publicClientId: 'client_' + id, scopes: ['openid'] },
+        });
+      }
+      console.log(new URLSearchParams(init.body).get('client_id'));
+      return new Response(null, { status: 400 });
+    };
+  `,
+  );
+  function checkSignIn(url, id) {
+    const args = url === hosted ? ['sign-in'] : ['sign-in', '--api-url', url];
+    const result = invoke(args, 1, ['--import', './sign-in.mjs']);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+      url + '/.well-known/mezair-backend',
+      'client_' + id,
+    ]);
+  }
+  checkSignIn(custom, 'custom');
+  db.exec("UPDATE sync_backends SET state = 'active' WHERE id = 'custom'");
+  checkSignIn(hosted, 'hosted');
+  db.exec("UPDATE sync_backends SET state = 'active' WHERE id = 'hosted'");
+  checkSignIn(custom, 'custom');
+  assert.equal(status().syncEnabled, false);
+  console.log('PASS Hosted and overridden sign-in use the discovered backend after session expiry');
+
   db.exec(`
     INSERT INTO mesh_attempts
       (id, job_id, enrollment_id, incarnation, fence, kind, state, manifest_json, created_at, updated_at)

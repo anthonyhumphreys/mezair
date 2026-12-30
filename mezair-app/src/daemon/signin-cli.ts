@@ -62,8 +62,10 @@ const DEFAULT_SIGNALS: SignInSignalSource = {
   removeListener: (signal, listener) => process.removeListener(signal, listener),
 };
 
+export const SIGN_IN_USAGE = 'mezair-daemon sign-in [--api-url <url>] [--worker]';
+
 function usageError(message: string): Error {
-  return new Error(`${message}\nUsage: mezair-daemon sign-in --api-url <url> [--worker]`);
+  return new Error(`${message}\nUsage: ${SIGN_IN_USAGE}`);
 }
 
 function validateApiUrl(value: string): void {
@@ -91,7 +93,7 @@ function validateApiUrl(value: string): void {
  * are never included in errors, so accidental token-like arguments cannot be
  * reflected back into logs.
  */
-export function parseSignInCommand(args: readonly string[]): SignInCommand {
+export function parseSignInCommand(args: readonly string[], hostedApiUrl: string): SignInCommand {
   let apiUrl: string | undefined;
   let worker = false;
 
@@ -101,7 +103,7 @@ export function parseSignInCommand(args: readonly string[]): SignInCommand {
       if (apiUrl !== undefined) throw usageError('sign-in accepts one --api-url <url>');
       const value = args[index + 1];
       if (value === undefined || value.startsWith('--') || value.length === 0) {
-        throw usageError('sign-in requires --api-url <url>');
+        throw usageError('sign-in --api-url requires a URL');
       }
       apiUrl = value;
       index += 1;
@@ -112,13 +114,10 @@ export function parseSignInCommand(args: readonly string[]): SignInCommand {
       worker = true;
       continue;
     }
-    if (token === '--help' || token === '-h') {
-      throw usageError('sign-in requires --api-url <url>');
-    }
     throw usageError('unknown sign-in option');
   }
 
-  if (apiUrl === undefined) throw usageError('sign-in requires --api-url <url>');
+  apiUrl ??= hostedApiUrl;
   validateApiUrl(apiUrl);
   return { apiUrl, worker };
 }

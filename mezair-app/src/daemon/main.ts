@@ -24,6 +24,7 @@ import {
   getBackendStatus,
   listBackends,
   pinBackend,
+  pinBackendForSignIn,
 } from '../main/services/sync-backend.service.js';
 import {
   activeSyncScope,
@@ -80,7 +81,7 @@ import {
   selectDevice,
   type SecurityCommand,
 } from './security-cli.js';
-import { parseSignInCommand, runSignIn } from './signin-cli.js';
+import { parseSignInCommand, runSignIn, SIGN_IN_USAGE } from './signin-cli.js';
 import { parseEphemeralEnvironmentEnrollmentCommand } from './enroll-cli.js';
 import { parseVaultCommand, readVaultPassphraseFromStdin } from './vault-cli.js';
 import {
@@ -93,6 +94,8 @@ import {
   getCredentialStorageStatus,
   migrateSavedCredentials,
 } from '../main/services/credential-storage.service.js';
+
+declare const DAEMON_HOSTED_API_URL: string;
 
 const DATA_DIR = app.getPath('userData');
 const CONFIG_PATH = join(DATA_DIR, 'daemon.json');
@@ -154,7 +157,7 @@ function usage(exitCode = 1): never {
   mezair-daemon --version
   mezair-daemon enroll --api-url <url> (--code <code> | --pair <payload>) [--worker]
   mezair-daemon enroll-environment --api-url <url> --code <ephemeral-code> --worker
-  mezair-daemon sign-in --api-url <url> [--worker]
+  ${SIGN_IN_USAGE}
   mezair-daemon run
   mezair-daemon run --vault-passphrase-stdin
   mezair-daemon vault status
@@ -187,6 +190,7 @@ function usage(exitCode = 1): never {
   mezair-daemon policy forget <enrollmentId>
   mezair-daemon policy default-tier <observe|approve|steer|denied|pending>
 
+Sign-in defaults to Mezair (${DAEMON_HOSTED_API_URL}). Use --api-url to override it.
 Hosted WorkOS backends require sign-in; the CLI enroll --code/--pair
 path is for compatible self-hosted backends. Internal ephemeral environment
 enrollment uses enroll-environment; the backend verifies that the single-use
@@ -297,7 +301,7 @@ async function cmdEnrollEnvironment(args: readonly string[]): Promise<void> {
  * `run`. The worker flag only records an explicit device-local opt-in.
  */
 async function cmdSignIn(args: readonly string[]): Promise<void> {
-  const command = parseSignInCommand(args);
+  const command = parseSignInCommand(args, DAEMON_HOSTED_API_URL);
   boot();
   const existingAuth = getRuntimeStatus().auth;
   if (existingAuth.state !== 'signed-out') {
@@ -309,7 +313,7 @@ async function cmdSignIn(args: readonly string[]): Promise<void> {
   const conn = await discover(command.apiUrl, {
     allowLoopbackHttp: command.apiUrl.includes('127.0.0.1') || command.apiUrl.includes('localhost'),
   });
-  pinBackend({ baseUrl: conn.baseUrl, descriptor: conn.descriptor });
+  pinBackendForSignIn({ baseUrl: conn.baseUrl, descriptor: conn.descriptor });
 
   const result = await runSignIn({
     start: (signal) => beginDeviceAuthorizationSignIn(signal, { startRuntime: false }),
@@ -393,7 +397,7 @@ function formatRuntimeStatus(status: ReturnType<typeof getRuntimeStatus>): strin
   ];
   if (status.sessionExpired) lines.push('  Session: expired; sign in again.');
   if (status.auth.state === 'signed-out') {
-    lines.push('', 'Next: sign in with `mezair-daemon sign-in --api-url <url>`.');
+    lines.push('', 'Next: sign in with `mezair-daemon sign-in`.');
   } else if (!status.syncEnabled) {
     lines.push('', 'Next: run `mezair-daemon run` to start syncing.');
   }
@@ -424,7 +428,7 @@ async function cmdSecurity(args: readonly string[]): Promise<void> {
   boot();
   try {
     if (getRuntimeStatus().auth.state !== 'signed-in') {
-      throw new Error('sign in first with `mezair-daemon sign-in --api-url <url>`.');
+      throw new Error('sign in first with `mezair-daemon sign-in`.');
     }
     await refreshSessionForOneShot();
     if (command.kind === 'devices' || command.kind === 'verify' || command.kind === 'approve') {
@@ -707,6 +711,13 @@ async function cmdPolicy(sub: string | undefined): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (
+    process.argv[2] === 'sign-in' &&
+    process.argv.length === 4 &&
+    (process.argv[3] === '--help' || process.argv[3] === '-h')
+  ) {
+    return usage(0);
+  }
   // Unlock in the process that performs the command, never in a one-shot
   // unlock process whose in-memory key would disappear immediately.
   if (hasFlag('--vault-passphrase-stdin')) {

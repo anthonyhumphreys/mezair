@@ -209,6 +209,11 @@ export function ProvidersCategory() {
     museChecking,
     museEnabled,
     refreshMuse,
+    agyEnabled,
+    agyStatus,
+    agyChecking,
+    agyStatusError,
+    refreshAgyStatus,
     llmGatewayStatus,
     setLlmGatewayStatus,
     localLlmCapabilities,
@@ -219,9 +224,6 @@ export function ProvidersCategory() {
   const [localLlmStatus, setLocalLlmStatus] = useState<TestStatus>('idle');
   const [claudeSigningIn, setClaudeSigningIn] = useState(false);
   const [devinSigningIn, setDevinSigningIn] = useState(false);
-  const [agyStatus, setAgyStatus] = useState<{ installed: boolean; version?: string } | null>(null);
-  const [agyChecking, setAgyChecking] = useState(false);
-  const [agyStatusError, setAgyStatusError] = useState(false);
   const [llmGatewayConnecting, setLlmGatewayConnecting] = useState(false);
   const llmGatewayRequestId = useRef(0);
   const [savedAgentMaxThreads, setSavedAgentMaxThreads] = useState(6);
@@ -266,23 +268,6 @@ export function ProvidersCategory() {
   useEffect(() => {
     setLocalLlmStatus('idle');
   }, [localInputs]);
-
-  const agyEnabled = enabledProviders.includes('agy');
-  const refreshAgyStatus = useCallback(async () => {
-    setAgyChecking(true);
-    setAgyStatusError(false);
-    try {
-      setAgyStatus(await window.mezair.settings.getAgyStatus());
-    } catch {
-      setAgyStatusError(true);
-    } finally {
-      setAgyChecking(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (agyEnabled) void refreshAgyStatus();
-  }, [agyEnabled, refreshAgyStatus]);
 
   const providerModels = modelOptions.filter((model) => model.provider === provider);
   const selectedModel = providerModels.find((model) => model.id === selectedModelId);
@@ -702,7 +687,9 @@ export function ProvidersCategory() {
                 : agyStatusError
                   ? 'Could not check'
                   : agyStatus?.installed
-                    ? 'Installed'
+                    ? agyStatus.models.length
+                      ? `${agyStatus.models.length} ${agyStatus.models.length === 1 ? 'model' : 'models'}`
+                      : 'Auto only'
                     : 'Not installed'
             }
             attention={agyStatusError || agyStatus?.installed === false}
@@ -711,9 +698,9 @@ export function ProvidersCategory() {
               <Button
                 variant="secondary"
                 disabled={agyChecking}
-                onClick={() => void refreshAgyStatus()}
+                onClick={() => void refreshAgyStatus(true)}
               >
-                Check Antigravity CLI
+                Refresh Antigravity models
               </Button>
               <span role="status" className="text-sm text-text-secondary">
                 {agyChecking || (!agyStatus && !agyStatusError)
@@ -725,6 +712,21 @@ export function ProvidersCategory() {
                       : 'Antigravity CLI was not detected. Install the agy CLI and check again.'}
               </span>
             </div>
+            {agyStatus?.installed &&
+              (agyStatus.models.length ? (
+                <ul
+                  aria-label="Antigravity models"
+                  className="grid gap-1 text-xs text-text-secondary sm:grid-cols-2"
+                >
+                  {agyStatus.models.map((model) => (
+                    <li key={model.id}>{model.label}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-text-secondary">
+                  No models returned by <code>agy models</code>. You can still select Auto.
+                </p>
+              ))}
             <p className="text-xs text-text-tertiary">
               Sign in from a local terminal with <code>agy acp --login</code>. Antigravity uses
               on-request tool approvals in Desktop and Companion chat.

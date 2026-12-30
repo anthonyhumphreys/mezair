@@ -3342,11 +3342,17 @@ function checkInteractiveTurn(
     throw new Error(
       `${agentProviderLabel(provider)} supports Build only. Choose a different agent for Plan.`,
     );
-  if (
-    provider === 'agy' &&
-    ((input.model?.trim() && input.model.trim() !== 'auto') || input.reasoningEffort)
-  )
-    throw new Error('Antigravity selects its own model and reasoning level.');
+  if (provider === 'agy') {
+    if (input.reasoningEffort)
+      throw new Error('Choose an Antigravity model with the desired reasoning level.');
+    const model = input.model?.trim();
+    if (model && model !== 'auto') {
+      // Reject a stale or cross-provider choice before stopping the previous agent.
+      const agy = listCompanionProviders().find((option) => option.id === 'agy');
+      if (!agy?.available || !agy.models.some((option) => option.id === model))
+        throw new Error('That Antigravity model is unavailable. Refresh the list or choose Auto.');
+    }
+  }
 }
 
 function mobileAccess(provider: AgentProvider, limit?: CodexMode): CodexMode {

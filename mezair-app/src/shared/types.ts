@@ -541,6 +541,12 @@ export interface CodexCliStatus {
   models?: CodexDetectedModel[];
 }
 
+export interface AgyCliStatus {
+  installed: boolean;
+  version?: string;
+  models: Array<{ id: string; label: string }>;
+}
+
 export interface CursorDetectedModel {
   id: string;
   label: string;

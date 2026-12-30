@@ -41,6 +41,7 @@ import {
   startSession,
   stopSessionAndWait,
 } from '../codex-session.service.js';
+import { listCompanionProviders } from '../local-agent-providers.service.js';
 import { getSettings } from '../settings.service.js';
 import { getWorkspace } from '../workspace.service.js';
 
@@ -760,7 +761,34 @@ describe('companion task start and continuation', () => {
     expect(saveChatEntry).not.toHaveBeenCalled();
   });
 
-  it('rejects a non-default Antigravity model and multiple Muse repositories before handoff', async () => {
+  it('passes an advertised Antigravity model from a phone to the Desktop turn', async () => {
+    const model = 'gemini-helium-medium';
+    vi.mocked(listCompanionProviders).mockReturnValueOnce([
+      {
+        id: 'agy',
+        label: 'Antigravity',
+        available: true,
+        defaultModel: 'auto',
+        models: [{ id: model, label: 'Gemini Helium (Medium)' }],
+        reasoningEfforts: [],
+      },
+    ]);
+    await startMobileWorkflow({ message: 'Hello', provider: 'agy', model });
+    expect(startSession).toHaveBeenCalledWith(
+      ['/tmp/mezair'],
+      ['repo-1'],
+      'coder',
+      expect.objectContaining({ provider: 'agy', model }),
+    );
+    expect(sendMessage).toHaveBeenCalledWith(
+      'new-session',
+      'Hello',
+      [],
+      expect.objectContaining({ model, reasoningEffort: undefined }),
+    );
+  });
+
+  it('rejects unknown Antigravity models, separate effort and multiple Muse repositories before handoff', async () => {
     sessions = [live()];
     await expect(
       startMobileWorkflow({
@@ -769,7 +797,15 @@ describe('companion task start and continuation', () => {
         provider: 'agy',
         model: 'codex-model',
       }),
-    ).rejects.toThrow('selects');
+    ).rejects.toThrow('Antigravity model');
+    await expect(
+      startMobileWorkflow({
+        threadId: 'thread-1',
+        message: 'Use agy',
+        provider: 'agy',
+        reasoningEffort: 'low',
+      }),
+    ).rejects.toThrow('reasoning');
     vi.mocked(getChatThread).mockReturnValue({ ...thread, repoIds: ['repo-1', 'repo-2'] });
     await expect(
       startMobileWorkflow({ threadId: 'thread-1', message: 'Use Muse', provider: 'muse' }),

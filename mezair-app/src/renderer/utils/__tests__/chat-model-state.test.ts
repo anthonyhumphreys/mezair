@@ -9,6 +9,29 @@ const claudeDefault = {
 };
 
 describe('resolveChatModelState', () => {
+  it('keeps an Antigravity thread on its CLI variant while discovery refreshes', () => {
+    const selection = { provider: 'agy' as const, model: 'gemini-4-hydrogen-low' };
+    const defaults = {
+      ...INITIAL_CHAT_MODEL_DEFAULTS,
+      enabledProviders: ['codex' as const, 'agy' as const],
+    };
+    const model = { id: selection.model, label: 'Gemini Hydrogen (Low)' };
+    const state = resolveChatModelState(selection, {
+      ...defaults,
+      agyStatus: { installed: true, models: [model] },
+    });
+    expect(state).toMatchObject({ ...selection, reasoningOptions: [] });
+    expect(state.options.filter((m) => m.provider === 'agy')).toMatchObject([
+      { id: 'auto' },
+      model,
+    ]);
+    expect(resolveChatModelState(selection, defaults)).toMatchObject(selection);
+    expect(resolveChatModelState({ provider: 'agy' }, defaults).model).toBe('auto');
+    const disabled = resolveChatModelState(selection, INITIAL_CHAT_MODEL_DEFAULTS);
+    expect(disabled).toMatchObject(selection);
+    expect(disabled.options.some((option) => option.provider === 'agy')).toBe(false);
+  });
+
   it('offers only Muse Code models and reasoning tiers from the local catalogue', () => {
     const defaults = {
       ...INITIAL_CHAT_MODEL_DEFAULTS,

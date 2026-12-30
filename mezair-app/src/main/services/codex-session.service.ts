@@ -4,6 +4,7 @@ import { validateThreadCheckouts } from './thread-checkout.service.js';
 import { listDojoPrices, recordDojoExecutionEvent } from './dojo-analytics.service.js';
 import { spawn } from 'node:child_process';
 import type { AgentProcess } from './agent-process.js';
+import { confirmsAgyModel, readAcpSessionCatalog, type AcpSessionCatalog } from './acp-models.js';
 import { MuseAgentProcess, MUSE_QUOTA_ERROR_CODE } from './muse-agent-process.js';
 import { oneTimeReview } from './companion-approval.js';
 import { confirmMuseWorkspace } from './muse-workspace.js';
@@ -222,6 +223,8 @@ interface ManagedSession {
   desktopCancelling?: boolean;
   assertLocalAccess?: () => void;
   agyPromptRequestId?: string;
+  agyCatalog?: AcpSessionCatalog;
+  agyModelOverridden?: boolean;
   /** True once session/load was sent — a failure falls back to session/new once. */
   acpResumeAttempted?: boolean;
   acpResumeFailed?: boolean;
@@ -324,6 +327,7 @@ interface PendingProviderFollowUp {
 }
 
 interface PendingProviderResponse {
+  expectedAgyModel?: string;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -360,7 +364,6 @@ export function subscribeToCodexEvents(listener: CodexEventListener): () => void
 }
 
 export function resolveSessionModel(provider: AgentProvider, configuredModel: string): string {
-  if (provider === 'agy') return 'auto';
   if (provider === 'claude') return resolveClaudeModel(configuredModel) ?? 'auto';
   if (isAcpAgentProvider(provider)) return configuredModel.trim() || 'auto';
   if (provider === 'llmgateway') return configuredModel.trim();
@@ -426,7 +429,6 @@ export function resolveAcpSessionMode(
  */
 export function resolveAcpModelValue(provider: AcpAgentProvider, model: string): string | null {
   const trimmed = model.trim();
-  if (provider === 'agy') return null;
   if (!trimmed || trimmed === 'auto') {
     return provider === 'cursor'
       ? 'default'
@@ -437,9 +439,18 @@ export function resolveAcpModelValue(provider: AcpAgentProvider, model: string):
   return trimmed;
 }
 
-function assertAntigravityModel(model?: string): void {
-  if (model?.trim() && model.trim() !== 'auto')
-    throw new Error('Antigravity uses the model selected by its CLI.');
+/** AGY rejects the literal "auto". Restore the model it chose when opening this session. */
+function antigravityModel(session: ManagedSession, model: string): string | null {
+  if (model === 'auto') {
+    if (!session.agyModelOverridden) return null;
+    if (session.agyCatalog?.defaultModel) return session.agyCatalog.defaultModel;
+    throw new Error(
+      'Antigravity did not report a default model. Reopen this chat or choose a model.',
+    );
+  }
+  if (!session.agyCatalog?.models.some((choice) => choice.id === model))
+    throw new Error('The Antigravity CLI did not offer this model. Refresh models or choose Auto.');
+  return model;
 }
 
 function acpProviderLabel(provider: ManagedSession['provider']): string {
@@ -597,7 +608,6 @@ async function startManagedSession(
     throw new Error('Choose a supported permission profile for this provider.');
   if (isLocalChatOnlyProvider(agentProvider)) {
     assertLocalChatAccess(agentProvider, mode, requestedProfile);
-    if (agentProvider === 'agy') assertAntigravityModel(options?.model);
   }
   if (agentProvider === 'muse' && (repoIds.length !== 1 || options?.scaffold))
     throw new Error('Select one local repository to chat with Muse Code.');
@@ -1119,8 +1129,8 @@ export async function sendMessage(
         options?.collaborationMode === 'plan' ? 'read-only' : mode,
         profile,
       );
-      if (session.provider === 'agy') assertAntigravityModel(options?.model);
     }
+    const agyModel = session.provider === 'agy' ? antigravityModel(session, model) : null;
     if (session.continuationNeedsRefresh && session.appThreadId)
       session.continuationContext =
         captureThreadContinuation(session.appThreadId).context || undefined;
@@ -1226,15 +1236,20 @@ export async function sendMessage(
           throw new Error(
             `${acpProviderLabel(session.provider)} does not advertise access mode ${acpModeId}. Choose another mode.`,
           );
-        const acpModel = resolveAcpModelValue(session.provider, model);
+        const acpModel =
+          session.provider === 'agy' ? agyModel : resolveAcpModelValue(session.provider, model);
         const applyModel = async () => {
-          if (acpModel)
+          if (acpModel) {
+            // A lost or rejected acknowledgement can still leave the CLI on a different model.
+            if (session.provider === 'agy') session.agyModelOverridden = true;
             await sendProviderRequestAndWait(session, 'session/set_config_option', {
               sessionId: session.threadId,
               configId: 'model',
               value: acpModel,
             });
+          }
           assertSessionActive(session);
+          if (session.provider === 'agy') session.agyModelOverridden = model !== 'auto';
           session.model = model;
         };
         // Claude checks Auto eligibility against the currently selected model.
@@ -1250,10 +1265,12 @@ export async function sendMessage(
             `${agentProviderLabel(session.provider)} prompt was cancelled before it started.`,
           );
         acceptAccess(acpModeId);
-        if (!modelFirst && session.provider !== 'agy') await applyModel();
+        if (!modelFirst) await applyModel();
         assertSessionActive(session);
-        if (session.provider === 'muse' && session.desktopCancelling)
-          throw new Error('Muse Code was stopped before the prompt started.');
+        if (isLocalChatOnlyProvider(session.provider) && session.desktopCancelling)
+          throw new Error(
+            `${agentProviderLabel(session.provider)} was stopped before the prompt started.`,
+          );
         sendFollowUpAwareProviderRequest(
           session,
           'session/prompt',
@@ -1387,6 +1404,13 @@ async function sendProviderRequestAndWait(
       reject(new Error(`${acpProcessLabel(session.provider)} did not acknowledge ${method}.`));
     }, PROVIDER_RESPONSE_TIMEOUT_MS);
     pendingProviderResponses.set(key, {
+      expectedAgyModel:
+        session.provider === 'agy' &&
+        method === 'session/set_config_option' &&
+        params.configId === 'model' &&
+        typeof params.value === 'string'
+          ? params.value
+          : undefined,
       resolve: (result) => {
         clearTimeout(timeout);
         resolve(result);
@@ -2761,14 +2785,18 @@ function filterAntigravityMessage(
       startup.method === 'session/new' &&
       typeof result?.sessionId === 'string' &&
       result.sessionId
-    )
+    ) {
+      session.agyCatalog = readAcpSessionCatalog(result);
       return { ...msg, result: { sessionId: result.sessionId } };
+    }
     if (
       startup.method === 'session/load' &&
       (result === null || (result && typeof result === 'object' && !Array.isArray(result))) &&
       (result?.sessionId === undefined || result.sessionId === startup.resumeId)
-    )
+    ) {
+      session.agyCatalog = readAcpSessionCatalog(result);
       return { ...msg, result: { sessionId: startup.resumeId } };
+    }
     failProviderStartup(
       session,
       new Error(`Antigravity sent an invalid ${startup.method} response.`),
@@ -2776,8 +2804,21 @@ function filterAntigravityMessage(
     return;
   }
   const key = buildPendingRequestKey(session.id, id);
-  if (pendingProviderResponses.has(key)) {
+  const pending = pendingProviderResponses.get(key);
+  if (pending) {
     const result = msg.result;
+    if (pending.expectedAgyModel) {
+      if (msg.error || !confirmsAgyModel(result, pending.expectedAgyModel))
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            message:
+              'Antigravity did not confirm the selected model and thinking level. Refresh models or choose Auto.',
+          },
+        };
+      return { jsonrpc: '2.0', id, result: {} };
+    }
     if (
       msg.error ||
       (result !== null &&

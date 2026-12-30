@@ -17,7 +17,7 @@ vi.mock('electron', () => ({ app: { getVersion: () => 'test' } }));
 vi.mock('../chat-persistence.service.js', () => ({ hasDesktopReportedAccess: mocks.desktop }));
 vi.mock('../automation-daemon.service.js', () => ({ isAutomationDaemonMode: mocks.daemon }));
 vi.mock('../muse-bridge.service.js', () => ({ getMuseCliStatus: mocks.muse }));
-vi.mock('../agy-bridge.service.js', () => ({ detectAgyCli: mocks.agy }));
+vi.mock('../agy-bridge.service.js', () => ({ getAgyCliStatus: mocks.agy }));
 vi.mock('../settings.service.js', () => ({ getSettings: mocks.settings }));
 vi.mock('../codex-bridge.service.js', () => ({ detectCodexCli: mocks.codex }));
 vi.mock('../cursor-bridge.service.js', () => ({ detectCursorCli: mocks.cursor }));
@@ -33,7 +33,10 @@ beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
   mocks.desktop.mockReturnValue(true);
-  mocks.agy.mockResolvedValue({ installed: true });
+  mocks.agy.mockResolvedValue({
+    installed: true,
+    models: [{ id: 'gemini-helium-high', label: 'Gemini Helium (High)', secret: 'private' }],
+  });
   mocks.muse.mockResolvedValue({
     state: 'ready',
     tierName: 'secret-tier',
@@ -219,7 +222,17 @@ describe('companion providers', () => {
         { id: 'spark', supportedReasoningEfforts: ['high'], defaultReasoningEffort: 'high' },
       ],
     });
-    expect(agy).toMatchObject({ available: true, label: 'Antigravity', models: [{ id: 'auto' }] });
+    expect(agy).toMatchObject({
+      available: true,
+      label: 'Antigravity',
+      defaultModel: 'auto',
+      reasoningEfforts: [],
+    });
+    expect(agy.models).toEqual([
+      { id: 'auto', label: 'Use CLI default' },
+      { id: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+    ]);
+    expect(mocks.agy).toHaveBeenCalledWith(true);
     expect(mocks.codex).not.toHaveBeenCalled();
     expect(mocks.muse).toHaveBeenCalledWith('test', true);
     mocks.muse.mockResolvedValue({ state: 'no-subscription', models: [] });

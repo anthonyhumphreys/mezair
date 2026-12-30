@@ -9,7 +9,8 @@ WidgetKit live snapshots, and the generated watchOS target.
 - Answer agent questions and review eligible commands in Inbox.
 - Select Muse Code or Antigravity for interactive Build chats on a connected Desktop.
   Enable the CLI under Additional providers on the computer. Muse needs an active
-  subscription and one repository. Antigravity uses its CLI-selected model.
+  subscription and one repository. Choose an Antigravity model and thinking level from the
+  variants listed by `agy models`, or use Auto for the session default.
 - Confirm new Muse checkouts and writable Codex projects on the requesting phone.
   Desktop rechecks checkout identity before launch. Tool approvals remain separate.
 - Refresh from the desktop companion event stream when available, with foreground polling fallback.

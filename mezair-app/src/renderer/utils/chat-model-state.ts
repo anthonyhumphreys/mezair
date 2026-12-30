@@ -15,6 +15,7 @@ import {
 } from '../../shared/model-selection';
 import type {
   AgentProvider,
+  AgyCliStatus,
   ClaudeCliStatus,
   CodexCliStatus,
   CursorCliStatus,
@@ -36,6 +37,7 @@ export interface ChatModelDefaults {
   devinStatus: DevinCliStatus | null;
   llmGatewayStatus: LlmGatewayStatus | null;
   claudeStatus: ClaudeCliStatus | null;
+  agyStatus?: AgyCliStatus | null;
   museStatus?: import('../../shared/muse').MuseCliStatus | null;
 }
 
@@ -51,6 +53,7 @@ export const INITIAL_CHAT_MODEL_DEFAULTS: ChatModelDefaults = {
   llmGatewayStatus: null,
   claudeStatus: null,
   museStatus: null,
+  agyStatus: null,
 };
 
 export interface ChatModelState {
@@ -73,11 +76,9 @@ export function resolveChatModelState(
   );
   const { provider } = resolved;
   const model =
-    provider === 'agy'
-      ? 'auto'
-      : provider === 'codex' && !(selection?.provider === provider && selection.model)
-        ? codexChatDefault(resolved.model, defaults.codexStatus?.models)
-        : resolved.model;
+    provider === 'codex' && !(selection?.provider === provider && selection.model)
+      ? codexChatDefault(resolved.model, defaults.codexStatus?.models)
+      : resolved.model;
   const options = buildChatModelOptions(
     defaults.enabledProviders,
     provider,
@@ -88,6 +89,7 @@ export function resolveChatModelState(
     defaults.devinStatus,
     defaults.claudeStatus,
     defaults.museStatus,
+    defaults.agyStatus,
   );
   const option = options.find((item) => item.provider === provider && item.id === model);
   const effort =

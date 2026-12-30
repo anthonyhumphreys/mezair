@@ -55,6 +55,14 @@ describe('getRunSettingsDetail', () => {
 });
 
 describe('getAcpReasoningSummary', () => {
+  it('names the selected Antigravity variant and reads its embedded thinking level', () => {
+    expect(getCompactModelLabel('auto', 'Auto', 'agy')).toBe('Antigravity default');
+    expect(getCompactModelLabel('gemini-helium-xhigh', 'Gemini Helium (XHigh)', 'agy')).toBe(
+      'Gemini Helium (XHigh)',
+    );
+    expect(getAcpReasoningSummary('agy', 'gemini-helium-xhigh').value).toBe('Extra high');
+  });
+
   it('names each agent-client provider in its own reasoning wording', () => {
     const cursor = getAcpReasoningSummary('cursor', 'composer-2');
     expect(cursor.value).toBe('Set by the Grok Build model');

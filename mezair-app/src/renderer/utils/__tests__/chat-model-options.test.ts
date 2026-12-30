@@ -9,7 +9,7 @@ import { resolveModelReasoningEffort } from '../../../shared/codex-models';
 import { buildChatModelOptions } from '../chat-model-options';
 
 describe('buildChatModelOptions', () => {
-  it('offers only the Antigravity CLI default, even with a stale selected model', () => {
+  it('offers the Antigravity default without inventing models when discovery is unavailable', () => {
     const options = buildChatModelOptions(['codex', 'agy'], 'agy', 'stale-model', null, null);
     expect(options.filter((option) => option.provider === 'agy')).toEqual([
       expect.objectContaining({
@@ -91,6 +91,7 @@ describe('buildChatModelOptions', () => {
         installed: true,
         runtime,
         models: [
+          { id: 'auto', label: 'Auto (current, default)' },
           {
             id: 'claude-fable-5-thinking-high',
             label: 'Fable 5 1M Thinking High',

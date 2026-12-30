@@ -1326,6 +1326,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         enabledProviders,
         pickerPreferences: settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES,
       }));
+      // AGY can query the network. Let its choices arrive independently of the other CLIs.
+      if (enabledProviders.includes('agy')) {
+        void window.mezair.settings
+          .getAgyStatus()
+          .catch(() => null)
+          .then((agyStatus) => {
+            // A new default choice can invalidate the settings read while discovery is in flight.
+            // Only update the catalogue, and only while this provider is still enabled.
+            setModelDefaults((current) =>
+              current.enabledProviders.includes('agy') ? { ...current, agyStatus } : current,
+            );
+          });
+      }
       const [codexStatus, cursorStatus, devinStatus, llmGatewayStatus, claudeStatus, museStatus] =
         await Promise.all([
           enabledProviders.some((provider) => ['codex', 'openai', 'azure'].includes(provider))

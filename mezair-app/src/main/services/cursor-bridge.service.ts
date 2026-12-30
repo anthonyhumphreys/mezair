@@ -1,3 +1,4 @@
+import { parseAcpSessionCatalog } from './acp-models.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
@@ -27,38 +28,7 @@ export function parseCursorModels(output: string): CursorDetectedModel[] {
 }
 
 export function parseCursorAcpModels(output: string): CursorDetectedModel[] {
-  const models: CursorDetectedModel[] = [];
-  const seen = new Set<string>();
-
-  for (const line of output.split(/\r?\n/)) {
-    try {
-      const message = JSON.parse(line) as Record<string, unknown>;
-      const result = isRecord(message.result) ? message.result : undefined;
-      const modelCatalog = isRecord(result?.models) ? result.models : undefined;
-      const meta = isRecord(result?._meta) ? result._meta : undefined;
-      const modelState = isRecord(meta?.modelState) ? meta.modelState : undefined;
-      const catalog = modelCatalog?.availableModels ?? modelState?.availableModels;
-      const availableModels = Array.isArray(catalog) ? catalog : [];
-
-      for (const candidate of availableModels) {
-        if (!isRecord(candidate) || typeof candidate.modelId !== 'string') continue;
-        const id = candidate.modelId.trim();
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        models.push({
-          id,
-          label:
-            typeof candidate.name === 'string' && candidate.name.trim()
-              ? candidate.name.trim()
-              : id,
-        });
-      }
-    } catch {
-      // ACP logs and partial lines are not model catalog responses.
-    }
-  }
-
-  return models;
+  return parseAcpSessionCatalog(output).models;
 }
 
 export async function detectCursorCli(force = false): Promise<CursorCliStatus> {

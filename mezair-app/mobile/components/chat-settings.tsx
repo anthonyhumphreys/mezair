@@ -207,7 +207,7 @@ export function ChatSettingsPicker({
                             : option.id === 'muse'
                               ? 'One repository · Build with your Muse subscription'
                               : option.id === 'agy'
-                                ? 'Build with the model chosen by Antigravity'
+                                ? 'Build with the Antigravity CLI on your computer'
                                 : undefined
                         }
                         checked={checked}

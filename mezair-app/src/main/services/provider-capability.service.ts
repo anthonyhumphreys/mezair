@@ -91,7 +91,8 @@ const PROVIDER_CAPABILITIES: Record<AgentProvider, ProviderCapability> = {
     ],
     evidence:
       'Antigravity CLI 1.5.25 acknowledged ACP initialization, default approval mode, and a live turn. Desktop attempts native resume when advertised.',
-    caveat: 'Antigravity uses the local CLI login and its selected model.',
+    caveat:
+      'Antigravity uses the local CLI login. Choose a listed model variant or use the session default.',
     agentTools: {
       transport: 'fallback',
       verified: false,

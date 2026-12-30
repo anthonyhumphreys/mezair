@@ -75,6 +75,15 @@ test('local chats stay pinned, send model-specific effort and never silently cha
   }
 });
 
+test('sends the exact Antigravity variant on start and resume without a separate effort', () => {
+  const model = 'gemini-helium-medium';
+  const agy = option('agy', { models: [{ id: 'auto' }, { id: model, label: 'Gemini Helium (Medium)' }] });
+  const selection = { provider: 'agy', collaborationMode: 'default', model };
+  for (const context of ['start', 'thread']) {
+    assert.deepEqual(chatRequestOptions({ ...selection, reasoningEffort: 'high' }, agy, context), selection);
+  }
+});
+
 test('changing provider drops a model that belongs to the old one', () => {
   const next = chooseProvider({ ...settings, provider: 'codex', model: 'gpt-5.6-sol' }, 'claude');
   assert.equal(next.provider, 'claude');

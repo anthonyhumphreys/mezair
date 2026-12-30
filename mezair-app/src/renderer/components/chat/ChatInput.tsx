@@ -2652,9 +2652,8 @@ export function getCursorModelReasoningEffort(model: string): ReasoningEffort | 
 }
 
 /**
- * Reasoning for agent-client providers. Mezair sends none of them a separate
- * reasoning setting: Cursor and Devin run at whatever level the selected model
- * id carries, and Claude Code sessions load the user's Claude Code settings.
+ * Cursor, Devin and Antigravity can encode thinking levels in their model IDs.
+ * Claude uses its own settings and Muse may offer a separate effort control.
  */
 const ACP_REASONING: Record<
   AcpAgentProvider,
@@ -2681,9 +2680,9 @@ const ACP_REASONING: Record<
     hint: 'Select a specific Muse model to choose from its supported reasoning levels.',
   },
   agy: {
-    fromModelId: false,
+    fromModelId: true,
     fallback: 'Antigravity CLI settings',
-    hint: 'Antigravity chooses the reasoning level through its local CLI settings.',
+    hint: 'Choose a model variant to set the thinking level. Auto uses the session default.',
   },
 };
 
@@ -2711,7 +2710,7 @@ export function getCompactModelLabel(
   provider: AgentProvider,
 ): string {
   if (!isAcpAgentProvider(provider)) return label;
-  if (provider === 'agy') return 'Antigravity default';
+  if (provider === 'agy') return model === 'auto' ? 'Antigravity default' : label;
   if (provider === 'muse') return model === 'auto' ? 'Muse default' : label;
   if (model === 'auto')
     return provider === 'claude'

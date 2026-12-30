@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import type { CodexEvent } from '../../../shared/types.js';
 import {
+  commonParentDir,
   handleCodexServerLine,
   sendCodexJsonRpc,
   sendCodexJsonRpcNotification,
@@ -32,6 +33,14 @@ function collectEvents(state: CodexProtocolState, messages: unknown[]): CodexEve
 }
 
 describe('codex protocol service', () => {
+  it('keeps multi-repository working directories on the right drive or share', () => {
+    expect(commonParentDir(['C:\\Dev\\app', 'c:\\dev\\tools\\cli'])).toBe('C:\\Dev');
+    expect(commonParentDir(['\\\\host\\work\\app', '\\\\host\\work\\cli'])).toBe(
+      '\\\\host\\work\\',
+    );
+    expect(commonParentDir(['/Users/me/app', '/Users/me/cli'])).toBe('/Users/me');
+    expect(() => commonParentDir(['C:\\Dev\\app', 'D:\\Dev\\cli'])).toThrow('same drive');
+  });
   it('keeps child and stale Codex turns out of the active transcript', () => {
     const state: CodexProtocolState = { threadId: null, turnId: null, initialized: false };
     const onThreadReady = vi.fn();

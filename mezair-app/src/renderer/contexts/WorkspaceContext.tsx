@@ -529,6 +529,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [loadWorkspaces, loadActiveWorkspace, activeWorkspace]);
 
+  useEffect(() => {
+    const refresh = () =>
+      void refreshWorkspaces().catch((err) => console.error('Workspace refresh failed', err));
+    window.addEventListener('mezair:workspaces-changed', refresh);
+    return () => window.removeEventListener('mezair:workspaces-changed', refresh);
+  }, [refreshWorkspaces]);
+
   const updatePreferences = useCallback(
     async (updates: {
       workitems?: Record<string, unknown>;

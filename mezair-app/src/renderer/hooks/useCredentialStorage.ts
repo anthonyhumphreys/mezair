@@ -50,10 +50,14 @@ export function useCredentialStorage({ preview = false } = {}): CredentialStorag
       void refresh();
     };
     window.addEventListener('focus', onFocus);
+    const stop = window.mezair.mobileCompanion?.onEvent?.((event) => {
+      if (event.type === 'settings') void refresh();
+    });
     return () => {
       active.current = false;
       sequence.current += 1;
       window.removeEventListener('focus', onFocus);
+      stop?.();
     };
   }, [refresh]);
 
@@ -66,7 +70,11 @@ export function useCredentialStorage({ preview = false } = {}): CredentialStorag
       try {
         const next = await operation();
         sequence.current += 1;
-        if (active.current) setStatus(next);
+        if (active.current) {
+          setStatus(next);
+          setLoading(false);
+          setError(null);
+        }
         return next;
       } catch (failure) {
         if (active.current) {

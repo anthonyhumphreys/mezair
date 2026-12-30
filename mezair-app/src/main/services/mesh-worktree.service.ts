@@ -21,6 +21,7 @@ import { executeMeshCommand } from './mesh-command.service.js';
 //     automatically — preserved branches/worktrees are the evidence.
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
@@ -135,12 +136,13 @@ export async function withRepoRefLock<T>(sourcePath: string, fn: () => Promise<T
 }
 
 function gitEnv(): Record<string, string> {
-  return { ...meshExecEnv(), GIT_TERMINAL_PROMPT: '0' };
+  return { ...meshExecEnv(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 }
 
 export async function runGit(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
+    windowsHide: true,
     timeout: GIT_TIMEOUT_MS,
     env: gitEnv(),
   });
@@ -149,9 +151,17 @@ export async function runGit(cwd: string, args: string[]): Promise<string> {
 
 const git = runGit;
 
-/** Branch/path component safe for refs and filesystems. */
-function sanitizeComponent(value: string): string {
-  return value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'repo';
+/** Workflow dispatch ids use colon separators. Git refs and Windows file
+ * names cannot. Preserve the existing namespace for portable components. */
+export function meshStorageComponent(name: string): string {
+  if (/^[a-zA-Z0-9_-]{1,96}$/.test(name) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name))
+    return name;
+  // A dot keeps the encoded namespace separate from untouched IDs.
+  return 'id.' + createHash('sha256').update(name).digest('hex').slice(0, 32);
+}
+
+export function meshResultRef(dispatchId: string, repositoryId: string): string {
+  return `refs/mesh/result/${meshStorageComponent(dispatchId)}/${meshStorageComponent(repositoryId)}`;
 }
 
 /**
@@ -175,7 +185,10 @@ export async function allocateAttemptWorktrees(input: {
   for (const [index, repo] of input.repositories.entries()) {
     const worktree = await withRepoRefLock(repo.sourcePath, async () => {
       const branch = `${branchPrefix}/${input.attemptId}`;
-      const worktreePath = join(input.rootDir, `${index}-${sanitizeComponent(repo.repositoryId)}`);
+      const worktreePath = join(
+        input.rootDir,
+        `${index}-${meshStorageComponent(repo.repositoryId)}`,
+      );
       // `add -b` fails if the branch already exists — the correct outcome:
       // a collision means the attempt id is not unique and retrying with
       // `-B` would silently destroy whatever that branch points at.

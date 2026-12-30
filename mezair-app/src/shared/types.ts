@@ -750,7 +750,7 @@ export interface WorkflowCapabilityRequirements {
 
 export type WorkflowTargetPolicy =
   | { kind: 'local' }
-  | { kind: 'device'; enrollmentId: string }
+  | { kind: 'device'; enrollmentId: string; requirements?: WorkflowCapabilityRequirements }
   | { kind: 'auto'; requirements: WorkflowCapabilityRequirements }
   | { kind: 'existing-environment'; environmentId: string }
   | {
@@ -766,6 +766,8 @@ export type WorkflowTargetPolicy =
 export interface WorkflowRemoteExecution {
   dispatchId: string;
   jobId?: string;
+  /** Set after importing a completed result. Older runs may omit this. */
+  hasChanges?: boolean;
   target?: WorkflowTargetPolicy;
   resolvedEnrollmentId?: string;
   placementExplanation?: string;
@@ -2359,6 +2361,42 @@ export interface WorkspaceRepoDefinition {
   /** Local checkout this entry maps to; null until mapped on this device. */
   mappedRepoId: string | null;
 }
+
+/** A signed-in device's setup list contains no checkout paths. */
+export interface SyncedWorkspaceSetup {
+  id: string;
+  name: string;
+  scopeKey: string;
+  total: number;
+  missing: number;
+}
+
+/** Local-only, read-only preview. Choosing a folder never contacts Git hosting. */
+export interface WorkspaceCheckoutPreview extends WorkspaceRepoDefinition {
+  folderName: string;
+  checkoutPath?: string;
+  /** Missing or inaccessible mappings cannot be updated. */
+  unavailable?: boolean;
+  /** A reviewed mapping whose original folder is gone. Reconnect explicitly. */
+  missingPath?: boolean;
+  candidatePath?: string;
+  occupied?: boolean;
+  branch?: string;
+  head?: string;
+  attention?: string;
+}
+
+export type WorkspaceCheckoutUpdate =
+  | { status: 'attention'; reason: string }
+  | { status: 'current' | 'updated'; branch: string; head: string }
+  | {
+      status: 'behind';
+      planId: string;
+      branch: string;
+      baseCommit: string;
+      targetCommit: string;
+      count: number;
+    };
 
 // ---------------------------------------------------------------------------
 // WS-02: workspace materialisation (journalled clone / link / safe removal)

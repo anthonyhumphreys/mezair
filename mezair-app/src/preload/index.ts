@@ -1118,7 +1118,8 @@ const api: MezairAPI = {
       mode: import('../../cloud/contract/permissions.js').PermissionMode,
     ): Promise<MeshWorkerStatus> =>
       ipcRenderer.invoke('sync-runtime:mesh-maximum-mode-set', { mode }),
-    listDevices: (): Promise<SyncDevice[]> => ipcRenderer.invoke('sync-runtime:devices-list'),
+    listDevices: (includeWorkers = false): Promise<SyncDevice[]> =>
+      ipcRenderer.invoke('sync-runtime:devices-list', includeWorkers),
     renameDevice: (enrollmentId: string, displayName: string): Promise<SyncDeviceRenameResult> =>
       ipcRenderer.invoke('sync-runtime:device-rename', { enrollmentId, displayName }),
     revokeDevice: (enrollmentId: string): Promise<SyncDeviceRevokeResult> =>
@@ -1291,14 +1292,30 @@ const api: MezairAPI = {
       ipcRenderer.invoke('workspace:repo-definitions', workspaceId),
     mapRepo: (workspaceId: string, portableId: string, repoId: string) =>
       ipcRenderer.invoke('workspace:map-repo', workspaceId, portableId, repoId),
-    startClone: (input: WorkspaceCloneRequest) =>
-      ipcRenderer.invoke('workspace:start-clone', input),
+    syncedSetups: () => ipcRenderer.invoke('workspace:synced-setups'),
+    previewCheckouts: (id: string, root?: string, scopeKey?: string) =>
+      ipcRenderer.invoke('workspace:preview-checkouts', id, root, scopeKey),
+    checkUpdate: (id: string, portableId: string, scopeKey?: string) =>
+      ipcRenderer.invoke('workspace:check-update', id, portableId, scopeKey),
+    applyUpdate: (id: string, portableId: string, planId: string, scopeKey?: string) =>
+      ipcRenderer.invoke('workspace:apply-update', id, portableId, planId, scopeKey),
+    startClone: (input: WorkspaceCloneRequest, scopeKey?: string) =>
+      ipcRenderer.invoke('workspace:start-clone', input, scopeKey),
     linkRepo: (
       workspaceId: string,
       portableId: string,
       checkoutPath: string,
-      options?: { allowRemoteDivergence?: boolean },
-    ) => ipcRenderer.invoke('workspace:link-repo', workspaceId, portableId, checkoutPath, options),
+      options?: { allowRemoteDivergence?: boolean; replaceMissingRepoId?: string },
+      scopeKey?: string,
+    ) =>
+      ipcRenderer.invoke(
+        'workspace:link-repo',
+        workspaceId,
+        portableId,
+        checkoutPath,
+        options,
+        scopeKey,
+      ),
     removeCheckout: (
       workspaceId: string,
       portableId: string,

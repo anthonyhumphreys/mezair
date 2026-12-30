@@ -6,6 +6,7 @@ import { getSettings } from './settings.service.js';
 import { getCodexSessionModel } from './codex-session.service.js';
 import { discoverLocalAgentProviders } from './local-agent-providers.service.js';
 import { getCloudAgentSettings } from './cloud-agent-settings.service.js';
+import { localIOSSimulatorAvailable } from './mesh-device-tools.js';
 import {
   getRuntimeStatus,
   listDevices,
@@ -28,7 +29,10 @@ export interface DelegationCapabilities {
 export async function discoverDelegationCapabilities(
   ctx: AgentToolSessionContext,
 ): Promise<DelegationCapabilities> {
-  const discovered = await discoverLocalAgentProviders();
+  const [discovered, simulator] = await Promise.all([
+    discoverLocalAgentProviders(),
+    localIOSSimulatorAvailable(),
+  ]);
   const providers = discovered.map((provider): DelegationCapabilities['providers'][number] => {
     const defaultModel =
       provider.id === ctx.provider
@@ -44,32 +48,58 @@ export async function discoverDelegationCapabilities(
       id: 'local',
       label: 'This device',
       target: { kind: 'local' },
-      capabilities: ['shared-checkout'],
+      os: process.platform,
+      arch: process.arch,
+      capabilities: ['shared-checkout', ...(simulator ? ['ios-simulator'] : [])],
       providers: providers.filter((p) => p.localAvailable).map((p) => p.id),
       state: 'local',
     },
   ];
   const notices: string[] = [];
   const runtime = getRuntimeStatus();
-  if (runtime.auth.state !== 'signed-in' || runtime.backendIdentityReviewRequired) {
+  if (
+    runtime.credentialIssue ||
+    runtime.sessionExpired ||
+    runtime.syncEnabled === false ||
+    runtime.recovering ||
+    runtime.auth.state !== 'signed-in' ||
+    runtime.backendIdentityReviewRequired
+  ) {
+    if (runtime.credentialIssue === 'locked')
+      notices.push('Unlock this device’s vault in Sync & Mesh.');
     notices.push(
       'Fleet and cloud delegation need a connected Mesh account and trusted destinations.',
     );
     return { providers, destinations, notices };
   }
   const [devices, environments] = await Promise.allSettled([
-    listDevices(),
+    listDevices(true),
     listCloudEnvironments(false),
   ]);
   const remoteProviders = providers.map((p) => p.id).filter(supportsRemoteWorkflowProvider);
   if (devices.status === 'fulfilled') {
     for (const device of devices.value.devices) {
-      if (device.self || device.revoked || device.trustState !== 'trusted') continue;
+      if (device.revoked || device.enrollmentClass === 'ephemeral') continue;
+      if (device.self) {
+        if (device.displayName) destinations[0].deviceName = device.displayName;
+        continue;
+      }
+      if (device.trustState !== 'trusted') continue;
       const host = runtime.meshHosts.find((h) => h.enrollmentId === device.enrollmentId);
-      const capabilities = host?.capabilities ?? [];
+      const worker = device.worker;
+      const capabilities = [
+        ...(worker?.capabilities ?? []),
+        ...(host?.capabilities.filter((c) => c.startsWith('provider:')) ?? []),
+      ];
       destinations.push({
         id: `device:${device.enrollmentId}`,
         label: device.displayName || 'Trusted device',
+        deviceName: device.displayName,
+        os: worker?.os,
+        arch: worker?.arch,
+        memoryMb: worker?.memoryMb,
+        connectionState: host?.state,
+        workerState: worker?.state,
         target: { kind: 'device', enrollmentId: device.enrollmentId },
         capabilities,
         providers: remoteProviders.filter(
@@ -77,7 +107,7 @@ export async function discoverDelegationCapabilities(
             !capabilities.some((c) => c.startsWith('provider:')) ||
             capabilities.includes(`provider:${p}`),
         ),
-        state: host?.state ?? 'unknown',
+        state: worker?.state ?? 'unknown',
       });
     }
   } else notices.push('Could not refresh fleet capabilities. Check your Mesh connection.');
@@ -118,7 +148,8 @@ export async function discoverDelegationCapabilities(
     });
   }
   notices.push(
-    'Remote jobs use committed snapshots. Dependencies pass reports, not code changes. Remote workflow providers: Codex, OpenAI and Azure.',
+    'Keep implementation in this chat. Delegate each requested test or simulator job separately. Match deviceName, including this device. Worker state controls placement. A direct connection alone does not authorize jobs. A worker with unknown status needs a live check at submission.',
+    'Remote jobs need the intended clean commit available on the worker. A dependency passes only its report. Never treat results for an earlier commit as testing new edits. Report the tested commit, commands and results. Remote workflows support Codex, OpenAI and Azure.',
   );
   return { providers, destinations, notices };
 }

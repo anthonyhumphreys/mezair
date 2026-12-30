@@ -213,6 +213,7 @@ try {
       ['index.html', 'checkReview'],
       ['chat-view.html', 'checkChatView'],
       ['recovery.html', 'checkRecovery'],
+      ['mesh.html', 'checkMesh'],
       ['cloud-agent.html', 'checkCloudAgent'],
     ]) {
       console.log(`Checking ${page} at ${width}px`);

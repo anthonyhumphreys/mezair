@@ -1,5 +1,6 @@
 import { LOST_CHAT_TARGET } from './remote-launch';
 import { Cloud, Monitor } from 'lucide-react';
+import { workerStatusLabel } from '../../../shared/mesh-worker-availability';
 import { HOSTED_CHAT_TARGET, type useChatRunTarget } from './useChatRunTarget';
 
 export function ChatRunTargetSelect({
@@ -29,14 +30,16 @@ export function ChatRunTargetSelect({
       <span className="shrink-0">Run on</span>
       <select
         aria-label="Run on"
-        className="min-w-0 max-w-48 cursor-pointer bg-transparent text-text-primary focus:outline-none disabled:cursor-default"
+        className="chat-run-target min-w-0 max-w-60 cursor-pointer rounded-md bg-bg-elevated px-1.5 py-1 text-text-primary focus:outline-none disabled:cursor-default"
         value={run.target}
         disabled={disabled || run.busy || run.record !== undefined}
         onChange={(event) => run.setTarget(event.target.value)}
         title={
           run.record
             ? 'This chat stays on its destination. Start a new chat to change where it runs.'
-            : undefined
+            : run.devices.length > 0
+              ? 'Choose where this chat runs. For a single job, keep This device and ask for the other computer by name.'
+              : undefined
         }
       >
         <option value="local">
@@ -65,7 +68,11 @@ export function ChatRunTargetSelect({
                 >
                   {device.enrollmentClass === 'ephemeral' && 'Your worker · '}
                   {device.displayName ?? 'Remote device'}
-                  {host ? ` · ${host.state}` : ' · status unknown'}
+                  {device.worker
+                    ? ` · ${workerStatusLabel(device.worker)}`
+                    : host
+                      ? ` · link ${host.state}`
+                      : ' · status unknown'}
                 </option>
               );
             })}

@@ -141,6 +141,8 @@ function gitEnvironment(indexPath?: string): NodeJS.ProcessEnv {
   }
   env.GIT_OPTIONAL_LOCKS = '0';
   env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_NO_REPLACE_OBJECTS = '1';
+  env.GCM_INTERACTIVE = 'never';
   if (indexPath) env.GIT_INDEX_FILE = indexPath;
   return env;
 }
@@ -152,6 +154,7 @@ function runGit(repoPath: string, args: string[], indexPath?: string): Promise<G
       args,
       {
         cwd: repoPath,
+        windowsHide: true,
         env: gitEnvironment(indexPath),
         encoding: 'utf8',
         maxBuffer: 8 * 1024 * 1024,
@@ -262,6 +265,50 @@ async function hasOperationState(root: string): Promise<boolean> {
   return false;
 }
 
+/** Git may overwrite an ignored file on checkout even when status is clean.
+ * Check incoming additions against ignored files and whole ignored folders,
+ * including after recording intent. Use NUL delimiters for arbitrary names. */
+async function ignoredPathConflict(root: string, base: string, target: string): Promise<boolean> {
+  const added = await runGit(root, [
+    'diff',
+    '--no-ext-diff',
+    '--no-renames',
+    '--name-only',
+    '--diff-filter=A',
+    '-z',
+    base,
+    target,
+    '--',
+  ]);
+  if (added.code !== 0) return true;
+  if (!added.stdout) return false;
+  const ignored = await runGit(root, [
+    'ls-files',
+    '--others',
+    '--ignored',
+    '--directory',
+    '--exclude-standard',
+    '-z',
+  ]);
+  if (ignored.code !== 0) return true;
+  if (!ignored.stdout) return false;
+  // Treat case and Unicode equivalents conservatively on portable checkouts.
+  const names = (value: string) => value.normalize('NFC').toLowerCase().split('\0').filter(Boolean);
+  const local = new Set(names(ignored.stdout).map((name) => name.replace(/\/$/, '')));
+  const incoming = new Set(names(added.stdout));
+  const overlaps = (file: string, paths: Set<string>) => {
+    for (let name = file; name !== '.'; name = path.posix.dirname(name)) {
+      if (paths.has(name)) return true;
+      if (name === '/') break;
+    }
+    return false;
+  };
+  // Either side can replace a directory with a file.
+  for (const file of incoming) if (overlaps(file, local)) return true;
+  for (const file of local) if (overlaps(file, incoming)) return true;
+  return false;
+}
+
 async function assess(
   layout: GitLayout,
   expectedBranch: string,
@@ -312,7 +359,12 @@ async function assess(
     return { status: 'attention', reason: 'HEAD and the named branch point to different commits.' };
   }
 
-  const status = await runGit(layout.root, ['status', '--porcelain=v1', '--untracked-files=all']);
+  const status = await runGit(layout.root, [
+    'status',
+    '--porcelain=v1',
+    '--untracked-files=all',
+    '--ignore-submodules=none',
+  ]);
   if (status.code !== 0) {
     return { status: 'attention', reason: 'Git could not inspect the checkout state.' };
   }
@@ -329,6 +381,11 @@ async function assess(
   if (headOid !== base) {
     return { status: 'attention', reason: 'HEAD no longer matches the recorded base commit.' };
   }
+  if (await ignoredPathConflict(layout.root, base, target))
+    return {
+      status: 'attention',
+      reason: 'An incoming path may overwrite ignored files. Review these changes in Git.',
+    };
   return { status: 'ready' };
 }
 
@@ -440,6 +497,7 @@ function startRefTransaction(
 ): Promise<RefTransaction> {
   return new Promise((resolve, reject) => {
     const child = spawn('git', ['update-ref', '--stdin', '-m', 'Mezair mesh apply'], {
+      windowsHide: true,
       cwd: root,
       env: gitEnvironment(),
       stdio: ['pipe', 'pipe', 'pipe'],

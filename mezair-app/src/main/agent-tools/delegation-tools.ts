@@ -22,7 +22,7 @@ const tools: AgentToolDefinition[] = [
     title: 'Find agents and destinations',
     feature: 'chat',
     description:
-      'Discover enabled providers, model IDs and trusted local, fleet and cloud destinations for chat-native delegation. Check capabilities before proposing tasks. Availability is a snapshot; a destination may still require setup. No jobs or cloud environments start.',
+      'Find this device, named Mesh workers, cloud destinations, providers and models. For requests to run tests or use a simulator elsewhere, match deviceName, workerState and capabilities before proposing separate jobs in this chat. Discovery starts no jobs.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -56,7 +56,19 @@ const tools: AgentToolDefinition[] = [
               id: { type: 'string', minLength: 1, maxLength: 80 },
               name: { type: 'string', minLength: 1, maxLength: 160 },
               instruction: { type: 'string', minLength: 1, maxLength: 6000 },
-              destinationId: { type: 'string', minLength: 1, maxLength: 200 },
+              destinationId: {
+                type: 'string',
+                minLength: 1,
+                maxLength: 200,
+                description:
+                  'Use the discovered ID or a unique trusted device name. Use local for this device. Never substitute another host.',
+              },
+              workload: {
+                type: 'string',
+                enum: ['headless-tests', 'ios-simulator'],
+                description:
+                  'Declare test or simulator work. ios-simulator requires a Mac with a usable iOS Simulator. Use inherit when builds need write access within the chat limits.',
+              },
               provider: { type: 'string', enum: [...WORKER_AGENT_PROVIDERS] },
               model: { type: 'string', minLength: 1, maxLength: 200 },
               reasoningEffort: {

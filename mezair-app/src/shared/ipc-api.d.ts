@@ -197,6 +197,9 @@ import type {
   EditableAgentInput,
   WorkspaceCreateOptions,
   WorkspaceRepoDefinition,
+  SyncedWorkspaceSetup,
+  WorkspaceCheckoutPreview,
+  WorkspaceCheckoutUpdate,
   WorkspaceBootstrapApprovalSummary,
   WorkspaceBootstrapStatus,
   WorkspaceCloneRequest,
@@ -1130,7 +1133,7 @@ export interface MezairAPI {
       mode: import('../../cloud/contract/permissions.js').PermissionMode,
     ) => Promise<MeshWorkerStatus>;
     /** All enrollments on the account, including revoked rows and self. */
-    listDevices: () => Promise<SyncDevice[]>;
+    listDevices: (includeWorkers?: boolean) => Promise<SyncDevice[]>;
     /** Rename any same-account enrollment; empty string clears the name. */
     renameDevice: (enrollmentId: string, displayName: string) => Promise<SyncDeviceRenameResult>;
     /** Revoke an enrollment; idempotent and severs its live sessions. */
@@ -1296,15 +1299,33 @@ export interface MezairAPI {
     exportVSCodeWorkspace: (workspaceId: string) => Promise<void>;
     openInNewWindow: (workspaceId: string) => Promise<void>;
     repoDefinitions: (workspaceId: string) => Promise<WorkspaceRepoDefinition[]>;
+    syncedSetups: () => Promise<SyncedWorkspaceSetup[]>;
+    previewCheckouts: (
+      workspaceId: string,
+      root?: string,
+      scopeKey?: string,
+    ) => Promise<WorkspaceCheckoutPreview[]>;
+    checkUpdate: (
+      workspaceId: string,
+      portableId: string,
+      scopeKey?: string,
+    ) => Promise<WorkspaceCheckoutUpdate>;
+    applyUpdate: (
+      workspaceId: string,
+      portableId: string,
+      planId: string,
+      scopeKey?: string,
+    ) => Promise<WorkspaceCheckoutUpdate>;
     mapRepo: (workspaceId: string, portableId: string, repoId: string) => Promise<void>;
     /** WS-02: journalled clone of unmapped repo definitions under a root. */
-    startClone: (input: WorkspaceCloneRequest) => Promise<WorkspaceCloneResult>;
+    startClone: (input: WorkspaceCloneRequest, scopeKey?: string) => Promise<WorkspaceCloneResult>;
     /** WS-02: link an existing local checkout to a portable definition entry. */
     linkRepo: (
       workspaceId: string,
       portableId: string,
       checkoutPath: string,
-      options?: { allowRemoteDivergence?: boolean },
+      options?: { allowRemoteDivergence?: boolean; replaceMissingRepoId?: string },
+      scopeKey?: string,
     ) => Promise<WorkspaceLinkResult>;
     /** WS-02: detach a checkout mapping; optionally quarantine Mezair-created files. */
     removeCheckout: (

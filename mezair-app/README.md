@@ -78,6 +78,32 @@ pnpm dev
 
 On first launch the app walks you through connector setup — LLM provider, work-item tracker, and repo connections.
 
+### Using a second computer
+
+1. Sign in on both devices and complete the trust and key checks in **Settings → Sync & Mesh**.
+   If the device vault is locked, use its local passphrase. Keep your Sync recovery code separate.
+2. Under **Workspaces on this device**, choose **Set up** for each workspace. Pick a folder, then
+   connect matching Git checkouts or clone missing repositories. Each machine keeps its own paths.
+   You can return here later with **Manage**.
+3. On each computer that should accept work, turn on **Allow this device to run Mesh jobs**.
+   Check that the worker can use the selected provider and access the repository. Use the device
+   names shown in **Enrolled devices**.
+
+For a whole remote conversation, select the destination under **Run on**. For individual jobs,
+leave **Run on** set to **This device** and ask in a workspace chat.
+
+> Implement the feature here. Run the headless tests on Build-Box and check the iPhone layout in
+> iOS Simulator on MacBook Air. Report both results in this chat.
+
+Review the destinations, permissions and commits before approving. Remote test jobs need a clean,
+committed source revision available on the worker or its matching origin. Simulator jobs require
+a Mac reporting an available iOS Simulator. You can ask for progress or stop a task in the same
+chat. Review returned changes separately before applying them.
+
+**Check for updates** fetches the current branch from its matching origin. Review the commits
+before choosing **Fast-forward**. Mezair leaves local changes, diverged branches and branches
+without a matching upstream for you to resolve in Git.
+
 ## Scripts
 
 | Command           | Description                                |

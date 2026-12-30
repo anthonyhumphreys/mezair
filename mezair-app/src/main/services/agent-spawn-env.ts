@@ -41,6 +41,11 @@ const AMBIENT_ALLOWLIST = [
   'COMSPEC',
   'WINDIR',
   'PROGRAMDATA',
+  // Windows CLI discovery, profile directories and local application installs.
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'APPDATA',
+  'PATHEXT',
   '__CF_USER_TEXT_ENCODING',
 ] as const;
 
@@ -123,13 +128,7 @@ export function agySpawnEnv(): Record<string, string> {
 /** Local CLI login via user configuration only, with no API keys or Git transport. */
 export function cliLoginEnv(): Record<string, string> {
   const env = meshExecEnv();
-  for (const key of [
-    'XDG_CONFIG_HOME',
-    'XDG_DATA_HOME',
-    'XDG_CACHE_HOME',
-    'LOCALAPPDATA',
-    'APPDATA',
-  ]) {
+  for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME']) {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }

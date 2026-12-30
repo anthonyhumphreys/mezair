@@ -12,7 +12,11 @@ import {
 } from './remote-chat.service.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { assertSecretStorageReady, isSecretStorageAvailable } from './auth.service.js';
+import {
+  assertSecretStorageReady,
+  getSecretStorageStatus,
+  isSecretStorageAvailable,
+} from './auth.service.js';
 import { resolveBackendPaths } from '../../../cloud/contract/discovery.js';
 import type {
   DeviceListResult,
@@ -101,6 +105,7 @@ import type {
   DeviceAdvertiseParams,
   DeviceAdvertiseResult,
   DevicePresenceResult,
+  MeshWorkerPresenceResult,
   SessionAttestResult,
 } from '../../../cloud/contract/companion.js';
 import { PROTOCOL } from '../../../cloud/contract/version.js';
@@ -228,6 +233,7 @@ import {
   canProvisionAccountKey,
   clearAccountCrypto,
   hasAccountKey,
+  syncKeysUseVault,
   invalidateRecoverySecret,
   provisionAccountKey,
   setAccountKeyBootstrapEligibility,
@@ -969,6 +975,10 @@ export function startSyncRuntime(): void {
   void reconcileHandoffsOnBoot().catch(() => undefined);
   void reconcileDispatchesOnBoot().catch(() => undefined);
   if (service.getPublicSnapshot().state === 'signed-in') {
+    if (syncCredentialIssue()) {
+      ensureCurrentEnrollment();
+      return;
+    }
     scheduleSessionRefresh();
   }
   if (isSyncEnabled()) {
@@ -2366,6 +2376,22 @@ function resumeEnabledSyncRuntime(): Promise<void> {
   return requestSync().catch(() => undefined);
 }
 
+function syncCredentialIssue(): SyncRuntimeStatus['credentialIssue'] {
+  const session = auth?.getSessionScopeFields();
+  if (!session) return;
+  const storage = getSecretStorageStatus();
+  const issue = auth?.credentialIssue(storage);
+  if (issue) return issue;
+  if (
+    storage.vault.configured &&
+    storage.vault.state !== 'ready' &&
+    session.backendId &&
+    syncKeysUseVault({ ...session, backendId: session.backendId }, session.enrollmentId)
+  ) {
+    return storage.vault.state;
+  }
+}
+
 /**
  * Credential storage can become ready after startup, when a saved session was
  * loaded but its encrypted tokens could not be read. Re-arm refresh and the
@@ -2389,19 +2415,24 @@ export async function resumeSyncAfterCredentialStorageReady(): Promise<void> {
 
     // A failed pre-unlock refresh deliberately retained the cached ciphertext.
     // Clear only that stale local-storage error once the same session decrypts.
-    if (lastError?.includes('Saved sync credentials are locked or unavailable')) lastError = null;
+    if (syncCredentialIssue()) return;
+    if (
+      lastError?.includes('Saved sync credentials are locked or unavailable') ||
+      lastError?.startsWith('Encrypted vault is locked or unavailable')
+    )
+      lastError = null;
     scheduleSessionRefresh();
+    // Start listeners, worker registration and remote job recovery with usable
+    // credentials even when the computer slept through the scheduled refresh.
+    const generation = runtimeGeneration;
+    if (snapshot.expiresAt && Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS) {
+      await runSessionRefresh();
+    }
+    if (generation !== runtimeGeneration || sessionExpired || syncCredentialIssue()) return;
     if (isSyncEnabled()) {
       await resumeEnabledSyncRuntime();
     } else {
-      // A locked vault may have outlasted the access token. Don't send a
-      // stale token and then wait for the next background retry after unlock.
-      const generation = runtimeGeneration;
       stopKeyringOnboardingPoll();
-      if (snapshot.expiresAt && Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS) {
-        await runSessionRefresh();
-      }
-      if (generation !== runtimeGeneration || sessionExpired || isSyncEnabled()) return;
       await prepareDeviceKeyBeforeConnect();
     }
   } catch (error) {
@@ -3410,12 +3441,31 @@ async function accountRpc<R>(operation: string, params: unknown): Promise<R> {
   }
   const token = runtimeAccessToken();
   if (token === null) {
-    throw new Error('Sign in first.');
+    if (sessionExpired) throw new Error('Sync session expired. Sign in again in Sync & Mesh.');
+    if (service.credentialIssue() === 'locked')
+      throw new Error('Unlock the device vault in Sync & Mesh to continue.');
+    throw new Error('Sync is reconnecting. Check Sync & Mesh and try again.');
   }
   const { result } = await backendRpc<R>({ apiUrl: apiUrlFor(backend) }, operation, params, token, {
     fetchFn: fetchOverride,
   });
   return result;
+}
+
+/** Refresh before the first request after sleep. Never retry a submitted write. */
+export async function prepareMeshRequest(): Promise<void> {
+  const service = requireAuth();
+  const fence = securityScope();
+  if (sessionExpired) throw new Error('Sync session expired. Sign in again in Sync & Mesh.');
+  const issue = syncCredentialIssue();
+  if (issue === 'locked') throw new Error('Unlock the device vault in Sync & Mesh to continue.');
+  if (issue) throw new Error('Check credential storage in Settings to reconnect Sync.');
+  const expiry = Date.parse(service.getPublicSnapshot().expiresAt ?? '');
+  if (expiry - Date.now() <= REFRESH_AHEAD_MS) await runSessionRefresh();
+  if (sessionExpired) throw new Error('Sync session expired. Sign in again in Sync & Mesh.');
+  assertSessionFence(fence);
+  const token = runtimeAccessToken();
+  if (!token) throw new Error('Sync is reconnecting. Check Sync & Mesh and try again.');
 }
 
 /** Factory access operations use the same authenticated device session as Sync. */
@@ -3590,6 +3640,8 @@ export async function getDeviceSecurityStatus(): Promise<SyncDeviceSecurityStatu
     enrollmentId: fields.enrollmentId,
     generation: runtimeGeneration,
   };
+  await prepareMeshRequest();
+  assertSessionFence(fence);
   if (!hasAccountKey(scope)) await recordBootstrapEligibility(fence);
   return orchestrateDeviceSecurityStatus(securityContext(fence));
 }
@@ -3850,13 +3902,31 @@ export async function resetEncryptedSyncAccount(
 }
 
 /** All device enrollments on the account, including revoked rows and self. */
-export async function listDevices(): Promise<{ devices: (DeviceSummary & SyncDevice)[] }> {
+export async function listDevices(
+  includeWorkers = false,
+): Promise<{ devices: (DeviceSummary & SyncDevice)[] }> {
   const fence = securityScope();
+  await prepareMeshRequest();
+  assertSecurityScope(fence);
   const result = await accountRpc<DeviceListResult>('device.list', {});
   assertSecurityScope(fence);
   const scope = currentScope();
-  const security = scope === null ? null : await accountRpc<SecurityView>('security.get', {});
+  const [security, presence] = await Promise.all([
+    scope === null ? null : accountRpc<SecurityView>('security.get', {}),
+    scope &&
+    includeWorkers &&
+    result.devices.some(
+      (device) => !device.self && !device.revoked && device.enrollmentClass !== 'ephemeral',
+    )
+      ? accountRpc<MeshWorkerPresenceResult>('device.presence', { workersOnly: true }).catch(
+          () => null,
+        )
+      : null,
+  ]);
   assertSecurityScope(fence);
+  const workers = Array.isArray(presence?.workers)
+    ? new Map(presence.workers.map(({ enrollmentId, ...worker }) => [enrollmentId, worker]))
+    : null;
   // Key verification can precede Sync activation. Only an active host reports access.
   const local = new Map(
     listDeviceTrust(fence.scope).map((entry) => [entry.enrollmentId, entry.state]),
@@ -3898,6 +3968,10 @@ export async function listDevices(): Promise<{ devices: (DeviceSummary & SyncDev
       return {
         ...device,
         revoked,
+        worker:
+          workers && !revoked && device.enrollmentClass !== 'ephemeral'
+            ? (workers.get(device.enrollmentId) ?? { state: 'disabled' as const })
+            : undefined,
         // The daemon and target pickers read trustState as local keyring trust.
         // Do not copy the account's approval source onto an unverified identity.
         trustState: revoked ? 'revoked' : local.get(device.enrollmentId),
@@ -5067,6 +5141,7 @@ export function getRuntimeStatus(): SyncRuntimeStatus {
     quotaExceeded: snapshot?.quotaExceeded ?? false,
     recovering: snapshot?.recovering ?? false,
     sessionExpired,
+    credentialIssue: syncCredentialIssue(),
     meshWorker: getMeshWorkerStatus(),
     meshHost: getMeshMachineHostStatus(),
     meshHosts: meshHostPool?.statuses() ?? [],
@@ -5448,7 +5523,7 @@ export async function exportSyncDiagnostics(): Promise<SyncDiagnostics> {
 
 export async function requestSync(): Promise<void> {
   if (sessionExpired) throw new Error('Sync session expired; sign in again.');
-  if (!isSyncEnabled()) return;
+  if (!isSyncEnabled() || syncCredentialIssue()) return;
   // Refresh near-expiry credentials before they mid-flight a sync cycle.
   const snapshot = auth?.getPublicSnapshot() ?? null;
   if (snapshot?.state === 'signed-in' && snapshot.expiresAt !== null) {

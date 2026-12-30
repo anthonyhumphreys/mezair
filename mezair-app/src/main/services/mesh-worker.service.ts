@@ -9,6 +9,15 @@ import { runCloudTerminal } from './cloud-terminal.service.js';
 import { localOnlyProvider, OPEN_CLAUDE_TERMINAL } from '../../shared/remote-chat.js';
 import { bootstrapCommandArgv } from './bootstrap-runner.service.js';
 import { executeMeshCommand } from './mesh-command.service.js';
+import { localIOSSimulatorAvailable } from './mesh-device-tools.js';
+import { ensureWorktreeCommit } from './workspace-checkout-git.js';
+import {
+  checkoutHasEdits,
+  deviceCheckoutKey,
+  isolateDeviceChat,
+  verifyDeviceChatTree,
+  type RemoteSessionCheckout,
+} from './mesh-device-checkout.js';
 // MESH-02: device-local worker runtime.
 //
 // Sync enrollment does not authorize Mesh. A device opts in locally via
@@ -68,6 +77,7 @@ import {
   allocateAttemptWorktrees,
   createAttemptBundle,
   finalizeAttemptWorktrees,
+  runGit,
   runVerificationCommand,
 } from './mesh-worktree.service.js';
 import type {
@@ -688,7 +698,7 @@ export async function setMeshMaximumPermissionMode(
   return getMeshWorkerStatus();
 }
 
-function buildCapabilities(): WorkerCapabilities {
+async function buildCapabilities(): Promise<WorkerCapabilities> {
   // ENV-03: `provision:<provider>` per stored provider connection so
   // provision-environment jobs route here via kind:'auto' placement.
   const scope = provisionerScope();
@@ -698,6 +708,7 @@ function buildCapabilities(): WorkerCapabilities {
   const envCaps: string[] = environmentBinding() === null ? [] : [EPHEMERAL_ENV_CAPABILITY];
   if (envCaps.length && process.env.MEZAIR_CLAUDE_TERMINAL === 'true')
     envCaps.push(CLAUDE_TERMINAL_CAPABILITY);
+  if (!envCaps.length && (await localIOSSimulatorAvailable())) envCaps.push('ios-simulator');
   return {
     os: platform(),
     arch: process.arch,
@@ -783,7 +794,9 @@ async function refreshWorkerRegistration(
     }
 
     if (registration.capabilitiesFor !== registration.incarnation) {
-      await meshRpcWithContext(context, 'worker.capabilities.publish', buildCapabilities());
+      const capabilities = await buildCapabilities();
+      if (!isCurrentRegistration(registration)) return;
+      await meshRpcWithContext(context, 'worker.capabilities.publish', capabilities);
       if (!isCurrentRegistration(registration)) return;
       registration.capabilitiesFor = registration.incarnation;
       // ENV-09: a cloud environment links its enrollment to the environment
@@ -1971,6 +1984,13 @@ function chatCheckoutRoot(dataDir: string, workspaceId: string, job: MeshJob) {
   return join(root, 'chat-' + id);
 }
 
+function sealedDeviceCheckoutKey(job: MeshJob, attemptId: string): string | undefined {
+  const scope = workerContext()?.scope;
+  if (!scope || environmentBinding() || !(job.sealedInputs ?? persistedSealedInputs(attemptId)))
+    return undefined;
+  return deviceCheckoutKey(scope, job);
+}
+
 /**
  * `prepare-workspace`: materialize the manifest's pinned repositories into
  * a worker-managed checkout root, then run the workspace bootstrap recipe
@@ -2026,9 +2046,12 @@ async function executePrepareWorkspace(
     manifest.repositories.map((repo) => [repo.repositoryId, repo.commit]),
   );
 
-  // Mapped checkouts belong to the device's user — verify HEAD against the
-  // pin but never mutate them. Unmapped definitions clone into the managed
-  // root at the exact commit.
+  // A new sealed chat can use a separate tree at the pin. Legacy launches,
+  // handoffs and streamed checkouts retain their exact checkout contracts.
+  const deviceKey = sealedDeviceCheckoutKey(job, attemptId);
+  // A workspace can span several drives on Windows. Running from the broad
+  // common ancestor could also grant access to unrelated checkouts.
+  let isolate = manifest.repositories.length > 1;
   const defs = getDb()
     .prepare(
       `SELECT portable_id, remote_url, mapped_repo_id FROM workspace_repo_definitions
@@ -2053,7 +2076,10 @@ async function executePrepareWorkspace(
           { path: string } | undefined
       )?.path;
       const head = checkoutPath === undefined ? null : await gitHead(checkoutPath);
-      if (head !== repo.commit) {
+      if (deviceKey && checkoutPath) {
+        await ensureWorktreeCommit(checkoutPath, repo.commit, def.remote_url);
+        if (head !== repo.commit || (await checkoutHasEdits(checkoutPath))) isolate = true;
+      } else if (head !== repo.commit) {
         throw new Error(
           `mapped-checkout-diverged: ${repo.repositoryId} at ${head ?? 'unknown'} != ${repo.commit}`,
         );
@@ -2097,6 +2123,48 @@ async function executePrepareWorkspace(
         source: 'cloned',
       });
     }
+  }
+  let isolatedRoot: string | undefined;
+  if (deviceKey && isolate) {
+    const existing = await readRemoteSessionCheckouts({
+      workspaceId,
+      provider: 'device-preparation',
+      providerThreadId: deviceKey,
+      deviceKey,
+      repositoryIds: manifest.repositories.map((repo) => repo.repositoryId),
+    });
+    const sources = manifest.repositories.map((repo) => {
+      const mapped = getDb()
+        .prepare(
+          `SELECT r.id, r.path FROM workspace_repo_definitions d
+        JOIN repos r ON r.id = d.mapped_repo_id WHERE d.workspace_id = ? AND d.portable_id = ?`,
+        )
+        .get(workspaceId, repo.repositoryId) as { id: string; path: string } | undefined;
+      const reviewed = defByPortable.get(repo.repositoryId)?.mapped_repo_id;
+      if (!mapped || (reviewed && reviewed !== mapped.id))
+        throw new Error('provider-session-checkout-mapping-changed');
+      return { ...repo, sourcePath: mapped.path, mappedRepoId: mapped.id };
+    });
+    const trees = existing ?? (await isolateDeviceChat(userDataDir, deviceKey, sources));
+    for (const [index, tree] of trees.entries()) {
+      if (
+        tree.repositoryId !== sources[index].repositoryId ||
+        (await gitHead(tree.path)) !== sources[index].commit
+      )
+        throw new Error('provider-session-checkout-mismatch');
+    }
+    persistRemoteSessionCheckouts({
+      workspaceId,
+      provider: 'device-preparation',
+      providerThreadId: deviceKey,
+      checkouts: trees,
+    });
+    isolatedRoot = commonParentDir(trees.map((tree) => tree.path));
+    appendJournal(attemptId, 'isolated-checkouts', { branch: 'mesh/chat/' + deviceKey });
+    emitActivity(
+      attempt,
+      'prepare: using a separate Git worktree to keep local branches and edits intact',
+    );
   }
   appendJournal(attemptId, 'materialized', { repositories: prepared });
   emitActivity(attempt, `prepare: ${prepared.length} repositories materialised`);
@@ -2150,7 +2218,7 @@ async function executePrepareWorkspace(
     });
     const root = streamed
       ? cloudRepoPath(checkoutRoot, manifest.repositories[0].repositoryId)
-      : (workspaceCheckoutRoot(workspaceId) ?? checkoutRoot);
+      : (isolatedRoot ?? workspaceCheckoutRoot(workspaceId) ?? checkoutRoot);
     emitActivity(attempt, 'bootstrap: running recipe');
     const run = startBootstrapRun({
       workspaceId,
@@ -2199,12 +2267,12 @@ async function executePrepareWorkspace(
   // PLACE-01: the workspace is now materialised at this revision — the
   // scheduler's readiness hard constraint only sees it once the replica
   // row republishes.
-  void publishReplicas().catch(() => undefined);
+  await publishReplicas().catch(() => undefined);
 
   return {
     ok: true,
     workspaceId,
-    checkoutRoot,
+    checkoutRoot: isolatedRoot ?? checkoutRoot,
     repositories: prepared,
     bootstrap,
   };
@@ -2270,17 +2338,12 @@ async function resolveSessionCheckout(
   );
 }
 
-interface RemoteSessionCheckout {
-  repositoryId: string;
-  path: string;
-  mappedRepoId: string | null;
-}
-
 async function readRemoteSessionCheckouts(input: {
   workspaceId: string;
   provider: string;
   providerThreadId: string;
   repositoryIds: string[];
+  deviceKey?: string;
 }): Promise<RemoteSessionCheckout[] | null> {
   const ctx = workerContext();
   if (ctx?.scope === undefined) throw new Error('remote-session-checkout-scope-missing');
@@ -2312,7 +2375,7 @@ async function readRemoteSessionCheckouts(input: {
   )
     throw new Error('provider-session-checkout-mismatch');
   const userDataDir = ctx.userDataDir;
-  for (const checkout of checkouts) {
+  for (const [index, checkout] of checkouts.entries()) {
     const def = getDb()
       .prepare(
         'SELECT mapped_repo_id FROM workspace_repo_definitions WHERE workspace_id = ? AND portable_id = ?',
@@ -2326,8 +2389,12 @@ async function readRemoteSessionCheckouts(input: {
       const mappedPath = getDb()
         .prepare('SELECT path FROM repos WHERE id = ?')
         .get(checkout.mappedRepoId) as { path: string } | undefined;
-      if (mappedPath?.path !== checkout.path)
+      if (mappedPath?.path !== (checkout.isolated?.source ?? checkout.path))
         throw new Error('provider-session-checkout-mapping-changed');
+      if (checkout.isolated) {
+        if (!userDataDir) throw new Error('provider-session-checkout-unavailable');
+        await verifyDeviceChatTree(checkout, userDataDir, index, input.deviceKey);
+      }
     } else {
       if (userDataDir === undefined)
         throw new Error('worker context has no userDataDir for managed checkouts');
@@ -2616,12 +2683,14 @@ async function executeStartSession(
   const repoPaths: string[] = [];
   const resumeThreadId = manifest.inputs['resumeThreadId'];
   const handoffId = manifest.inputs['handoffId'];
+  const deviceKey = sealedDeviceCheckoutKey(job, attemptId);
   const savedCheckouts =
     typeof resumeThreadId === 'string' && resumeThreadId.length > 0
       ? await readRemoteSessionCheckouts({
           workspaceId,
           provider,
           providerThreadId: resumeThreadId,
+          deviceKey,
           repositoryIds: manifest.repositories.map((repo) => repo.repositoryId),
         })
       : typeof handoffId === 'string' && handoffId.length > 0
@@ -2631,7 +2700,15 @@ async function executeStartSession(
             providerThreadId: `handoff:${handoffId}`,
             repositoryIds: manifest.repositories.map((repo) => repo.repositoryId),
           })
-        : null;
+        : deviceKey
+          ? await readRemoteSessionCheckouts({
+              workspaceId,
+              provider: 'device-preparation',
+              providerThreadId: deviceKey,
+              deviceKey,
+              repositoryIds: manifest.repositories.map((repo) => repo.repositoryId),
+            })
+          : null;
   if (typeof resumeThreadId === 'string' && resumeThreadId.length > 0 && savedCheckouts === null)
     throw new Error('provider-session-checkout-missing');
   const sessionCheckouts: RemoteSessionCheckout[] = [];
@@ -2642,12 +2719,23 @@ async function executeStartSession(
       (await resolveSessionCheckout(repo.repositoryId, repo.commit, defs, managedRoot, streamed));
     if (streamed && (!managedRoot || path !== cloudRepoPath(managedRoot, repo.repositoryId)))
       throw new Error('provider-session-checkout-mismatch');
+    if (deviceKey && !resumeThreadId) {
+      if (
+        saved?.isolated &&
+        (saved.isolated.base !== repo.commit || (await gitHead(path)) !== repo.commit)
+      )
+        throw new Error('provider-session-checkout-mismatch');
+      if (!saved?.isolated && manifest.bootstrapDigest === 'none' && (await checkoutHasEdits(path)))
+        throw new Error('provider-session-checkout-changed-after-prepare');
+    }
     repoPaths.push(path);
-    sessionCheckouts.push({
-      repositoryId: repo.repositoryId,
-      path,
-      mappedRepoId: defs.get(repo.repositoryId)?.mapped_repo_id ?? null,
-    });
+    sessionCheckouts.push(
+      saved ?? {
+        repositoryId: repo.repositoryId,
+        path,
+        mappedRepoId: defs.get(repo.repositoryId)?.mapped_repo_id ?? null,
+      },
+    );
   }
   const cwd = commonParentDir(repoPaths);
 
@@ -3012,6 +3100,9 @@ async function executeStartSession(
   return {
     ok: result.turnStatus === 'completed' && !result.cancelled,
     workspaceId,
+    ...(deviceKey && sessionCheckouts.some((tree) => tree.isolated)
+      ? { worktreeBranch: 'mesh/chat/' + deviceKey }
+      : {}),
     providerThreadId: result.providerThreadId,
     resumeHandle: result.resumeHandle,
     ...(review ? { review } : {}),
@@ -3106,6 +3197,11 @@ async function executeCodeTask(
   if (typeof prompt !== 'string' || prompt.length === 0) {
     throw new Error('code-task requires manifest.inputs.prompt');
   }
+  if (
+    job.requestedTarget.requirements?.capabilities.includes('ios-simulator') &&
+    !(await localIOSSimulatorAvailable(true))
+  )
+    throw new Error('ios-simulator-unavailable');
   const provider = manifest.provider;
   if (provider !== 'codex' && provider !== 'azure' && provider !== 'openai') {
     throw new Error(`provider-unsupported-remote: ${provider}`);
@@ -3183,6 +3279,20 @@ async function executeCodeTask(
   }
   const sources: Array<{ repositoryId: string; sourcePath: string; commit: string }> = [];
   for (const repo of manifest.repositories) {
+    const mapped = defs.get(repo.repositoryId)?.mapped_repo_id;
+    if (mapped && !environmentBinding()) {
+      const source = getDb()
+        .prepare(
+          `SELECT r.path, d.remote_url FROM workspace_repo_definitions d JOIN repos r ON r.id = d.mapped_repo_id
+         WHERE d.workspace_id = ? AND d.portable_id = ? AND d.mapped_repo_id = ?`,
+        )
+        .get(workspaceId, repo.repositoryId, mapped) as
+        { path: string; remote_url: string | null } | undefined;
+      if (!source) throw new Error('workspace-not-prepared: check the repository mapping.');
+      await ensureWorktreeCommit(source.path, repo.commit, source.remote_url);
+      sources.push({ ...repo, sourcePath: source.path });
+      continue;
+    }
     sources.push({
       repositoryId: repo.repositoryId,
       sourcePath: await resolveSessionCheckout(repo.repositoryId, repo.commit, defs, managedRoot),
@@ -3435,7 +3545,7 @@ async function executeCodeTask(
       if (!repo.changed) continue;
       const { bundlePath, ref } = await createAttemptBundle(
         repo,
-        join(bundleDir, `${index}-${repo.repositoryId}.bundle`),
+        join(bundleDir, `${index}.bundle`),
       );
       try {
         const uploaded = await uploadAttemptArtifact({
@@ -3488,7 +3598,7 @@ async function executeCodeTask(
   });
   emitActivity(attempt, 'task: result manifest recorded');
 
-  return {
+  const outcome = {
     ok: true,
     workspaceId,
     providerThreadId: result.providerThreadId,
@@ -3505,18 +3615,27 @@ async function executeCodeTask(
       branch: repo.branch,
     })),
   };
+  // A test or simulator task often changes no files. Its useful result is
+  // the report. Keep it within the encrypted reply budget, off public frames.
+  if (
+    job.kind !== 'workflow-node' ||
+    !(job.sealedInputs ?? persistedSealedInputs(attemptId)) ||
+    !result.assistantOutput
+  )
+    return outcome;
+  const available = 36_000 - Buffer.byteLength(JSON.stringify(outcome));
+  if (available < 128) return { ...outcome, assistantOutputTruncated: true };
+  const report = boundedRemoteAssistantOutput(result.assistantOutput, available);
+  return { ...outcome, assistantOutput: report.text, assistantOutputTruncated: report.truncated };
 }
 
 const execFileAsync = promisify(execFile);
 
 async function gitHead(cwd: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
-      cwd,
-      timeout: 10_000,
-      env: { PATH: process.env['PATH'] ?? '', GIT_TERMINAL_PROMPT: '0' },
-    });
-    return String(stdout).trim();
+    return (
+      await runGit(cwd, ['--no-replace-objects', 'rev-parse', '--verify', 'HEAD^{commit}'])
+    ).trim();
   } catch {
     return null;
   }

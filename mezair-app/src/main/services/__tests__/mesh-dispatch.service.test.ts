@@ -55,7 +55,9 @@ vi.mock('../mesh-artifact.service.js', () => ({
 
 import {
   cancelNodeDispatch,
+  chatDispatchReport,
   configureMeshDispatchContext,
+  delegationScopeKey,
   dispatchWorkflowNode,
   reconcileDispatchesOnBoot,
   refreshDispatch,
@@ -147,6 +149,47 @@ beforeEach(() => {
 });
 
 describe('dispatchWorkflowNode', () => {
+  it('keeps simulator requirements through sealing and prevents replay under another enrollment', async () => {
+    const { workspaceId, parentRepo, sourceRepo } = seedDispatchFixture('scoped-sim');
+    try {
+      configureMeshDispatchContext(() => WORKER_CTX);
+      const delegationScope = delegationScopeKey();
+      rpcHandler = () => {
+        throw new Error('lost reply');
+      };
+      await expect(
+        dispatchWorkflowNode({
+          dispatchId: 'ios',
+          runId: 'run',
+          nodeId: 'sim',
+          workspaceId,
+          prompt: 'Verify this screen',
+          requestedTarget: {
+            kind: 'device',
+            enrollmentId: 'mac',
+            requirements: { os: 'darwin', capabilities: ['workflow-node', 'ios-simulator'] },
+          },
+          delegationScope,
+        }),
+      ).rejects.toThrow('lost reply');
+      expect(rpcCalls.find((call) => call.operation === 'job.create')?.params).toMatchObject({
+        requestedTarget: {
+          enrollmentId: 'mac',
+          requirements: {
+            os: 'darwin',
+            capabilities: ['workflow-node', 'ios-simulator', 'sealed-results-only/v1'],
+          },
+        },
+      });
+      configureMeshDispatchContext(() => ({ ...WORKER_CTX, accessToken: 'new-token' }));
+      expect(delegationScopeKey()).toBe(delegationScope);
+      configureMeshDispatchContext(() => ({ ...WORKER_CTX, enrollmentId: 'new-device' }));
+      await expect(refreshDispatch('ios')).rejects.toThrow('account or device changed');
+      expect(rpcCalls.filter((call) => call.operation === 'job.create')).toHaveLength(1);
+    } finally {
+      cleanup(parentRepo, sourceRepo);
+    }
+  });
   it('persists the dispatch and creates the job with a stable requestId', async () => {
     const { workspaceId, portableId, parentRepo, sourceRepo, base } = seedDispatchFixture('create');
     try {
@@ -245,6 +288,7 @@ describe('dispatchWorkflowNode', () => {
                 state: 'completed',
                 sealedResult: sealTaskResult(SCOPE, 'job-1', 'attempt-1', key, {
                   providerThreadId: 'thread-1',
+                  assistantOutput: 'Test suite passed on the worker.',
                   resultManifest: {
                     schemaVersion: 1,
                     jobId: 'job-1',
@@ -289,7 +333,61 @@ describe('dispatchWorkflowNode', () => {
       const refreshed = await refreshDispatch('disp-sealed-result');
       expect(refreshed.state).toBe('completed');
       expect(refreshed.output?.result?.providerThreadId).toBe('thread-1');
+      const report = chatDispatchReport(refreshed.output!, ['a'.repeat(40)]);
+      expect(report).toContain('a'.repeat(40));
+      expect(report).toContain('Test suite passed on the worker.');
+      expect(report).not.toContain('thread-1');
       expect(refreshed.output?.resultManifest.verification[0]?.exitCode).toBe(0);
+    } finally {
+      cleanup(parentRepo, sourceRepo);
+    }
+  });
+
+  it.each([
+    ['workspace-not-prepared: /private/source', 'pinned commit'],
+    ['ios-simulator-unavailable', 'iOS Simulator'],
+    ['unrecognized /private/token', 'Mesh jobs'],
+  ])('shows fixed recovery guidance for a sealed failure (%s)', async (error, message) => {
+    const { workspaceId, parentRepo, sourceRepo } = seedDispatchFixture('failed-dispatch');
+    try {
+      configureMeshDispatchContext(() => WORKER_CTX);
+      const key = mintTaskKey();
+      storeTaskKey(SCOPE, 'job-1', key);
+      rpcHandler = (operation, params) => {
+        if (operation === 'job.create')
+          return {
+            job: {
+              id: 'job-1',
+              state: 'queued',
+              inputManifest: (params as { inputManifest: unknown }).inputManifest,
+            },
+          };
+        if (operation === 'job.get')
+          return {
+            job: { id: 'job-1', state: 'failed', keyDelivery: 'pending' },
+            attempts: [
+              {
+                id: 'att',
+                state: 'failed',
+                jobId: 'job-1',
+                sealedResult: sealTaskResult(SCOPE, 'job-1', 'att', key, { error }),
+              },
+            ],
+          };
+        return {};
+      };
+      await dispatchWorkflowNode({
+        dispatchId: 'failed-dispatch',
+        runId: 'run',
+        nodeId: 'node',
+        workspaceId,
+        prompt: 'test',
+      });
+      const result = await refreshDispatch('failed-dispatch');
+      expect(result.state).toBe('failed');
+      expect(result.failure).toContain(message);
+      expect(result.failure).not.toContain('/private');
+      expect(result.output).toBeNull();
     } finally {
       cleanup(parentRepo, sourceRepo);
     }
@@ -354,7 +452,7 @@ describe('refreshDispatch result import', () => {
           `INSERT INTO mesh_node_dispatches
          (dispatch_id, run_id, node_id, job_id, request_id, workspace_id,
           manifest_json, state, cancel_requested, output_json, created_at, updated_at)
-         VALUES ('disp-1', 'run-1', 'node-1', 'job-1', 'node-dispatch/disp-1', ?, ?, 'running', 0, NULL, datetime('now'), datetime('now'))`,
+         VALUES ('run-1:node-1:att-1', 'run-1', 'node-1', 'job-1', 'node-dispatch/run-1:node-1:att-1', ?, ?, 'running', 0, NULL, datetime('now'), datetime('now'))`,
         ).run(
           workspaceId,
           JSON.stringify({ repositories: [{ repositoryId: portableId, commit: base }] }),
@@ -372,6 +470,7 @@ describe('refreshDispatch result import', () => {
                     leaseExpiresAt: '',
                     state: 'completed',
                     result: {
+                      assistantOutput: 'Unsealed reports must stay out of chat.',
                       resultManifest: {
                         schemaVersion: 1,
                         jobId: 'job-1',
@@ -403,7 +502,7 @@ describe('refreshDispatch result import', () => {
             : {};
 
         if (scenario !== 'valid') {
-          await expect(refreshDispatch('disp-1')).rejects.toThrow(
+          await expect(refreshDispatch('run-1:node-1:att-1')).rejects.toThrow(
             scenario === 'wrong-base' ? 'dispatched source revision' : 'declared result revision',
           );
           expect(git(parentRepo, 'for-each-ref', '--format=%(refname)', 'refs/mesh/result/')).toBe(
@@ -415,12 +514,18 @@ describe('refreshDispatch result import', () => {
           expect(git(parentRepo, 'status', '--porcelain')).toBe('');
           return;
         }
-        const record = await refreshDispatch('disp-1');
+        const record = await refreshDispatch('run-1:node-1:att-1');
         expect(record.state).toBe('completed');
         expect(record.output).not.toBeNull();
         const adopted = record.output!.adoptedRefs[0]!;
         expect(adopted.repositoryId).toBe(portableId);
         expect(adopted.commit).toBe(resultCommit);
+        expect(adopted.ref).not.toContain(':');
+        expect(chatDispatchReport(record.output!, [base])).not.toContain('Unsealed reports');
+        expect(chatDispatchReport(record.output!, [base])).toContain('ready for review');
+        expect(chatDispatchReport({ ...record.output!, adoptedRefs: [] }, [base])).toContain(
+          'remain on the worker',
+        );
         // The result commit landed in the parent's object store via the
         // bundle — inspectable as a ref without touching the working tree.
         expect(git(parentRepo, 'rev-parse', adopted.ref)).toBe(resultCommit);

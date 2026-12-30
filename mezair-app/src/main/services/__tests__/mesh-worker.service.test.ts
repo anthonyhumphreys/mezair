@@ -1572,6 +1572,94 @@ describe('start-session executor (SESSION-02)', () => {
     }
   });
 
+  it.each(['other commit', 'local edits'])(
+    'keeps sealed device chat work separate through resume with %s',
+    async (mode) => {
+      const { workspaceId, portableId, repoDir, head } = seedSessionWorkspace(
+        'device-' + mode.replace(' ', '-'),
+      );
+      const userDataDir = mkdtempSync(join(tmpdir(), 'mezair-chat-data-'));
+      configureMeshWorkerContext(() => ({ ...CTX, userDataDir }));
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      const authSessionId = '36ab3c00-5747-4c41-96f0-ea34bd0aaaab';
+      const run = async (id: string, resume = false, source = 'enr-source') => {
+        const job = makeSessionJob(id, workspaceId, portableId, head);
+        job.sourceEnrollmentId = source;
+        if (id === 'prepare') job.kind = 'prepare-workspace';
+        job.inputManifest.inputs = { workspaceId };
+        const key = Buffer.alloc(32, 17);
+        storeTaskKey(SCOPE, job.id, key);
+        const sealedInputs = sealTaskInputs(SCOPE, job.requestId, key, {
+          authMode: 'target-local',
+          authSessionId,
+          permissionMode: 'on-request',
+          ...(resume ? { resumeThreadId: 'thr-mock' } : {}),
+          prompt: 'private example',
+        });
+        rpcHandler = (op) => {
+          if (op === 'job.claim')
+            return {
+              job,
+              attempt: makeAttempt(job.id),
+              manifest: job.inputManifest,
+              sealedInputs,
+              fence: 1,
+            };
+          if (op === 'attempt.report') return { status: 'applied' };
+          return {};
+        };
+        await handleJobAvailable(job.id);
+        return db
+          .prepare('SELECT state, result_json FROM mesh_attempts WHERE job_id = ?')
+          .get(id) as { state: string; result_json: string };
+      };
+      try {
+        if (mode === 'other commit')
+          git(
+            repoDir,
+            '-c',
+            'user.email=t@t',
+            '-c',
+            'user.name=t',
+            'commit',
+            '--allow-empty',
+            '-m',
+            'new local commit',
+          );
+        else writeFileSync(join(repoDir, 'unsaved'), 'keep this');
+        const original = git(repoDir, 'rev-parse', 'HEAD');
+        const status = git(repoDir, 'status', '--porcelain');
+        const prep = await run('prepare');
+        expect(prep.state, prep.result_json).toBe('completed');
+        const start = await run('first');
+        expect(start.state, start.result_json).toBe('completed');
+        const cwd = runTurnMock.mock.calls[0][0].cwd;
+        expect(cwd).toContain('mesh-chat-worktrees');
+        expect(git(cwd, 'branch', '--show-current')).toMatch(/^mesh\/chat\//);
+        expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head);
+        expect(existsSync(join(cwd, 'unsaved'))).toBe(false);
+        writeFileSync(join(cwd, 'result.txt'), 'session only');
+        git(cwd, 'add', 'result.txt');
+        git(cwd, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'agent work');
+        const followup = await run('next', true);
+        expect(followup.state, followup.result_json).toBe('completed');
+        expect(runTurnMock.mock.calls[1][0].cwd).toBe(cwd);
+        expect(readFileSync(join(cwd, 'result.txt'), 'utf8')).toBe('session only');
+        expect(existsSync(join(repoDir, 'result.txt'))).toBe(false);
+        expect(git(repoDir, 'rev-parse', 'HEAD')).toBe(original);
+        expect(git(repoDir, 'status', '--porcelain')).toBe(status);
+        expect((await run('another-source', true, 'unrelated-device')).state).toBe('failed');
+        git(cwd, 'switch', '-c', 'unrelated');
+        expect((await run('replaced', true)).state).toBe('failed');
+        expect(runTurnMock).toHaveBeenCalledTimes(2);
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true });
+        rmSync(userDataDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('resumes a provider session in its persisted checkout after the provider commits changes', async () => {
     const { workspaceId, portableId, repoDir, head } = seedSessionWorkspace('resume-checkout');
     try {
@@ -2675,6 +2763,42 @@ describe('code-task executor (FLOW-01)', () => {
     });
   });
 
+  it('keeps the named Mac and simulator constraints on the sealed workflow job', async () => {
+    const { workspaceId, portableId, repoDir, head } = seedTaskWorkspace('simulator');
+    try {
+      const baseJob = makeCodeTaskJob('simulator', workspaceId, portableId, head);
+      const request = await workflowNodeJobRequest({
+        dispatchId: 'disp-simulator',
+        runId: 'run-simulator',
+        nodeId: 'simulator',
+        workspaceId,
+        prompt: 'Run a simulator test',
+        permissionMode: 'on-request',
+        pinnedManifest: { ...baseJob.inputManifest, inputs: { workspaceId } },
+        requestedTarget: {
+          kind: 'device',
+          enrollmentId: 'named-mac',
+          requirements: { os: 'darwin', capabilities: ['workflow-node', 'ios-simulator'] },
+        },
+      }).build();
+      const prepared = prepareSealedJob(request);
+      expect(prepared.requestedTarget).toEqual({
+        kind: 'device',
+        enrollmentId: 'named-mac',
+        requirements: {
+          os: 'darwin',
+          capabilities: ['workflow-node', 'ios-simulator', 'sealed-results-only/v1'],
+        },
+      });
+      expect(prepared.inputManifest.repositories).toEqual([
+        { repositoryId: portableId, commit: head },
+      ]);
+      expect(JSON.stringify(prepared.inputManifest)).not.toContain('Run a simulator test');
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
   it('seals candidate bytes, adds the worker capability requirement, and enforces both size bounds', async () => {
     const { workspaceId, portableId, repoDir } = seedTaskWorkspace('review-sealed');
     try {
@@ -3090,6 +3214,61 @@ describe('code-task executor (FLOW-01)', () => {
       ).toEqual({ state: 'cancelled' });
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs on the source pin even when the worker has a different branch and staged and unstaged edits', async () => {
+    const { workspaceId, portableId, repoDir, head } = seedTaskWorkspace('branch');
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+    try {
+      git('switch', '-c', 'my-branch');
+      writeFileSync(join(repoDir, 'mine.txt'), 'committed');
+      git('add', '.');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'local change');
+      const tip = git('rev-parse', 'HEAD');
+      writeFileSync(join(repoDir, 'mine.txt'), 'staged');
+      git('add', '.');
+      writeFileSync(join(repoDir, 'mine.txt'), 'unstaged');
+      const job = makeCodeTaskJob('job-branch', workspaceId, portableId, head);
+      claimWith(job);
+      await handleJobAvailable(job.id);
+      expect(runTurnMock).toHaveBeenCalledOnce();
+      const cwd = runTurnMock.mock.calls[0][0].cwd;
+      expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim()).toBe(
+        head,
+      );
+      expect(existsSync(join(cwd, 'mine.txt'))).toBe(false);
+      expect(git('branch', '--show-current')).toBe('my-branch');
+      expect(git('rev-parse', 'HEAD')).toBe(tip);
+      expect(git('show', ':mine.txt')).toBe('staged');
+      expect(readFileSync(join(repoDir, 'mine.txt'), 'utf8')).toBe('unstaged');
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a missing task pin, including on a local-path origin', async () => {
+    const { workspaceId, portableId, repoDir } = seedTaskWorkspace('missing');
+    try {
+      execFileSync('git', ['remote', 'add', 'origin', repoDir], { cwd: repoDir });
+      db.prepare('UPDATE workspace_repo_definitions SET remote_url = ? WHERE workspace_id = ?').run(
+        repoDir,
+        workspaceId,
+      );
+      const job = makeCodeTaskJob('job-missing', workspaceId, portableId, 'a'.repeat(40));
+      claimWith(job);
+      await handleJobAvailable(job.id);
+      expect(runTurnMock).not.toHaveBeenCalled();
+      expect(existsSync(join(repoDir, '.git', 'FETCH_HEAD'))).toBe(false);
+      const row = db
+        .prepare('SELECT journal_json FROM mesh_attempts WHERE id = ?')
+        .get('att-job-missing') as { journal_json: string };
+      expect(row.journal_json).toContain('commit aaaaaaaaaaaa is missing');
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(userDataDir, { recursive: true, force: true });
     }
   });
 

@@ -310,6 +310,13 @@ part of application. Hold real Git index and ref/HEAD locks, persist application
 intent before changing the checkout, and reconcile an exact clean destination
 match after restart. Retain ambiguous outcomes for inspection.
 
+Keep logical workflow IDs intact in receipts. Map nonportable dispatch and
+integration IDs to deterministic Git ref and Windows path components when
+importing and combining results. A delegated task can return a bounded
+assistant report inside its encrypted result. Show the source commits with
+that report and keep it distinct from recorded command verification. A
+report without returned changes needs no integration step.
+
 Current-tracked source candidates are a bounded read-only Mesh feature. Capture
 selected tracked text files before approval, preserve source Git state, reject
 secret paths and secrets in both removed and added patch content, and freeze
@@ -1104,6 +1111,15 @@ a pending draft locally. Show Mesh connection state separately from trust and
 execution permission. Sync setup keeps key access, adoption review and worker
 opt-in separate.
 
+Named chat tasks keep the coordinator in the originating thread. Resolve a
+trusted device by its discovered ID, normalized name or unique multiword
+suffix. Require clarification on ambiguity. Freeze the approved enrollment,
+account, backend, workload and source commits. Recheck readiness before
+dispatch and never reroute a failed task. Advertise worker availability
+separately from the direct Companion link. An iOS Simulator task requires
+macOS and a confirmed available iOS runtime on the selected host. Poll the
+original chat dispatch during key delivery and preserve approval pauses.
+
 Keep provider mode mappings in `src/shared/agent-access.ts`. Prefer live ACP
 session capabilities, including an explicitly empty list, and reject modes the
 provider does not advertise. Ask, Plan, Accept edits and Smart describe native
@@ -1276,6 +1292,11 @@ grant or a Git branch reset. Fence concurrent rewinds and managed turns by
 canonical checkout paths, including aliases and nested repositories. Recheck
 active turns before mutation; releasing the lease is mandatory on failure.
 Capture and destructive Git review share the checkout lease with rewind.
+User-reviewed branch updates from synced workspace setup use the same lease
+and active-writer checks. Only fast-forward the clean, mapped branch to its
+reviewed same-name origin tip. Check again for changed refs, ignored-file
+collisions and active work before writing. Journal interrupted updates for
+inspection. Never switch, stash, reset or push during setup.
 Reserve each provider session before asynchronous send preparation so concurrent
 idle follow-ups queue in order; release preparation on failure and retain the
 authoritative delivery timestamp across retries and later events.
@@ -1458,6 +1479,16 @@ from a worker authenticated through Sync.
   thread. A new cloud environment needs a supported clone source for every
   repository. Refuse a changed workspace definition during provisioning.
   Reuse the submitted revision when local branches advance.
+- Give a locked credential store priority over live transport status. Refresh
+  expiring credentials on demand, including after wake or unlock. Preserve
+  the selected destination and draft through recovery without auto-sending.
+- After sign-in and adoption, offer device-local checkout setup for synced
+  workspaces. Let the user choose each workspace folder, link a matching Git
+  root, clone missing repositories or defer setup. Keep paths off the wire.
+  A missing worker pin may be fetched by exact commit from its verified
+  origin. Isolate sealed device chats when the destination has edits, is at
+  another commit or spans multiple repositories. Bind follow-ups to that
+  session's managed trees. Never reset the user's checkout to satisfy a pin.
 - A pending device must be able to finish a recovery scan before receiving
   its account key. While Sync is paused, permit device code comparison on
   the reviewed session and recover keyring records after journal compaction.

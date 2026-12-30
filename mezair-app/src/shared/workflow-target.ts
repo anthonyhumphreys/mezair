@@ -25,12 +25,14 @@ export function validateWorkflowTarget(
   if (target.kind === 'existing-environment' && !target.environmentId?.trim())
     throw new Error(`${name} needs an environment id.`);
   if (
-    target.kind === 'auto' &&
+    (target.kind === 'auto' || (target.kind === 'device' && target.requirements !== undefined)) &&
     (!Array.isArray(target.requirements?.capabilities) ||
       !target.requirements.capabilities.length ||
       target.requirements.capabilities.some((c) => typeof c !== 'string' || !c.trim()))
   )
-    throw new Error(`${name} needs at least one automatic placement capability.`);
+    throw new Error(
+      `${name} needs at least one ${target.kind === 'auto' ? 'automatic ' : ''}placement capability.`,
+    );
   if (target.kind === 'provisioned-environment') {
     if (!isEnvironmentProviderId(target.provider))
       throw new Error(`${name} needs a supported environment provider.`);

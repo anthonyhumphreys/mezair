@@ -96,6 +96,7 @@ export interface SyncConflictView {
  */
 export interface SyncDevice {
   enrollmentId: string;
+  worker?: import('../../cloud/contract/companion.js').MeshWorkerPresence;
   displayName?: string;
   installationId: string;
   revoked: boolean;
@@ -386,6 +387,8 @@ export interface SyncRuntimeStatus {
   recovering: boolean;
   /** The stored session was revoked or rejected; sign in again to resume. */
   sessionExpired: boolean;
+  /** Local credential access, independent of account authorization or network reachability. */
+  credentialIssue?: 'locked' | 'unavailable' | 'invalid';
   /** Device-local mesh worker state (opt-in is never synced). */
   meshWorker: MeshWorkerStatus;
   /** Readiness of this device's own Mesh host endpoint; excludes credentials. */

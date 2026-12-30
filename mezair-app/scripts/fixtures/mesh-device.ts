@@ -7,7 +7,11 @@ import { updateSyncState } from '../../src/main/services/sync-persistence.servic
 import { SyncEngineError } from '../../src/main/services/sync-engine.service';
 import { join } from 'node:path';
 import { getDb, initDatabase } from '../../src/main/db/database';
-import { configureSecretVault } from '../../src/main/services/auth.service';
+import {
+  configureSecretVault,
+  lockSecretVault,
+  unlockSecretVault,
+} from '../../src/main/services/auth.service';
 import {
   type BackendWebSocketLike,
   type WebSocketFactory,
@@ -24,6 +28,9 @@ import {
   enableSync,
   enrollWithEnrollmentCode,
   listCloudEnvironments,
+  listDevices,
+  prepareMeshRequest,
+  resumeSyncAfterCredentialStorageReady,
   getManagedEnvironmentLimits,
   getDeviceSecurityStatus,
   getMeshJob,
@@ -37,6 +44,15 @@ import {
   stopSyncRuntimeForOneShot,
 } from '../../src/main/services/sync-runtime.service';
 import { updateSettings } from '../../src/main/services/settings.service';
+import { createChatThread } from '../../src/main/services/chat-persistence.service';
+import { discoverDelegationCapabilities } from '../../src/main/services/delegation-capabilities.service';
+import { resolveDelegationDestination } from '../../src/main/services/delegation-destination';
+import { delegationScopeKey } from '../../src/main/services/mesh-dispatch.service';
+import {
+  assertChatDelegationSources,
+  startChatWorkflowRun,
+  getWorkflowRun,
+} from '../../src/main/services/workflow.service';
 import {
   createRemoteChat,
   attachCloudSession,
@@ -160,18 +176,20 @@ async function observeSignIn(id: string, jobId?: string) {
   if (current) watchingAttempt = attemptId;
 }
 
+const localPassphrase = randomBytes(32).toString('hex');
+
 async function run(command: string, args: Record<string, string>) {
   switch (command) {
     case 'enroll': {
       initDatabase();
       await configureSecretVault({
         mode: 'passphrase',
-        passphrase: randomBytes(32).toString('hex'),
+        passphrase: localPassphrase,
       });
       initSyncRuntime(data, { createSocket });
       const { baseUrl, descriptor } = await discover(origin, { allowLoopbackHttp: true });
       pinBackend({ baseUrl, descriptor });
-      const session = await enrollWithEnrollmentCode(args.code);
+      const session = await enrollWithEnrollmentCode(args.code, args.name);
       return session.enrollmentId;
     }
     case 'setup':
@@ -205,6 +223,23 @@ async function run(command: string, args: Record<string, string>) {
       createWorkspace({ name: args.local, syncSelected: false });
       return synchronize();
     }
+    case 'lock': {
+      lockSecretVault();
+      const runtime = getRuntimeStatus();
+      return {
+        issue: runtime.credentialIssue,
+        state: runtime.auth.state,
+        expired: runtime.sessionExpired,
+      };
+    }
+    case 'unlock':
+      await unlockSecretVault(localPassphrase);
+      await resumeSyncAfterCredentialStorageReady();
+      await prepareMeshRequest();
+      return getRuntimeStatus().auth.enrollmentId;
+    case 'peerWorker':
+      return (await listDevices(true)).devices.find((device) => device.enrollmentId === args.peer)
+        ?.worker;
     case 'map': {
       const workspace = listWorkspaces().find((entry) => entry.name === args.shared)!;
       const [definition] = listWorkspaceRepoDefinitions(workspace.id);
@@ -214,6 +249,78 @@ async function run(command: string, args: Record<string, string>) {
       if (getDb().prepare('SELECT 1 FROM repo_index_jobs WHERE repo_id = ?').get(repoId))
         throw new Error('The worker scheduled unrelated background indexing');
       return;
+    }
+    // Exercise the same scheduler boundary as an approved, named chat task.
+    // The fixture only ever targets a locally spawned disposable worker.
+    case 'namedTask': {
+      const workspaceId = listWorkspaces().find((entry) => entry.name === args.shared)!.id;
+      const repoIds = listWorkspaceRepoDefinitions(workspaceId).map((entry) => entry.mappedRepoId!);
+      const thread = createChatThread({ workspaceId, repoIds, personaId: 'coder' });
+      const { destinations } = await discoverDelegationCapabilities({
+        sessionId: 'fixture',
+        appThreadId: thread.id,
+        workspaceId,
+        repoIds,
+        provider: 'codex',
+        mode: 'read-only',
+        features: ['chat'],
+      });
+      const ios = args.workload === 'ios-simulator';
+      const name = ios ? 'iOS Simulator' : 'Headless tests';
+      const destination = resolveDelegationDestination(destinations, {
+        destinationId: args.destination,
+        name,
+        workload: ios ? 'ios-simulator' : 'headless-tests',
+      });
+      if (destination.target.kind !== 'device' || destination.target.enrollmentId !== args.peer)
+        throw new Error('Did not resolve the expected fixture worker');
+      const run = startChatWorkflowRun({
+        workspaceId,
+        repoIds,
+        permissionCeiling: 'read-only',
+        kickoff: args.prompt,
+        approvedManifest: assertChatDelegationSources(workspaceId, repoIds),
+        origin: {
+          threadId: thread.id,
+          requestId: randomUUID(),
+          fingerprint: randomUUID(),
+          reason: args.prompt,
+          destinations: { tests: destination.label },
+          source: 'committed',
+          delegationScope: delegationScopeKey(),
+        },
+        definition: {
+          name,
+          edges: [],
+          nodes: [
+            {
+              id: 'tests',
+              name,
+              personaId: 'coder',
+              provider: 'codex',
+              prompt: args.prompt,
+              model: 'local-fixture',
+              reasoningEffort: 'medium',
+              executionStrategy: 'focused',
+              teamStrategy: 'manual',
+              permissionMode: 'read-only',
+              position: { x: 0, y: 0 },
+              target: destination.target,
+            },
+          ],
+        },
+      });
+      return run.id;
+    }
+    case 'pollTask': {
+      const run = getWorkflowRun(args.id)!;
+      const [task] = run.nodeRuns;
+      return {
+        state: task.status,
+        error: task.error ?? run.error,
+        output: task.output,
+        remote: task.remote?.state,
+      };
     }
     case 'chat': {
       const workspace = listWorkspaces().find((entry) => entry.name === args.shared)!;
@@ -263,6 +370,7 @@ async function run(command: string, args: Record<string, string>) {
         error: chat.error,
         target: chat.targetEnrollmentId,
         answers: chat.turns.map((turn) => turn.response),
+        branches: chat.turns.map((turn) => turn.worktreeBranch),
         reviews: chat.turns.map((turn) => turn.review),
       };
     }

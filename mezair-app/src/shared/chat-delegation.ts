@@ -16,6 +16,8 @@ export interface ChatDelegationOrigin {
   reason: string;
   destinations: Record<string, string>;
   source?: 'committed' | 'current-tracked';
+  /** Opaque binding for committed jobs, including replay after restart. */
+  delegationScope?: string;
   /** Pre-approval source pins for current-tracked reviews, keyed by portable repository ID. */
   sourceBaseCommits?: Record<string, string>;
   /** Backend authority and account approved for a current-tracked review. */
@@ -27,6 +29,7 @@ export interface ChatDelegationTaskInput {
   name: string;
   instruction: string;
   destinationId: string;
+  workload?: 'headless-tests' | 'ios-simulator';
   provider?: AgentProvider;
   model?: string;
   reasoningEffort?: ReasoningEffort;
@@ -45,6 +48,12 @@ export interface ChatDelegationInput {
 export interface ChatDelegationDestination {
   id: string;
   label: string;
+  deviceName?: string;
+  os?: string;
+  arch?: string;
+  memoryMb?: number;
+  workerState?: 'disabled' | 'offline' | 'starting' | 'ready';
+  connectionState?: string;
   target: WorkflowTargetPolicy;
   capabilities: string[];
   providers: AgentProvider[];

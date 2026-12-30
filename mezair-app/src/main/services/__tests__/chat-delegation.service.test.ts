@@ -71,6 +71,8 @@ vi.mock('../chat-continuation.service.js', () => ({
   prependThreadContinuation: (context: string, message: string) => `${context}\n${message}`,
 }));
 vi.mock('../mesh-dispatch.service.js', () => ({
+  delegationScopeKey: () => 'approved-scope',
+  assertDelegationScope: vi.fn(),
   cancelNodeDispatch: mocks.cancelDispatch,
   getWorkflowDispatch: mocks.dispatch,
   refreshDispatch: mocks.refresh,
@@ -220,6 +222,111 @@ beforeEach(async () => {
 });
 
 describe('chat-native delegation', () => {
+  it('keeps the coordinator here and routes two named workloads to pinned devices after approval', async () => {
+    const devices = [
+      {
+        id: 'device:pc',
+        label: 'Build-Box',
+        deviceName: 'Build-Box',
+        os: 'win32',
+        workerState: 'ready',
+        target: { kind: 'device', enrollmentId: 'pc' },
+        providers: ['codex'],
+        capabilities: ['workflow-node'],
+      },
+      {
+        id: 'device:mac',
+        label: 'My MacBook Air',
+        deviceName: 'My MacBook Air',
+        os: 'darwin',
+        workerState: 'ready',
+        target: { kind: 'device', enrollmentId: 'mac' },
+        providers: ['codex'],
+        capabilities: ['workflow-node', 'ios-simulator'],
+      },
+    ];
+    const capabilities = await mocks.discover();
+    mocks.discover.mockResolvedValue({ ...capabilities, destinations: devices });
+    const commit = 'a'.repeat(40);
+    mocks.preflight.mockReturnValue({ repositories: [{ repositoryId: 'app', commit }] });
+    const input = proposal();
+    input.tasks = [
+      {
+        id: 'tests',
+        name: 'Test',
+        instruction: 'Run headless tests',
+        destinationId: 'build box',
+        workload: 'headless-tests',
+        access: 'inherit',
+      },
+      {
+        id: 'sim',
+        name: 'Simulate',
+        instruction: 'Check on iPhone',
+        destinationId: 'macbook air',
+        workload: 'ios-simulator',
+        access: 'inherit',
+      },
+    ];
+    await callAgentTool(ctx, 'delegation_propose', input);
+    await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+    const detail = mocks.approval.mock.calls[0][1].detail;
+    for (const value of ['Build-Box', 'My MacBook Air', 'iOS Simulator', 'Headless tests', commit])
+      expect(detail).toContain(value);
+    expect(mocks.start.mock.calls[0][0]).toMatchObject({
+      origin: { threadId: 'thread', delegationScope: 'approved-scope' },
+      approvedManifest: { repositories: [{ repositoryId: 'app', commit }] },
+      definition: {
+        nodes: [
+          { permissionMode: 'on-request', target: { kind: 'device', enrollmentId: 'pc' } },
+          {
+            permissionMode: 'on-request',
+            target: {
+              kind: 'device',
+              enrollmentId: 'mac',
+              requirements: { os: 'darwin', capabilities: ['workflow-node', 'ios-simulator'] },
+            },
+          },
+        ],
+        orchestration: { maxConcurrency: 2 },
+      },
+    });
+    // A test-only report has no branches for the user to combine.
+    for (const task of run.nodeRuns)
+      task.remote = { dispatchId: task.nodeId, state: 'completed', hasChanges: false };
+    expect(describeChatDelegation(run).hasRemoteChanges).toBe(false);
+    run.nodeRuns[0].remote!.hasChanges = true;
+    expect(describeChatDelegation(run).hasRemoteChanges).toBe(true);
+    mocks.existing.mockReturnValue(run);
+    delete input.tasks[0].workload;
+    await expect(callAgentTool(ctx, 'delegation_propose', input)).rejects.toMatchObject({
+      code: 'conflict',
+    });
+  });
+
+  it('never follows a reused machine name onto a new enrollment during approval', async () => {
+    const capabilities = await mocks.discover();
+    capabilities.destinations[1].deviceName = 'Build machine';
+    mocks.discover.mockResolvedValue(capabilities);
+    mocks.preflight.mockReturnValue({ repositories: [] });
+    mocks.sessions.mockReturnValue([{ id: 'session', workspaceId: 'ws', appThreadId: 'thread' }]);
+    mocks.approval.mockImplementation(async () => {
+      capabilities.destinations[1].id = 'device:replacement';
+      capabilities.destinations[1].target.enrollmentId = 'replacement';
+      return true;
+    });
+    const input = proposal();
+    input.tasks[0].destinationId = 'Build machine';
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await callAgentTool(ctx, 'delegation_propose', input);
+      await vi.waitFor(() => expect(mocks.feedback).toHaveBeenCalledOnce());
+      expect(JSON.parse(mocks.feedback.mock.calls[0][1])).toMatchObject({ status: 'failed' });
+      expect(mocks.start).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
   it('launches an ad hoc bounded run only after approval, retaining the source chat and scope', async () => {
     const input = proposal();
     mocks.approval.mockImplementation(async () => {

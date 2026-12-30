@@ -68,6 +68,22 @@ export interface DeviceAdvertiseParams {
 
 export type DeviceAdvertiseResult = { advertised: true };
 
+/** Scheduling hints for a signed-in peer. No endpoints, credentials, repo
+ * identities, policy details or arbitrary capability strings cross this view. */
+export interface MeshWorkerPresence {
+  state: 'disabled' | 'offline' | 'starting' | 'ready';
+  os?: 'darwin' | 'win32' | 'linux';
+  arch?: 'arm64' | 'x64';
+  memoryMb?: number;
+  capabilities?: ('workflow-node' | 'start-session' | 'ios-simulator')[];
+}
+
+/** Opt in via device.presence({ workersOnly: true }). Older servers return
+ * the ordinary roster instead, which conveys no worker eligibility. */
+export interface MeshWorkerPresenceResult {
+  workers: Array<MeshWorkerPresence & { enrollmentId: string }>;
+}
+
 export interface DevicePresenceEntry {
   enrollmentId: string;
   /** True while the enrollment holds a live socket on the account object. */

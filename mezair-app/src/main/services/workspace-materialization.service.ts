@@ -6,7 +6,7 @@
  * - Journal rows are written BEFORE the matching filesystem mutation, so a
  *   crash mid-operation is reconstructable from `workspace_materialization_*`.
  * - Clone goes to an operation-owned staging dir under
- *   `userData/mesh-staging/<opId>/<portableId>` and is only moved into place
+ *   `userData/mesh-staging/<opId>/<portableId hash>` and is only moved into place
  *   after verification. Ownership is proven by the journal, never inferred
  *   from a matching directory name.
  * - Git is invoked argument-safe (execFile argv, never a shell string).
@@ -128,7 +128,12 @@ function quarantineRoot(): string {
   return path.join(opsRoot(), 'quarantine');
 }
 function stagingPathFor(opId: string, portableId: string): string {
-  return path.join(stagingRoot(), opId, portableId);
+  // Portable IDs can contain colons and are not filesystem paths.
+  return path.join(
+    stagingRoot(),
+    opId,
+    createHash('sha256').update(portableId).digest('hex').slice(0, 20),
+  );
 }
 
 function nowIso(): string {
@@ -149,6 +154,7 @@ async function gitResult(args: string[], cwd?: string): Promise<GitResult> {
   try {
     const { stdout, stderr } = await execFileAsync('git', args, {
       cwd,
+      windowsHide: true,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: GIT_BUFFER_BYTES,
       env: {
@@ -157,6 +163,7 @@ async function gitResult(args: string[], cwd?: string): Promise<GitResult> {
         // surface as errors, not a hung prompt. Credential helpers and ssh
         // config come from target-local git configuration only.
         GIT_TERMINAL_PROMPT: '0',
+        GCM_INTERACTIVE: 'never',
       },
     });
     return { ok: true, stdout: String(stdout), stderr: String(stderr) };
@@ -254,7 +261,7 @@ export function transportRejection(
 }
 
 /** Normalise a remote URL for equality comparison (link verification). */
-function normalizeRemoteUrl(raw: string): string | null {
+export function normalizeRemoteUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed === '') return null;
   if (SCP_LIKE.test(trimmed) && !trimmed.includes('://')) {
@@ -291,7 +298,12 @@ function realpathOrSelf(p: string): string {
 }
 
 function isDefinitionSynced(workspaceId: string): boolean {
-  return listSyncScopesForEntity(SYNC_ENTITY_WORKSPACE_DEFINITION, workspaceId).length > 0;
+  return (
+    listSyncScopesForEntity(SYNC_ENTITY_WORKSPACE_DEFINITION, workspaceId).length > 0 ||
+    !!getDb()
+      .prepare('SELECT 1 FROM workspaces WHERE id = ? AND sync_selected = 1')
+      .get(workspaceId)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -517,15 +529,28 @@ function sanitizeCheckoutName(raw: string, fallback: string): string {
   // Strip path separators, Windows-reserved characters, and control chars.
   const cleaned = raw
     // eslint-disable-next-line no-control-regex -- deliberate control-char strip
-    .replace(/[\\/:*?"<>|\x00-\x1f-]/g, '')
-    .replace(/\.+$/, '')
-    .trim();
-  if (cleaned === '' || cleaned === '.' || cleaned === '..') return fallback;
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '')
+    .trim()
+    .replace(/[. ]+$/, '');
+  if (
+    !cleaned ||
+    /^\.git$/i.test(cleaned) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(cleaned)
+  )
+    return fallback;
   return cleaned;
 }
 
-function checkoutBaseName(remoteUrl: string | null, name: string, portableId: string): string {
-  const fallback = `repo-${portableId.slice(0, 8)}`;
+function checkoutSuffix(portableId: string): string {
+  return createHash('sha256').update(portableId).digest('hex').slice(0, 8);
+}
+
+export function checkoutBaseName(
+  remoteUrl: string | null,
+  name: string,
+  portableId: string,
+): string {
+  const fallback = `repo-${checkoutSuffix(portableId)}`;
   if (name.trim() !== '') return sanitizeCheckoutName(name, fallback);
   if (remoteUrl !== null) {
     const base = path.basename(stripGitSuffix(remoteUrl.replace(/\/+$/, '')));
@@ -612,7 +637,7 @@ function buildPinnedRepos(
     const req = byId.get(def.portable_id);
     let base = checkoutBaseName(def.remote_url, def.name, def.portable_id);
     if (usedNames.has(base.toLowerCase())) {
-      base = `${base}-${def.portable_id.slice(0, 8)}`;
+      base = `${base}-${checkoutSuffix(def.portable_id)}`;
     }
     usedNames.add(base.toLowerCase());
     pinned.push({
@@ -673,12 +698,11 @@ export async function startWorkspaceClone(
   const attach = db
     .prepare(
       `SELECT * FROM workspace_materialization_ops
-       WHERE request_key = ? AND state IN ('running', 'completed')
+       WHERE request_key = ? AND state = 'running'
        ORDER BY created_at DESC LIMIT 1`,
     )
     .get(key) as OpRow | undefined;
   if (attach) {
-    if (attach.state === 'completed') return cloneResultFromOp(attach);
     await attachToRunningOp(attach);
     return cloneResultFromOp(readOp(attach.id)!);
   }
@@ -1223,6 +1247,10 @@ async function stepPublishMapping(
 
   const realDestination = fs.realpathSync(destination);
   const info = await connectRepoPath(realDestination);
+  if (!canPublishMapping(workspaceId, stage, info.id)) {
+    destinationLocks.delete(destination.toLowerCase());
+    return;
+  }
   updateStage(opId, stage.portable_id, {
     repo_id: info.id,
     evidence: { publishedRepoId: info.id, publishedPath: realDestination },
@@ -1244,6 +1272,41 @@ async function stepPublishMapping(
 // Public API: link
 // ---------------------------------------------------------------------------
 
+/** Absence must be definite. A permission error, non-repository folder or
+ * broken symlink is never a reason to replace a user's existing mapping. */
+export function checkoutFolderMissing(checkout: string): boolean {
+  try {
+    fs.lstatSync(checkout);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+function canPublishMapping(
+  workspaceId: string,
+  stage: StageRow,
+  repoId: string,
+  replaceMissingRepoId?: string,
+): boolean {
+  const def = loadDefinition(workspaceId, stage.portable_id);
+  if (def && def.remote_url === stage.remote_url) {
+    if (!replaceMissingRepoId && (def.mapped_repo_id === repoId || def.mapped_repo_id === null))
+      return true;
+    if (replaceMissingRepoId && def.mapped_repo_id === replaceMissingRepoId && def.remote_url) {
+      const previous = getDb()
+        .prepare('SELECT path FROM repos WHERE id = ?')
+        .get(replaceMissingRepoId) as { path: string } | undefined;
+      if (previous && checkoutFolderMissing(previous.path)) return true;
+    }
+  }
+  updateStage(stage.op_id, stage.portable_id, {
+    stage: 'failed',
+    stage_reason: 'definition-changed',
+  });
+  return false;
+}
+
 /**
  * Map an existing local checkout to a portable definition entry. Locally
  * initiated; verifies the path is a git repo and its remote matches the
@@ -1253,7 +1316,7 @@ export async function linkWorkspaceRepo(
   workspaceId: string,
   portableId: string,
   checkoutPath: string,
-  options: { allowRemoteDivergence?: boolean } = {},
+  options: { allowRemoteDivergence?: boolean; replaceMissingRepoId?: string } = {},
 ): Promise<WorkspaceLinkResult> {
   if (typeof portableId !== 'string' || portableId === '') {
     throw new Error('portableId is required');
@@ -1269,7 +1332,8 @@ export async function linkWorkspaceRepo(
   const requestPayload = {
     portableId,
     checkoutPath: resolvedPath,
-    allowRemoteDivergence: options.allowRemoteDivergence === true,
+    allowRemoteDivergence: !options.replaceMissingRepoId && options.allowRemoteDivergence === true,
+    ...(options.replaceMissingRepoId ? { replaceMissingRepoId: options.replaceMissingRepoId } : {}),
   };
   const key = requestKey('link', workspaceId, requestPayload);
   const db = getDb();
@@ -1277,12 +1341,11 @@ export async function linkWorkspaceRepo(
   const attach = db
     .prepare(
       `SELECT * FROM workspace_materialization_ops
-       WHERE request_key = ? AND state IN ('running', 'completed', 'awaiting-review')
+       WHERE request_key = ? AND state = 'running'
        ORDER BY created_at DESC LIMIT 1`,
     )
     .get(key) as OpRow | undefined;
   if (attach) {
-    if (attach.state !== 'running') return linkResultFromOp(attach);
     await attachToRunningOp(attach);
     return linkResultFromOp(readOp(attach.id)!);
   }
@@ -1320,7 +1383,13 @@ export async function linkWorkspaceRepo(
   }
 
   const run = (async () => {
-    await runLinkStage(opId, workspaceId, portableId, options.allowRemoteDivergence === true);
+    await runLinkStage(
+      opId,
+      workspaceId,
+      portableId,
+      requestPayload.allowRemoteDivergence,
+      requestPayload.replaceMissingRepoId,
+    );
     finishOp(opId);
     recomputeWorkspaceDefinitionState(workspaceId);
   })();
@@ -1338,6 +1407,7 @@ async function runLinkStage(
   workspaceId: string,
   portableId: string,
   allowDivergence: boolean,
+  replaceMissingRepoId?: string,
 ): Promise<void> {
   const stage = readStage(opId, portableId);
   if (!stage || isTerminalStage(stage.stage)) return;
@@ -1348,9 +1418,14 @@ async function runLinkStage(
     const stat = lstatOrNull(checkoutPath);
     const inside =
       stat !== null && stat.isDirectory()
-        ? await gitResult(['-C', checkoutPath, 'rev-parse', '--is-inside-work-tree'])
+        ? await gitResult(['-C', checkoutPath, 'rev-parse', '--show-toplevel'])
         : null;
-    if (inside === null || !inside.ok || inside.stdout.trim() !== 'true') {
+    if (
+      inside === null ||
+      !inside.ok ||
+      !inside.stdout.trim() ||
+      path.relative(checkoutPath, realpathOrSelf(inside.stdout.trim())) !== ''
+    ) {
       updateStage(opId, portableId, {
         stage: 'failed',
         stage_reason: 'not-a-git-repo',
@@ -1359,7 +1434,18 @@ async function runLinkStage(
       return;
     }
 
+    const fromSyncedDefinition = isDefinitionSynced(workspaceId);
     const origin = await gitResult(['-C', checkoutPath, 'remote', 'get-url', 'origin']);
+    // Normalising a filesystem remote resolves its path. Never do that with a
+    // synced string, or persist a credential-bearing origin as journal evidence.
+    for (const remote of [stage.remote_url, origin.ok ? origin.stdout.trim() : null]) {
+      if (!remote) continue;
+      const rejection = transportRejection(remote, { fromSyncedDefinition });
+      if (rejection) {
+        updateStage(opId, portableId, { stage: 'failed', stage_reason: rejection });
+        return;
+      }
+    }
     const actual = origin.ok ? normalizeRemoteUrl(origin.stdout.trim()) : null;
     const expected = stage.remote_url !== null ? normalizeRemoteUrl(stage.remote_url) : null;
     if (expected !== actual && !allowDivergence) {
@@ -1372,6 +1458,7 @@ async function runLinkStage(
     }
 
     const info = await connectRepoPath(checkoutPath);
+    if (!canPublishMapping(workspaceId, stage, info.id, replaceMissingRepoId)) return;
     updateStage(opId, portableId, {
       repo_id: info.id,
       evidence: {
@@ -1380,8 +1467,19 @@ async function runLinkStage(
         divergenceAccepted: allowDivergence && expected !== actual,
       },
     });
-    mapWorkspaceRepoToCheckout(workspaceId, portableId, info.id);
-    updateStage(opId, portableId, { stage: 'mapping-published' });
+    const db = getDb();
+    db.transaction(() => {
+      mapWorkspaceRepoToCheckout(workspaceId, portableId, info.id);
+      // Keep repository history, files and membership in other workspaces.
+      // An orphaned membership here would resurrect the missing folder at Sync.
+      if (replaceMissingRepoId && replaceMissingRepoId !== info.id) {
+        db.prepare(
+          `DELETE FROM workspace_repos WHERE workspace_id = ? AND repo_id = ?
+          AND NOT EXISTS (SELECT 1 FROM workspace_repo_definitions WHERE workspace_id = ? AND mapped_repo_id = ?)`,
+        ).run(workspaceId, replaceMissingRepoId, workspaceId, replaceMissingRepoId);
+      }
+      updateStage(opId, portableId, { stage: 'mapping-published' });
+    })();
   } catch (err) {
     updateStage(opId, portableId, {
       stage: 'failed',
@@ -1741,12 +1839,16 @@ async function resumeOp(op: OpRow): Promise<void> {
       if (op.kind === 'clone') {
         await runCloneStages(op.id, op.workspace_id, stage.portable_id, /* isResume */ true);
       } else if (op.kind === 'link') {
-        const req = JSON.parse(op.request_json) as { allowRemoteDivergence?: boolean };
+        const req = JSON.parse(op.request_json) as {
+          allowRemoteDivergence?: boolean;
+          replaceMissingRepoId?: string;
+        };
         await runLinkStage(
           op.id,
           op.workspace_id,
           stage.portable_id,
           req.allowRemoteDivergence === true,
+          req.replaceMissingRepoId,
         );
       } else {
         const req = JSON.parse(op.request_json) as { deleteCheckout?: boolean };

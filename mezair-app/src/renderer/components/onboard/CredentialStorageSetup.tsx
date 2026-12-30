@@ -106,7 +106,7 @@ export function CredentialStorageSetup({
               : canUnlock
                 ? keyFile
                   ? 'Restore the existing vault key file, then retry. Your saved credentials have been kept.'
-                  : 'Enter your vault passphrase to continue. Your saved credentials are still on this device.'
+                  : 'Unlock once per app session. The vault stays open until you lock it or quit Mezair.'
                 : 'Mezair could not check credential storage. Retry before continuing.'}
           {forSync && actionable && !keyFile && ' Your Sync recovery code is separate.'}
         </p>

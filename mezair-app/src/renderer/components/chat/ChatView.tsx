@@ -239,7 +239,6 @@ export function ChatView({ userRole }: ChatViewProps) {
     featureAvailability,
     activeScaffoldSession,
     activeWorkspace,
-    refreshWorkspaces,
     workspaceAccessDefault,
     setWorkspaceAccessDefault,
   } = useWorkspace();
@@ -2397,7 +2396,6 @@ export function ChatView({ userRole }: ChatViewProps) {
         <WorkspaceSetupPanel
           workspaceId={activeWorkspace.id}
           workspaceName={activeWorkspace.name}
-          onChanged={() => void refreshWorkspaces()}
           onClose={() => setCheckoutReview(undefined)}
         />
       )}

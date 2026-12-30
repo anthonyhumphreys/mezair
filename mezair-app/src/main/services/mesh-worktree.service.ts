@@ -136,7 +136,13 @@ export async function withRepoRefLock<T>(sourcePath: string, fn: () => Promise<T
 }
 
 function gitEnv(): Record<string, string> {
-  return { ...meshExecEnv(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  // Honor the checkout's SSH identity or wrapper without showing an askpass dialog.
+  return {
+    ...meshExecEnv(),
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    SSH_ASKPASS_REQUIRE: 'never',
+  };
 }
 
 export async function runGit(cwd: string, args: string[]): Promise<string> {
@@ -174,7 +180,13 @@ export async function allocateAttemptWorktrees(input: {
   attemptId: string;
   /** Attempt-scoped parent dir, e.g. <userData>/mesh-worktrees/<attemptId>. */
   rootDir: string;
-  repositories: Array<{ repositoryId: string; sourcePath: string; commit: string }>;
+  repositories: Array<{
+    repositoryId: string;
+    sourcePath: string;
+    commit: string;
+    /** Linked source worktrees can share the same ref namespace. */
+    sharedRefs?: boolean;
+  }>;
   /** Ref namespace — `mesh/attempt` for attempts, `mesh/integrate` for integration runs. */
   branchPrefix?: string;
   onAllocated?: (worktree: AttemptRepoWorktree) => void;
@@ -184,7 +196,7 @@ export async function allocateAttemptWorktrees(input: {
   const allocated: AttemptRepoWorktree[] = [];
   for (const [index, repo] of input.repositories.entries()) {
     const worktree = await withRepoRefLock(repo.sourcePath, async () => {
-      const branch = `${branchPrefix}/${input.attemptId}`;
+      const branch = `${branchPrefix}/${input.attemptId}${repo.sharedRefs ? '-' + index : ''}`;
       const worktreePath = join(
         input.rootDir,
         `${index}-${meshStorageComponent(repo.repositoryId)}`,

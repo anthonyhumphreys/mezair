@@ -529,20 +529,27 @@ export function useChatRunTarget(input: {
   }, []);
 
   useEffect(() => {
-    let current = true;
     const id = input.workspaceId;
     setUnmapped(undefined);
-    // Other unresolved workspace preferences can also set needs-setup.
-    if (id && input.needsSetup && remote && !record) {
+    if (!id || !input.needsSetup || !remote || record) return;
+    // A persona or workflow preference can keep needs-setup true after the
+    // last repository connects. Recheck mappings without resetting Run on.
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
       void window.mezair.workspace
         .repoDefinitions(id)
         .then((defs) => {
-          if (current && defs.some((def) => !def.mappedRepoId)) setUnmapped(id);
+          if (request === revision)
+            setUnmapped(defs.some((def) => !def.mappedRepoId) ? id : undefined);
         })
         .catch(() => undefined);
-    }
+    };
+    refresh();
+    window.addEventListener('mezair:workspaces-changed', refresh);
     return () => {
-      current = false;
+      revision++;
+      window.removeEventListener('mezair:workspaces-changed', refresh);
     };
   }, [input.workspaceId, input.needsSetup, remote, record]);
   const needsCheckout =

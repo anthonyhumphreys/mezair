@@ -1295,7 +1295,8 @@ Capture and destructive Git review share the checkout lease with rewind.
 User-reviewed branch updates from synced workspace setup use the same lease
 and active-writer checks. Only fast-forward the clean, mapped branch to its
 reviewed same-name origin tip. Check again for changed refs, ignored-file
-collisions and active work before writing. Journal interrupted updates for
+collisions and active work before writing. Leave submodule replacement and
+removal to manual Git review. Journal interrupted updates for
 inspection. Never switch, stash, reset or push during setup.
 Reserve each provider session before asynchronous send preparation so concurrent
 idle follow-ups queue in order; release preparation on failure and retain the
@@ -1484,11 +1485,14 @@ from a worker authenticated through Sync.
   the selected destination and draft through recovery without auto-sending.
 - After sign-in and adoption, offer device-local checkout setup for synced
   workspaces. Let the user choose each workspace folder, link a matching Git
-  root, clone missing repositories or defer setup. Keep paths off the wire.
+  root, clone missing repositories or defer setup. Recheck the reviewed Sync
+  scope before publishing a mapping, including after a crash. Keep paths off the wire.
   A missing worker pin may be fetched by exact commit from its verified
   origin. Isolate sealed device chats when the destination has edits, is at
   another commit or spans multiple repositories. Bind follow-ups to that
-  session's managed trees. Never reset the user's checkout to satisfy a pin.
+  session's managed trees. Give linked worktrees distinct branches and run
+  setup recipes in the isolated primary checkout. Never reset the user's
+  checkout to satisfy a pin.
 - A pending device must be able to finish a recovery scan before receiving
   its account key. While Sync is paused, permit device code comparison on
   the reviewed session and recover keyring records after journal compaction.

@@ -268,20 +268,37 @@ async function hasOperationState(root: string): Promise<boolean> {
 /** Git may overwrite an ignored file on checkout even when status is clean.
  * Check incoming additions against ignored files and whole ignored folders,
  * including after recording intent. Use NUL delimiters for arbitrary names. */
-async function ignoredPathConflict(root: string, base: string, target: string): Promise<boolean> {
-  const added = await runGit(root, [
+async function checkoutConflict(
+  root: string,
+  base: string,
+  target: string,
+): Promise<string | null> {
+  const changes = await runGit(root, [
     'diff',
     '--no-ext-diff',
     '--no-renames',
-    '--name-only',
-    '--diff-filter=A',
+    '--ignore-submodules=none',
+    '--raw',
+    '--diff-filter=ADT',
     '-z',
     base,
     target,
     '--',
   ]);
-  if (added.code !== 0) return true;
-  if (!added.stdout) return false;
+  const unavailable = 'Git could not inspect the incoming paths.';
+  if (changes.code !== 0) return unavailable;
+  const entries = changes.stdout.split('\0');
+  const added: string[] = [];
+  for (let i = 0; i < entries.length - 1; i += 2) {
+    const header = entries[i];
+    // A superproject cannot inventory ignored files inside a gitlink. Even
+    // an uninitialized submodule can contain local files that read-tree erases.
+    if (header.startsWith(':160000 '))
+      return 'This update removes or replaces a submodule. Review its local files in Git.';
+    if (!entries[i + 1] || !header.startsWith(':')) return unavailable;
+    if (header.endsWith(' A')) added.push(entries[i + 1]);
+  }
+  if (!added.length) return null;
   const ignored = await runGit(root, [
     'ls-files',
     '--others',
@@ -290,12 +307,17 @@ async function ignoredPathConflict(root: string, base: string, target: string): 
     '--exclude-standard',
     '-z',
   ]);
-  if (ignored.code !== 0) return true;
-  if (!ignored.stdout) return false;
+  if (ignored.code !== 0) return unavailable;
+  if (!ignored.stdout) return null;
   // Treat case and Unicode equivalents conservatively on portable checkouts.
-  const names = (value: string) => value.normalize('NFC').toLowerCase().split('\0').filter(Boolean);
-  const local = new Set(names(ignored.stdout).map((name) => name.replace(/\/$/, '')));
-  const incoming = new Set(names(added.stdout));
+  const normalize = (value: string) => value.normalize('NFC').toLowerCase();
+  const local = new Set(
+    ignored.stdout
+      .split('\0')
+      .filter(Boolean)
+      .map((name) => normalize(name).replace(/\/$/, '')),
+  );
+  const incoming = new Set(added.map(normalize));
   const overlaps = (file: string, paths: Set<string>) => {
     for (let name = file; name !== '.'; name = path.posix.dirname(name)) {
       if (paths.has(name)) return true;
@@ -304,9 +326,10 @@ async function ignoredPathConflict(root: string, base: string, target: string): 
     return false;
   };
   // Either side can replace a directory with a file.
-  for (const file of incoming) if (overlaps(file, local)) return true;
-  for (const file of local) if (overlaps(file, incoming)) return true;
-  return false;
+  const conflict = 'An incoming path may overwrite ignored files. Review these changes in Git.';
+  for (const file of incoming) if (overlaps(file, local)) return conflict;
+  for (const file of local) if (overlaps(file, incoming)) return conflict;
+  return null;
 }
 
 async function assess(
@@ -381,11 +404,8 @@ async function assess(
   if (headOid !== base) {
     return { status: 'attention', reason: 'HEAD no longer matches the recorded base commit.' };
   }
-  if (await ignoredPathConflict(layout.root, base, target))
-    return {
-      status: 'attention',
-      reason: 'An incoming path may overwrite ignored files. Review these changes in Git.',
-    };
+  const conflict = await checkoutConflict(layout.root, base, target);
+  if (conflict) return { status: 'attention', reason: conflict };
   return { status: 'ready' };
 }
 

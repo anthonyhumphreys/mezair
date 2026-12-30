@@ -61,6 +61,7 @@ import {
   removeWorkspaceCheckout,
   setWorkspaceMaterializationRootForTests,
   startWorkspaceClone,
+  transportRejection,
 } from '../workspace-materialization.service';
 import type { WorkspaceMaterializationStage } from '../../../shared/types';
 
@@ -256,6 +257,29 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('startWorkspaceClone', () => {
+  it.each(['link', 'clone'])(
+    'blocks a %s mapping after the reviewed account changes',
+    async (kind) => {
+      const { remote, workDir } = makeRemote();
+      const workspaceId = makeWorkspace();
+      const portableId = addDefinition(workspaceId, { name: 'repo', remoteUrl: remote });
+      let signedIn = true;
+      const review = { scopeKey: 'reviewed', isCurrent: () => signedIn };
+      const pending =
+        kind === 'link'
+          ? linkWorkspaceRepo(workspaceId, portableId, workDir, {}, review)
+          : startWorkspaceClone(
+              { workspaceId, destinationRoot: tmpdirOf('mezair-stale-scope-') },
+              'desktop',
+              review,
+            );
+      signedIn = false;
+      expect((await pending).status).toBe('failed');
+      expect(mappedRepoId(workspaceId, portableId)).toBeNull();
+      expect(enqueueIndexJobs).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps hyphens and makes reserved names and portable IDs safe on Windows', () => {
     expect(checkoutBaseName(null, 'my-repo', 'id')).toBe('my-repo');
     for (const name of ['NUL', 'COM1.log', 'AUX.', 'lpt2 ', '.git', '.. ', ''])
@@ -700,6 +724,53 @@ describe('concurrent operations', () => {
 // ---------------------------------------------------------------------------
 
 describe('linkWorkspaceRepo', () => {
+  it('rechecks the journaled setup scope when recovering a link after restart', async () => {
+    const { remote, workDir } = makeRemote();
+    const workspaceId = makeWorkspace();
+    const portableId = addDefinition(workspaceId, { remoteUrl: remote });
+    const { opId, status } = await linkWorkspaceRepo(
+      workspaceId,
+      portableId,
+      workDir,
+      {},
+      {
+        scopeKey: 'original-scope',
+        isCurrent: () => true,
+      },
+    );
+    expect(status).toBe('linked');
+    db.prepare(
+      'UPDATE workspace_repo_definitions SET mapped_repo_id = NULL WHERE workspace_id = ?',
+    ).run(workspaceId);
+    db.prepare("UPDATE workspace_materialization_ops SET state = 'running' WHERE id = ?").run(opId);
+    db.prepare(
+      "UPDATE workspace_materialization_repo_stages SET stage = 'pending' WHERE op_id = ?",
+    ).run(opId);
+    const isCurrent = vi.fn(() => false);
+    await recoverWorkspaceMaterializations(isCurrent);
+    expect(isCurrent).toHaveBeenCalledWith(workspaceId, 'original-scope');
+    expect(stageRow(opId, portableId).stage).toBe('failed');
+    expect(mappedRepoId(workspaceId, portableId)).toBeNull();
+  });
+
+  it('matches an SSH username against SCP syntax without allowing embedded credentials', async () => {
+    const { workDir } = makeRemote();
+    const workspaceId = makeWorkspace();
+    const portableId = addDefinition(workspaceId, {
+      remoteUrl: 'ssh://git@git.example.test/team/repo.git',
+    });
+    git(workDir, 'remote', 'set-url', 'origin', 'git@git.example.test:team/repo.git');
+    expect((await linkWorkspaceRepo(workspaceId, portableId, workDir)).status).toBe('linked');
+    for (const remote of [
+      'ssh://git:secret@host/o/r',
+      'https://git@host/o/r',
+      'https://a:b@host/o/r',
+    ])
+      expect(transportRejection(remote, { fromSyncedDefinition: true })).toBe(
+        'embedded-credentials-rejected',
+      );
+  });
+
   it('links an existing checkout whose remote matches the definition', async () => {
     const { remote } = makeRemote();
     const workspaceId = makeWorkspace();
@@ -765,9 +836,13 @@ describe('linkWorkspaceRepo', () => {
     expect((await linkWorkspaceRepo(workspaceId, portableId, checkout)).status).toBe('divergence');
     git(checkout, 'remote', 'set-url', 'origin', remote);
     expect((await linkWorkspaceRepo(workspaceId, portableId, checkout)).status).toBe('linked');
-    await removeWorkspaceCheckout(workspaceId, portableId);
+    const firstRemoval = await removeWorkspaceCheckout(workspaceId, portableId);
     expect((await linkWorkspaceRepo(workspaceId, portableId, checkout)).status).toBe('linked');
     expect(mappedRepoId(workspaceId, portableId)).not.toBeNull();
+    const secondRemoval = await removeWorkspaceCheckout(workspaceId, portableId);
+    expect(secondRemoval.status).toBe('detached');
+    expect(secondRemoval.opId).not.toBe(firstRemoval.opId);
+    expect(mappedRepoId(workspaceId, portableId)).toBeNull();
   });
 
   it('fails when the path is not a git repository', async () => {
@@ -978,6 +1053,7 @@ describe('guided setup on a second device', () => {
       expect(args).toContain('--refmap=');
       expect(args).toContain('--no-write-fetch-head');
       expect(args).toContain('protocol.allow=never');
+      expect(args.some((arg) => arg.startsWith('core.sshCommand='))).toBe(false);
       fetches.push(args.at(-1)!);
       return runGit(cwd, [
         '-c',

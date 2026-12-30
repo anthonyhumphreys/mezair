@@ -1572,6 +1572,91 @@ describe('start-session executor (SESSION-02)', () => {
     }
   });
 
+  it.each(['independent', 'linked'])(
+    'bootstraps the isolated primary repository and resumes both %s checkouts',
+    async (kind) => {
+      const { workspaceId, portableId, repoDir, head } = seedSessionWorkspace('pair-' + kind);
+      const userDataDir = mkdtempSync(join(tmpdir(), 'mezair-paired-chat-'));
+      const primary = join(userDataDir, 'original');
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      try {
+        if (kind === 'linked') git(repoDir, 'worktree', 'add', '--detach', primary, head);
+        else git(repoDir, 'clone', '--quiet', repoDir, primary);
+        db.prepare(
+          "INSERT INTO repos (id, name, path, status) VALUES (?, 'primary', ?, 'connected')",
+        ).run('primary-' + kind, primary);
+        db.prepare(
+          `INSERT INTO workspace_repo_definitions
+           (workspace_id, portable_id, name, mapped_repo_id, created_at, updated_at)
+           VALUES (?, 'a-primary', 'primary', ?, datetime('now'), datetime('now'))`,
+        ).run(workspaceId, 'primary-' + kind);
+        configureMeshWorkerContext(() => ({ ...CTX, userDataDir }));
+        await setMeshMaximumPermissionMode('full-access');
+        const recipe = {
+          schemaVersion: 1 as const,
+          steps: [
+            {
+              id: 'setup',
+              kind: 'command' as const,
+              workingDirectory: '.',
+              argv: ['sh', '-c', 'test -f .git && printf ready > prepared.txt'],
+              timeoutMs: 5000,
+              envNames: [],
+              retry: 'safe' as const,
+            },
+          ],
+        };
+        setWorkspaceBootstrap(workspaceId, recipe);
+        for (const id of ['prepare', 'first', 'followup']) {
+          const job = makeSessionJob(id, workspaceId, portableId, head);
+          if (id === 'prepare') job.kind = 'prepare-workspace';
+          job.inputManifest.repositories.push({ repositoryId: 'a-primary', commit: head });
+          job.inputManifest.bootstrapDigest = computeBootstrapDigest({
+            recipe,
+            repositoryCommits: { [portableId]: head, 'a-primary': head },
+            executionPolicy: bootstrapManifestPolicy(),
+          });
+          job.inputManifest.inputs = { workspaceId };
+          const key = Buffer.alloc(32, 17);
+          storeTaskKey(SCOPE, job.id, key);
+          const sealedInputs = sealTaskInputs(SCOPE, job.requestId, key, {
+            authMode: 'target-local',
+            authSessionId: '36ab3c00-5747-4c41-96f0-ea34bd0aaaab',
+            permissionMode: 'full-access',
+            ...(id === 'followup' ? { resumeThreadId: 'thr-mock' } : {}),
+            prompt: 'paired chat',
+          });
+          rpcHandler = (op) => {
+            if (op === 'job.claim')
+              return {
+                job,
+                attempt: makeAttempt(job.id),
+                manifest: job.inputManifest,
+                sealedInputs,
+                fence: 1,
+              };
+            if (op === 'attempt.report') return { status: 'applied' };
+            return {};
+          };
+          await handleJobAvailable(id);
+          const row = db
+            .prepare('SELECT state, result_json FROM mesh_attempts WHERE job_id = ?')
+            .get(id) as { state: string; result_json: string };
+          expect(row.state, row.result_json).toBe('completed');
+        }
+        const cwd = runTurnMock.mock.calls[0][0].cwd;
+        expect(runTurnMock.mock.calls[1][0].cwd).toBe(cwd);
+        expect(readFileSync(join(cwd, '1-repo1', 'prepared.txt'), 'utf8')).toBe('ready');
+        for (const root of [cwd, join(cwd, '0-repo0'), primary, repoDir])
+          expect(existsSync(join(root, 'prepared.txt'))).toBe(false);
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true });
+        rmSync(userDataDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(['other commit', 'local edits'])(
     'keeps sealed device chat work separate through resume with %s',
     async (mode) => {

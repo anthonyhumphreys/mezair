@@ -81,15 +81,18 @@ function syncedSetups() {
 
 // The workspace menu also works offline. Onboarding is always scoped to the
 // active account and the reviewed definition, even across a native file picker.
-function assertSetup(workspaceId: string, scopeKey?: string): void {
-  if (
-    scopeKey !== undefined &&
-    !syncedSetups().some((row) => row.id === workspaceId && row.scopeKey === scopeKey)
-  ) {
+export function workspaceSetupCurrent(workspaceId: string, scopeKey: string): boolean {
+  return syncedSetups().some((row) => row.id === workspaceId && row.scopeKey === scopeKey);
+}
+
+function assertSetup(workspaceId: string, scopeKey?: string) {
+  if (scopeKey === undefined) return;
+  if (!workspaceSetupCurrent(workspaceId, scopeKey)) {
     throw new Error(
       'The signed-in workspace changed. Reopen checkout setup and review its repositories.',
     );
   }
+  return { scopeKey, isCurrent: workspaceSetupCurrent };
 }
 
 /** Kick off tiered indexing (mapped → enriched) for repos joining a workspace. */
@@ -316,8 +319,8 @@ export function registerWorkspaceHandlers(options: WorkspaceHandlersOptions = {}
         if (typeof input !== 'object' || input === null) {
           throw new Error('clone request is required');
         }
-        assertSetup(input.workspaceId, scopeKey);
-        return await startWorkspaceClone(input);
+        const review = assertSetup(input.workspaceId, scopeKey);
+        return await startWorkspaceClone(input, 'desktop', review);
       } catch (err) {
         console.error('[Workspace IPC] Error starting workspace clone:', err);
         throw err;
@@ -339,8 +342,14 @@ export function registerWorkspaceHandlers(options: WorkspaceHandlersOptions = {}
         if (typeof checkoutPath !== 'string' || checkoutPath.length === 0) {
           throw new Error('checkoutPath is required');
         }
-        assertSetup(workspaceId, scopeKey);
-        return await linkWorkspaceRepo(workspaceId, portableId, checkoutPath, options ?? {});
+        const review = assertSetup(workspaceId, scopeKey);
+        return await linkWorkspaceRepo(
+          workspaceId,
+          portableId,
+          checkoutPath,
+          options ?? {},
+          review,
+        );
       } catch (err) {
         console.error('[Workspace IPC] Error linking repo:', err);
         throw err;

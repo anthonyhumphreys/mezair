@@ -31,7 +31,7 @@ import { registerBaHandlers, cleanupBaSessions, handleOrphanedBaSessions } from 
 import { registerSecurityHandlers } from './ipc/security.ipc.js';
 import { registerCodeReviewHandlers } from './ipc/codereview.ipc.js';
 import { registerDiagramFileHandlers, cleanupDiagramServices } from './ipc/diagram-file.ipc.js';
-import { registerWorkspaceHandlers } from './ipc/workspace.ipc.js';
+import { registerWorkspaceHandlers, workspaceSetupCurrent } from './ipc/workspace.ipc.js';
 import { recoverWorkspaceMaterializations } from './services/workspace-materialization.service.js';
 import {
   recoverBootstrapRuns,
@@ -525,7 +525,7 @@ app.whenReady().then(() => {
   });
   // WS-02: resume/wipe journalled materialisation ops interrupted by a crash.
   // Only journal-authorised, operation-owned paths are touched.
-  void recoverWorkspaceMaterializations().catch((err) => {
+  void recoverWorkspaceMaterializations(workspaceSetupCurrent).catch((err) => {
     console.error('[Workspace] Materialisation recovery failed:', err);
   });
   // WS-03: interrupted bootstrap runs re-verify postconditions; anything

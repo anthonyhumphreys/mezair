@@ -2125,6 +2125,7 @@ async function executePrepareWorkspace(
     }
   }
   let isolatedRoot: string | undefined;
+  let isolatedPrimary: string | undefined;
   if (deviceKey && isolate) {
     const existing = await readRemoteSessionCheckouts({
       workspaceId,
@@ -2160,6 +2161,11 @@ async function executePrepareWorkspace(
       checkouts: trees,
     });
     isolatedRoot = commonParentDir(trees.map((tree) => tree.path));
+    // Recipe paths are relative to the primary checkout. Only the provider
+    // needs the common parent to work across all the isolated repositories.
+    const primary = workspaceCheckoutRoot(workspaceId);
+    isolatedPrimary =
+      trees.find((tree) => tree.isolated?.source === primary)?.path ?? trees[0].path;
     appendJournal(attemptId, 'isolated-checkouts', { branch: 'mesh/chat/' + deviceKey });
     emitActivity(
       attempt,
@@ -2218,7 +2224,7 @@ async function executePrepareWorkspace(
     });
     const root = streamed
       ? cloudRepoPath(checkoutRoot, manifest.repositories[0].repositoryId)
-      : (isolatedRoot ?? workspaceCheckoutRoot(workspaceId) ?? checkoutRoot);
+      : (isolatedPrimary ?? workspaceCheckoutRoot(workspaceId) ?? checkoutRoot);
     emitActivity(attempt, 'bootstrap: running recipe');
     const run = startBootstrapRun({
       workspaceId,

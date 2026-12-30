@@ -11,7 +11,7 @@ export interface RemoteSessionCheckout {
   path: string;
   mappedRepoId: string | null;
   /** Present only on an isolated ordinary device chat. */
-  isolated?: { source: string; key: string; base: string };
+  isolated?: { source: string; key: string; base: string; sharedRefs?: boolean };
 }
 
 /** A source cannot select a filesystem path or resume a different device's
@@ -85,18 +85,32 @@ export async function isolateDeviceChat(
     throw new Error('provider-session-checkout-outside-managed-root');
   const rootDir = sessionRoot(dataDir, key);
   // A collision must not silently reuse or reset another session's work.
+  const stores =
+    sources.length > 1
+      ? await Promise.all(sources.map((source) => gitCommonDir(source.sourcePath)))
+      : [];
+  const repositories = sources.map((source, index) => ({
+    ...source,
+    repositoryId: 'repo' + index,
+    sharedRefs: stores.slice(0, index).some((store) => relative(store, stores[index]) === ''),
+  }));
   await mkdir(rootDir, { mode: 0o700 });
   const trees = await allocateAttemptWorktrees({
     rootDir,
     attemptId: key,
     branchPrefix: 'mesh/chat',
-    repositories: sources.map((source, index) => ({ ...source, repositoryId: 'repo' + index })),
+    repositories,
   });
   return trees.map((tree, index) => ({
     repositoryId: sources[index].repositoryId,
     mappedRepoId: sources[index].mappedRepoId,
     path: tree.worktreePath,
-    isolated: { source: tree.sourcePath, key, base: tree.baseCommit },
+    isolated: {
+      source: tree.sourcePath,
+      key,
+      base: tree.baseCommit,
+      sharedRefs: repositories[index].sharedRefs,
+    },
   }));
 }
 
@@ -123,7 +137,7 @@ export async function verifyDeviceChatTree(
     !(await isCheckoutRoot(isolated.source)) ||
     relative(await gitCommonDir(path), await gitCommonDir(isolated.source)) !== '' ||
     (await runGit(path, ['symbolic-ref', '--quiet', 'HEAD']).catch(() => '')).trim() !==
-      `refs/heads/mesh/chat/${key}`
+      `refs/heads/mesh/chat/${key}${isolated.sharedRefs ? '-' + index : ''}`
   )
     throw new Error('provider-session-checkout-mismatch');
 }

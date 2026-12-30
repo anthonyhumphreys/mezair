@@ -221,7 +221,8 @@ function classifyRemoteUrl(raw: string): RemoteClassification {
     // Bare filesystem path — not a URL.
     return { transport: 'local', identity: null };
   }
-  if (url.username !== '' || url.password !== '') {
+  const sshUser = url.protocol === 'ssh:' && /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(url.username);
+  if ((url.username !== '' && !sshUser) || url.password !== '') {
     return { transport: 'credentials', identity: null };
   }
   if (url.protocol === 'https:') {
@@ -430,18 +431,27 @@ function requestKey(kind: string, workspaceId: string, payload: unknown): string
 const runningOps = new Map<string, Promise<void>>();
 const destinationLocks = new Map<string, string>(); // canonical destination -> opId
 
+interface SetupReview {
+  scopeKey: string;
+  isCurrent: (workspaceId: string, scopeKey: string) => boolean;
+}
+
+function reviewCurrent(workspaceId: string, review?: SetupReview): boolean {
+  return !review || review.isCurrent(workspaceId, review.scopeKey);
+}
+
 function isTerminalStage(stage: WorkspaceMaterializationStage): boolean {
   return TERMINAL_STAGES.includes(stage);
 }
 
 /** Attach to a running op: await the in-flight promise, or recover post-crash. */
-async function attachToRunningOp(op: OpRow): Promise<void> {
+async function attachToRunningOp(op: OpRow, isCurrent?: SetupReview['isCurrent']): Promise<void> {
   const existing = runningOps.get(op.id);
   if (existing) {
     await existing;
     return;
   }
-  const resumed = resumeOp(op);
+  const resumed = resumeOp(op, isCurrent);
   runningOps.set(op.id, resumed);
   try {
     await resumed;
@@ -664,6 +674,7 @@ function buildPinnedRepos(
 export async function startWorkspaceClone(
   input: WorkspaceCloneRequest,
   origin: 'desktop' | 'mesh-worker' = 'desktop',
+  review?: SetupReview,
 ): Promise<WorkspaceCloneResult> {
   if (typeof input.workspaceId !== 'string' || input.workspaceId === '') {
     throw new Error('workspaceId is required');
@@ -683,6 +694,7 @@ export async function startWorkspaceClone(
     // Persist the initiator so recovering a worker clone after a crash
     // cannot enqueue local enrichment. Keep existing desktop keys stable.
     ...(origin === 'mesh-worker' ? { origin } : {}),
+    ...(review ? { setupScopeKey: review.scopeKey } : {}),
     destinationRoot,
     repos: pinned.map((p) => ({
       portableId: p.portableId,
@@ -703,7 +715,7 @@ export async function startWorkspaceClone(
     )
     .get(key) as OpRow | undefined;
   if (attach) {
-    await attachToRunningOp(attach);
+    await attachToRunningOp(attach, review?.isCurrent);
     return cloneResultFromOp(readOp(attach.id)!);
   }
 
@@ -763,7 +775,7 @@ export async function startWorkspaceClone(
 
   const run = (async () => {
     for (const repo of pinned) {
-      await runCloneStages(opId, input.workspaceId, repo.portableId, /* isResume */ false);
+      await runCloneStages(opId, input.workspaceId, repo.portableId, /* isResume */ false, review);
     }
     finishOp(opId);
     recomputeWorkspaceDefinitionState(input.workspaceId);
@@ -795,6 +807,7 @@ async function runCloneStages(
   workspaceId: string,
   portableId: string,
   isResume: boolean,
+  review?: SetupReview,
 ): Promise<void> {
   try {
     // Guard against protocol/host changes to the definition mid-operation.
@@ -818,6 +831,11 @@ async function runCloneStages(
     for (let guard = 0; guard < 24; guard += 1) {
       const stage = readStage(opId, portableId);
       if (!stage || isTerminalStage(stage.stage)) return;
+      if (!reviewCurrent(workspaceId, review)) {
+        updateStage(opId, portableId, { stage: 'failed', stage_reason: 'definition-changed' });
+        if (stage.destination) destinationLocks.delete(stage.destination.toLowerCase());
+        return;
+      }
       const before = stage.stage;
       switch (stage.stage) {
         case 'pending':
@@ -833,7 +851,7 @@ async function runCloneStages(
           await stepRecordCommit(opId, stage);
           break;
         case 'commit-recorded':
-          await stepPublishMapping(opId, workspaceId, stage);
+          await stepPublishMapping(opId, workspaceId, stage, review);
           break;
         default:
           return;
@@ -1173,6 +1191,7 @@ async function stepPublishMapping(
   opId: string,
   workspaceId: string,
   stage: StageRow,
+  review?: SetupReview,
 ): Promise<void> {
   const staging = stage.staging_path ?? stagingPathFor(opId, stage.portable_id);
   const destination = stage.destination;
@@ -1247,7 +1266,7 @@ async function stepPublishMapping(
 
   const realDestination = fs.realpathSync(destination);
   const info = await connectRepoPath(realDestination);
-  if (!canPublishMapping(workspaceId, stage, info.id)) {
+  if (!canPublishMapping(workspaceId, stage, info.id, review)) {
     destinationLocks.delete(destination.toLowerCase());
     return;
   }
@@ -1287,10 +1306,11 @@ function canPublishMapping(
   workspaceId: string,
   stage: StageRow,
   repoId: string,
+  review?: SetupReview,
   replaceMissingRepoId?: string,
 ): boolean {
   const def = loadDefinition(workspaceId, stage.portable_id);
-  if (def && def.remote_url === stage.remote_url) {
+  if (def && def.remote_url === stage.remote_url && reviewCurrent(workspaceId, review)) {
     if (!replaceMissingRepoId && (def.mapped_repo_id === repoId || def.mapped_repo_id === null))
       return true;
     if (replaceMissingRepoId && def.mapped_repo_id === replaceMissingRepoId && def.remote_url) {
@@ -1317,6 +1337,7 @@ export async function linkWorkspaceRepo(
   portableId: string,
   checkoutPath: string,
   options: { allowRemoteDivergence?: boolean; replaceMissingRepoId?: string } = {},
+  review?: SetupReview,
 ): Promise<WorkspaceLinkResult> {
   if (typeof portableId !== 'string' || portableId === '') {
     throw new Error('portableId is required');
@@ -1332,6 +1353,7 @@ export async function linkWorkspaceRepo(
   const requestPayload = {
     portableId,
     checkoutPath: resolvedPath,
+    ...(review ? { setupScopeKey: review.scopeKey } : {}),
     allowRemoteDivergence: !options.replaceMissingRepoId && options.allowRemoteDivergence === true,
     ...(options.replaceMissingRepoId ? { replaceMissingRepoId: options.replaceMissingRepoId } : {}),
   };
@@ -1346,7 +1368,7 @@ export async function linkWorkspaceRepo(
     )
     .get(key) as OpRow | undefined;
   if (attach) {
-    await attachToRunningOp(attach);
+    await attachToRunningOp(attach, review?.isCurrent);
     return linkResultFromOp(readOp(attach.id)!);
   }
 
@@ -1389,6 +1411,7 @@ export async function linkWorkspaceRepo(
       portableId,
       requestPayload.allowRemoteDivergence,
       requestPayload.replaceMissingRepoId,
+      review,
     );
     finishOp(opId);
     recomputeWorkspaceDefinitionState(workspaceId);
@@ -1408,9 +1431,14 @@ async function runLinkStage(
   portableId: string,
   allowDivergence: boolean,
   replaceMissingRepoId?: string,
+  review?: SetupReview,
 ): Promise<void> {
   const stage = readStage(opId, portableId);
   if (!stage || isTerminalStage(stage.stage)) return;
+  if (!reviewCurrent(workspaceId, review)) {
+    updateStage(opId, portableId, { stage: 'failed', stage_reason: 'definition-changed' });
+    return;
+  }
   const checkoutPath = stage.destination!;
   destinationLocks.set(checkoutPath.toLowerCase(), opId);
 
@@ -1458,7 +1486,7 @@ async function runLinkStage(
     }
 
     const info = await connectRepoPath(checkoutPath);
-    if (!canPublishMapping(workspaceId, stage, info.id, replaceMissingRepoId)) return;
+    if (!canPublishMapping(workspaceId, stage, info.id, review, replaceMissingRepoId)) return;
     updateStage(opId, portableId, {
       repo_id: info.id,
       evidence: {
@@ -1541,12 +1569,11 @@ export async function removeWorkspaceCheckout(
   const attach = db
     .prepare(
       `SELECT * FROM workspace_materialization_ops
-       WHERE request_key = ? AND state IN ('running', 'completed')
+       WHERE request_key = ? AND state = 'running'
        ORDER BY created_at DESC LIMIT 1`,
     )
     .get(key) as OpRow | undefined;
   if (attach) {
-    if (attach.state === 'completed') return removeResultFromOp(attach);
     await attachToRunningOp(attach);
     return removeResultFromOp(readOp(attach.id)!);
   }
@@ -1831,27 +1858,43 @@ export async function purgeQuarantinedCheckout(quarantineId: string): Promise<vo
 // Crash recovery (spec §7: journal + operation-owned fs state only)
 // ---------------------------------------------------------------------------
 
-async function resumeOp(op: OpRow): Promise<void> {
+async function resumeOp(op: OpRow, isCurrent?: SetupReview['isCurrent']): Promise<void> {
   const stages = readStages(op.id);
   for (const stage of stages) {
     if (isTerminalStage(stage.stage)) continue;
     try {
+      // A crash must not turn an account-scoped setup into an offline operation.
+      const req = JSON.parse(op.request_json) as {
+        setupScopeKey?: string;
+        allowRemoteDivergence?: boolean;
+        replaceMissingRepoId?: string;
+        deleteCheckout?: boolean;
+      };
+      const review =
+        req.setupScopeKey === undefined
+          ? undefined
+          : {
+              scopeKey: req.setupScopeKey,
+              isCurrent: isCurrent ?? (() => false),
+            };
       if (op.kind === 'clone') {
-        await runCloneStages(op.id, op.workspace_id, stage.portable_id, /* isResume */ true);
+        await runCloneStages(
+          op.id,
+          op.workspace_id,
+          stage.portable_id,
+          /* isResume */ true,
+          review,
+        );
       } else if (op.kind === 'link') {
-        const req = JSON.parse(op.request_json) as {
-          allowRemoteDivergence?: boolean;
-          replaceMissingRepoId?: string;
-        };
         await runLinkStage(
           op.id,
           op.workspace_id,
           stage.portable_id,
           req.allowRemoteDivergence === true,
           req.replaceMissingRepoId,
+          review,
         );
       } else {
-        const req = JSON.parse(op.request_json) as { deleteCheckout?: boolean };
         await runRemoveStage(
           op.id,
           op.workspace_id,
@@ -1877,7 +1920,9 @@ async function resumeOp(op: OpRow): Promise<void> {
  * wiped and restarted, verified staging clones are moved into place, and
  * journaled-but-unmoved quarantines finish their rename.
  */
-export async function recoverWorkspaceMaterializations(): Promise<void> {
+export async function recoverWorkspaceMaterializations(
+  isCurrent?: SetupReview['isCurrent'],
+): Promise<void> {
   const running = getDb()
     .prepare(
       `SELECT * FROM workspace_materialization_ops WHERE state = 'running' ORDER BY created_at`,
@@ -1885,7 +1930,7 @@ export async function recoverWorkspaceMaterializations(): Promise<void> {
     .all() as OpRow[];
   for (const op of running) {
     if (runningOps.has(op.id)) continue;
-    const resumed = resumeOp(op);
+    const resumed = resumeOp(op, isCurrent);
     runningOps.set(op.id, resumed);
     try {
       await resumed;

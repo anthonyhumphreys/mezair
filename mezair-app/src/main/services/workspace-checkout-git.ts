@@ -46,8 +46,6 @@ export async function fetchCheckoutRef(path: string, origin: string, ref: string
     '-c',
     'protocol.ssh.allow=always',
     '-c',
-    'core.sshCommand=ssh -o BatchMode=yes',
-    '-c',
     'http.followRedirects=false',
     'fetch',
     '--quiet',

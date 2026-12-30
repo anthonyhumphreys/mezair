@@ -61,13 +61,17 @@ function UpdateResult({ update }: { update: WorkspaceCheckoutUpdate }) {
   );
 }
 
+function notifyWorkspacesChanged() {
+  window.dispatchEvent(new Event('mezair:workspaces-changed'));
+}
+
 /** The same local-only review is used during sign-in and from workspace or chat. */
 export function WorkspaceSetupPanel({
   workspaceId,
   workspaceName,
   scopeKey,
   onClose,
-  onChanged,
+  onChanged = notifyWorkspacesChanged,
 }: WorkspaceSetupPanelProps) {
   const [root, setRoot] = useState<string>();
   const [rows, setRows] = useState<WorkspaceCheckoutPreview[]>();
@@ -169,13 +173,13 @@ export function WorkspaceSetupPanel({
           if (result.status !== 'linked') {
             const reason = result.status === 'divergence' ? 'remote-divergence' : result.error;
             failures.push(`${row.name} — ${checkoutFailure(reason)}`);
-          } else if (replace) {
-            window.dispatchEvent(new Event('mezair:workspaces-changed'));
+          } else if (replace && scopeKey) {
+            notifyWorkspacesChanged();
           }
         }
         if (failures.length) setError(failures.join('\n'));
       } finally {
-        onChanged?.();
+        onChanged();
         await refresh(root);
       }
     });
@@ -198,7 +202,7 @@ export function WorkspaceSetupPanel({
             `${selected.find((row) => row.portableId === repo.portableId)?.name ?? 'Repository'} — ${checkoutFailure(repo.reason)}`,
         );
       if (failures.length) setError(failures.join('\n'));
-      onChanged?.();
+      onChanged();
       await refresh(root);
     });
 
@@ -221,7 +225,7 @@ export function WorkspaceSetupPanel({
           scopeKey,
         );
         setUpdates((prev) => ({ ...prev, [portableId]: result }));
-        onChanged?.();
+        onChanged();
       } catch (err) {
         setUpdates((prev) => ({
           ...prev,

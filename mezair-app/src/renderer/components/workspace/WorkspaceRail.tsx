@@ -69,7 +69,6 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
     switchWorkspace,
     updateWorkspace,
     deleteWorkspace,
-    refreshWorkspaces,
   } = useWorkspace();
   const [editingLogo, setEditingLogo] = useState<WorkspaceSummary | null>(null);
   const [renaming, setRenaming] = useState<WorkspaceSummary | null>(null);
@@ -219,7 +218,6 @@ export function WorkspaceRail({ compact, statusLabel, onCreateNew }: WorkspaceRa
             setPanelKind(null);
             setPanelWorkspace(null);
           }}
-          onChanged={() => void refreshWorkspaces()}
         />
       )}
     </>

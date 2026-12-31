@@ -173,6 +173,7 @@ let tickInFlight: Promise<void> | null = null;
 // for the next pass, even when the current pass is already reading the same job.
 let pendingRefresh: Map<string, string> | 'all' = new Map();
 let refreshingAll = false;
+const REMOTE_CHAT_STARTUP_MS = 60_000;
 const REMOTE_CHAT_FALLBACK_MIN_MS = 25_000;
 const REMOTE_CHAT_FALLBACK_MAX_MS = 35_000;
 const provisioning = new Map<string, Promise<void>>();
@@ -1928,7 +1929,20 @@ function currentJobId(
   return active?.jobId ?? (active?.requestJson === undefined ? chat.prepareJobId : undefined);
 }
 
-async function submitSavedStart(chat: StoredChat, turn: StoredTurn): Promise<void> {
+// During a replay, a live worker may have reported completion before the
+// controller knew its job ID. Join any matching report in this refresh drain.
+function queueRecoveredJobRead(chat: StoredChat, jobId: string): void {
+  // Reconnecting can disarm a fallback timer before it fires. Keep this
+  // one read independent of the current transport.
+  if (watching && pendingRefresh !== 'all' && chat.target !== 'mezair-hosted-cloud')
+    pendingRefresh.set(chat.id, jobId);
+}
+
+async function submitSavedStart(
+  chat: StoredChat,
+  turn: StoredTurn,
+  source: 'prepared' | 'replay',
+): Promise<void> {
   if (turn.requestJson === undefined) throw new Error('remote chat lost exact job.create request');
   const started = await submitExactRequest(turn.requestJson, chat);
   if (!started) return;
@@ -1950,6 +1964,11 @@ async function submitSavedStart(chat: StoredChat, turn: StoredTurn): Promise<voi
   if (!latest.cancelRequested) latest.state = 'starting';
   save(latest);
   if (latest.cancelRequested) await cancelRemoteChat(latest.id);
+  else if (
+    source === 'replay' ||
+    Date.now() - Date.parse(active.createdAt) >= REMOTE_CHAT_STARTUP_MS
+  )
+    queueRecoveredJobRead(latest, started.id);
 }
 
 async function tickChat(id: string, reportedJobId?: string): Promise<void> {
@@ -1966,7 +1985,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
   // Resume the exact start (including a pending cancellation) without
   // polling a preparation that already finished.
   if (active.jobId === undefined && active.requestJson !== undefined)
-    return submitSavedStart(chat, active);
+    return submitSavedStart(chat, active, 'replay');
   if (chat.cancelRequested) {
     const activeJobId = active.jobId ?? chat.prepareJobId;
     if (activeJobId === undefined) {
@@ -2024,7 +2043,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     latest.hostedResumeManifest = undefined;
     latest.state = 'starting';
     save(latest);
-    return submitSavedStart(latest, latestActive);
+    return submitSavedStart(latest, latestActive, 'prepared');
   }
   if (chat.prepareJobId === undefined) {
     if (
@@ -2067,6 +2086,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     latest.error = undefined;
     save(latest);
     if (latest.cancelRequested) await cancelRemoteChat(latest.id);
+    else queueRecoveredJobRead(latest, job.id);
     return;
   }
   if (active.jobId === undefined) {
@@ -2074,6 +2094,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     const { job } = preparation;
     if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
     await syncCheckout(chat, preparation);
+    chat.error = undefined;
     if (job.state === 'completed') {
       const prepared = JSON.parse(chat.prepareRequestJson ?? '') as JobCreateParams;
       if (prepared.inputManifest === undefined)
@@ -2106,7 +2127,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
       latest.hostedRetryManifestPin = undefined;
       latest.hostedPrepareRequestId = undefined;
       save(latest);
-      return submitSavedStart(latest, latestActive);
+      return submitSavedStart(latest, latestActive, 'prepared');
     } else if (
       job.state === 'failed' ||
       job.state === 'cancelled' ||
@@ -2242,8 +2263,10 @@ function nextFallbackDelay(): number | null {
     // bounded fast path, including the worker's one-minute grant window.
     const starting = ['provisioning', 'preparing', 'starting'].includes(chat.state);
     const age = now - Date.parse(active?.createdAt ?? chat.createdAt);
-    const fast = (starting || needsGrant) && age >= 0 && age < 60_000 && !chat.error;
-    if (healthy && !fast && !needsGrant) continue;
+    const fast =
+      (starting || needsGrant) && age >= 0 && age < REMOTE_CHAT_STARTUP_MS && !chat.error;
+    // A failed catch-up may have been the last chance to see a report.
+    if (healthy && !fast && !needsGrant && !(starting && chat.error)) continue;
     delay = Math.min(delay, fast ? 3000 : fallback);
   }
   return Number.isFinite(delay) ? delay : null;

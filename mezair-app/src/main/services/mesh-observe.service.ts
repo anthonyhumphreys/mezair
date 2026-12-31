@@ -67,9 +67,8 @@ interface Subscription {
   /** Missing stream positions. A sparse sequence jump must not allocate one entry per number. */
   gapped: Array<{ stream: string; from: number; to: number }>;
   /**
-   * Delivered stream positions (`streamId:sequence`). The backend replays
-   * journaled rows on every subscribe — including renewals — and the
-   * durable pull overlaps the socket, so delivery is deduped client-side.
+   * Delivered stream positions (`streamId:sequence`). Subscriptions and
+   * durable pulls can overlap, so deduplicate across both paths.
    */
   seen: Set<string>;
 }
@@ -269,6 +268,14 @@ function activityText(frame: ActivityFrame): string {
 export function handleActivityFrame(frame: ActivityFrame): void {
   const sub = subscriptions.get(`attempt:${frame.attemptId}`);
   if (sub === undefined) return;
+  // A renewal can fill a hole and then repeat a row we already displayed.
+  // Advance before deduplication, but never skip an unseen journal position.
+  if (
+    frame.payload.kind === 'status' &&
+    frame.cursor === sub.lastCursor + 1 &&
+    Number.isSafeInteger(frame.cursor)
+  )
+    sub.lastCursor = frame.cursor;
   if (markSeen(sub, frame.streamId, frame.sequence)) return;
   const item: AttemptActivity = {
     at: new Date().toISOString(),

@@ -117,6 +117,8 @@ export interface ActivityFrame {
   generation: number;
   streamId: string;
   sequence: number;
+  /** Server-assigned per-job journal position for an individual status row. */
+  cursor?: number;
   payload: ActivityPayload;
 }
 

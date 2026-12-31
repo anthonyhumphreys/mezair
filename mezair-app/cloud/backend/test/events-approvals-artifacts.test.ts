@@ -357,6 +357,14 @@ describe('durable event journal', () => {
     expect(attemptScoped.jobId).toBe(job.jobId);
     expect(attemptScoped.events.map((e) => e.kind)).toEqual(['attempt.created', 'attempt.state']);
     expect(attemptScoped.events.every((e) => e.attemptId === job.attemptId)).toBe(true);
+    // A complete attempt read has also scanned past the trailing job-only row.
+    expect(attemptScoped.nextCursor).toBe(page.nextCursor);
+    const partial = await pullEvents(f.sourceAuth, job.attemptId, 0, 1);
+    expect(partial.hasMore).toBe(true);
+    expect(partial.nextCursor).toBe(attemptScoped.events[0]?.cursor);
+    const rest = await pullEvents(f.sourceAuth, job.attemptId, partial.nextCursor);
+    expect(rest.events).toEqual(attemptScoped.events.slice(1));
+    expect(rest.nextCursor).toBe(page.nextCursor);
   });
 
   it('enforces account ownership and existence of the pull scope', async () => {
@@ -1561,7 +1569,10 @@ describe('socket observation', () => {
             : ['"'.repeat(4500), '"'.repeat(4500)];
         for (const [index, text] of texts.entries()) {
           const frame = activityFrame(job.attemptId, job.fence, index + 1, text, 'events');
-          if (kind === 'status') (frame['payload'] as { kind: string }).kind = 'status';
+          if (kind === 'status') {
+            (frame['payload'] as { kind: string }).kind = 'status';
+            frame['cursor'] = 100_000; // Only the coordinator assigns journal positions.
+          }
           send(worker, frame);
         }
         const output = (fr: Frame) => fr['streamId'] === 'events';
@@ -1572,6 +1583,21 @@ describe('socket observation', () => {
         expect(frames.filter(output).map((fr) => (fr['payload'] as { text: string }).text)).toEqual(
           texts,
         );
+        if (kind === 'status') {
+          const journal = await pullEvents(f.sourceAuth, job.attemptId);
+          const positions = journal.events.filter((event) => event.streamId === 'events');
+          expect(positions).toHaveLength(2);
+          expect(frames.filter(output).map((fr) => fr['cursor'])).toEqual(
+            positions.map((event) => event.cursor),
+          );
+          const received = frames.filter(output).at(-1)?.['cursor'];
+          expect(received).toBe(journal.nextCursor);
+          send(observer, subscribeFrame('sub-1', job.attemptId, received as number));
+          // A later refusal is an ordered marker for completion of the renewal.
+          send(observer, subscribeFrame('marker', 'missing-attempt'));
+          await waitForFrame(frames, (fr) => (fr['id'] === 'marker' ? fr : null));
+          expect(frames.filter(output)).toHaveLength(2);
+        }
       } finally {
         observer.close(1000, 'done');
         worker.close(1000, 'done');

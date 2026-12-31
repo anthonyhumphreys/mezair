@@ -274,6 +274,36 @@ describe('observeAttempt', () => {
     expect(received.map((r) => r.text)).toEqual(['one', 'two', '[attempt.state]']);
   });
 
+  it('renews from contiguous live journal positions without skipping missed or legacy rows', async () => {
+    vi.useFakeTimers();
+    const received: string[] = [];
+    rpcHandler = () => ({ events: [], nextCursor: 12, hasMore: false });
+    const stop = observeAttempt('resume', (event) => received.push(event.text));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      handleActivityFrame({ ...activityFrame('resume', 1, 'first'), cursor: 13 });
+      const later = { ...activityFrame('resume', 3, 'later'), cursor: 15 };
+      handleActivityFrame(later);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sentFrames.at(-1)?.['afterSequence']).toBe(13);
+
+      // The renewal fills the hole and repeats a row already displayed.
+      handleActivityFrame({ ...activityFrame('resume', 2, 'missed'), cursor: 14 });
+      handleActivityFrame(later);
+      handleActivityFrame(activityFrame('resume', 4, 'legacy'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sentFrames.at(-1)?.['afterSequence']).toBe(15);
+      expect(received).toEqual(['first', 'later', 'missed', 'legacy']);
+      expect(rpcCalls).toHaveLength(1);
+      meshObserverOnLive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rpcCalls[1]?.params).toMatchObject({ scope: 'resume', afterSequence: 15 });
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('delivers a re-sent live frame once — subscribe replays on renewal dedup', async () => {
     const received: AttemptActivity[] = [];
     observeAttempt('att-8', (a) => received.push(a));

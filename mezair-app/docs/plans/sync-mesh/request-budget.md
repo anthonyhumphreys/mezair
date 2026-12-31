@@ -89,6 +89,15 @@ check the account and store the canonical ID. A subscription refusal
 must not tear down other subscriptions. After repeated short connections,
 keep the existing jittered backoff until the socket stays live for 30 seconds.
 
+The server includes the journal cursor on individual status frames. Only
+consecutive positions advance the observer's cursor. A complete, gap-free
+attempt page can also advance over job-only rows in its snapshot. Keep the
+existing replay path when a position is missing or the server omits the
+cursor. In a local Worker with three new statuses per renewal for ten
+renewals, the observer received 30 status frames instead of 195. Their
+encoded size fell from 51,105 to 8,226 bytes, excluding WebSocket overhead.
+The same ten renewals still protect interest in live activity.
+
 Limit the full encoded live frame to 16 KiB. Flush large batches early and
 report an explicit gap if an individual encoded frame still exceeds the limit.
 Recover the text from the durable journal. When many gaps arrive during

@@ -6884,6 +6884,8 @@ export class AccountCoordinator extends DurableObject<Env> {
       generation: row.generation,
       streamId: row.stream_id,
       sequence: row.sequence,
+      // Only status frames always represent exactly one journal position.
+      ...(payload.kind === 'status' ? { cursor: row.event_seq } : {}),
       payload,
     };
     return activity;
@@ -7525,7 +7527,12 @@ export class AccountCoordinator extends DurableObject<Env> {
       scopeId: pull.scope,
       jobId: state.resolved.jobId,
       events: window.map((row) => this.eventView(row)),
-      nextCursor,
+      // Job-only rows also consume cursor positions. A complete attempt page
+      // scanned them, so resume at the snapshot boundary read with its rows.
+      nextCursor:
+        state.resolved.attemptId !== '' && !hasMore && !hasGap
+          ? Math.max(nextCursor, state.eventMeta.next_event_seq - 1)
+          : nextCursor,
       hasMore,
       hasGap,
       retainedFloor: state.eventMeta.retained_floor,

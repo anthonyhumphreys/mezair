@@ -841,6 +841,8 @@ authority before acting. Display state never authorizes an action. Keep lease
 and session deadlines intact when combining live renewal checks. Accept old
 Desktop attempt subscription keys within the same account, keep live output
 within the frame limit and recover gaps without reconnecting the account.
+Renew from confirmed journal positions. Never skip an unseen attempt row
+or treat a stream sequence as a durable cursor.
 Treat the platform’s daily request block as temporary. Respect an explicit
 refresh delay without discarding the session or sending expired tokens. Skip
 the post-sync recovery read only when this device has no recovery root. See the

@@ -945,10 +945,11 @@ export function useChatRunTarget(input: {
   const decide = async (id: string, decision: 'approved' | 'denied') => {
     if (!cacheScopeKey) return;
     try {
+      const watch = jobWatch.current;
       await window.mezair.syncRuntime.decideMeshApproval(id, decision);
       if (activeCacheScopeKey.current !== cacheScopeKey) return;
       setDismissedApprovalIds((ids) => [...ids, id]);
-      if (jobId) void jobWatch.current?.refresh();
+      if (jobId) watch?.afterDecision();
     } catch (cause) {
       if (activeCacheScopeKey.current === cacheScopeKey) setError(String(cause));
     }

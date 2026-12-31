@@ -93,10 +93,12 @@ The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free
 attempt page can also advance over job-only rows in its snapshot. Keep the
 existing replay path when a position is missing or the server omits the
-cursor. In a local Worker with three new statuses per renewal for ten
-renewals, the observer received 30 status frames instead of 195. Their
-encoded size fell from 51,105 to 8,226 bytes, excluding WebSocket overhead.
-The same ten renewals still protect interest in live activity.
+cursor. Against a local Worker with three new statuses per minute over
+ten one-minute renewals, Desktop 0.8.31 and 0.8.34 each received 195
+status frames. The updated client received 30. Encoded size fell from
+60,597 to 9,336 bytes, excluding WebSocket overhead. A client that missed
+one frame received 32 frames and showed all 30 updates once, without
+an additional history pull. All four clients made the same ten renewals.
 
 Limit the full encoded live frame to 16 KiB. Flush large batches early and
 report an explicit gap if an individual encoded frame still exceeds the limit.
@@ -160,7 +162,13 @@ fences in-flight recovery and stops the timer before remote revocation.
 After an actual worker disconnect, schedule one shared roster check when
 the lease can have expired. A replacement socket within two seconds of a
 routine rotation skips this check. A failed rotation still triggers it.
-Active approvals retain their short fallback and expire on screen. On wake
+Active approvals retain their short fallback and expire on screen. Display a
+confirmed decision immediately and let the next job notice refresh the
+view. Check once after 400 ms if a live notice never arrives. Clients
+without live notices refresh immediately. In a Chromium fixture with a
+local Worker, 30 approvals in expanded Settings required 60 job lists and
+60 detail reads after loading, down from 90 of each. Each decision still
+requires its own write and a live verification by the worker. On wake
 the worker verifies the exact pending request and live job, attempt, owner,
 incarnation, fence and both lease deadlines. For a grant on older servers,
 read the job and the worker in parallel. Neither read renews a lease.

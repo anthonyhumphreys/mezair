@@ -254,8 +254,22 @@ export function MeshExecutionsPanel({
     setBusyKey(`approval:${approvalId}`);
     setError(null);
     try {
-      await window.mezair.syncRuntime.decideMeshApproval(approvalId, decision);
-      await jobWatch.current?.refresh();
+      const watch = jobWatch.current;
+      const { approval } = await window.mezair.syncRuntime.decideMeshApproval(approvalId, decision);
+      if (watch !== jobWatch.current) return;
+      if (approval.id === approvalId && approval.jobId === expanded.current) {
+        // A detail read started before the acknowledgement must not reopen
+        // the controls. Keep any locally decrypted action text on this row.
+        detailRequest.current++;
+        setApprovalRows((rows) =>
+          rows.map((row) =>
+            row.id === approvalId && row.state === 'pending'
+              ? { ...row, state: approval.state }
+              : row,
+          ),
+        );
+      }
+      watch?.afterDecision();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {

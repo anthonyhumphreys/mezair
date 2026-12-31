@@ -74,6 +74,82 @@ describe('visible Mesh display reads', () => {
     expect(read).toHaveBeenCalledTimes(10);
   });
 
+  it('shares the confirmation of a decision with the next jobs read, including a manual refresh', async () => {
+    const { read, view } = watch();
+    notify({ live: true, areas: [] });
+    await vi.advanceTimersByTimeAsync(1);
+    view.afterDecision();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(read).toHaveBeenCalledOnce();
+    notify({ live: true, areas: ['jobs'] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    view.afterDecision();
+    await view.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks once after a missed notice without postponement and falls back immediately on legacy sockets', async () => {
+    const { read, view } = watch();
+    await vi.advanceTimersByTimeAsync(1);
+    view.afterDecision();
+    expect(read).toHaveBeenCalledTimes(2);
+    notify({ live: true, areas: [] });
+    await vi.advanceTimersByTimeAsync(1);
+    view.afterDecision();
+    await vi.advanceTimersByTimeAsync(250);
+    view.afterDecision();
+    notify({ live: true, areas: ['devices'] });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(read).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    view.afterDecision();
+    notify({ live: false, areas: [] });
+    expect(read).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it('holds the confirmation while hidden and discards it across reset and disposal', async () => {
+    const { read, view } = watch();
+    notify({ live: true, areas: [] });
+    await vi.advanceTimersByTimeAsync(1);
+    view.afterDecision();
+    doc.hidden = true;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledOnce();
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    view.afterDecision();
+    notify({ live: false, areas: [], reset: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    notify({ live: true, areas: ['jobs'] });
+    await vi.advanceTimersByTimeAsync(1);
+    view.afterDecision();
+    view.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops a confirmation when an in-flight job read already proves completion', async () => {
+    const { read, view } = watch();
+    notify({ live: true, areas: [] });
+    await vi.advanceTimersByTimeAsync(1);
+    read.mockResolvedValueOnce('complete');
+    notify({ live: true, areas: ['jobs'] });
+    view.afterDecision();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('rejects late replies across sign-out and unmount', async () => {
     const { accept, reset, view } = watch();
     notify({ live: false, areas: ['jobs'], reset: true });

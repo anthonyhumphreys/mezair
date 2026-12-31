@@ -3,6 +3,7 @@ import type { MeshViewArea } from '../../shared/sync-runtime';
 export const MESH_CONSISTENCY_MS = 15 * 60_000;
 export interface MeshViewWatch {
   refresh: (minAgeMs?: number) => Promise<void>;
+  afterDecision: () => void;
   dispose: () => void;
 }
 
@@ -30,6 +31,12 @@ export function watchMeshView<T>(options: {
   let failures = 0;
   let dirty = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let decisionCheck: ReturnType<typeof setTimeout> | undefined;
+
+  function clearDecisionCheck(): void {
+    clearTimeout(decisionCheck);
+    decisionCheck = undefined;
+  }
 
   function isFinal(): boolean {
     return snapshot !== undefined && options.final?.(snapshot.value) === true;
@@ -56,6 +63,7 @@ export function watchMeshView<T>(options: {
       (loading || isFinal() || (snapshot && performance.now() - snapshot.at < minAgeMs))
     )
       return;
+    clearDecisionCheck();
     clearTimeout(timer);
     if (!active || document.hidden) {
       dirty = true;
@@ -68,6 +76,7 @@ export function watchMeshView<T>(options: {
       const value = await options.read();
       if (request !== sequence) return;
       snapshot = { value, at: performance.now() };
+      if (isFinal()) clearDecisionCheck();
       failures = 0;
       options.accept(value);
     } catch (error) {
@@ -109,8 +118,12 @@ export function watchMeshView<T>(options: {
       failures = 0;
       snapshot = undefined;
       clearTimeout(timer);
+      clearDecisionCheck();
       options.reset();
-    } else if (!isFinal() && change.areas.includes(options.area)) {
+    } else if (
+      !isFinal() &&
+      (change.areas.includes(options.area) || (!live && decisionCheck !== undefined))
+    ) {
       void refresh();
     } else if (changed) schedule();
   });
@@ -120,10 +133,18 @@ export function watchMeshView<T>(options: {
   void refresh();
   return {
     refresh,
+    // The decision is already acknowledged and displayed. Give the server's
+    // 150 ms batch a chance to refresh the job, then cover a missed notice.
+    afterDecision: () => {
+      if (!active || !snapshot || isFinal()) return;
+      if (!live || document.hidden) void refresh();
+      else decisionCheck ??= setTimeout(refresh, 400);
+    },
     dispose: () => {
       active = false;
       sequence++;
       clearTimeout(timer);
+      clearDecisionCheck();
       unsubscribe();
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('focus', resume);

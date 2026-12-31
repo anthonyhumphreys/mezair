@@ -835,10 +835,12 @@ on gaps, reconnect and demand. Keep history reads bounded and stop background
 recovery for an exact relinquished activation awaiting a user retry. Preserve
 the target's ownership, checkpoint and generation fences. Require proof of
 provider exit before reopening a stopped source, including across restart.
-Allow routine credential rotation within a move. A decision should
-wake the waiting attempt immediately. Verify the exact sealed request and live
-authority before acting. Display state never authorizes an action. Keep lease
-and session deadlines intact when combining live renewal checks. Accept old
+Allow routine credential rotation within a move. A decision should wake the
+waiting attempt immediately. Display an acknowledged decision at once and
+let the live job notice refresh the view, with a bounded fallback if missed.
+Verify the exact sealed request and live authority before acting. Display
+state never authorizes an action. Keep lease and session deadlines intact
+when combining live renewal checks. Accept old
 Desktop attempt subscription keys within the same account, keep live output
 within the frame limit and recover gaps without reconnecting the account.
 Renew from confirmed journal positions. Never skip an unseen attempt row

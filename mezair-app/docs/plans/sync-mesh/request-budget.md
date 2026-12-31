@@ -31,6 +31,12 @@ clients, alarms, retries, edits, active jobs and other account services.
   invocations. With the renewals above, that models 5,212 invocations
   without a recovery key or 5,314 with one. The simulation observed no
   idle uploads or host discovery after startup.
+* Each sync still reads the live device roster and security state before
+  using trust information. A durable provider sign-in needs account trust
+  before it can bind a device identity. Skip the challenge for an explicitly
+  pending, temporary or code-enrolled device, sharing that cycle's unmodified
+  roster with revocation checks. Check eligibility again on the next sync.
+  Older rosters without a proof method retain the original challenge path.
 * Allow 16 object calls per routine rotation including snapshot probes
   and some variance. At 103 rotations per day that puts a fully enabled
   idle host at about 5,392 invocations. A visible idle history panel with

@@ -402,6 +402,39 @@ describe('device security runtime integration', () => {
     return { backend, enrollmentId: snapshot.enrollmentId! };
   }
 
+  it('uses one live roster per code-enrolled sync without attempting provider identity binding', async () => {
+    const { backend, enrollmentId } = await enrollEstablishedDevice();
+    const bindings = () =>
+      backend.calls.filter(
+        (call) =>
+          call.operation === 'security.identityChallenge' ||
+          call.operation === 'security.bindIdentity',
+      );
+    expect(bindings()).toHaveLength(0);
+    backend.calls.length = 0;
+    await requestSync();
+    await requestSync();
+    expect(bindings()).toHaveLength(0);
+    expect(backend.identityBindings.has(enrollmentId)).toBe(false);
+    expect(backend.calls.filter((call) => call.operation === 'device.list')).toHaveLength(2);
+    expect(backend.calls.filter((call) => call.operation === 'security.get')).toHaveLength(2);
+    expect(getRuntimeStatus().lastError).toBeNull();
+    expect(hasAccountKey(SCOPE)).toBe(true);
+  });
+
+  it('still tries binding on an older roster that omits the proof method', async () => {
+    const { backend, enrollmentId } = await enrollEstablishedDevice();
+    const session = backend.sessions.get(enrollmentId)!;
+    delete session.proofMethod;
+    backend.calls.length = 0;
+    await requestSync();
+    expect(
+      backend.calls.filter((call) => call.operation === 'security.identityChallenge'),
+    ).toHaveLength(1);
+    expect(backend.identityBindings.has(enrollmentId)).toBe(true);
+    expect(getRuntimeStatus().lastError).toBeNull();
+  });
+
   it('provisions the first account key without requiring recovery setup', async () => {
     const { enrollmentId } = await enrollEstablishedDevice();
 
@@ -2581,6 +2614,37 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       recipientDb.close();
     }
   }
+
+  it('waits for live provider trust before binding and rechecks after the device is approved', async () => {
+    const trustedEnrollmentIds: string[] = [];
+    const backend = fakeBackend({
+      remoteSync: true,
+      bootstrapEnrollmentId: 'existing-device',
+      trustedEnrollmentIds,
+      workosDeviceCode: 'private-device-code',
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-trust-'));
+    initSyncRuntime(dir, { fetchFn: workosFetch(backend) });
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
+    const { enrollmentId } = await signInWithWorkOSDevice({
+      startRuntime: false,
+      timeoutMs: 10_000,
+    });
+    const challenges = () =>
+      backend.calls.filter((c) => c.operation === 'security.identityChallenge');
+    expect(backend.calls.some((c) => c.operation === 'device.list')).toBe(true);
+    expect(challenges()).toHaveLength(0);
+    expect(backend.identityBindings.has(enrollmentId!)).toBe(false);
+    enableSync();
+    await requestSync();
+    expect(challenges()).toHaveLength(0);
+    trustedEnrollmentIds.push(enrollmentId!);
+    await requestSync();
+    expect(challenges()).toHaveLength(1);
+    expect(backend.identityBindings.has(enrollmentId!)).toBe(true);
+    await requestSync();
+    expect(challenges()).toHaveLength(1);
+  });
 
   it('keeps provider-authenticated peers pending when account policy requires approval', async () => {
     const backend = fakeBackend({

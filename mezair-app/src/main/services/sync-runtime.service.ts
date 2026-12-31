@@ -3799,15 +3799,18 @@ function deviceIdentityBindingCacheKey(
   return `${runtimeScopeKey(scope)}\u0000${enrollmentId}\u0000${identityPub}`;
 }
 
+type DeviceIdentityCheck =
+  { bound: true; unboundRoster?: never } | { bound: false; unboundRoster: DeviceListResult };
+
 /** Binds the current session to its own stored device identity, never caller data. */
 async function bindCurrentDeviceIdentity(fence: {
   scope: SyncScope;
   enrollmentId: string;
   generation: number;
-}): Promise<void> {
+}): Promise<DeviceIdentityCheck> {
   const identityPub = ensureDeviceIdentity(fence.scope, fence.enrollmentId).pub;
   const cacheKey = deviceIdentityBindingCacheKey(fence.scope, fence.enrollmentId, identityPub);
-  if (deviceIdentityBindings.has(cacheKey)) return;
+  if (deviceIdentityBindings.has(cacheKey)) return { bound: true };
 
   assertSessionFence(fence);
   const existingRoster = await accountRpc<DeviceListResult>('device.list', {});
@@ -3817,6 +3820,18 @@ async function bindCurrentDeviceIdentity(fence: {
   );
   if (existingOwn === undefined || existingOwn.revoked) {
     throw new Error('The authenticated enrollment is missing or revoked in the device roster.');
+  }
+  // Only a trusted, durable provider sign-in can answer this challenge.
+  // No write took place, so this same live roster can check revocations.
+  // Never cache a denial. A pending device can be approved between cycles.
+  if (
+    existingOwn.proofMethod === 'enrollment-code' ||
+    existingOwn.trustState === 'pending' ||
+    existingOwn.trustState === 'revoked' ||
+    existingOwn.enrollmentClass === 'ephemeral' ||
+    existingOwn.enrollmentExpiresAt != null
+  ) {
+    return { bound: false, unboundRoster: existingRoster };
   }
   if (existingOwn.identityPub !== undefined && existingOwn.identityPub !== null) {
     if (existingOwn.identityPub !== identityPub) {
@@ -3830,7 +3845,7 @@ async function bindCurrentDeviceIdentity(fence: {
       throw new Error('The backend returned an incomplete device identity binding.');
     }
     deviceIdentityBindings.add(cacheKey);
-    return;
+    return { bound: true };
   }
 
   const challenge = await accountRpc<unknown>('security.identityChallenge', { identityPub });
@@ -3875,6 +3890,7 @@ async function bindCurrentDeviceIdentity(fence: {
     throw new Error('Backend did not confirm this device identity binding.');
   }
   deviceIdentityBindings.add(cacheKey);
+  return { bound: true };
 }
 
 export async function unlockDeviceRecovery(code: string): Promise<SyncDeviceSecurityStatus> {
@@ -4302,9 +4318,10 @@ interface DeviceTrustReconciliationSnapshot {
 async function reconcileDeviceTrust(
   scope: SyncScope,
   guard: () => boolean = () => true,
+  unboundRoster?: DeviceListResult,
 ): Promise<DeviceTrustReconciliationSnapshot | null> {
   const [roster, security] = await Promise.all([
-    accountRpc<DeviceListResult>('device.list', {}),
+    unboundRoster ?? accountRpc<DeviceListResult>('device.list', {}),
     accountRpc<SecurityView>('security.get', {}).catch(() => null),
   ]);
   if (!guard()) return null;
@@ -4505,17 +4522,17 @@ async function runKeyringOnboardingCycle(options: { scheduleRetry?: boolean } = 
     ensureCurrentEnrollment();
     ensureDeviceIdentity(scope, fields.enrollmentId);
 
-    let ownIdentityBound = false;
+    let identity: DeviceIdentityCheck | undefined;
     try {
-      await bindCurrentDeviceIdentity(onboardingFence);
-      ownIdentityBound = sessionFenceIsCurrent(onboardingFence);
+      identity = await bindCurrentDeviceIdentity(onboardingFence);
     } catch {
       // Automatic delivery stays closed until the server confirms this exact
       // local key. First-device bootstrap uses its separate authority gate.
     }
 
     const current = (): boolean => sessionFenceIsCurrent(onboardingFence);
-    const initial = await reconcileDeviceTrust(scope, current);
+    if (!current()) return;
+    const initial = await reconcileDeviceTrust(scope, current, identity?.unboundRoster);
     if (!current()) return;
     const initialSecurity = initial?.security ?? null;
     setAccountKeyBootstrapEligibility(
@@ -4535,7 +4552,7 @@ async function runKeyringOnboardingCycle(options: { scheduleRetry?: boolean } = 
     if (!current()) return;
     const security = refreshed?.security ?? initialSecurity;
     const policyEnabled = keyringOnboardingPolicyEnabled(security);
-    if (ownIdentityBound) {
+    if (identity?.bound) {
       applyAutomaticAuthenticatedTrust(scope, fields.enrollmentId, refreshed, current);
     }
 
@@ -5929,10 +5946,9 @@ export async function requestSync(): Promise<void> {
       return;
     }
     const fence = { scope, enrollmentId: fields.enrollmentId, generation };
-    let ownIdentityBound = false;
+    let identity: DeviceIdentityCheck | undefined;
     try {
-      await bindCurrentDeviceIdentity(fence);
-      ownIdentityBound = guard();
+      identity = await bindCurrentDeviceIdentity(fence);
     } catch {
       // Manual verification remains available if automatic identity binding
       // cannot complete, including during a transient connection failure.
@@ -5940,7 +5956,8 @@ export async function requestSync(): Promise<void> {
     // Reconcile the authoritative device roster before pushing anything. A
     // remote revoke must rotate the local account key first; a roster failure
     // therefore fails closed instead of allowing another encrypted write.
-    const trustSnapshot = await reconcileDeviceTrust(scope, guard);
+    if (!guard()) return;
+    const trustSnapshot = await reconcileDeviceTrust(scope, guard, identity?.unboundRoster);
     if (!guard()) return;
     // A first device may choose to continue without setting up recovery yet.
     // Refresh the server-authorized bootstrap decision before the engine can
@@ -5970,7 +5987,7 @@ export async function requestSync(): Promise<void> {
       guard,
     });
     if (!guard()) return;
-    const automaticTrustChanged = ownIdentityBound
+    const automaticTrustChanged = identity?.bound
       ? applyAutomaticAuthenticatedTrust(scope, fields.enrollmentId, trustSnapshot, guard)
       : false;
     lastError = null;

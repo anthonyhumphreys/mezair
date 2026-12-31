@@ -847,7 +847,9 @@ Renew from confirmed journal positions. Never skip an unseen attempt row
 or treat a stream sequence as a durable cursor.
 Treat the platform’s daily request block as temporary. Respect an explicit
 refresh delay without discarding the session or sending expired tokens. Skip
-the post-sync recovery read only when this device has no recovery root. See the
+the post-sync recovery read only when this device has no recovery root.
+Avoid identity challenges for ineligible enrollments while still checking
+the live roster for revocation and newly approved devices on each sync. See the
 [Mesh request budget](mezair-app/docs/plans/sync-mesh/request-budget.md).
 
 For managed HTTP and WebSocket ingress, verify the exact assigned Host and

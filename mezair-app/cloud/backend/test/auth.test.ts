@@ -13,8 +13,10 @@ import { WORKOS_AUTHKIT_ISSUER } from '../../contract/auth';
 import type { DataExportBeginResult } from '../../contract/data';
 import { httpStatusForErrorCode, isRpcError } from '../../contract/envelope';
 import type { SyncPullResult } from '../../contract/sync';
+import { PROTOCOL } from '../../contract/version';
 import { PREVIEW_END_MS } from '../src/hosted/policy';
 import { sha256Hex } from '../src/hash';
+import worker from '../src/index';
 import { verifyOidcPkceProof } from '../src/oidc';
 import { legacyOidcAccountId, type SessionCoordinator } from '../src/session-coordinator';
 import { getOrCreateBillingAccount } from '../src/hosted/store';
@@ -420,6 +422,84 @@ async function freshSession(): Promise<DeviceSession> {
   return enrollWithCode(issued.code);
 }
 
+describe('session reads', () => {
+  const reads = ['device.list', 'security.get', 'session.describe'] as const;
+
+  // Count Worker → SessionCoordinator calls while still serving real sessions.
+  function probe(override?: (path: string) => Response | undefined) {
+    const calls: string[] = [];
+    const stub = env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));
+    const sessions = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        async fetch(input: Request | string, init?: RequestInit) {
+          const path = new URL(typeof input === 'string' ? input : input.url).pathname;
+          calls.push(path);
+          return override?.(path) ?? stub.fetch(input, init);
+        },
+      }),
+    } as unknown as DurableObjectNamespace;
+    const read = (operation: string, session: DeviceSession) => worker.fetch(
+      new Request('https://spike.test/v1/rpc', {
+        method: 'POST',
+        headers: {
+          authorization: bearer(session),
+          'x-mezair-account': 'ignore-this-account',
+          'x-mezair-enrollment': 'ignore-this-device',
+        },
+        body: JSON.stringify({ protocol: PROTOCOL, requestId: 'read', operation, params: {} }),
+      }),
+      { ...env, SESSIONS: sessions },
+    );
+    return { calls, read };
+  }
+
+  it.each(reads)('authenticates %s in one call and immediately rejects a rotated token', async (op) => {
+    const session = await freshSession();
+    const { calls, read } = probe();
+    const response = await read(op, session);
+    expect(response.status).toBe(200);
+    const payload = await response.json() as { requestId: string; result: unknown };
+    expect(payload.requestId).toBe('read');
+    expect(JSON.stringify(payload.result)).toContain(session.enrollmentId);
+    expect(JSON.stringify(payload.result)).not.toContain(session.accessToken);
+    expect(calls).toHaveLength(1);
+    expect((await refresh(session)).status).toBe(200);
+    expect((await read(op, session)).status).toBe(401);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('checks both expiry deadlines and revocation on every read', async () => {
+    const sessions = env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));
+    const { calls, read } = probe();
+    for (const column of ['access_expires_at', 'enrollment_expires_at', 'revoked_at']) {
+      const session = await freshSession();
+      await runInDurableObject(sessions, (_instance: SessionCoordinator, state) => {
+        state.storage.sql.exec(
+          `UPDATE device_sessions SET ${column} = 1 WHERE enrollment_id = ?`,
+          session.enrollmentId,
+        );
+      });
+      for (const op of reads) {
+        expect((await read(op, session)).status).toBe(401);
+      }
+    }
+    expect(calls).toHaveLength(9);
+  });
+
+  it('uses the verified legacy path only when the combined route is absent', async () => {
+    const session = await freshSession();
+    const older = probe((path) => path === '/internal/session-read' ? new Response(null, { status: 404 }) : undefined);
+    expect((await older.read('device.list', session)).status).toBe(200);
+    expect(older.calls).toEqual(['/internal/session-read', '/internal/validate', '/internal/device-list']);
+    const busy = probe(() => new Response(null, { status: 503 }));
+    const response = await busy.read('security.get', session);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: 'unavailable', retryable: true } });
+    expect(busy.calls).toHaveLength(1);
+  });
+});
+
 describe('device session lifecycle', () => {
   it('rotates credentials on refresh and invalidates the old access token', async () => {
     const session = await freshSession();
@@ -530,6 +610,9 @@ describe('device.* account lifecycle', () => {
     );
     expect(status).toBe(200);
     const worker = await enrollWithCode(body.code as string, 'worker-install');
+    expect((await postRpc('device.list', {}, bearer(worker))).status).toBe(401);
+    expect((await postRpc('security.get', {}, bearer(worker))).status).toBe(401);
+    expect((await postRpc('session.describe', {}, bearer(worker))).status).toBe(200);
     const find = async (session: DeviceSession) =>
       expectSuccess<DeviceListResult>(
         await postRpc('device.list', {}, bearer(session)),

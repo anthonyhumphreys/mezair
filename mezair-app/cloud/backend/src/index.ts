@@ -526,6 +526,28 @@ async function handleRpcInternal(
       envelope.request.params,
     );
   }
+  // These views live on the session object. It can check the access token
+  // and read the view in one visit, without caching authentication or
+  // forwarding client-supplied identity headers.
+  const { operation, requestId } = envelope.request;
+  if (operation === 'device.list' || operation === 'security.get' || operation === 'session.describe') {
+    const accessToken = parseDeviceBearer(request.headers.get('Authorization'));
+    if (accessToken !== null) {
+      try {
+        const response = await sessionStub(env).fetch('https://internal.mezair/internal/session-read', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ accessToken, operation }),
+        });
+        if (response.ok) return rpcSuccessResponse(requestId, await response.json());
+        if (response.status === 401) return rpcErrorResponse(requestId, 'unauthenticated');
+        // An older coordinator can briefly serve requests during rollout.
+        if (response.status !== 404) return rpcErrorResponse(requestId, 'unavailable');
+      } catch {
+        return rpcErrorResponse(requestId, 'unavailable');
+      }
+    }
+  }
   const auth = await authenticate(request, env);
   if (auth === null) {
     return rpcErrorResponse(envelope.request.requestId, 'unauthenticated');

@@ -792,6 +792,8 @@ export class SessionCoordinator extends DurableObject<Env> {
         }
         case 'POST /internal/validate':
           return await this.handleValidate(request);
+        case 'POST /internal/session-read':
+          return await this.handleSessionRead(request);
         case 'POST /internal/issue-enrollment-code': {
           const response = await this.ctx.blockConcurrencyWhile(() =>
             this.handleInternalIssueCode(request),
@@ -1901,22 +1903,47 @@ export class SessionCoordinator extends DurableObject<Env> {
     return Response.json({ tombstoned: this.deletionRow(accountId) !== null });
   }
 
+  private async liveAccessSession(accessToken: string): Promise<SessionRow | null> {
+    const row = this.sessionByAccessHash(await sha256Hex(accessToken));
+    const now = Date.now();
+    if (
+      row === null ||
+      row.revoked_at !== null ||
+      row.access_expires_at <= now ||
+      enrollmentExpired(row, now)
+    ) return null;
+    return row;
+  }
+
+  /** Read only the validated caller's own view. Temporary hosts may describe
+   * their session but cannot read the account roster or security settings. */
+  private async handleSessionRead(request: Request): Promise<Response> {
+    const body = await readJson(request);
+    if (!isRecord(body) || typeof body['accessToken'] !== 'string') {
+      return authError('malformed-request');
+    }
+    const row = await this.liveAccessSession(body['accessToken']);
+    if (row === null) return authError('unauthenticated');
+    if (body['operation'] === 'session.describe') return this.describeSession(row);
+    if (row.enrollment_class === 'ephemeral') return authError('unauthenticated');
+    switch (body['operation']) {
+      case 'device.list':
+        return Response.json(this.deviceListResult(row.account_id, row.enrollment_id));
+      case 'security.get':
+        return Response.json(this.securityView(row.account_id, row.enrollment_id));
+      default:
+        return authError('malformed-request');
+    }
+  }
+
   /** Worker-internal: bearer → verified identity for routing. */
   private async handleValidate(request: Request): Promise<Response> {
     const body = await readJson(request);
     if (!isRecord(body) || typeof body['accessToken'] !== 'string') {
       return authError('malformed-request');
     }
-    const hash = await sha256Hex(body['accessToken']);
-    const row = this.sessionByAccessHash(hash);
-    if (
-      row === null ||
-      row.revoked_at !== null ||
-      row.access_expires_at <= Date.now() ||
-      enrollmentExpired(row, Date.now())
-    ) {
-      return authError('unauthenticated');
-    }
+    const row = await this.liveAccessSession(body['accessToken']);
+    if (row === null) return authError('unauthenticated');
     // enrollmentClass + environmentId ride along so the worker can forward
     // them to the account object — ephemeral environments carry a
     // restricted op set and a bound environment record.
@@ -1954,6 +1981,10 @@ export class SessionCoordinator extends DurableObject<Env> {
     ) {
       return authError('unauthenticated');
     }
+    return this.describeSession(row);
+  }
+
+  private async describeSession(row: SessionRow): Promise<Response> {
     const meta = await this.accountMeta(row.account_id);
     const resolvedEntitlement =
       this.env.HOSTED_DB === undefined

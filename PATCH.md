@@ -1049,6 +1049,10 @@ Use one shared backend compatibility identifier in the discovery descriptor and
 RPC envelopes. Hosted release checks read it from the matching source and verify
 the production Worker before packaging Desktop. Optional features can vary by
 deployment. The RPC and WebSocket paths stay at `/v1/rpc` and `/v1/connect`.
+For `device.list`, `security.get` and `session.describe`, validate the bearer and
+read the caller's view in one SessionCoordinator request. Recheck expiry and
+revocation on every read. Temporary hosts can describe their own session only.
+Keep the verified two-step path for older coordinators during deployment.
 
 Owner modules: hosted target manifests and deployment workflows, the Cloudflare
 Mesh recipe and hosted Worker configuration. Verify target isolation, generated

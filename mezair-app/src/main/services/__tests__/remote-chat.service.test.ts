@@ -1534,6 +1534,36 @@ describe('remote chat controller', () => {
     expect(JSON.stringify(calls[0])).toBe(exactBefore);
   });
 
+  it('replays the saved start after a vault lock interrupts job confirmation', async () => {
+    const chat = await createRemoteChat(input);
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    submit = async () => {
+      configureRemoteChatContext(() => null);
+      throw new BackendRpcError({ code: 'unavailable', retryable: true });
+    };
+    await remoteChatTick();
+    const stored = db.prepare('SELECT record_json FROM remote_chats WHERE id = ?').get(chat.id) as {
+      record_json: string;
+    };
+    const pending = JSON.parse(stored.record_json).turns[0];
+    expect(pending.jobId).toBeUndefined();
+    expect(pending.requestJson).toBe(JSON.stringify(calls[1]));
+    await remoteChatTick();
+    configureRemoteChatContext(() => ({ ...context, scope: { ...scope, accountId: 'account-b' } }));
+    await remoteChatTick();
+    expect(calls).toHaveLength(2);
+    configureRemoteChatContext(() => context);
+    submit = async () => ({ id: 'same-start-job' });
+    await remoteChatTick();
+    expect(calls).toHaveLength(3);
+    expect(JSON.stringify(calls[2])).toBe(pending.requestJson);
+    expect(getRemoteChat(chat.id)).toMatchObject({
+      state: 'starting',
+      jobId: 'same-start-job',
+      turns: [{ jobId: 'same-start-job' }],
+    });
+  });
+
   it('hides records after the active sync account changes', async () => {
     const created = await createRemoteChat(input);
     configureRemoteChatContext(() => ({ ...context, scope: { ...scope, accountId: 'account-b' } }));

@@ -3893,17 +3893,19 @@ async function deliverTaskKeys(
   ctx: MeshWorkerContext,
   submitted?: JobCreateParams,
 ): Promise<void> {
-  const current = workerContext();
-  if (
-    !current ||
-    current.generation !== ctx.generation ||
-    current.storageGeneration !== ctx.storageGeneration ||
-    workerRegistrationScope(current) !== workerRegistrationScope(ctx)
-  )
-    return;
   const delivery = authorizeTaskKeyDelivery(scope, ctx.enrollmentId, job, submitted);
   if (!delivery || !['queued', 'running', 'awaiting-approval'].includes(job.state)) return;
-  const { recipients, taskKey } = delivery;
+  // Once bound locally, a later observation can retry wrapping or sending
+  // without replaying job.create.
+  await sendTaskKeyWraps(scope, job, ctx, delivery).catch(() => undefined);
+}
+
+async function sendTaskKeyWraps(
+  scope: SyncScope,
+  job: JobSummary,
+  ctx: MeshWorkerContext,
+  { recipients, taskKey }: { recipients: Set<string>; taskKey: Buffer },
+): Promise<void> {
   const pubs = new Map(listDeviceIdentities(scope).map((d) => [d.enrollmentId, d.pub]));
   const wraps: TaskKeyWrapPayload[] = [];
   for (const enrollmentId of recipients) {
@@ -3920,8 +3922,7 @@ async function deliverTaskKeys(
     );
   }
   if (wraps.length === 0) return;
-  // job.create may have finished across a credential rotation.
-  await meshRpcWithContext<TaskKeyDeliverResult>(current, 'taskkey.deliver', {
+  await meshRpcWithContext<TaskKeyDeliverResult>(ctx, 'taskkey.deliver', {
     jobId: job.id,
     wraps,
   });
@@ -4127,7 +4128,22 @@ export async function submitPreparedJob(
     throw error;
   }
   if (ctx.scope !== undefined) {
-    await deliverTaskKeys(ctx.scope, result.job, ctx, params).catch(() => undefined);
+    // Observation cannot bind a request to its job for the first time.
+    // Keep the exact submission pending if the vault or session changed.
+    const current = workerContext();
+    if (
+      !current ||
+      current.generation !== ctx.generation ||
+      current.storageGeneration !== ctx.storageGeneration ||
+      workerRegistrationScope(current) !== workerRegistrationScope(ctx)
+    )
+      throw new BackendRpcError({
+        code: 'unavailable',
+        retryable: true,
+        message: 'Waiting for Sync to reconnect to confirm this job.',
+      });
+    // A routine token refresh keeps the same session and needs no replay.
+    await deliverTaskKeys(ctx.scope, result.job, current, params);
   }
   return result.job;
 }

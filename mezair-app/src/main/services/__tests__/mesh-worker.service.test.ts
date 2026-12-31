@@ -359,31 +359,84 @@ describe('source task-key delivery', () => {
     },
   );
 
-  it.each(['rotation', 'session', 'storage'] as const)(
-    'delivers task keys with the current credential only within the submitting session (%s)',
+  it.each(['rotation', 'session', 'storage', 'locked'] as const)(
+    'binds a confirmed job only in the submitting session and permits exact replay (%s)',
     async (change) => {
       const { params, job } = request();
       const original = { ...CTX, generation: 4, storageGeneration: 8 };
       configureMeshWorkerContext(() => original);
       const tokens: Array<string | undefined> = [];
+      const refreshed = {
+        ...original,
+        accessToken: 'new-token',
+        generation: change === 'session' ? 5 : 4,
+        storageGeneration: change === 'storage' || change === 'locked' ? 9 : 8,
+      };
+      let first = true;
       rpcHandler = (op, _params, token) => {
         if (op === 'job.create') {
-          configureMeshWorkerContext(() => ({
-            ...original,
-            accessToken: 'new-token',
-            generation: change === 'session' ? 5 : 4,
-            storageGeneration: change === 'storage' ? 9 : 8,
-          }));
+          if (first) {
+            first = false;
+            configureMeshWorkerContext(() => (change === 'locked' ? null : refreshed));
+          }
           return { job };
         }
         if (op === 'taskkey.deliver') tokens.push(token);
         return {};
       };
-      await submitPreparedJob(params);
-      expect(tokens).toEqual(change === 'rotation' ? ['new-token'] : []);
-      expect(delivered()).toHaveLength(change === 'rotation' ? 2 : 0);
+      if (change !== 'rotation') {
+        await expect(submitPreparedJob(params)).rejects.toMatchObject({
+          code: 'unavailable',
+          retryable: true,
+        });
+        expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+        configureMeshWorkerContext(() => refreshed);
+        // An observation alone must never authorize a previously unbound job.
+        await ensureTaskKeyDelivery(job);
+        expect(tokens).toEqual([]);
+      }
+      await expect(submitPreparedJob(params)).resolves.toEqual(job);
+      expect(
+        rpcCalls.filter((call) => call.operation === 'job.create').map((call) => call.params),
+      ).toEqual(change === 'rotation' ? [params] : [params, params]);
+      expect(tokens).toEqual(['new-token']);
+      expect(delivered()).toHaveLength(2);
+      expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
     },
   );
+
+  it('keeps the exact request replayable when local key binding rolls back', async () => {
+    const { params, job } = request();
+    db.exec(`CREATE TEMP TRIGGER fail_binding BEFORE UPDATE OF delivery_json ON mesh_task_keys
+      BEGIN SELECT RAISE(ABORT, 'binding interrupted'); END`);
+    try {
+      await expect(submitPreparedJob(params)).rejects.toThrow('binding interrupted');
+    } finally {
+      db.exec('DROP TRIGGER fail_binding');
+    }
+    expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+    expect(delivered()).toHaveLength(0);
+    await expect(submitPreparedJob(params)).resolves.toEqual(job);
+    expect(delivered()).toHaveLength(2);
+    expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
+  });
+
+  it('retries only delivery when the key was bound before a lost delivery reply', async () => {
+    const { params, job } = request();
+    rpcHandler = (op) => {
+      if (op === 'job.create') return { job };
+      throw new Error('delivery reply lost');
+    };
+    await expect(submitPreparedJob(params)).resolves.toEqual(job);
+    expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
+    rpcHandler = () => ({});
+    await ensureTaskKeyDelivery(job);
+    expect(rpcCalls.map((call) => call.operation)).toEqual([
+      'job.create',
+      'taskkey.deliver',
+      'taskkey.deliver',
+    ]);
+  });
 
   it('rejects a changed create reply or an account switch before acknowledgement', async () => {
     const { params, job } = request();
@@ -394,7 +447,10 @@ describe('source task-key delivery', () => {
       configureMeshWorkerContext(() => ({ ...CTX, scope: { ...SCOPE, accountId: 'different' } }));
       return { job };
     };
-    await submitPreparedJob(params);
+    await expect(submitPreparedJob(params)).rejects.toMatchObject({
+      code: 'unavailable',
+      retryable: true,
+    });
     expect(delivered()).toHaveLength(0);
     expect(taskKeyFor(SCOPE, job.id)).toBeNull();
   });

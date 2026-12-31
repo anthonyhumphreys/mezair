@@ -1702,6 +1702,92 @@ describe('remote chat controller', () => {
     },
   );
 
+  it.each(['same drain', 'later report'])(
+    'keeps the first confirmation when another read crosses 60 seconds (%s)',
+    async (otherRead) => {
+      vi.useFakeTimers();
+      const [other] = runningChats(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const chat = await createRemoteChat(input);
+      const jobId = 'just-before-cutoff';
+      const reads: string[] = [];
+      const held = Promise.withResolvers<void>();
+      let slow = otherRead === 'same drain';
+      configureRemoteChatContext(() => ({
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target, id) => {
+          reads.push(id);
+          if (id === other && slow) await held.promise;
+          return chatJob(target, id, id === other ? 'running' : 'completed');
+        },
+      }));
+      submit = async () => {
+        remoteChatOnHostEvent({
+          eventKind: 'attempt.reported',
+          enrollmentId: input.targetEnrollmentId,
+          jobId,
+        });
+        return { id: jobId };
+      };
+      await vi.advanceTimersByTimeAsync(56_900);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(2600);
+      expect(getRemoteChat(chat.id)?.jobId).toBe(jobId);
+      if (otherRead === 'later report') {
+        slow = true;
+        remoteChatOnHostEvent({
+          eventKind: 'attempt.reported',
+          enrollmentId: input.targetEnrollmentId,
+          jobId: other,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(600);
+      held.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(reads.filter((id) => id === jobId)).toHaveLength(1);
+      expect(reads.filter((id) => id === other)).toHaveLength(otherRead === 'same drain' ? 1 : 2);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('retries a missed report for a running job without waking its healthy sibling', async () => {
+    vi.useFakeTimers();
+    const [jobId, other] = runningChats(2);
+    const reads: string[] = [];
+    let finished = false;
+    let failOnce = false;
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, id) => {
+        reads.push(id);
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('read interrupted');
+        }
+        return chatJob(target, id, finished && id === jobId ? 'completed' : 'running');
+      },
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.splice(0).sort()).toEqual([jobId, other].sort());
+    finished = failOnce = true;
+    remoteChatOnHostEvent({
+      eventKind: 'attempt.reported',
+      enrollmentId: input.targetEnrollmentId,
+      jobId,
+    });
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(reads).toEqual([jobId]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads).toEqual([jobId, jobId]);
+    expect(listRemoteChats().find((chat) => chat.jobId === jobId)?.state).toBe('completed');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('respects a server delay while another chat uses its own fallback timer', async () => {
     vi.useFakeTimers();
     const [delayed, polling] = runningChats(2);

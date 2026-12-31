@@ -176,6 +176,7 @@ interface ChatRefresh {
   jobId?: string;
 }
 interface FallbackRead extends ChatRefresh {
+  confirmation?: boolean;
   at: number;
   failures: number;
 }
@@ -319,6 +320,7 @@ async function syncCheckout(chat: StoredChat, preparation: JobGetResult) {
 function save(record: StoredChat): void {
   assertScope(record);
   let retryChanged = false;
+  let firstRead: FallbackRead | undefined;
   const priorRow = getDb()
     .prepare('SELECT record_json FROM remote_chats WHERE id = ?')
     .get(record.id) as { record_json: string } | undefined;
@@ -360,6 +362,24 @@ function save(record: StoredChat): void {
       if (!['completed', 'failed', 'cancelled'].includes(record.state))
         record.state = 'cancel-requested';
     }
+    // Reserve the first confirmation at acknowledgement. Another chat may
+    // hold the drain past the end of this turn's fast startup window.
+    if (
+      watching &&
+      !record.cancelRequested &&
+      record.target !== 'mezair-hosted-cloud' &&
+      (record.state === 'starting' || record.state === 'preparing')
+    ) {
+      const jobId = currentJobId(record);
+      if (jobId && jobId !== currentJobId(prior))
+        firstRead = {
+          turnId: record.activeTurnId,
+          jobId,
+          confirmation: true,
+          at: Date.now() + REMOTE_CHAT_FAST_MS,
+          failures: 0,
+        };
+    }
   }
   const now = new Date().toISOString();
   if (record.cancelRequested || record.state !== 'preparing') closeCheckout(record.id);
@@ -396,6 +416,7 @@ function save(record: StoredChat): void {
       record.createdAt,
       now,
     );
+  if (firstRead) fallbackReads.set(record.id, firstRead);
   reconcileRemoteChatHostDemand();
   if (retryChanged) contextProvider?.()?.onHandoffRetryChanged?.();
   // A newly created chat may be the first one since startup. There may be
@@ -2271,9 +2292,13 @@ function scheduleFallbackTick(): void {
         ? 0
         : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
       delay = left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback;
-    } else if (previous?.failures && chat.error && !chat.cancelRequested) {
-      // Transport changes and refreshes of other chats must not shorten a
-      // failed read's backoff. A live report still goes straight to the drain.
+    } else if (
+      previous &&
+      !chat.cancelRequested &&
+      (previous.confirmation || (previous.failures && chat.error))
+    ) {
+      // Preserve pending confirmations and retries until this job is read.
+      // A live report still goes straight to the drain.
       next.set(row.id, previous);
       earliest = Math.min(earliest, previous.at);
       continue;
@@ -2386,11 +2411,15 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
           jobId &&
           !chat.cancelRequested &&
           !turnFinished(chat) &&
-          chat.target !== 'mezair-hosted-cloud' &&
-          ['preparing', 'starting'].includes(chat.state)
+          chat.target !== 'mezair-hosted-cloud'
         ) {
+          // A running host may have just sent its last report. Keep a retry
+          // even if push stays healthy, and keep offline polling at its normal cadence.
+          const backoff =
+            ['preparing', 'starting'].includes(chat.state) ||
+            contextProvider?.()?.hasHealthyHostPush?.(chat.targetEnrollmentId);
           const failures =
-            previous && previous.turnId === chat.activeTurnId && previous.jobId === jobId
+            backoff && previous && previous.turnId === chat.activeTurnId && previous.jobId === jobId
               ? previous.failures + 1
               : 1;
           const delay = Math.min(REMOTE_CHAT_RETRY_MAX_MS, fallbackDelay() * 2 ** (failures - 1));

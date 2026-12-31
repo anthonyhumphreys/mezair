@@ -81,12 +81,18 @@ import {
   selectDevice,
   type SecurityCommand,
 } from './security-cli.js';
-import { parseSignInCommand, runSignIn, SIGN_IN_USAGE } from './signin-cli.js';
+import {
+  parseSignInCommand,
+  runSignIn,
+  SIGN_IN_USAGE,
+  signInStorageProblem,
+} from './signin-cli.js';
 import { parseEphemeralEnvironmentEnrollmentCommand } from './enroll-cli.js';
 import { parseVaultCommand, readVaultPassphraseFromStdin } from './vault-cli.js';
 import {
   assertSecretStorageReady,
   configureSecretVault,
+  getSecretStorageStatus,
   unlockSecretVault,
   selectSecretStorageProvider,
 } from '../main/services/auth.service.js';
@@ -191,6 +197,8 @@ function usage(exitCode = 1): never {
   mezair-daemon policy default-tier <observe|approve|steer|denied|pending>
 
 Sign-in defaults to Mezair (${DAEMON_HOSTED_API_URL}). Use --api-url to override it.
+New profiles need a vault before sign-in. Run mezair-daemon vault status to check.
+For passphrase vaults, pipe the passphrase to each command with --vault-passphrase-stdin.
 Hosted WorkOS backends require sign-in; the CLI enroll --code/--pair
 path is for compatible self-hosted backends. Internal ephemeral environment
 enrollment uses enroll-environment; the backend verifies that the single-use
@@ -302,6 +310,12 @@ async function cmdEnrollEnvironment(args: readonly string[]): Promise<void> {
  */
 async function cmdSignIn(args: readonly string[]): Promise<void> {
   const command = parseSignInCommand(args, DAEMON_HOSTED_API_URL);
+  const problem = signInStorageProblem(getSecretStorageStatus());
+  if (problem) {
+    console.error(`[mezair-daemon] ${problem}`);
+    process.exitCode = 1;
+    return;
+  }
   boot();
   const existingAuth = getRuntimeStatus().auth;
   if (existingAuth.state !== 'signed-out') {
@@ -397,7 +411,11 @@ function formatRuntimeStatus(status: ReturnType<typeof getRuntimeStatus>): strin
   ];
   if (status.sessionExpired) lines.push('  Session: expired; sign in again.');
   if (status.auth.state === 'signed-out') {
-    lines.push('', 'Next: sign in with `mezair-daemon sign-in`.');
+    lines.push(
+      '',
+      signInStorageProblem(getSecretStorageStatus()) ??
+        'Next: sign in with `mezair-daemon sign-in`.',
+    );
   } else if (!status.syncEnabled) {
     lines.push('', 'Next: run `mezair-daemon run` to start syncing.');
   }

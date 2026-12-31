@@ -25,8 +25,10 @@ without paying Mezair. Your infrastructure provider bills you directly.
 
 - **Desktop:** Open Settings → Sync & Mesh and choose **Sign in to Mezair**.
 - **Web:** Open [your account](/account) to manage billing and devices.
-- **Headless daemon:** Run the command below, open the sign-in URL on another
-  device, and enter the displayed code.
+- **Headless daemon:** Run `mezair-daemon vault status` first.
+  [Configure the vault](/docs/sync/devices#headless-sign-in) on a new host.
+  For a passphrase vault, pipe the passphrase to the command below with
+  `--vault-passphrase-stdin`. Open the printed URL on another device and enter the code.
 
 ```sh
 mezair-daemon sign-in

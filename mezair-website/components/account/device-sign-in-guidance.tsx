@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export function DeviceSignInGuidance() {
@@ -15,11 +16,15 @@ export function DeviceSignInGuidance() {
           <span className="font-medium">Sign in to Mezair</span>.
         </p>
         <p>
-          <span className="font-medium">Headless:</span> Run{" "}
+          <span className="font-medium">Headless:</span> On Mezair 0.8.31 or later,{" "}
+          <Link href="/docs/sync/devices#headless-sign-in" className="underline underline-offset-4">
+            check the host’s credential vault
+          </Link>
+          {" "}before running{" "}
           <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
             mezair-daemon sign-in
-          </code>{" "}
-          on the host with Mezair 0.8.31 or later, then finish in a browser on another device.
+          </code>
+          . Finish in a browser on another device.
         </p>
         <p className="text-muted-foreground">
           New hosted accounts use automatic connection by default. A trusted device must be online

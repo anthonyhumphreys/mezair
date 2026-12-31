@@ -1020,6 +1020,11 @@ Use only the dedicated Mezair account and a zone it controls. Read connector
 credentials only on the authenticated, generation-checked token route.
 WorkOS staging has public signup and its waitlist disabled for internal testing;
 production retains waitlist approval.
+Headless `sign-in` checks credential storage before discovery or requesting a
+WorkOS code. New profiles require explicit vault setup. Keep existing storage
+intact and distinguish local save failures from account or device rejections
+without exposing provider errors or credentials. At the device limit, explain
+how to free a slot and retry with a fresh code. Never revoke a device automatically.
 Headless `sign-in` defaults to the production hosted API in standalone and
 release builds. Staging builds use the staging target. An explicit `--api-url`
 overrides the default. Authorize against that same discovered backend even

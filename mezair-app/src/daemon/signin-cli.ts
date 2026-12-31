@@ -5,6 +5,7 @@
  * module only parses the public command arguments, prints the public
  * verification details, and owns cancellation/exit semantics.
  */
+import type { SecretStorageStatus } from '../shared/secret-storage.js';
 
 export interface SignInCommand {
   apiUrl: string;
@@ -62,7 +63,38 @@ const DEFAULT_SIGNALS: SignInSignalSource = {
   removeListener: (signal, listener) => process.removeListener(signal, listener),
 };
 
-export const SIGN_IN_USAGE = 'mezair-daemon sign-in [--api-url <url>] [--worker]';
+export const SIGN_IN_USAGE =
+  'mezair-daemon sign-in [--api-url <url>] [--worker] [--vault-passphrase-stdin]';
+
+/** Do not spend a one-time authorization on a profile that cannot save the session. */
+export function signInStorageProblem(storage: SecretStorageStatus): string | null {
+  if (storage.state === 'ready') return null;
+  if (storage.state === 'locked') {
+    return 'Vault locked. Keep your original `mezair-daemon sign-in` flags, add `--vault-passphrase-stdin` and pipe the passphrase to that command.';
+  }
+  if (storage.state === 'invalid') {
+    return 'Credential storage configuration is unreadable. Check `mezair-daemon vault status` and restore the original configuration before signing in.';
+  }
+  if (storage.vault.configured) {
+    return storage.provider === 'vault'
+      ? 'Vault key unavailable. Check `mezair-daemon vault status` and restore the original key file with owner-only permissions.'
+      : 'Selected storage unavailable. Run `mezair-daemon vault use vault` to use your existing vault.';
+  }
+  const lines = ['Set up encrypted storage before signing in.'];
+  if (storage.keyFileSupported) {
+    lines.push(
+      'For unattended use, keep the key outside the profile and its backups.',
+      '  mkdir -p -m 700 "$HOME/.mezair-keys"',
+      '  mezair-daemon vault setup --key-file "$HOME/.mezair-keys/daemon.key"',
+      'Then retry your sign-in command.',
+    );
+  }
+  lines.push(
+    'For a passphrase vault, pipe at least 12 characters to `mezair-daemon vault setup --passphrase-stdin`.',
+    'Pipe the same passphrase to sign-in with --vault-passphrase-stdin.',
+  );
+  return lines.join('\n');
+}
 
 function usageError(message: string): Error {
   return new Error(`${message}\nUsage: ${SIGN_IN_USAGE}`);
@@ -168,6 +200,28 @@ function failureMessage(error: unknown): string {
     case 'expired_token':
     case 'timeout':
       return '[mezair-daemon] sign-in expired; no saved session was cleared.';
+    case 'account-not-admitted':
+      return '[mezair-daemon] This account needs approval for hosted Mezair. Sign in with an approved account or contact your administrator.';
+    case 'device-limit':
+      return [
+        '[mezair-daemon] Account device limit reached. On the selected backend, revoke an unused device.',
+        'For Mezair production, open Account → Devices on the web.',
+        'For staging or a custom backend, open Settings → Sync & Mesh → Enrolled devices in Mezair Desktop connected to that service.',
+        'Rerun sign-in with the same flags and enter the new code.',
+      ].join('\n');
+    case 'invalid-proof':
+    case 'invalid_grant':
+      return '[mezair-daemon] Mezair could not verify this sign-in. Start a new sign-in and use the new code.';
+    case 'invalid_request':
+    case 'invalid_client':
+    case 'unsupported_grant_type':
+      return '[mezair-daemon] WorkOS rejected the authorization request. Check the device sign-in configuration for the selected service.';
+    case 'http-error':
+      return '[mezair-daemon] Sign-in request failed. Check your connection and the selected service, then try again.';
+    case 'malformed-response':
+      return '[mezair-daemon] Sign-in received an invalid response. Check the selected service and daemon version.';
+    case 'session-storage':
+      return '[mezair-daemon] Mezair enrolled this device but could not save the session. Check `mezair-daemon vault status` and profile write permissions. On the selected backend, revoke only the new enrollment if you can identify it. Rerun sign-in with the same flags and enter the new code.';
     default:
       return '[mezair-daemon] sign-in failed; no saved session was cleared.';
   }

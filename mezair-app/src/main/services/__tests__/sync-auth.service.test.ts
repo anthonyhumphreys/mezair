@@ -181,6 +181,25 @@ describe('WorkOS Device Authorization enrollment', () => {
     );
   }
 
+  it('distinguishes a local write failure after approval and preserves the prior session', async () => {
+    await service.enrollWithCode('HELLO', fake.enroll, 'backend-1');
+    const original = readFileSync(sessionFilePath(userDataDir));
+    const login = service.enrollWithWorkOSDevice(
+      {
+        clientId: 'client_test',
+        fetchFn: async () => workosChallengeResponse(),
+        sleep: async () => undefined,
+      },
+      async () => {
+        safeStorageMock.isEncryptionAvailable.mockReturnValue(false);
+        return fakeSession('approved');
+      },
+      'backend-1',
+    );
+    await expect(login).rejects.toMatchObject({ code: 'session-storage' });
+    expect(readFileSync(sessionFilePath(userDataDir))).toEqual(original);
+  });
+
   it('does not resurrect a session when sign-out wins the enrollment race', async () => {
     let resolveEnroll: (session: DeviceSession) => void = () => undefined;
     let enrollCalled: (() => void) | null = null;

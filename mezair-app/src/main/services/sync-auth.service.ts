@@ -780,7 +780,14 @@ export class SyncAuthService {
         }
         return this.getPublicSnapshot();
       }
-      this.persistSession(session, backendId);
+      try {
+        this.persistSession(session, backendId);
+      } catch {
+        // A vault or filesystem can become unavailable during browser approval.
+        throw Object.assign(new Error('Mezair could not save the authorized device session.'), {
+          code: 'session-storage',
+        });
+      }
       return this.getPublicSnapshot();
     } catch (error) {
       // Local sign-out aborts the flow and invalidates its epoch. Suppress the

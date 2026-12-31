@@ -92,10 +92,13 @@ interface RemoteChatContext {
   readHostJob?: (targetEnrollmentId: string, jobId: string) => Promise<JobGetResult | null>;
   hasHealthyHostPush?: (targetEnrollmentId: string) => boolean;
   retainHost?: (targetEnrollmentId: string) => () => void;
+  onHandoffRetryChanged?: () => void;
 }
 
 interface StoredTurn extends RemoteChatTurn {
   requestId: string;
+  /** Explicit checkpoint retries keep the first activation identity for recovery. */
+  retryOfActivationJobId?: string;
   permissionMode?: PermissionMode;
   reasoningEffort?: RemoteChatRecord['reasoningEffort'];
   /** Exact sealed job.create params are replayed after a crash/lost response. */
@@ -296,11 +299,13 @@ async function syncCheckout(chat: StoredChat, preparation: JobGetResult) {
 
 function save(record: StoredChat): void {
   assertScope(record);
+  let retryChanged = false;
   const priorRow = getDb()
     .prepare('SELECT record_json FROM remote_chats WHERE id = ?')
     .get(record.id) as { record_json: string } | undefined;
   if (priorRow !== undefined) {
     const prior = JSON.parse(priorRow.record_json) as StoredChat;
+    retryChanged = !!record.handoffId && (prior.state === 'failed') !== (record.state === 'failed');
     if (
       prior.state === 'ended' ||
       (prior.state === 'ending' && !['ending', 'ended'].includes(record.state))
@@ -370,6 +375,7 @@ function save(record: StoredChat): void {
       now,
     );
   reconcileRemoteChatHostDemand();
+  if (retryChanged) contextProvider?.()?.onHandoffRetryChanged?.();
   // A newly created chat may be the first one since startup. There may be
   // no existing observer, timer or push event to advance it.
   if (watching && tickInFlight === null) scheduleFallbackTick();
@@ -1315,6 +1321,7 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
     id: randomUUID(),
     requestId: input.requestId,
     prompt: input.prompt,
+    ...(retryHandoffFromCheckpoint ? { retryOfActivationJobId: chat.turns[0]?.jobId } : {}),
     permissionMode: nextPermissionMode,
     ...(nextReasoningEffort === undefined ? {} : { reasoningEffort: nextReasoningEffort }),
     state: 'queued',

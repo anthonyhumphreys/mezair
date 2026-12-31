@@ -826,6 +826,17 @@ Keep the reservation across temporary connector-token failures. Share
 discovery across concurrent readers, recheck offline hosts on demand,
 preserve trailing route hints and avoid roster fetches on unrelated Sync
 changes and job deliveries.
+
+Share presentation reads across windows within the authenticated scope.
+Negotiate content-free Mesh change hints on the existing socket. Reconcile
+on gaps, reconnect and demand. Keep history reads bounded and stop background
+recovery for an exact relinquished activation awaiting a user retry. Preserve
+the target's ownership, checkpoint and generation fences. A decision should
+wake the waiting attempt immediately. Verify the exact sealed request and live
+authority before acting. Display state never authorizes an action. Keep lease
+and session deadlines intact when combining live renewal checks. See the
+[Mesh request budget](mezair-app/docs/plans/sync-mesh/request-budget.md).
+
 For managed HTTP and WebSocket ingress, verify the exact assigned Host and
 loopback peers. If the connector sends forwarded authority, require the same
 hostname and HTTPS together. Private listeners continue to reject forwarding.

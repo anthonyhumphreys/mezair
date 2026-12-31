@@ -3,8 +3,14 @@ import { AccountCoordinator } from './account-coordinator';
 import { SessionCoordinator } from './session-coordinator';
 import { buildDescriptor } from './descriptor';
 import { handleHostedRequest } from './hosted/routes';
+import { hostedEnforcementEnabled } from './hosted/enforcement';
 import { handleMachineApiRequest } from './hosted/machine-api';
-import { emitFeatureUsage, type UsageOperation } from './hosted/feature-metrics';
+import {
+  emitFeatureUsage,
+  FEATURE_USAGE_SAMPLE_RATE,
+  type FeatureUsage,
+  type UsageOperation,
+} from './hosted/feature-metrics';
 import { MachineEndpointCoordinator, machineEndpointStub } from './hosted/machine-endpoints';
 import { runHostedReconcile } from './hosted/reconciler';
 import { runHostedOrganizationReconcile } from './hosted/organization-webhooks';
@@ -62,13 +68,28 @@ function sessionStub(env: Env): DurableObjectStub {
  * Device tokens are validated against the SessionCoordinator; the spike
  * bearer is honored only when MEZAIR_DEV_SPIKE is enabled for development.
  */
-async function authenticate(request: Request, env: Env): Promise<VerifiedAuth | null> {
+async function authenticate(
+  request: Request,
+  env: Env,
+  operation?: string,
+): Promise<
+  | (VerifiedAuth & {
+      checkedRenewal?: 'worker.connect' | 'device.advertise';
+    })
+  | null
+> {
+  const renewal =
+    env.MEZAIR_MESH_INLINE_RENEWALS !== 'false' &&
+    hostedEnforcementEnabled(env) &&
+    (operation === 'worker.connect' || operation === 'device.advertise')
+      ? operation
+      : undefined;
   const deviceToken = parseDeviceBearer(request.headers.get('Authorization'));
   if (deviceToken !== null) {
     const response = await sessionStub(env).fetch('https://internal.mezair/internal/validate', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ accessToken: deviceToken }),
+      body: JSON.stringify({ accessToken: deviceToken, renewal }),
     });
     if (!response.ok) {
       return null;
@@ -78,6 +99,7 @@ async function authenticate(request: Request, env: Env): Promise<VerifiedAuth | 
       enrollmentId?: unknown;
       enrollmentClass?: unknown;
       environmentId?: unknown;
+      checkedRenewal?: unknown;
     };
     if (typeof identity.accountId !== 'string' || typeof identity.enrollmentId !== 'string') {
       return null;
@@ -85,6 +107,7 @@ async function authenticate(request: Request, env: Env): Promise<VerifiedAuth | 
     return {
       accountId: identity.accountId,
       enrollmentId: identity.enrollmentId,
+      ...(renewal && identity.checkedRenewal === renewal ? { checkedRenewal: renewal } : {}),
       // ENV-01: the session object is authoritative for class; a missing
       // field (older session object) defaults to 'device' — the account
       // object still pins 'ephemeral' on first sight, so a dropped class
@@ -183,17 +206,20 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   if (path.startsWith('/v1/mesh/')) {
     const startedAt = Date.now();
     const auth = await authenticate(request, env);
-    const response = auth === null
-      ? rpcErrorResponse(undefined, 'unauthenticated')
-      : await handleMachineApiRequest(request, env, auth);
+    const response =
+      auth === null
+        ? rpcErrorResponse(undefined, 'unauthenticated')
+        : await handleMachineApiRequest(request, env, auth);
     const operation = machineUsageOperation(request);
     if (operation !== null) {
-      const declaredBytes = Number(request.headers.get('content-length'));
+      const declaredBytes = Number(request.headers.get('content-length') ?? 'NaN');
       emitFeatureUsage({
         operation,
         status: response.status,
         wallMs: Date.now() - startedAt,
-        ...(Number.isFinite(declaredBytes) && declaredBytes >= 0 ? { requestBytes: declaredBytes } : {}),
+        ...(Number.isFinite(declaredBytes) && declaredBytes >= 0
+          ? { requestBytes: declaredBytes }
+          : {}),
       });
     }
     return response;
@@ -462,24 +488,23 @@ async function handleSecurityResetRpc(
 }
 
 async function handleRpc(request: Request, env: Env): Promise<Response> {
+  // Sample before encoding body text a second time. Missing lengths stay unknown.
+  const sample = Math.random();
+  if (sample >= FEATURE_USAGE_SAMPLE_RATE) return handleRpcInternal(request, env);
   const startedAt = Date.now();
-  let operation: OperationName | null = null;
-  let requestBytes: number | undefined;
-  const response = await handleRpcInternal(request, env, (parsedOperation, parsedBytes) => {
-    if ((OPERATIONS as readonly string[]).includes(parsedOperation)) {
-      operation = parsedOperation as OperationName;
-      requestBytes = parsedBytes;
-    }
-  });
-  if (operation !== null) {
-    const responseBytes = Number(response.headers.get('content-length'));
-    emitFeatureUsage({
-      operation,
-      status: response.status,
-      wallMs: Date.now() - startedAt,
-      ...(requestBytes === undefined ? {} : { requestBytes }),
-      ...(Number.isFinite(responseBytes) && responseBytes >= 0 ? { responseBytes } : {}),
-    });
+  const usage: Partial<FeatureUsage> = {};
+  const response = await handleRpcInternal(request, env, usage);
+  if (usage.operation) {
+    emitFeatureUsage(
+      {
+        ...usage,
+        operation: usage.operation,
+        status: response.status,
+        wallMs: Date.now() - startedAt,
+        responseBytes: Number(response.headers.get('content-length') ?? 'NaN'),
+      },
+      sample,
+    );
   }
   return response;
 }
@@ -487,7 +512,7 @@ async function handleRpc(request: Request, env: Env): Promise<Response> {
 async function handleRpcInternal(
   request: Request,
   env: Env,
-  onValidEnvelope: (operation: string, requestBytes: number) => void,
+  usage?: Partial<FeatureUsage>,
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return rpcErrorResponse(undefined, 'malformed-request');
@@ -506,7 +531,22 @@ async function handleRpcInternal(
   if (!envelope.ok) {
     return rpcErrorResponse(envelope.requestId, envelope.code);
   }
-  onValidEnvelope(envelope.request.operation, new TextEncoder().encode(bodyText).byteLength);
+  if (usage && (OPERATIONS as readonly string[]).includes(envelope.request.operation)) {
+    usage.operation = envelope.request.operation as OperationName;
+    usage.requestBytes = new TextEncoder().encode(bodyText).byteLength;
+    if (usage.operation === 'job.get' || usage.operation === 'job.list') {
+      usage.meshPath =
+        isRecord(envelope.request.params) && envelope.request.params['view'] === 'status'
+          ? 'status'
+          : 'full';
+    }
+    if (
+      usage.operation === 'handoff.list' &&
+      isRecord(envelope.request.params) &&
+      Array.isArray(envelope.request.params['ids'])
+    )
+      usage.batchItems = envelope.request.params['ids'].length;
+  }
   // `account.deletionStatus` is the one op that must stay reachable after
   // deletion revokes every session — authenticate when we can, otherwise
   // forward the raw Authorization for the session object's admin check.
@@ -543,21 +583,42 @@ async function handleRpcInternal(
         if (response.status === 401) return rpcErrorResponse(requestId, 'unauthenticated');
         // An older coordinator can briefly serve requests during rollout.
         if (response.status !== 404) return rpcErrorResponse(requestId, 'unavailable');
+        if (usage) usage.meshPath = 'session-fallback';
       } catch {
         return rpcErrorResponse(requestId, 'unavailable');
       }
     }
   }
-  const auth = await authenticate(request, env);
+  const auth = await authenticate(request, env, operation);
+  if (
+    usage &&
+    auth &&
+    hostedEnforcementEnabled(env) &&
+    (operation === 'worker.connect' || operation === 'device.advertise')
+  ) {
+    usage.meshPath = auth.checkedRenewal ? 'combined-renewal' : 'separate-renewal';
+  }
   if (auth === null) {
     return rpcErrorResponse(envelope.request.requestId, 'unauthenticated');
   }
   if (envelope.request.operation.startsWith('skills.recommendations.')) {
     try {
-      const result = await handleSkillRecommendationsOperation(envelope.request.operation, envelope.request.params, auth, env);
-      const value = await result.json() as { error?: { code?: ErrorCode; details?: Record<string, unknown> } };
-      const output = result.ok ? rpcSuccessResponse(envelope.request.requestId, value)
-        : rpcErrorResponse(envelope.request.requestId, value.error?.code ?? 'forbidden', value.error?.details);
+      const result = await handleSkillRecommendationsOperation(
+        envelope.request.operation,
+        envelope.request.params,
+        auth,
+        env,
+      );
+      const value = (await result.json()) as {
+        error?: { code?: ErrorCode; details?: Record<string, unknown> };
+      };
+      const output = result.ok
+        ? rpcSuccessResponse(envelope.request.requestId, value)
+        : rpcErrorResponse(
+            envelope.request.requestId,
+            value.error?.code ?? 'forbidden',
+            value.error?.details,
+          );
       output.headers.set('cache-control', 'private, no-store');
       return output;
     } catch {
@@ -881,6 +942,7 @@ async function handleRpcInternal(
     // SESSION-03 session ownership handoff.
     case 'handoff.create':
     case 'handoff.get':
+    case 'handoff.list':
     case 'handoff.advance':
     case 'handoff.cancel':
     // Data portability: paged export, staged import, op status.
@@ -889,9 +951,12 @@ async function handleRpcInternal(
     case 'data.import.preview':
     case 'data.import.commit':
     case 'data.operationStatus': {
+      // Construct the internal request here. Neither a client query parameter nor a
+      // forwarded header can carry the trusted, operation-specific renewal check.
       return forwardToAccount(env, auth, {
         method: 'POST',
-        headers: new Headers(request.headers),
+        path: auth.checkedRenewal ? '/v1/rpc?checked=' + auth.checkedRenewal : '/v1/rpc',
+        headers: new Headers({ 'content-type': 'application/json' }),
         body: bodyText,
       });
     }

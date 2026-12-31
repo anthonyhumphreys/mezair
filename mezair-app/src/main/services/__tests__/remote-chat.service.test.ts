@@ -1783,7 +1783,10 @@ describe('remote chat controller', () => {
         sealedInputs: 'retry-sealed',
       };
     };
-    submit = async () => ({ id: 'retry-activation-job' });
+    const retryChanged = vi.fn();
+    configureRemoteChatContext(() => ({ ...context, onHandoffRetryChanged: retryChanged }));
+    const submitRetry = vi.fn(async () => ({ id: 'retry-activation-job' }));
+    submit = submitRetry;
 
     const retried = await import('../remote-chat.service').then(({ sendRemoteChat }) =>
       sendRemoteChat({
@@ -1803,6 +1806,14 @@ describe('remote chat controller', () => {
     });
     expect(retryInput).not.toHaveProperty('resumeThreadId');
     expect(retried.turns[1]?.prompt).toContain('fresh provider turn');
+    expect(retryChanged).toHaveBeenCalledOnce();
+    expect(submitRetry).toHaveBeenCalledOnce();
+    const retryRow = db
+      .prepare('SELECT record_json FROM remote_chats WHERE id = ?')
+      .get(adopted.id) as { record_json: string };
+    const turns = JSON.parse(retryRow.record_json).turns;
+    expect(turns[1].retryOfActivationJobId).toBe(turns[0].jobId);
+    expect(turns[1].jobId).toBe('retry-activation-job');
   });
 
   it('replays a cancelled follow-up request after restart instead of cancelling old preparation', async () => {

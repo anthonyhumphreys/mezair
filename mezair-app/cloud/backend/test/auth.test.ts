@@ -344,7 +344,83 @@ describe('enrollment-code authentication', () => {
           sessions.push(attempt.body as unknown as DeviceSession);
         }
 
+        const leaseCalls: string[] = [];
+        const lease = async (
+          operation: 'worker.connect' | 'device.advertise',
+          legacy = false,
+          disable = false,
+        ) => {
+          const route = (ns: DurableObjectNamespace, inspectSession: boolean) =>
+            ({
+              idFromName: (name: string) => ns.idFromName(name),
+              get: (id: DurableObjectId) => ({
+                async fetch(input: string | Request, init?: RequestInit) {
+                  const req = new Request(input, init);
+                  const url = new URL(req.url);
+                  leaseCalls.push(url.pathname + url.search);
+                  if (inspectSession && legacy && url.pathname === '/internal/validate') {
+                    const { accessToken } = (await req.json()) as { accessToken: string };
+                    return ns
+                      .get(id)
+                      .fetch(req.url, { method: 'POST', body: JSON.stringify({ accessToken }) });
+                  }
+                  return ns.get(id).fetch(req);
+                },
+              }),
+            }) as unknown as DurableObjectNamespace;
+          leaseCalls.length = 0;
+          const response = await worker.fetch(
+            new Request('https://spike.test/v1/rpc?checked=' + operation, {
+              method: 'POST',
+              headers: {
+                authorization: bearer(sessions[0]!),
+                'x-mezair-checked': operation,
+                'x-mezair-account': 'foreign',
+                'x-mezair-enrollment': 'foreign',
+              },
+              body: JSON.stringify({
+                protocol: PROTOCOL,
+                requestId: 'lease',
+                operation,
+                params: operation === 'worker.connect' ? {} : { endpoints: [], capabilities: [] },
+              }),
+            }),
+            {
+              ...env,
+              SESSIONS: route(env.SESSIONS, true),
+              ACCOUNT: route(env.ACCOUNT, false),
+              ...(disable ? { MEZAIR_MESH_INLINE_RENEWALS: 'false' } : {}),
+            },
+          );
+          return { status: response.status, body: await response.json() };
+        };
+        expect(
+          (
+            await postRpc(
+              'device.policy.publish',
+              { worker: { allowJobs: true } },
+              bearer(sessions[0]!),
+            )
+          ).status,
+        ).toBe(200);
+        for (const op of ['worker.connect', 'device.advertise'] as const) {
+          expect((await lease(op)).status).toBe(200);
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc?checked=' + op]);
+          // A legacy reply or any absent check must use the coordinator's existing live gate.
+          expect((await lease(op, true)).status).toBe(200);
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc']);
+          expect((await lease(op, false, true)).status).toBe(200);
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc']);
+        }
         env.HOSTED_SYNC_LIMITS = JSON.stringify({ devices: 5 });
+        for (const op of ['worker.connect', 'device.advertise'] as const) {
+          const denied = await lease(op);
+          expect(denied.status).toBe(403);
+          expect(denied.body).toMatchObject({
+            error: { details: { reason: 'device-limit-exceeded' } },
+          });
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc']);
+        }
         const descriptor = expectSuccess<SessionDescribeResult>(
           await postRpc('session.describe', {}, bearer(sessions[0]!)),
         );
@@ -393,6 +469,8 @@ describe('enrollment-code authentication', () => {
           await postRpc('session.describe', {}, bearer(sessions[0]!)),
         );
         expect(resumed.entitlement).toMatchObject({ state: 'active', reason: 'paid' });
+        expect((await lease('worker.connect')).status).toBe(200);
+        expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc?checked=worker.connect']);
         const admittedWrite = await postRpc(
           'sync.push',
           {

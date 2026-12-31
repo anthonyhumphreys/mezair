@@ -44,7 +44,7 @@ export type AttemptObserver = (activity: AttemptActivity) => void;
 
 interface Subscription {
   id: string;
-  /** Socket subscribe scope (`attempt:<id>`). */
+  /** Listener group. Only `attempt:<id>` goes to the socket. */
   scope: string;
   attemptId: string;
   listeners: Set<AttemptObserver>;
@@ -55,6 +55,7 @@ interface Subscription {
   lastCursor: number;
   /** Highest stream-space sequence seen, for gap detection. */
   lastSequence: number;
+  replayComplete?: boolean;
   renewTimer: ReturnType<typeof setInterval> | null;
   /** Bounded recent-activity buffer for late listeners. */
   buffer: AttemptActivity[];
@@ -116,8 +117,12 @@ function sendFrame(frame: SubscribeFrame | UnsubscribeFrame): void {
  * share one socket subscription; the returned function detaches the listener
  * and drops the subscription when the last listener leaves.
  */
-export function observeAttempt(attemptId: string, listener: AttemptObserver): () => void {
-  const scope = `attempt:${attemptId}`;
+export function observeAttempt(
+  attemptId: string,
+  listener: AttemptObserver,
+  replayOnly = false,
+): () => void {
+  const scope = replayOnly ? `history:${attemptId}` : `attempt:${attemptId}`;
   let sub = subscriptions.get(scope);
   if (sub === undefined) {
     sub = {
@@ -133,11 +138,13 @@ export function observeAttempt(attemptId: string, listener: AttemptObserver): ()
       seen: new Set(),
     };
     subscriptions.set(scope, sub);
-    sendSubscribe(sub);
-    sub.renewTimer = setInterval(() => {
-      sendSubscribe(sub as Subscription);
-    }, OBSERVER_RENEW_MS);
-    if (typeof sub.renewTimer.unref === 'function') sub.renewTimer.unref();
+    if (!replayOnly) {
+      sendSubscribe(sub);
+      sub.renewTimer = setInterval(() => {
+        sendSubscribe(sub as Subscription);
+      }, OBSERVER_RENEW_MS);
+      sub.renewTimer.unref?.();
+    }
     // Durable catch-up for anything emitted before the subscription landed.
     void replayEvents(sub).catch(() => undefined);
   }
@@ -146,11 +153,12 @@ export function observeAttempt(attemptId: string, listener: AttemptObserver): ()
   for (const item of sub.buffer) listener(item);
   return () => {
     const current = subscriptions.get(scope);
-    if (current === undefined) return;
+    if (current !== sub) return;
     current.listeners.delete(listener);
     if (current.listeners.size === 0) {
       if (current.renewTimer !== null) clearInterval(current.renewTimer);
       subscriptions.delete(scope);
+      if (replayOnly) return;
       sendFrame({
         type: 'unsubscribe',
         version: 1,
@@ -174,7 +182,8 @@ function sendSubscribe(sub: Subscription): void {
 /** Re-subscribe every active scope on socket (re)connect; replay the gap. */
 export function meshObserverOnLive(): void {
   for (const sub of subscriptions.values()) {
-    sendSubscribe(sub);
+    if (sub.renewTimer !== null) sendSubscribe(sub);
+    else if (sub.replayComplete) continue;
     void replayEvents(sub).catch(() => undefined);
   }
 }
@@ -287,6 +296,9 @@ async function replayEvents(sub: Subscription): Promise<void> {
         afterSequence: sub.lastCursor,
         limit: 200,
       });
+      // The account can change while the page is in flight. Never deliver into a
+      // replacement subscription or continue with the next account's credentials.
+      if (subscriptions.get(sub.scope) !== sub) return;
       for (const event of result.events) {
         if (event.cursor <= sub.lastCursor) continue;
         sub.lastCursor = event.cursor;
@@ -315,7 +327,11 @@ async function replayEvents(sub: Subscription): Promise<void> {
         if (sub.buffer.length > BUFFER_LIMIT) sub.buffer.shift();
         for (const listener of sub.listeners) listener(item);
       }
-      if (!result.hasMore) break;
+      if (!result.hasMore) {
+        sub.replayComplete = true;
+        break;
+      }
+      if (subscriptions.get(sub.scope) !== sub) return;
     }
   } catch (error) {
     if (!(error instanceof BackendRpcError)) throw error;

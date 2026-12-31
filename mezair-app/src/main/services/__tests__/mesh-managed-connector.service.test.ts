@@ -196,23 +196,42 @@ describe('managed endpoint availability', () => {
     const running = await startManagedEndpointForHost(assignment);
     expect(running.managedOrigin).toBe(`https://${assignment.hostname}`);
     expect(calls).toEqual(['allocate', 'connector-token']);
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
     await stopManagedEndpointForHost(assignment);
     await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(calls).toEqual(['allocate', 'connector-token', ...Array(6).fill('presence'), 'release']);
+    expect(calls).toEqual([
+      'allocate',
+      'connector-token',
+      ...Array(144).fill('presence'),
+      'release',
+    ]);
   });
 
   it('retains the reservation across temporary token failures, releasing it on abandonment', async () => {
     configureMeshManagedConnector({ env: { PATH: '/opt' }, pathExists: async () => true });
-    const fetchBroker = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ allocation: {
-        state: 'ready', hostname: assignment.hostname, allocationGeneration: 4,
-      } }))
+    const fetchBroker = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          allocation: {
+            state: 'ready',
+            hostname: assignment.hostname,
+            allocationGeneration: 4,
+          },
+        }),
+      )
       .mockResolvedValueOnce(Response.json({}, { status: 503 }))
       .mockRejectedValueOnce(new Error('network interrupted'))
-      .mockResolvedValueOnce(new Response(new ReadableStream({
-        start(controller) { controller.error(new Error('response interrupted')); },
-      })))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error('response interrupted'));
+            },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(Response.json({ connectorToken: 'too-short' }))
       .mockResolvedValueOnce(Response.json({ error: { code: 'tunnel-gone' } }, { status: 410 }))
       .mockResolvedValueOnce(Response.json({}));
     configureMeshManagedEndpointLifecycle({
@@ -223,15 +242,21 @@ describe('managed endpoint availability', () => {
     const first = await startManagedEndpointForHost(assignment);
     expect(first.managedOrigin).toBeNull();
     expect(first.reservation).toEqual({ hostname: assignment.hostname, allocationGeneration: 4 });
-    const retry = () => startManagedEndpointForHost({ ...assignment, reservation: first.reservation });
+    const retry = () =>
+      startManagedEndpointForHost({ ...assignment, reservation: first.reservation });
+    expect((await retry()).reservation).toEqual(first.reservation);
     expect((await retry()).reservation).toEqual(first.reservation);
     expect((await retry()).reservation).toEqual(first.reservation);
     expect((await retry()).reservation).toBeUndefined();
-    expect(fetchBroker.mock.calls.map(([url, init]) =>
-      JSON.parse(init?.body as string).action ?? String(url).split('/').at(-1),
-    )).toEqual(['allocate', ...Array(4).fill('connector-token'), 'release']);
-    expect(JSON.parse(fetchBroker.mock.calls.at(-1)![1]!.body as string))
-      .toMatchObject({ action: 'release', allocationGeneration: 4 });
+    expect(
+      fetchBroker.mock.calls.map(
+        ([url, init]) => JSON.parse(init?.body as string).action ?? String(url).split('/').at(-1),
+      ),
+    ).toEqual(['allocate', ...Array(5).fill('connector-token'), 'release']);
+    expect(JSON.parse(fetchBroker.mock.calls.at(-1)![1]!.body as string)).toMatchObject({
+      action: 'release',
+      allocationGeneration: 4,
+    });
   });
 
   it('skips a release only for a definitive first-attempt denial', async () => {

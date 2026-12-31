@@ -975,6 +975,17 @@ export class SessionCoordinator extends DurableObject<Env> {
     }
   }
 
+  /** Only successful roster mutations need a hint. Authentication and token rotation stay quiet. */
+  private notifyRosterChanged(accountId: string): void {
+    const stub = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(accountId));
+    this.ctx.waitUntil(
+      stub.fetch('https://internal.mezair/internal/roster-changed', { method: 'POST' }).then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  }
+
   /** The account object's epoch + OPS-01 stats (creating it lazily). */
   private async accountMeta(
     accountId: string,
@@ -1248,6 +1259,7 @@ export class SessionCoordinator extends DurableObject<Env> {
     }
     try {
       const epoch = await this.datasetEpoch(accountId);
+      this.notifyRosterChanged(accountId);
       return this.toDeviceSession(row, { accessToken, refreshToken, accessExpiresAt }, epoch);
     } catch (error) {
       // Token issuance is intentionally not replayable. If the account epoch
@@ -1944,6 +1956,26 @@ export class SessionCoordinator extends DurableObject<Env> {
     }
     const row = await this.liveAccessSession(body['accessToken']);
     if (row === null) return authError('unauthenticated');
+    // Check only the live session's account, within this validation. An absent,
+    // unrecognized or denied result keeps the existing per-write limit check.
+    const renewal = body['renewal'];
+    let checkedRenewal: string | undefined;
+    if (
+      this.env.MEZAIR_MESH_INLINE_RENEWALS !== 'false' &&
+      hostedEnforcementEnabled(this.env) &&
+      (renewal === 'worker.connect' || renewal === 'device.advertise')
+    ) {
+      const status = this.hostedDeviceLimitStatus(row.account_id, Date.now());
+      if (
+        !status.overLimit &&
+        Number.isSafeInteger(status.limit) &&
+        status.limit > 0 &&
+        Number.isSafeInteger(status.activeCount) &&
+        status.activeCount >= 0 &&
+        status.activeCount <= status.limit
+      )
+        checkedRenewal = renewal;
+    }
     // enrollmentClass + environmentId ride along so the worker can forward
     // them to the account object — ephemeral environments carry a
     // restricted op set and a bound environment record.
@@ -1954,6 +1986,7 @@ export class SessionCoordinator extends DurableObject<Env> {
         enrollmentClass: row.enrollment_class ?? 'device',
         proofMethod: row.proof_method ?? 'enrollment-code',
         trustState: this.trustState(row),
+        ...(checkedRenewal ? { checkedRenewal } : {}),
         ...(typeof row.environment_id === 'string' ? { environmentId: row.environment_id } : {}),
       },
       { status: 200 },
@@ -2796,6 +2829,7 @@ export class SessionCoordinator extends DurableObject<Env> {
         caller.auth.enrollmentId,
       );
     }
+    this.notifyRosterChanged(caller.auth.accountId);
     this.securityAudit(caller.auth.accountId, 'configure', 'accepted', caller.row, {
       policy,
       recoveryRevision: nextRecoveryRevision,
@@ -2847,6 +2881,7 @@ export class SessionCoordinator extends DurableObject<Env> {
     if (updated.length === 0) {
       return rpcErrorResponse(undefined, 'forbidden', { reason: 'revoked-enrollment' });
     }
+    this.notifyRosterChanged(caller.auth.accountId);
     this.securityAudit(caller.auth.accountId, 'recover', 'accepted', caller.row, {
       recoveryRevision: security.recovery_revision,
     });
@@ -2911,6 +2946,7 @@ export class SessionCoordinator extends DurableObject<Env> {
     if (changed.length !== 1) {
       return rpcErrorResponse(undefined, 'conflict', { reason: 'enrollment-state-changed' });
     }
+    this.notifyRosterChanged(caller.auth.accountId);
     this.securityAudit(caller.auth.accountId, 'approve', 'accepted', caller.row, {
       targetEnrollmentId: target.enrollment_id,
       source: body['source'],
@@ -3238,6 +3274,7 @@ export class SessionCoordinator extends DurableObject<Env> {
       displayName.length === 0 ? null : displayName,
       row.enrollment_id,
     );
+    if (row.display_name !== (displayName || null)) this.notifyRosterChanged(accountId);
     const result: DeviceRenameResult = { renamed: true, enrollmentId: row.enrollment_id };
     return Response.json(result, { status: 200 });
   }

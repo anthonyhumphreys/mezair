@@ -7,6 +7,7 @@ import {
   Loader2,
   Monitor,
   ShieldCheck,
+  TriangleAlert,
 } from 'lucide-react';
 import type { HandoffState, SyncDevice } from '../../../shared/sync-runtime';
 import type { AgentProvider } from '../../../shared/types';
@@ -84,10 +85,12 @@ export function HandoffRoute({
   source,
   destination,
   status,
+  awaitingRetry = false,
 }: {
   source: string;
   destination?: Endpoint;
   status?: string;
+  awaitingRetry?: boolean;
 }) {
   return (
     <div className="rounded-xl border border-border-subtle bg-linear-to-r from-bg-tertiary via-bg-primary to-accent/8 p-3">
@@ -96,7 +99,9 @@ export function HandoffRoute({
         <div aria-hidden="true" className="mt-2 flex items-center">
           <div className="relative h-px flex-1 bg-linear-to-r from-border to-accent/80 before:absolute before:-top-px before:right-1/2 before:size-1 before:rounded-full before:bg-accent/75" />
           <div className="relative grid size-7 place-items-center rounded-full border border-accent/40 bg-bg-secondary text-accent">
-            {status ? (
+            {awaitingRetry ? (
+              <TriangleAlert size={15} className="text-warning" />
+            ) : status ? (
               <Loader2 size={15} className="animate-spin motion-reduce:animate-none" />
             ) : (
               <ArrowRight size={15} />

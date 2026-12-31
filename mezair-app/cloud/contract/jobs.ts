@@ -288,16 +288,22 @@ export interface JobCreateResult {
 }
 
 export interface JobGetParams {
+  /** UI only. Include approvals and omit archived inputs and attempt payloads. */
+  view?: 'status';
   jobId: string;
 }
 
 export interface JobGetResult {
+  /** Present only on backends supporting the combined status view. */
+  approvals?: ApprovalRecord[];
   job: JobSummary;
   attempts: ExecutionAttempt[];
 }
 
 /** Find a source enrollment's idempotent job without paging the job list. */
 export interface JobListParams {
+  /** Avoid reading sealed inputs or per-job key delivery for presentation. */
+  view?: 'status';
   state?: JobState;
   /** Optional source-scoped idempotency lookup. */
   requestId?: string;
@@ -600,6 +606,8 @@ export interface ApprovalGetParams {
 }
 
 export interface ApprovalGetResult {
+  /** On an attempt read, the state at the same snapshot as its approval rows. */
+  jobState?: JobState;
   approvals: ApprovalRecord[];
 }
 

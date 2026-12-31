@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { summarizeHandoff } from '../../../../../cloud/contract/handoff';
 import { MESH_MACHINE_PROTOCOL_VERSION } from '../../../../../cloud/contract/machine';
 import type { CloudAgentSettingsSnapshot } from '../../../../shared/cloud-agent';
 import type { CredentialStorageStatus } from '../../../../shared/secret-storage';
@@ -17,6 +18,7 @@ import type {
   SyncRuntimeStatus,
 } from '../../../../shared/sync-runtime';
 import { SessionOwnershipChip } from '../SessionOwnershipChip';
+import { useChatRunTarget } from '../useChatRunTarget';
 import { ChatRunTargetSelect } from '../ChatRunTargetSelect';
 import { MeshExecutionsPanel } from '../../settings/MeshExecutionsPanel';
 import { SyncMeshSettingsPanel } from '../../settings/SyncMeshSettingsPanel';
@@ -224,6 +226,11 @@ const handoff = (state: HandoffRecord['state']): HandoffRecord => ({
 
 const sessionStates: Record<string, SessionMeshState> = {
   'session-idle': { ownership: null, handoff: null },
+  'session-retry': {
+    ownership: { state: 'relinquished', generation: 4, ownerEnrollmentId: SELF },
+    handoff: { ...handoff('target-activating'), sessionId: 'session-retry', targetGeneration: 5 },
+    awaitingRetry: true,
+  },
   'session-moving': {
     ownership: { state: 'owned', generation: 4, ownerEnrollmentId: SELF },
     handoff: handoff('source-quiescing'),
@@ -449,7 +456,17 @@ export function installMeshPreviewBridge(view = selectedView()): void {
     listDevices: async () => structuredClone(devices),
     getDeviceSecurityStatus: async () => structuredClone(security),
     listMeshJobs: async () => structuredClone(jobs),
-    listMeshHandoffs: async () => [handoff('source-quiescing')],
+    listMeshHandoffs: async () => ({ handoffs: [summarizeHandoff(handoff('source-quiescing'))] }),
+    onMeshViewsChanged: (listener: (event: { live: boolean; areas: [] }) => void) => {
+      listener({ live: true, areas: [] });
+      return () => {};
+    },
+    meshDeviceRoster: async () => structuredClone(devices),
+    getMeshJobDetail: async (jobId: string) => ({
+      job: jobs.find((item) => item.id === jobId),
+      attempts: structuredClone(attempts[jobId] ?? []),
+      approvals: structuredClone(approvals[jobId] ?? []),
+    }),
     getMeshJob: async (jobId: string) => ({
       job: jobs.find((item) => item.id === jobId),
       attempts: structuredClone(attempts[jobId] ?? []),
@@ -468,6 +485,8 @@ export function installMeshPreviewBridge(view = selectedView()): void {
       return () => window.clearInterval(timer);
     },
     getSessionMeshState: async (sessionId: string) => structuredClone(sessionStates[sessionId]),
+    listRemoteChats: async () => [],
+    hasRemoteChatBinding: async () => false,
     listDashboardRequests: async () => [],
     listDashboardWorkspaces: async () => [],
     listCloudProviderConnections: async () => [],
@@ -527,23 +546,18 @@ function useOpenAccountDetails() {
 }
 
 function DevicesFixture() {
-  const [target, setTarget] = useState('local');
+  const run = useChatRunTarget({
+    workspaceId: 'synthetic-workspace',
+    threadId: null,
+    provider: 'codex',
+    model: 'synthetic-model',
+    permissionMode: 'on-request',
+    reasoningEffort: 'medium',
+    ensureThread: async () => 'synthetic-thread',
+  });
   return (
     <Frame width="max-w-3xl">
-      <ChatRunTargetSelect
-        disabled={false}
-        run={{
-          target,
-          setTarget,
-          hosted: false,
-          hostedAgentsEnabled: false,
-          busy: false,
-          record: undefined,
-          localOnly: null,
-          devices: devices.filter((device) => !device.self && !device.revoked),
-          meshHosts: runtimeStatus.meshHosts ?? [],
-        }}
-      />
+      <ChatRunTargetSelect disabled={false} run={{ ...run, localOnly: null }} />
     </Frame>
   );
 }
@@ -584,7 +598,7 @@ function JobsFixture() {
   }, []);
   return (
     <Frame width="max-w-2xl">
-      <MeshExecutionsPanel localWorkerIncarnation={LOCAL_WORKER} />
+      <MeshExecutionsPanel devices={devices} localWorkerIncarnation={LOCAL_WORKER} />
     </Frame>
   );
 }
@@ -604,7 +618,7 @@ function ApprovalFixture() {
   }, []);
   return (
     <Frame width="max-w-2xl">
-      <MeshExecutionsPanel localWorkerIncarnation={LOCAL_WORKER} />
+      <MeshExecutionsPanel devices={devices} localWorkerIncarnation={LOCAL_WORKER} />
     </Frame>
   );
 }
@@ -643,6 +657,13 @@ function SessionFixture() {
           <p className="px-3 pt-3 text-sm font-medium">Retry limit on flaky networks</p>
           <p className="px-3 pb-2 text-xs text-text-tertiary">Codex · Paused for handoff</p>
           <SessionOwnershipChip sessionId="session-moving" provider="codex" />
+        </div>
+        <div
+          className="overflow-hidden rounded-lg border border-border bg-bg-secondary"
+          data-session="retry"
+        >
+          <p className="px-3 py-3 text-sm font-medium">Run project tests</p>
+          <SessionOwnershipChip sessionId="session-retry" provider="codex" />
         </div>
       </div>
     </Frame>

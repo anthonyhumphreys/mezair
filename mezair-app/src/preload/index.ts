@@ -83,7 +83,9 @@ import type {
   CloudEnvironmentRecord,
   EnvironmentProviderId,
   ExecutionAttempt,
-  HandoffRecord,
+  MeshViewChange,
+  MeshJobDetail,
+  MeshHandoffPage,
   JobSummary,
   MeshWorkerStatus,
   SessionMeshState,
@@ -118,6 +120,8 @@ import type {
   AgentUIPlanPatch,
   AgentUIQuestionResolution,
 } from '../shared/agent-ui-intents.js';
+
+let attemptObserverSequence = 0;
 
 const api: MezairAPI = {
   providerCloud: {
@@ -1109,8 +1113,8 @@ const api: MezairAPI = {
     resolveConflict: (conflictId: string, resolution: SyncConflictResolutionChoice) =>
       ipcRenderer.invoke('sync-runtime:resolve-conflict', { conflictId, resolution }),
     diagnostics: (): Promise<SyncDiagnostics> => ipcRenderer.invoke('sync-runtime:diagnostics'),
-    refreshHostedEntitlement: (): Promise<SyncHostedStatus | null> =>
-      ipcRenderer.invoke('sync-runtime:hosted-refresh'),
+    refreshHostedEntitlement: (focus = false): Promise<SyncHostedStatus | null> =>
+      ipcRenderer.invoke('sync-runtime:hosted-refresh', focus),
     openHostedAccount: (): Promise<void> => ipcRenderer.invoke('sync-runtime:open-hosted-account'),
     setMeshWorker: (enabled: boolean): Promise<MeshWorkerStatus> =>
       ipcRenderer.invoke('sync-runtime:mesh-worker-set', { enabled }),
@@ -1181,8 +1185,31 @@ const api: MezairAPI = {
         decision,
         ...(reason === undefined ? {} : { reason }),
       }),
-    listMeshHandoffs: (): Promise<HandoffRecord[]> =>
-      ipcRenderer.invoke('sync-runtime:mesh-handoffs'),
+    listMeshHandoffs: (before?: number, fresh = false): Promise<MeshHandoffPage> =>
+      ipcRenderer.invoke('sync-runtime:mesh-handoffs', before, fresh),
+    meshDeviceRoster: (fresh = false): Promise<SyncDevice[]> =>
+      ipcRenderer.invoke('sync-runtime:mesh-device-roster', fresh),
+    getMeshJobDetail: (jobId: string): Promise<MeshJobDetail> =>
+      ipcRenderer.invoke('sync-runtime:mesh-job-detail', { jobId }),
+    onMeshViewsChanged: (callback) => {
+      let initial = true;
+      const handler = (_event: Electron.IpcRendererEvent, change: MeshViewChange) => {
+        initial = false;
+        callback(change);
+      };
+      ipcRenderer.on('sync-runtime:mesh-views-changed', handler);
+      // Listen first. A change racing the initial status is always newer.
+      void ipcRenderer
+        .invoke('sync-runtime:mesh-views-live')
+        .then((live: boolean) => {
+          if (initial) callback({ areas: [], live });
+        })
+        .catch(() => undefined);
+      return () => {
+        initial = false;
+        ipcRenderer.removeListener('sync-runtime:mesh-views-changed', handler);
+      };
+    },
     getSessionMeshState: (sessionId: string): Promise<SessionMeshState> =>
       ipcRenderer.invoke('sync-runtime:session-mesh-state', { sessionId }),
     initiateSessionHandoff: (
@@ -1200,20 +1227,26 @@ const api: MezairAPI = {
     observeAttemptActivity: (
       attemptId: string,
       listener: (item: SyncAttemptActivity) => void,
+      replayOnly = false,
     ): (() => void) => {
+      const observerId = String(++attemptObserverSequence);
       const channel = 'sync-runtime:attempt-activity';
       const handler = (
         _event: Electron.IpcRendererEvent,
         id: string,
         item: SyncAttemptActivity,
       ) => {
-        if (id === attemptId) listener(item);
+        if (id === observerId) listener(item);
       };
       ipcRenderer.on(channel, handler);
-      void ipcRenderer.invoke('sync-runtime:attempt-observe', { attemptId });
+      void ipcRenderer.invoke('sync-runtime:attempt-observe', {
+        attemptId,
+        observerId,
+        replayOnly,
+      });
       return () => {
         ipcRenderer.removeListener(channel, handler);
-        void ipcRenderer.invoke('sync-runtime:attempt-unobserve', { attemptId });
+        void ipcRenderer.invoke('sync-runtime:attempt-unobserve', { observerId });
       };
     },
   },

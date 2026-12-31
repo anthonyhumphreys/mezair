@@ -1,0 +1,84 @@
+# Mesh request budget
+
+Managed Mesh stays available while the host is idle. The service must still
+renew leases, validate sessions, enforce device limits and discover changes
+after a missed event. A screen with more history should cost the same to keep
+open as one with a single item.
+
+## What to count
+
+Count Durable Object invocations separately from Worker requests, bytes,
+WebSocket messages, storage operations and local IPC. One HTTPS call can
+invoke several objects. Use the [Cloudflare pricing rules](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+and check the plan before extrapolating to a bill. The following are workload
+estimates for a steady, healthy connection. They exclude start-up, other
+clients, alarms, retries, edits, active jobs and other account services.
+
+* A leased worker renewing once per minute makes 1,440 calls per day.
+  A companion advertising every ten minutes adds 144. Each reaches the
+  session and account coordinators. Checking device count inside live bearer
+  validation saves one session call on each eligible hosted renewal.
+  Managed presence adds 144 calls at four invocations each. This part falls
+  from 5,328 to 3,744 object invocations per day, including for compatible
+  older clients.
+* Allow 16 object calls per routine credential rotation for refresh, socket
+  replacement, session and security reads, Sync push and pull and a worker
+  catch-up. At 103 rotations per day that puts a fully enabled idle host at
+  about 5,392 invocations. A visible idle history panel with a populated page
+  adds about 480 over 24 hours. The engineering target is under 6,000 per
+  idle host. Measure against real rotations and account traffic before
+  sizing a fleet.
+* The old expanded panel refreshed five endpoints every 15 seconds. At
+  eight invocations per refresh this cost up to 1,920 per hour before
+  handoffs. Each past handoff added up to 480 per hour. With live hints,
+  four quiet consistency checks per hour read job summaries and security.
+  Each check also reads at most one page of 50 handoffs by scoped local
+  cursor. Budget 12 invocations per hour with no rows and 20 with either
+  one or 100 rows. Opening another page or manually refreshing costs a new
+  snapshot. Older coordinators retain a bounded fallback.
+* A pre-fix connector attempting cleanup every 15 seconds while it owns
+  nothing can produce 5,760 releases or 23,040 invocations per day. Update
+  those installations. Keep real teardown and generation checks intact.
+  A new backend cannot stop an old installation's timer.
+
+## Recovery and responsiveness
+
+The existing hibernating socket negotiates `mesh.views-changed/1`. Its
+durable stream and revision cover device, job and handoff changes. A gap
+triggers fresh visible snapshots. A successful routine session replacement
+at the same revision leaves unchanged views alone. Old servers, disconnection
+and failed refreshes retain fallback reads. Respect server retry delays.
+Clear display state on lock or identity change. Dispatch, approvals, trust,
+ownership and lease fencing always use live checks.
+
+Opening the destination picker or switching back to a stale view rechecks
+the data. A closed picker in local chat needs no recurring remote roster
+reads. Hidden views do no periodic network work. A failed activation parks
+only when the active failed turn, relinquished generation, scoped source and
+target all match. A user retry runs on the target. Unknown outcomes and
+missing cards still recover. Active approvals retain their short fallback
+and expire on screen. The worker verifies the exact pending request on wake.
+
+## Release checks and rollback
+
+1. Run the Mesh view, refresh, worker, handoff and two-profile tests in
+   Desktop, the hosted backend suite and `pnpm verify:mesh-devices`.
+   Exercise an old socket, a changed cursor during rotation, multiple
+   windows, lock during a read and an interrupted token response.
+2. In staging, compare a closed picker, expanded terminal job, hidden
+   window, 0, 1 and 100 handoffs, retry on target and a live approval.
+   Measure from mutation to visible change on two physical networks.
+   Target p95 below one second on a healthy connection. Local renderer
+   timing excludes transit and the coordinator's 150 ms batch window.
+3. Compare two full UTC days at similar active worker-hours, client versions,
+   foreground time and jobs. Target under 50,000 per day for the incident
+   footprint. Compare aggregate service counts with sampled `feature.usage`
+   operation, request size, latency and read path. Keep identifiers, request
+   contents and credentials out of telemetry. Sampling can miss rare paths.
+4. Hold rollout for a missed decision, stale permission, wrong owner or
+   incorrect lease. Set `MEZAIR_MESH_VIEW_HINTS=false` to return newly
+   connected clients to fallback reads. Set `MEZAIR_MESH_INLINE_RENEWALS=false`
+   to restore separate device checks. Verify the next hello and sampled
+   renewal path. These switches are independent of managed endpoint enablement.
+   Revert the Worker version if required. Keep the previous signed Desktop
+   build for rollback. No change to the billing plan is required.

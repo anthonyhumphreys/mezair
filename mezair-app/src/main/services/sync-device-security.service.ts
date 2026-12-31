@@ -246,9 +246,12 @@ function hasLocalAccountKey(ctx: SyncDeviceSecurityContext): boolean {
   return localHasAccountKey(ctx.scope);
 }
 
-async function getSecurityView(ctx: SyncDeviceSecurityContext): Promise<SecurityView> {
+async function getSecurityView(
+  ctx: SyncDeviceSecurityContext,
+  displayView?: unknown,
+): Promise<SecurityView> {
   ctx.assertCurrent();
-  const raw = await ctx.rpc<SecurityView>('security.get', {});
+  const raw = displayView ?? (await ctx.rpc<SecurityView>('security.get', {}));
   ctx.assertCurrent();
   if (!isRecord(raw) || raw['accountId'] !== ctx.scope.accountId) {
     throw new Error('Backend returned a security view for a different account');
@@ -442,8 +445,9 @@ function remoteEnvelopeMatchesLocalKeys(
 /** Renderer-safe status; no envelope, key bundle, or recovery code is returned. */
 export async function getDeviceSecurityStatus(
   ctx: SyncDeviceSecurityContext,
+  displayView?: unknown,
 ): Promise<SyncDeviceSecurityStatus> {
-  const view = await getSecurityView(ctx);
+  const view = await getSecurityView(ctx, displayView);
   return toStatus(ctx, view);
 }
 

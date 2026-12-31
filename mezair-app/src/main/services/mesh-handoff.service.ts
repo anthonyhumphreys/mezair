@@ -150,8 +150,10 @@ function journalHandoff(
 
 function journalHandoffState(handoffId: string, state: string): void {
   getDb()
-    .prepare('UPDATE mesh_handoff_journal SET state = ?, updated_at = ? WHERE handoff_id = ?')
-    .run(state, new Date().toISOString(), handoffId);
+    .prepare(
+      'UPDATE mesh_handoff_journal SET state = ?, updated_at = ? WHERE handoff_id = ? AND state <> ?',
+    )
+    .run(state, new Date().toISOString(), handoffId, state);
 }
 
 function journalJobRequest(
@@ -923,13 +925,64 @@ async function initiateHandoffWithId(input: {
   }
 }
 
+// A failed first turn leaves the target in charge until the user retries from the
+// checkpoint. Missing, malformed, superseded or cross-scope cards still need recovery.
+const WAITING_FOR_RETRY = `j.role = 'source' AND j.state = 'target-activating' AND EXISTS (
+  SELECT 1 FROM remote_chats c JOIN mesh_session_ownership o ON o.session_id = j.session_id
+  WHERE c.backend_id = j.backend_id AND c.account_id = j.account_id AND c.scope_epoch = j.scope_epoch
+    AND c.handoff_id = j.handoff_id AND c.source_session_id = j.session_id
+    AND c.target_enrollment_id = j.activation_target_enrollment_id
+    AND o.owner_enrollment_id = ? AND o.state = 'relinquished' AND c.state = 'failed'
+    AND CASE WHEN json_valid(j.source_checkpoint_json) THEN
+      json_extract(j.source_checkpoint_json, '$.sourceGeneration') = o.generation AND
+      json_extract(j.source_checkpoint_json, '$.sessionId') = j.session_id
+    ELSE 0 END
+    AND CASE WHEN json_valid(c.record_json) THEN
+      json_extract(c.record_json,'$.turns[0].jobId') = j.activation_job_id AND
+      (json_extract(c.record_json,'$.jobId') = j.activation_job_id OR
+        json_extract(c.record_json,'$.turns[#-1].retryOfActivationJobId') = j.activation_job_id) AND
+      json_extract(c.record_json,'$.turns[#-1].jobId') = json_extract(c.record_json,'$.jobId') AND
+      json_extract(c.record_json,'$.turns[#-1].id') = json_extract(c.record_json,'$.activeTurnId')
+    ELSE 0 END
+)`;
+
+export function handoffAwaitsRetry(
+  scope: SyncScope,
+  enrollmentId: string,
+  handoffId: string,
+): boolean {
+  return (
+    getDb()
+      .prepare(
+        `SELECT 1 FROM mesh_handoff_journal j
+      WHERE j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ? AND j.handoff_id = ?
+      AND ${WAITING_FOR_RETRY}`,
+      )
+      .get(scope.backendId, scope.accountId, scope.datasetEpoch, handoffId, enrollmentId) !==
+    undefined
+  );
+}
+
+export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: string): boolean {
+  return (
+    getDb()
+      .prepare(
+        `SELECT 1 FROM mesh_handoff_journal j
+      WHERE j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ?
+      AND j.state NOT IN ('completed', 'cancelled', 'failed')
+      AND NOT (${WAITING_FOR_RETRY}) LIMIT 1`,
+      )
+      .get(scope.backendId, scope.accountId, scope.datasetEpoch, enrollmentId) !== undefined
+  );
+}
+
 /**
  * Boot reconciliation: local journal rows for non-terminal handoffs are
  * re-checked against the backend authority. A source whose handoff never
  * reached `ownership-transferred` and ended cancelled/failed resumes under
  * its still-valid ownership; post-transfer states keep the relinquish.
  */
-export async function reconcileHandoffsOnBoot(): Promise<void> {
+export async function reconcileHandoffsOnBoot(reason: 'ready' | 'timer' = 'ready'): Promise<void> {
   const ctx = contextProvider?.() ?? null;
   if (ctx === null) return;
   const rows = getDb()
@@ -970,6 +1023,13 @@ export async function reconcileHandoffsOnBoot(): Promise<void> {
       (row.backend_id !== ctx.scope.backendId ||
         row.account_id !== ctx.scope.accountId ||
         row.scope_epoch !== ctx.scope.datasetEpoch)
+    )
+      continue;
+    if (
+      reason === 'timer' &&
+      ctx.scope &&
+      row.state === 'target-activating' &&
+      handoffAwaitsRetry(ctx.scope, ctx.enrollmentId, row.handoff_id)
     )
       continue;
     let remote: HandoffRecord;

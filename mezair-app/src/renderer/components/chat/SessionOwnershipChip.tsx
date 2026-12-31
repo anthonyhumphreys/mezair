@@ -3,8 +3,8 @@ import type { RemoteCodexAccountAuthChoice } from '../../../shared/remote-chat';
 import type { AgentProvider } from '../../../shared/types';
 import type { CloudAgentProviderStatus } from '../../../shared/cloud-agent';
 import { SettingsLink } from '../shared/SettingsLink';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { pollWhileVisible } from '../../utils/visible-polling';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { watchMeshView, type MeshViewWatch } from '../../utils/mesh-view-refresh';
 import type { ReactNode } from 'react';
 import {
   HandoffRoute,
@@ -22,10 +22,6 @@ import type {
 } from '../../../shared/sync-runtime';
 
 const HANDOFF_TERMINAL: ReadonlySet<HandoffState> = new Set(['completed', 'cancelled', 'failed']);
-
-const POLL_MS = 10_000;
-/** The device list rarely changes once there is somewhere to move a session. */
-const DEVICES_MAX_AGE_MS = 60_000;
 
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -100,12 +96,15 @@ function SessionOwnership({
   const [reviewTarget, setReviewTarget] = useState<string | null>(null);
   const [blockers, setBlockers] = useState<SyncHandoffBlocker[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const mounted = useRef(true);
+  const ownershipWatch = useRef<MeshViewWatch | null>(null);
+  const deviceWatch = useRef<MeshViewWatch | null>(null);
+  const freshDevices = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const stateRequest = useRef(0);
   const current = meshState?.handoff;
   const latestHandoff = current === 'unavailable' ? undefined : (current ?? undefined);
-  const inFlight = latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state);
+  const awaitingRetry = meshState?.awaitingRetry === true;
+  const inFlight =
+    latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state) && !awaitingRetry;
   const close = () => {
     setMoveOpen(false);
     setReviewTarget(null);
@@ -114,48 +113,49 @@ function SessionOwnership({
     trigger.current?.focus();
   };
 
-  const devicesFreshUntil = useRef(0);
-  const devicesRequest = useRef(0);
-
-  const refreshDevices = useCallback(async (): Promise<void> => {
-    // Opening Move can overlap a poll. Only the latest read may replace the list.
-    const request = ++devicesRequest.current;
-    try {
-      const list = await window.mezair.syncRuntime.listDevices();
-      if (request !== devicesRequest.current) return;
-      if (mounted.current) setDevices(list);
-      // Keep checking at the normal rate while waiting for another device to connect.
-      devicesFreshUntil.current = list.some((device) => !device.self && !device.revoked)
-        ? Date.now() + DEVICES_MAX_AGE_MS
-        : 0;
-    } catch {
-      if (request !== devicesRequest.current) return;
-      // Device names degrade to enrollment ids; Move requires the list.
-      if (mounted.current) setDevices(null);
-      devicesFreshUntil.current = 0;
-    }
-  }, []);
-
-  const refresh = useCallback(async (): Promise<void> => {
-    const request = ++stateRequest.current;
-    try {
-      const state = await window.mezair.syncRuntime.getSessionMeshState(sessionId);
-      if (mounted.current && request === stateRequest.current) setMeshState(state);
-    } catch {
-      // Local-only or signed-out: no mesh state — hide the chip entirely.
-      if (mounted.current && request === stateRequest.current) setMeshState(null);
-    }
-    if (Date.now() >= devicesFreshUntil.current) await refreshDevices();
-  }, [refreshDevices, sessionId]);
-
   useEffect(() => {
-    mounted.current = true;
-    const stop = pollWhileVisible(refresh, inFlight ? 1500 : POLL_MS);
+    const state = watchMeshView({
+      area: 'handoffs',
+      read: () => window.mezair.syncRuntime.getSessionMeshState(sessionId),
+      accept: setMeshState,
+      reset: () => {
+        setMeshState(null);
+        setSubmitted(null);
+        setMoveOpen(false);
+        setReviewTarget(null);
+        setBlockers(null);
+        setError(null);
+      },
+      fail: () => setMeshState(null),
+      interval: (value) => {
+        const row = value.handoff;
+        if (row === 'unavailable') return 10_000;
+        if (!row || value.awaitingRetry || HANDOFF_TERMINAL.has(row.state)) return null;
+        return 1_500;
+      },
+    });
+    const roster = watchMeshView({
+      area: 'devices',
+      read: () => {
+        const fresh = freshDevices.current;
+        freshDevices.current = false;
+        return window.mezair.syncRuntime.meshDeviceRoster(fresh);
+      },
+      accept: setDevices,
+      reset: () => setDevices(null),
+      fail: () => setDevices(null),
+      interval: (rows, live) =>
+        live ? null : rows.some((row) => !row.self && !row.revoked) ? 60_000 : 10_000,
+    });
+    ownershipWatch.current = state;
+    deviceWatch.current = roster;
     return () => {
-      mounted.current = false;
-      stop();
+      ownershipWatch.current = null;
+      deviceWatch.current = null;
+      state.dispose();
+      roster.dispose();
     };
-  }, [refresh, inFlight]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (inFlight) {
@@ -166,8 +166,10 @@ function SessionOwnership({
 
   // Choosing a destination needs current trust and availability.
   useEffect(() => {
-    if (moveOpen) void refreshDevices();
-  }, [moveOpen, refreshDevices]);
+    if (!moveOpen) return;
+    freshDevices.current = true;
+    void deviceWatch.current?.refresh();
+  }, [moveOpen]);
 
   useEffect(() => {
     if (!moveOpen || !devices?.some((device) => device.enrollmentClass === 'ephemeral')) {
@@ -270,7 +272,7 @@ function SessionOwnership({
   const worker = selected?.enrollmentClass === 'ephemeral';
   const source = self ? deviceLabel(self, devices) : 'This device';
   const interrupted = latestHandoff?.state === 'failed' || latestHandoff?.state === 'cancelled';
-  const active = inFlight ? latestHandoff : undefined;
+  const active = inFlight || awaitingRetry ? latestHandoff : undefined;
   const copiesLogin = provider === 'codex' && cloudAuthChoice === 'codex-host-auth';
   const credentialName = copiesLogin
     ? 'a reusable copy of your Codex login'
@@ -296,7 +298,7 @@ function SessionOwnership({
       } else {
         setBlockers(result.blockers);
       }
-      await refresh();
+      await ownershipWatch.current?.refresh();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -331,9 +333,12 @@ function SessionOwnership({
                   ?.enrollmentClass === 'ephemeral',
             })
           }
+          awaitingRetry={awaitingRetry}
           status={
             active
-              ? handoffLabel(active.state)
+              ? awaitingRetry
+                ? 'Send a message to retry on the destination device.'
+                : handoffLabel(active.state)
               : current === 'unavailable'
                 ? 'Waiting for handoff status'
                 : 'Requesting handoff'

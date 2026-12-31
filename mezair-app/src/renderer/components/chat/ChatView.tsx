@@ -716,6 +716,7 @@ export function ChatView({ userRole }: ChatViewProps) {
     () => ({
       target: runTarget.target,
       setTarget: runTarget.setTarget,
+      checkDestinations: runTarget.checkDestinations,
       hosted: runTarget.hosted,
       busy: runTarget.busy || runTarget.missingRecord,
       record: runTarget.record,
@@ -728,6 +729,7 @@ export function ChatView({ userRole }: ChatViewProps) {
     [
       runTarget.target,
       runTarget.setTarget,
+      runTarget.checkDestinations,
       runTarget.hosted,
       runTarget.busy,
       runTarget.missingRecord,

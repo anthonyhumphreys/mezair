@@ -698,6 +698,26 @@ describe('approvals', () => {
     expect(decided.approval.state).toBe('approved');
     expect(decided.approval.decidedBy).toBe(f.sourceEnrollmentId);
     expect(decided.job.state).toBe('running');
+    // The worker did not subscribe to an activity stream. Its own socket still
+    // receives a content-free wake while only the stored decision can authorize work.
+    const wake = await waitForFrame(workerFrames, (frame) => {
+      if (frame['type'] !== 'activity' || frame['streamId'] !== 'control') return null;
+      const message = JSON.parse((frame['payload'] as { text: string }).text) as { type: string };
+      return message.type === 'approval.decided' ? message : null;
+    });
+    expect(wake).toEqual({ type: 'approval.decided' });
+    workerFrames.length = 0;
+    expect(
+      await requestApproval(workerSocket, workerFrames, job, {
+        actionDigest: 'sha256:danger-op',
+        sealedDetails,
+      }),
+    ).toBe(approvalId);
+    const latest = expectSuccess<ApprovalGetResult>(
+      await postRpc('approval.get', { attemptId: job.attemptId }, f.workerAuth),
+    );
+    expect(latest.jobState).toBe('running');
+    expect(latest.approvals).toHaveLength(1);
 
     const events = await pullEvents(f.sourceAuth, job.jobId);
     expect(events.events.map((e) => e.kind)).toEqual([

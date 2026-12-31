@@ -90,6 +90,12 @@ import {
   stopSyncRuntimeForOneShot,
   spikeEnroll,
   listDevices,
+  meshDeviceRoster,
+  listMeshHandoffs,
+  listMeshJobs,
+  onMeshViewsChanged,
+  getMeshJobDetail,
+  getSessionMeshState,
   listCloudEnvironments,
   resumeCloudEnvironment,
 } from '../sync-runtime.service';
@@ -190,7 +196,7 @@ beforeEach(() => {
      DELETE FROM sync_backends; DELETE FROM sync_entitlement;
      DELETE FROM sync_keyring; DELETE FROM sync_device_keys; DELETE FROM sync_pairing;
      DELETE FROM sync_keyring_deliveries; DELETE FROM sync_recovery_secrets;
-     DELETE FROM sync_device_trust;
+     DELETE FROM sync_device_trust; DELETE FROM mesh_handoff_journal;
      DELETE FROM sync_key_bootstrap_eligibility; DELETE FROM sync_keyring_rotations;
      DELETE FROM sync_revocation_rotations; DELETE FROM sync_keyring_pending_wraps;`,
   );
@@ -364,11 +370,13 @@ describe('device security runtime integration', () => {
       createSocket?: ReturnType<typeof fakeSocketFactory>['createSocket'];
       autoTrustPolicy?: 'auto-trust-authenticated' | 'require-approval';
       presence?: Record<string, unknown>;
+      meshRead?: MeshRead;
     } = {},
   ) {
     const backend = fakeBackend({
       autoTrustPolicy: options.autoTrustPolicy,
       presence: options.presence,
+      meshRead: options.meshRead,
     });
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     initSyncRuntime(dir, { fetchFn: backend.fetchFn, createSocket: options.createSocket });
@@ -429,6 +437,171 @@ describe('device security runtime integration', () => {
     expect((await peer())?.trustState).not.toBe('trusted');
     expect((await peer(false))?.worker).toBeUndefined();
   });
+
+  it('keeps presentation subscriptions quiet through healthy credential rotations', async () => {
+    const factory = fakeSocketFactory();
+    vi.useFakeTimers();
+    const observed: string[] = [];
+    const stop = onMeshViewsChanged((change) => observed.push(...change.areas));
+    try {
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: (...args) => {
+          const socket = factory.createSocket(...args);
+          setTimeout(
+            () =>
+              socket.emit(
+                'message',
+                JSON.stringify({
+                  type: 'hello',
+                  version: 1,
+                  id: 'h',
+                  enrollmentId: 'enr',
+                  meshViews: { streamId: 'idle', revision: 7 },
+                }),
+              ),
+            10,
+          );
+          return socket;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      observed.length = 0;
+      backend.calls.length = 0;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(4);
+      expect(backend.calls.filter((call) => call.path === '/v1/mesh/hosts')).toHaveLength(0);
+      expect(backend.calls.filter((call) => call.operation === 'sync.pull')).toHaveLength(4);
+      expect(factory.sockets.length).toBe(5);
+      expect(getRuntimeStatus().connectionState).toBe('live');
+      expect(observed).toEqual([]);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares display reads, including security, without caching an authorization decision', async () => {
+    const { backend } = await enrollEstablishedDevice();
+    backend.calls.length = 0;
+    const [first, second, status] = await Promise.all([
+      meshDeviceRoster(),
+      meshDeviceRoster(),
+      getDeviceSecurityStatus(),
+    ]);
+    expect(first).toEqual(second);
+    expect(first.some((row) => row.self)).toBe(true);
+    expect(status.accountId).toBe(SCOPE.accountId);
+    await meshDeviceRoster();
+    const counts = () =>
+      backend.calls
+        .map(({ operation }) => operation)
+        .filter((op) => op === 'security.get' || op === 'device.list')
+        .sort();
+    expect(counts()).toEqual(['device.list', 'security.get']);
+    await listDevices();
+    await meshDeviceRoster(true);
+    expect(counts()).toEqual([...Array(3).fill('device.list'), ...Array(3).fill('security.get')]);
+    await signOutSync();
+    await expect(meshDeviceRoster()).rejects.toThrow();
+  });
+
+  it.each([true, false])(
+    'shares compact job detail and reuses the job with legacy approvals (combined=%s)',
+    async (combined) => {
+      const job = { id: 'job', requestId: 'request', state: 'awaiting-approval' };
+      const approvals = [{ id: 'proof', state: 'pending' }];
+      const { backend } = await enrollEstablishedDevice({
+        meshRead(operation) {
+          if (operation === 'job.list') return { jobs: [job] };
+          if (operation === 'job.get')
+            return { job, attempts: [], ...(combined ? { approvals } : {}) };
+          if (operation === 'approval.get') return { approvals };
+        },
+      });
+      backend.calls.length = 0;
+      const [jobs, one, two] = await Promise.all([
+        listMeshJobs(),
+        getMeshJobDetail('job'),
+        getMeshJobDetail('job'),
+      ]);
+      expect(jobs).toEqual([job]);
+      expect(one).toEqual({ job, approvals, attempts: [] });
+      expect(two).toEqual(one);
+      expect(
+        backend.calls
+          .filter((call) => call.operation?.match(/^(job|approval)\./))
+          .map(({ operation, params }) => [operation, params]),
+      ).toEqual([
+        ['job.list', { view: 'status', limit: 100 }],
+        ['job.get', { jobId: 'job', view: 'status' }],
+        ...(combined ? [] : [['approval.get', { jobId: 'job' }]]),
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    'never sends out-of-scope ids, and bounds history by insertion cursor (batch=%s)',
+    async (batch) => {
+      const { backend } = await enrollEstablishedDevice({
+        meshRead(operation, params, enrollment) {
+          const row = (id: string) => ({
+            id,
+            sessionId: 'thread-' + id,
+            state: 'completed',
+            sourceEnrollmentId: enrollment,
+            targetEnrollmentId: 'peer',
+            sourceGeneration: 1,
+            targetGeneration: 2,
+          });
+          if (operation === 'handoff.list' && batch)
+            return {
+              handoffs: (params.ids as string[]).map((id) => ({
+                ...row(id),
+                checkpointInfo: null,
+              })),
+            };
+          if (operation === 'handoff.get')
+            return {
+              handoff: {
+                ...row(String(params.handoffId)),
+                checkpoint: { provider: 'codex', messages: ['do not export'] },
+              },
+            };
+        },
+      });
+      const insert = db.prepare(`INSERT INTO mesh_handoff_journal
+      (handoff_id, session_id, role, state, created_at, updated_at, backend_id, account_id, scope_epoch)
+      VALUES (?, ?, 'source', 'completed', '', '', ?, ?, ?)`);
+      const add = (id: string, scope = SCOPE) =>
+        insert.run(id, 'thread-' + id, scope.backendId, scope.accountId, scope.datasetEpoch);
+      for (let n = 0; n < 51; n++) add(String(n));
+      add('foreign-backend', { ...SCOPE, backendId: 'other' });
+      add('foreign-account', { ...SCOPE, accountId: 'other' });
+      add('foreign-dataset', { ...SCOPE, datasetEpoch: 'other' });
+      backend.calls.length = 0;
+      expect((await getSessionMeshState('thread-foreign-backend')).handoff).toBeNull();
+      const [page, secondWindow] = await Promise.all([listMeshHandoffs(), listMeshHandoffs()]);
+      expect(page).toEqual(secondWindow);
+      expect(page.handoffs).toHaveLength(50);
+      expect(page.handoffs[0]?.id).toBe('50');
+      expect(page.before).toBeDefined();
+      expect(JSON.stringify(page)).not.toContain('do not export');
+      expect(await listMeshHandoffs()).toEqual(page);
+      add('new');
+      const older = await listMeshHandoffs(page.before);
+      expect(older.handoffs.map((row) => row.id)).toEqual(['0']);
+      expect(older.before).toBeUndefined();
+      const history = backend.calls.filter((call) => call.operation?.startsWith('handoff.'));
+      expect(JSON.stringify(history.map((call) => call.params))).not.toContain('foreign');
+      expect(history.filter((call) => call.operation === 'handoff.get')).toHaveLength(
+        batch ? 0 : 51,
+      );
+      expect(history.filter((call) => call.operation === 'handoff.list')).toHaveLength(
+        batch ? 2 : 1,
+      );
+      expect((await listMeshHandoffs(undefined, true)).handoffs[0]?.id).toBe('new');
+    },
+  );
 
   it('keeps automatic account trust separate from local Sync keys and host requests', async () => {
     const { backend } = await enrollEstablishedDevice({
@@ -631,8 +804,11 @@ interface FakeSession {
   enrollmentExpiresAt?: string;
 }
 
+type MeshRead = (operation: string, params: Record<string, unknown>, enrollment: string) => unknown;
+
 function fakeBackend(
   options: {
+    meshRead?: MeshRead;
     presence?: Record<string, unknown>;
     accessTtlMs?: number;
     /** When set, `session.describe` reports this hosted entitlement (BILL-05). */
@@ -890,6 +1066,13 @@ function fakeBackend(
       }
       const operation = body['operation'] as string;
       const requestId = body['requestId'] as string;
+      const display = options.meshRead?.(
+        operation,
+        body['params'] as Record<string, unknown>,
+        session.enrollmentId,
+      );
+      if (display !== undefined)
+        return Response.json({ requestId, serverTime: new Date().toISOString(), result: display });
       if (operation === 'session.describe') {
         return Response.json({
           requestId,
@@ -3257,14 +3440,16 @@ describe('hosted entitlement (BILL-05)', () => {
       describes = backend.calls.filter((c) => c.operation === 'session.describe').length;
       clearSyncEntitlement('backend-1', 'account-1');
       onAppFocus();
+      await Promise.all([refreshHostedEntitlement(true), refreshHostedEntitlement(true)]);
       await vi.advanceTimersByTimeAsync(0);
+      await refreshHostedEntitlement(true);
     } finally {
       vi.useRealTimers();
     }
     await vi.waitFor(() => {
-      expect(
-        backend.calls.filter((c) => c.operation === 'session.describe').length,
-      ).toBeGreaterThan(describes);
+      expect(backend.calls.filter((c) => c.operation === 'session.describe').length).toBe(
+        describes + 1,
+      );
     });
     await vi.waitFor(() => {
       expect(getSyncEntitlement('backend-1', 'account-1')?.state).toBe('preview');

@@ -96,6 +96,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
   const [copied, setCopied] = useState(false);
   const [diagnosticsCopied, setDiagnosticsCopied] = useState(false);
   const [permissionSaving, setPermissionSaving] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const handleMaximumMode = async (mode: PermissionMode): Promise<void> => {
     setPermissionSaving(true);
     setError(null);
@@ -370,6 +371,7 @@ export function SyncMeshSettingsPanel(): ReactNode {
       {sessionReady && (
         <details
           open={hosted?.restricted || undefined}
+          onToggle={(event) => setAccountOpen(event.currentTarget.open)}
           className="rounded-lg border border-border bg-bg-secondary"
         >
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-text-primary [&::-webkit-details-marker]:hidden">
@@ -801,12 +803,19 @@ export function SyncMeshSettingsPanel(): ReactNode {
               </Panel>
             )}
 
-            {runtime?.auth.state === 'signed-in' && status?.state === 'active' && (
+            {accountOpen && runtime?.auth.state === 'signed-in' && status?.state === 'active' && (
               <Panel
                 title="Mesh jobs"
                 description="Jobs dispatched to enrolled devices. Lost contact means the outcome is unknown, so it is never shown as cancelled."
               >
                 <MeshExecutionsPanel
+                  key={JSON.stringify([
+                    status.backendId,
+                    runtime.auth.accountId,
+                    runtime.auth.enrollmentId,
+                    runtime.datasetEpoch,
+                  ])}
+                  devices={devices}
                   localWorkerIncarnation={runtime.meshWorker.workerIncarnation}
                 />
               </Panel>

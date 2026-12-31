@@ -36,6 +36,8 @@ import {
   awaitThreadAccessChange,
   assertThreadAccessReady,
 } from './thread-access';
+import { useApprovalDeadlines } from '../../hooks/useApprovalDeadlines';
+import { watchMeshView, type MeshViewWatch } from '../../utils/mesh-view-refresh';
 import { sharedPollingCache } from '../../utils/shared-polling-cache';
 
 export { HOSTED_CHAT_TARGET };
@@ -44,11 +46,10 @@ const TERMINAL_MESH_JOBS = new Set(['completed', 'failed', 'cancelled', 'unknown
 const CHAT_RECORDS_POLL_MS = 5_000;
 const CHAT_RECORDS_MAX_STALE_MS = 20_000;
 const DEVICE_ROSTER_POLL_MS = 15_000;
-const DEVICE_ROSTER_MAX_STALE_MS = 30_000;
 const AGENT_SETTINGS_POLL_MS = 15_000;
 const AGENT_SETTINGS_MAX_STALE_MS = 30_000;
 const MESH_JOB_POLL_MS = 5_000;
-const MESH_JOB_MAX_STALE_MS = 15_000;
+const MESH_JOB_LIVE_CHECK_MS = 30_000;
 const MESH_STATUS_PUSH_MIN_INTERVAL_MS = 2_000;
 const SYNC_SCOPE_POLL_MS = 5_000;
 const SYNC_SCOPE_MAX_STALE_MS = 10_000;
@@ -91,6 +92,7 @@ function cacheKeyForSyncScope(scope: ChatTargetSyncScope | undefined): string | 
     scope.datasetEpoch,
     scope.enrollmentId,
     scope.authState,
+    scope.credentialIssue,
     scope.needsIdentityReview,
     scope.recovering,
   ]);
@@ -104,6 +106,7 @@ function cacheKeyForSyncScope(scope: ChatTargetSyncScope | undefined): string | 
     scope.datasetEpoch !== null &&
     scope.enrollmentId !== null &&
     scope.authState === 'signed-in' &&
+    !scope.credentialIssue &&
     !scope.recovering &&
     !scope.needsIdentityReview;
   return authenticated ? `${fingerprint}:${activeSyncScopeRevision}` : null;
@@ -128,6 +131,11 @@ export function useChatRunTarget(input: {
   latestInput.current = input;
   const [selectedTarget, updateTarget] = useState('local');
   const [devices, setDevices] = useState<ChatDestination[]>([]);
+  const deviceWatch = useRef<MeshViewWatch | null>(null);
+  const liveViews = useRef(false);
+  const jobWatch = useRef<MeshViewWatch | null>(null);
+  const freshRoster = useRef(false);
+  const [scopeGeneration, setScopeGeneration] = useState(0);
   const [credentialIssue, setCredentialIssue] = useState<SyncRuntimeStatus['credentialIssue']>();
   const [sessionIssue, setSessionIssue] = useState<string | null>(null);
   const [rosterError, setRosterError] = useState(false);
@@ -279,8 +287,35 @@ export function useChatRunTarget(input: {
 
   useEffect(
     () =>
+      window.mezair.syncRuntime.onMeshViewsChanged((change) => {
+        liveViews.current = change.live;
+        if (!change.reset) return;
+        // Retire both local state and old IPC results, including a same-account sign-in.
+        expected.current = undefined;
+        activeCacheScopeKey.current = null;
+        setCacheScopeKey(null);
+        setRecords([]);
+        setDevices([]);
+        setMeshHosts([]);
+        setProviders([]);
+        setHostedAgentsEnabled(false);
+        setMeshJobView(null);
+        setDismissedApprovalIds([]);
+        setActivity([]);
+        setGrantConsent(undefined);
+        setError(null);
+        pending.current = null;
+        updateTarget(invalidateDestination);
+        setScopeGeneration((value) => value + 1);
+      }),
+    [],
+  );
+
+  const scopeQuery = 'chat-run-target:sync-scope:' + scopeGeneration;
+  useEffect(
+    () =>
       sharedPollingCache.subscribe(
-        'chat-run-target:sync-scope',
+        scopeQuery,
         async (): Promise<ChatTargetSyncScope> => {
           const [runtime, backend] = await Promise.all([
             window.mezair.syncRuntime.status(),
@@ -312,7 +347,8 @@ export function useChatRunTarget(input: {
                     ? 'Could not check your Sync session.'
                     : null,
           );
-          const nextKey = cacheKeyForSyncScope(current);
+          const scope = cacheKeyForSyncScope(current);
+          const nextKey = scope && scope + ':' + scopeGeneration;
           expected.current =
             nextKey &&
             current &&
@@ -350,7 +386,7 @@ export function useChatRunTarget(input: {
           maxStaleMs: SYNC_SCOPE_MAX_STALE_MS,
         },
       ),
-    [],
+    [scopeQuery, scopeGeneration],
   );
 
   useEffect(() => {
@@ -400,52 +436,6 @@ export function useChatRunTarget(input: {
         maxStaleMs: CHAT_RECORDS_MAX_STALE_MS,
       },
     );
-    const stopDevices = sharedPollingCache.subscribe(
-      `${cacheKeyPrefix}:trusted-devices`,
-      async () => {
-        const api = window.mezair.syncRuntime;
-        const devices = await api.listDevices(true);
-        if (!devices.some((d) => d.enrollmentClass === 'ephemeral')) return devices;
-        const list = await api.listCloudEnvironments(false).catch(() => ({ environments: [] }));
-        return devices.flatMap<ChatDestination>((d) => {
-          if (d.enrollmentClass !== 'ephemeral') return [d];
-          if (!d.customerWorker) return [];
-          const worker = list.environments.find(
-            (e) =>
-              e.enrollmentId === d.enrollmentId &&
-              e.provider === d.provider &&
-              !e.reapRequestedAt &&
-              !e.reapedAt &&
-              (e.state === 'enrolled' || e.state === 'running') &&
-              Date.parse(e.expiresAt ?? '') > Date.now(),
-          );
-          return worker ? [{ ...d, workerExpiresAt: worker.expiresAt }] : [];
-        });
-      },
-      (snapshot) => {
-        if (disposed || activeCacheScopeKey.current !== cacheScopeKey) return;
-        setRosterError(!!snapshot.error && !snapshot.value);
-        if (snapshot.value === undefined) {
-          setDevices([]);
-          return;
-        }
-        setDevices(
-          snapshot.value.filter(
-            (device) =>
-              !device.self &&
-              !device.revoked &&
-              (device.enrollmentClass === 'ephemeral'
-                ? device.customerWorker === true
-                : device.trustState === 'trusted'),
-          ),
-        );
-      },
-      {
-        pollIntervalMs: DEVICE_ROSTER_POLL_MS,
-        maxAgeMs: DEVICE_ROSTER_POLL_MS,
-        maxStaleMs: DEVICE_ROSTER_MAX_STALE_MS,
-      },
-    );
     const stopAgentSettings = sharedPollingCache.subscribe(
       `${cacheKeyPrefix}:agent-settings`,
       () => window.mezair.cloudAgentSettings.get(),
@@ -470,7 +460,6 @@ export function useChatRunTarget(input: {
     return () => {
       disposed = true;
       stopRecords();
-      stopDevices();
       stopAgentSettings();
     };
   }, [input.workspaceId, cacheScopeKey]);
@@ -522,11 +511,72 @@ export function useChatRunTarget(input: {
     sending,
   ]);
 
-  const refreshDestinations = useCallback(async () => {
-    await sharedPollingCache.refresh('chat-run-target:sync-scope');
-    const key = activeCacheScopeKey.current;
-    if (key) await sharedPollingCache.refresh(`chat-run-target:${key}:trusted-devices`);
+  // The selected remote destination needs current availability before dispatch.
+  // A local chat and an established remote chat use change notices at rest.
+  const choosingRemote = remote && !record && !hosted;
+  useEffect(() => {
+    if (!cacheScopeKey || !input.workspaceId) return;
+    const watch = watchMeshView({
+      area: 'devices',
+      read: async () => {
+        const api = window.mezair.syncRuntime;
+        const fresh = freshRoster.current;
+        freshRoster.current = false;
+        const rows = (await api.meshDeviceRoster(fresh)).filter(
+          (device) =>
+            !device.self &&
+            !device.revoked &&
+            (device.enrollmentClass === 'ephemeral'
+              ? device.customerWorker === true
+              : device.trustState === 'trusted'),
+        );
+        if (activeCacheScopeKey.current !== cacheScopeKey) return [];
+        if (!rows.some((row) => row.enrollmentClass === 'ephemeral')) return rows;
+        const list = await api.listCloudEnvironments(false).catch(() => ({ environments: [] }));
+        return rows.flatMap<ChatDestination>((row) => {
+          if (row.enrollmentClass !== 'ephemeral') return [row];
+          const worker = list.environments.find(
+            (e) =>
+              e.enrollmentId === row.enrollmentId &&
+              e.provider === row.provider &&
+              !e.reapRequestedAt &&
+              !e.reapedAt &&
+              (e.state === 'enrolled' || e.state === 'running') &&
+              Date.parse(e.expiresAt ?? '') > Date.now(),
+          );
+          return worker ? [{ ...row, workerExpiresAt: worker.expiresAt }] : [];
+        });
+      },
+      accept: (rows) => {
+        if (activeCacheScopeKey.current !== cacheScopeKey) return;
+        setRosterError(false);
+        setDevices(rows);
+      },
+      reset: () => setDevices([]),
+      fail: () => {
+        if (activeCacheScopeKey.current !== cacheScopeKey) return;
+        setRosterError(true);
+        setDevices([]);
+      },
+      interval: (_, live) => (live && !choosingRemote ? null : DEVICE_ROSTER_POLL_MS),
+    });
+    deviceWatch.current = watch;
+    return () => {
+      deviceWatch.current = null;
+      watch.dispose();
+    };
+  }, [cacheScopeKey, input.workspaceId, choosingRemote]);
+
+  const checkDestinations = useCallback(() => {
+    void deviceWatch.current?.refresh();
   }, []);
+
+  const refreshDestinations = useCallback(async () => {
+    await sharedPollingCache.refresh(scopeQuery);
+    if (!activeCacheScopeKey.current || !deviceWatch.current) return;
+    freshRoster.current = true;
+    await deviceWatch.current.refresh();
+  }, [scopeQuery]);
 
   useEffect(() => {
     const id = input.workspaceId;
@@ -625,64 +675,69 @@ export function useChatRunTarget(input: {
   useEffect(() => {
     setMeshJobView(null);
     setDismissedApprovalIds([]);
-    if (!jobId) return;
-    if (!cacheScopeKey) return;
-    const key = `chat-run-target:${cacheScopeKey}:mesh-job:${jobId}`;
-    let disposed = false;
-    const stop = sharedPollingCache.subscribe(
-      key,
-      async (): Promise<MeshJobView> => {
-        const [job, requests] = await Promise.all([
-          window.mezair.syncRuntime.getMeshJob(jobId),
-          window.mezair.syncRuntime.getMeshApprovals(jobId),
-        ]);
+    if (!jobId || !cacheScopeKey) return;
+    const watch = watchMeshView({
+      area: 'jobs',
+      read: async (): Promise<MeshJobView> => {
+        const job = await window.mezair.syncRuntime.getMeshJobDetail(jobId);
         return {
           attemptId: job.attempts.at(-1)?.id ?? null,
-          approvals: requests.filter((item) => item.state === 'pending'),
+          approvals: job.approvals.filter((item) => item.state === 'pending'),
           terminal: TERMINAL_MESH_JOBS.has(job.job.state),
         };
       },
-      (snapshot) => {
-        if (disposed || activeCacheScopeKey.current !== cacheScopeKey) return;
-        if (snapshot.error !== undefined) setError(String(snapshot.error));
-        if (snapshot.value === undefined) {
-          setMeshJobView((current) => (current?.jobId === jobId ? null : current));
-          return;
-        }
-        setMeshJobView({ jobId, value: snapshot.value });
+      accept: (value) => {
+        if (activeCacheScopeKey.current === cacheScopeKey) setMeshJobView({ jobId, value });
       },
-      {
-        pollIntervalMs: (snapshot) => (snapshot.value?.terminal ? null : MESH_JOB_POLL_MS),
-        maxAgeMs: MESH_JOB_POLL_MS,
-        maxStaleMs: MESH_JOB_MAX_STALE_MS,
+      reset: () => setMeshJobView(null),
+      fail: (error) => {
+        if (activeCacheScopeKey.current === cacheScopeKey) setError(String(error));
       },
-    );
+      final: (value) => value.terminal,
+      interval: (value, live) =>
+        live && !value.approvals.length ? MESH_JOB_LIVE_CHECK_MS : MESH_JOB_POLL_MS,
+      focusAgeMs: MESH_JOB_POLL_MS,
+    });
+    jobWatch.current = watch;
     return () => {
-      disposed = true;
-      stop();
+      jobWatch.current = null;
+      watch.dispose();
     };
   }, [jobId, cacheScopeKey]);
 
   const meshJobViewForJob =
     meshJobView !== null && meshJobView.jobId === jobId ? meshJobView.value : null;
   const attemptId = meshJobViewForJob?.attemptId ?? null;
-  const approvals = (meshJobViewForJob?.approvals ?? []).filter(
-    (approval) => !dismissedApprovalIds.includes(approval.id),
+  const replayOnly = meshJobViewForJob?.terminal === true;
+  const approvals = useApprovalDeadlines(meshJobViewForJob?.approvals ?? []).filter(
+    (approval) => approval.state === 'pending' && !dismissedApprovalIds.includes(approval.id),
   );
+
+  useEffect(() => {
+    if (record?.state === 'awaiting-approval' && !replayOnly) {
+      void jobWatch.current?.refresh(MESH_STATUS_PUSH_MIN_INTERVAL_MS);
+    }
+  }, [record?.state, jobId, replayOnly]);
 
   useEffect(() => {
     setActivity([]);
     if (!attemptId) return;
-    return window.mezair.syncRuntime.observeAttemptActivity(attemptId, (item) => {
-      if (activeCacheScopeKey.current !== cacheScopeKey) return;
-      setActivity((items) => [...items, item].slice(-80));
-      if (item.kind === 'status' && jobId && cacheScopeKey)
-        void sharedPollingCache.refresh(
-          `chat-run-target:${cacheScopeKey}:mesh-job:${jobId}`,
-          MESH_STATUS_PUSH_MIN_INTERVAL_MS,
-        );
-    });
-  }, [attemptId, jobId, cacheScopeKey]);
+    return window.mezair.syncRuntime.observeAttemptActivity(
+      attemptId,
+      (item) => {
+        if (activeCacheScopeKey.current !== cacheScopeKey) return;
+        setActivity((items) => [...items, item].slice(-80));
+        if (
+          !replayOnly &&
+          item.kind === 'status' &&
+          (!liveViews.current || item.text.startsWith('[approval.'))
+        ) {
+          void jobWatch.current?.refresh(MESH_STATUS_PUSH_MIN_INTERVAL_MS);
+        }
+      },
+      replayOnly,
+    );
+  }, [attemptId, cacheScopeKey, replayOnly]);
 
   const send = useCallback(
     async (prompt: string, attachments: ChatAttachment[] = []) => {
@@ -893,8 +948,7 @@ export function useChatRunTarget(input: {
       await window.mezair.syncRuntime.decideMeshApproval(id, decision);
       if (activeCacheScopeKey.current !== cacheScopeKey) return;
       setDismissedApprovalIds((ids) => [...ids, id]);
-      if (jobId && cacheScopeKey)
-        void sharedPollingCache.refresh(`chat-run-target:${cacheScopeKey}:mesh-job:${jobId}`);
+      if (jobId) void jobWatch.current?.refresh();
     } catch (cause) {
       if (activeCacheScopeKey.current === cacheScopeKey) setError(String(cause));
     }
@@ -915,6 +969,7 @@ export function useChatRunTarget(input: {
     workerState: selectedDevice?.worker?.state,
     needsCheckout,
     refreshDestinations,
+    checkDestinations,
     missingRecord,
     setTarget,
     devices,

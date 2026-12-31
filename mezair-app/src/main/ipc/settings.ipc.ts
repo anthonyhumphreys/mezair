@@ -56,7 +56,10 @@ import {
   startNotionOAuthFlow,
   exchangeNotionOAuthCode,
 } from '../services/notion.service.js';
-import { resumeSyncAfterCredentialStorageReady } from '../services/sync-runtime.service.js';
+import {
+  onMeshCredentialStorageChanged,
+  resumeSyncAfterCredentialStorageReady,
+} from '../services/sync-runtime.service.js';
 
 let themeSettingsRevision = 0;
 const pendingCliChecks = new Map<string, ReturnType<typeof checkProviderSetup>>();
@@ -72,6 +75,7 @@ export function registerSettingsHandlers(): void {
   );
   const storageChanged = (): ReturnType<typeof getCredentialStorageStatus> => {
     resetLlmClient();
+    onMeshCredentialStorageChanged();
     emitCompanionEvent('settings');
     const status = getCredentialStorageStatus();
     if (status.state === 'ready') void resumeSyncAfterCredentialStorageReady();

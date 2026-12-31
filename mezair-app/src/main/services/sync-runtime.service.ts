@@ -56,7 +56,16 @@ import type {
   JobSummary,
 } from '../../../cloud/contract/jobs.js';
 import type { ActivityFrame } from '../../../cloud/contract/socket.js';
-import type { HandoffGetResult, HandoffRecord } from '../../../cloud/contract/handoff.js';
+import {
+  HANDOFF_PAGE_SIZE,
+  HANDOFF_TRANSITIONS,
+  summarizeHandoff,
+  type HandoffGetResult,
+  type HandoffListResult,
+  type HandoffSummary,
+} from '../../../cloud/contract/handoff.js';
+import type { MeshViewArea, MeshHandoffPage, MeshJobDetail } from '../../shared/sync-runtime.js';
+import { MeshViews } from './mesh-views.js';
 import type {
   DashboardRequest,
   DashboardRequestsResult,
@@ -262,6 +271,8 @@ import {
   configureMeshHandoffContext,
   initiateHandoff,
   handoffSignInAttempt,
+  hasAutomaticHandoffRecovery,
+  handoffAwaitsRetry,
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
   type InitiateHandoffResult,
@@ -461,6 +472,26 @@ let pendingPairingRedemption: PendingPairingRedemption | null = null;
  * callback from an old account/backend can never mutate new-scope state.
  */
 let runtimeGeneration = 0;
+const meshViews = new MeshViews();
+let legacyHandoffBatchUntil = 0;
+
+export const onMeshViewsChanged = meshViews.subscribe.bind(meshViews);
+export const meshViewsLive = (): boolean => meshViews.live;
+
+export function onMeshCredentialStorageChanged(): void {
+  if (!auth?.getSessionScopeFields()) return;
+  if (syncCredentialIssue() || !runtimeAccessToken()) meshViews.clearPresentation();
+  else meshViews.invalidate(['devices', 'jobs', 'handoffs']);
+}
+
+function advanceRuntimeGeneration(): number {
+  runtimeGeneration += 1;
+  legacyHandoffBatchUntil = 0;
+  hostedRefreshInFlight = null;
+  retireDeferredSyncWork();
+  meshViews.reset();
+  return runtimeGeneration;
+}
 interface BrowserSignInAttempt {
   controller: AbortController;
   committed: boolean;
@@ -470,6 +501,7 @@ let activeBrowserSignInAttempt: BrowserSignInAttempt | null = null;
 let keyRotationBlockedScopeKey: string | null = null;
 /** Timestamp of the last attempted session.describe entitlement refresh. */
 let lastHostedRefreshAt = 0;
+let hostedRefreshInFlight: Promise<SyncHostedStatus | null> | null = null;
 const deviceIdentityBindings = new Set<string>();
 let lastFairUseStatus: {
   backendId: string;
@@ -756,6 +788,10 @@ export function startSyncRuntime(): void {
       accessToken: token,
       enrollmentId: fields.enrollmentId,
       scope,
+      onHandoffRetryChanged: () => {
+        meshViews.invalidate(['handoffs']);
+        startHandoffRecovery();
+      },
       readHostJob: async (targetEnrollmentId, jobId) => {
         const result = await meshHostPool?.request<JobGetResult>(targetEnrollmentId, 'read.job', {
           jobId,
@@ -972,7 +1008,7 @@ export function startSyncRuntime(): void {
     runtimeUserDataDir === null ? null : { userDataDir: runtimeUserDataDir },
   );
   void reconcileMeshAttemptsOnBoot().catch(() => undefined);
-  void reconcileHandoffsOnBoot().catch(() => undefined);
+  void reconcileHandoffsWhenReady().catch(() => undefined);
   void reconcileDispatchesOnBoot().catch(() => undefined);
   if (service.getPublicSnapshot().state === 'signed-in') {
     if (syncCredentialIssue()) {
@@ -2246,8 +2282,7 @@ function publishLocalMeshAttemptLifecycle(
 }
 
 export function resetSyncRuntimeForTests(): void {
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   stopMeshNetworkMonitoring();
   meshNetworkMonitor = null;
   stopPolling();
@@ -2666,8 +2701,7 @@ export function spikeEnroll(input: SyncSpikeEnrollInput): SyncAuthPublicSnapshot
   if (backend.identityReviewRequired) {
     throw new Error('The pinned backend changed identity and must be re-reviewed first.');
   }
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   const session: DeviceSession = {
     accessToken: `spike:${accountId}:${enrollmentId}`,
     accessExpiresAt: new Date(Date.now() + SPIKE_ACCESS_TTL_MS).toISOString(),
@@ -2799,8 +2833,7 @@ export async function signInWithBrowser(displayName?: string): Promise<SyncAuthP
     assertAttemptActive();
     if (snapshot.state !== 'signed-in') throw new Error('Sign-in cancelled.');
     attempt.committed = true;
-    runtimeGeneration += 1;
-    retireDeferredSyncWork();
+    advanceRuntimeGeneration();
     setSessionExpired(false);
     scheduleSessionRefresh();
     ensureCurrentEnrollment();
@@ -2888,8 +2921,7 @@ export async function signInWithWorkOSDevice(
   }
   const { startRuntime, ...deviceOptions } = options;
   const generation = runtimeGeneration;
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   const canCommit = () =>
     runtimeGeneration === generation + 1 && isCurrentWorkOSSignInTarget(backend);
   const snapshot = await enrollWithWorkOSDeviceAgainst(backend, deviceOptions, canCommit);
@@ -3109,8 +3141,7 @@ async function redeemEnrollmentCode(
   const pairing = isPairingPayloadString(code) ? decodePairingPayload(code) : null;
   const redeemCode = pairing === null ? code : pairing.enrollmentCode;
   pendingPairingRedemption = null;
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   const snapshot = await requireAuth().enrollWithCode(
     redeemCode,
     async (params) => {
@@ -3532,6 +3563,7 @@ async function recordBootstrapEligibility(fence: {
   assertSecurityScope(fence);
   const view = await accountRpc<SecurityView>('security.get', {});
   assertSecurityScope(fence);
+  if (view.accountId !== fence.scope.accountId) throw new Error('Mismatched security account.');
   // `canConfigure` is intentionally broader than first-key minting: an
   // already keyed trusted device may configure/replace recovery. Only the
   // server-selected bootstrap enrollment may create the account's first ADK.
@@ -3642,8 +3674,10 @@ export async function getDeviceSecurityStatus(): Promise<SyncDeviceSecurityStatu
   };
   await prepareMeshRequest();
   assertSessionFence(fence);
-  if (!hasAccountKey(scope)) await recordBootstrapEligibility(fence);
-  return orchestrateDeviceSecurityStatus(securityContext(fence));
+  const view = hasAccountKey(scope)
+    ? await displaySecurityView()
+    : await recordBootstrapEligibility(fence);
+  return orchestrateDeviceSecurityStatus(securityContext(fence), view);
 }
 
 /**
@@ -3837,8 +3871,7 @@ export async function resetEncryptedSyncAccount(
   }
   const fence = securityScope();
   const resumeSyncAfterRejectedReset = isSyncEnabled();
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   stopPolling();
   clearSessionRefresh();
   teardownLiveChannel();
@@ -3901,6 +3934,66 @@ export async function resetEncryptedSyncAccount(
   lastError = null;
 }
 
+/** Presentation reads share work across windows, fenced before and after every await. */
+async function readMeshView<T>(
+  area: MeshViewArea,
+  name: string,
+  load: (fence: ReturnType<typeof securityScope>) => Promise<T>,
+  maxAgeMs = 0,
+  retain?: (value: T) => boolean,
+): Promise<T> {
+  const fence = securityScope();
+  await prepareMeshRequest();
+  const check = () => {
+    assertSecurityScope(fence);
+    if (sessionExpired || syncCredentialIssue() || !runtimeAccessToken())
+      throw new Error('The Mesh session is no longer available.');
+  };
+  check();
+  const key = JSON.stringify([
+    runtimeScopeKey(fence.scope),
+    fence.enrollmentId,
+    fence.generation,
+    area,
+    name,
+  ]);
+  const value = await meshViews.read(
+    area,
+    key,
+    async () => {
+      check();
+      const result = await load(fence);
+      check();
+      return result;
+    },
+    maxAgeMs,
+    retain,
+  );
+  check();
+  return value;
+}
+
+// Share an outstanding display read only. Never reuse this view for trust decisions.
+function displaySecurityView(): Promise<SecurityView> {
+  return readMeshView('devices', 'security', () => accountRpc<SecurityView>('security.get', {}));
+}
+
+export async function meshDeviceRoster(fresh = false): Promise<SyncDevice[]> {
+  return readMeshView(
+    'devices',
+    'roster',
+    async (fence) => {
+      const [result, security] = await Promise.all([
+        accountRpc<DeviceListResult>('device.list', {}),
+        currentScope() ? displaySecurityView() : null,
+      ]);
+      assertSecurityScope(fence);
+      return (await joinDeviceRoster(fence, result, true, security)).devices;
+    },
+    fresh ? 0 : 15_000,
+  );
+}
+
 /** All device enrollments on the account, including revoked rows and self. */
 export async function listDevices(
   includeWorkers = false,
@@ -3910,9 +4003,18 @@ export async function listDevices(
   assertSecurityScope(fence);
   const result = await accountRpc<DeviceListResult>('device.list', {});
   assertSecurityScope(fence);
+  return joinDeviceRoster(fence, result, includeWorkers);
+}
+
+async function joinDeviceRoster(
+  fence: ReturnType<typeof securityScope>,
+  result: DeviceListResult,
+  includeWorkers: boolean,
+  displaySecurity?: SecurityView | null,
+): Promise<{ devices: (DeviceSummary & SyncDevice)[] }> {
   const scope = currentScope();
   const [security, presence] = await Promise.all([
-    scope === null ? null : accountRpc<SecurityView>('security.get', {}),
+    scope === null ? null : (displaySecurity ?? accountRpc<SecurityView>('security.get', {})),
     scope &&
     includeWorkers &&
     result.devices.some(
@@ -3924,6 +4026,8 @@ export async function listDevices(
       : null,
   ]);
   assertSecurityScope(fence);
+  if (security && security.accountId !== fence.scope.accountId)
+    throw new Error('Mismatched security account.');
   const workers = Array.isArray(presence?.workers)
     ? new Map(presence.workers.map(({ enrollmentId, ...worker }) => [enrollmentId, worker]))
     : null;
@@ -4002,7 +4106,12 @@ export async function renameDevice(
   enrollmentId: string,
   displayName: string,
 ): Promise<DeviceRenameResult> {
-  return accountRpc<DeviceRenameResult>('device.rename', { enrollmentId, displayName });
+  const result = await accountRpc<DeviceRenameResult>('device.rename', {
+    enrollmentId,
+    displayName,
+  });
+  meshViews.invalidate(['devices']);
+  return result;
 }
 
 /**
@@ -4016,6 +4125,7 @@ export async function revokeDevice(enrollmentId: string): Promise<DeviceRevokeRe
   const scope = currentScope();
   const generation = runtimeGeneration;
   const result = await accountRpc<DeviceRevokeResult>('device.revoke', { enrollmentId });
+  meshViews.invalidate(['devices']);
   clearCompanionAuthCaches();
   if (
     scope !== null &&
@@ -4621,8 +4731,11 @@ export async function commitDataImport(operationId: string): Promise<DataImportC
 // delegates to mesh-observe's socket + durable-replay machinery.
 
 export async function listMeshJobs(): Promise<JobSummary[]> {
-  const result = await accountRpc<JobListResult>('job.list', { limit: 100 });
-  return result.jobs;
+  return readMeshView(
+    'jobs',
+    'list',
+    async () => (await accountRpc<JobListResult>('job.list', { limit: 100, view: 'status' })).jobs,
+  );
 }
 
 export async function getMeshJob(jobId: string): Promise<JobGetResult> {
@@ -4634,14 +4747,38 @@ export async function cancelMeshJob(jobId: string): Promise<JobSummary> {
   return result.job;
 }
 
+export async function getMeshJobDetail(jobId: string): Promise<MeshJobDetail> {
+  return readMeshView('jobs', 'detail:' + jobId, async (fence) => {
+    const { job, attempts, approvals } = await accountRpc<JobGetResult>('job.get', {
+      jobId,
+      view: 'status',
+    });
+    assertSecurityScope(fence);
+    // Older servers ignore the optional projection. Reuse the fetched job in either case.
+    const rows =
+      approvals ?? (await accountRpc<ApprovalGetResult>('approval.get', { jobId })).approvals;
+    assertSecurityScope(fence);
+    return { job, attempts, approvals: openMeshApprovals(fence.scope, job, rows) };
+  });
+}
+
 export async function getMeshApprovals(jobId: string): Promise<ApprovalRecord[]> {
   const result = await accountRpc<ApprovalGetResult>('approval.get', { jobId });
   const scope = currentScope();
   if (scope === null || result.approvals.every((approval) => approval.sealedDetails === undefined))
     return result.approvals;
   const { job } = await accountRpc<JobGetResult>('job.get', { jobId });
+  return openMeshApprovals(scope, job, result.approvals);
+}
+
+function openMeshApprovals(
+  scope: SyncScope,
+  job: JobSummary,
+  rows: ApprovalRecord[],
+): ApprovalRecord[] {
+  if (rows.every((approval) => !approval.sealedDetails)) return rows;
   const key = taskKeyFor(scope, job.id) ?? taskKeyFor(scope, `req:${job.requestId}`);
-  return result.approvals.map((approval) => {
+  return rows.map((approval) => {
     if (approval.sealedDetails === undefined || key === null) return approval;
     try {
       const value = unsealTaskResult(
@@ -4759,58 +4896,135 @@ export async function revokeDashboardAccess(requestId: string): Promise<void> {
  * Subscribes to an attempt's live + journaled activity. Returns the
  * unsubscribe — callers must pair it (the IPC layer scopes it per sender).
  */
-export function observeAttemptActivity(attemptId: string, listener: AttemptObserver): () => void {
-  return observeAttempt(attemptId, listener);
+export function observeAttemptActivity(
+  attemptId: string,
+  listener: AttemptObserver,
+  replayOnly = false,
+): () => void {
+  return observeAttempt(attemptId, listener, replayOnly);
 }
 
-/**
- * Every handoff this device participated in, refreshed against the backend.
- * Journal rows give identity; `handoff.get` is authoritative for state.
- */
-export async function listMeshHandoffs(): Promise<HandoffRecord[]> {
-  const rows = getDb()
-    .prepare('SELECT handoff_id FROM mesh_handoff_journal ORDER BY updated_at DESC')
-    .all() as Array<{ handoff_id: string }>;
-  const handoffs: HandoffRecord[] = [];
-  for (const row of rows) {
+/** Ask a legacy backend only for the requested page, and never forward its checkpoint to the UI. */
+async function readHandoffSummaries(
+  ids: string[],
+  fence: ReturnType<typeof securityScope>,
+): Promise<HandoffSummary[]> {
+  if (!ids.length) return [];
+  if (performance.now() >= legacyHandoffBatchUntil) {
     try {
-      const result = await accountRpc<HandoffGetResult>('handoff.get', {
-        handoffId: row.handoff_id,
-      });
-      handoffs.push(result.handoff);
-    } catch {
-      // Row may predate the current backend or be unreachable — skip it.
+      return (await accountRpc<HandoffListResult>('handoff.list', { ids })).handoffs;
+    } catch (error) {
+      if (!(error instanceof BackendRpcError) || error.code !== 'unsupported-operation')
+        throw error;
+      assertSecurityScope(fence);
+      legacyHandoffBatchUntil = performance.now() + 5 * 60_000;
     }
   }
-  return handoffs;
+  const result: HandoffSummary[] = [];
+  for (const handoffId of ids) {
+    assertSecurityScope(fence);
+    try {
+      const { handoff } = await accountRpc<HandoffGetResult>('handoff.get', { handoffId });
+      if (
+        handoff.id === handoffId &&
+        [handoff.sourceEnrollmentId, handoff.targetEnrollmentId].includes(fence.enrollmentId)
+      )
+        result.push(summarizeHandoff(handoff));
+    } catch (error) {
+      if (!(error instanceof BackendRpcError) || error.code !== 'not-found') throw error;
+    }
+  }
+  return result;
+}
+
+export async function listMeshHandoffs(before?: number, fresh = false): Promise<MeshHandoffPage> {
+  return readMeshView(
+    'handoffs',
+    'page:' + (before ?? 'first'),
+    async (fence) => {
+      const { backendId, accountId, datasetEpoch } = fence.scope;
+      // Immutable insertion order keeps later recovery writes from moving the page boundary.
+      const rows = getDb()
+        .prepare(
+          `SELECT rowid AS cursor, handoff_id FROM mesh_handoff_journal
+      WHERE backend_id = ? AND account_id = ? AND scope_epoch = ? AND rowid < ?
+      ORDER BY rowid DESC LIMIT ?`,
+        )
+        .all(
+          backendId,
+          accountId,
+          datasetEpoch,
+          before ?? Number.MAX_SAFE_INTEGER,
+          HANDOFF_PAGE_SIZE + 1,
+        ) as { cursor: number; handoff_id: string }[];
+      const ids = rows.slice(0, HANDOFF_PAGE_SIZE).map((row) => row.handoff_id);
+      const handoffs = await readHandoffSummaries(ids, fence);
+      const more = rows.length > HANDOFF_PAGE_SIZE;
+      return { handoffs, ...(more ? { before: rows[HANDOFF_PAGE_SIZE - 1]!.cursor } : {}) };
+    },
+    fresh ? 0 : 15_000,
+    (page) =>
+      page.handoffs.length > 0 &&
+      page.handoffs.every((row) => HANDOFF_TRANSITIONS[row.state]?.length === 0),
+  );
 }
 
 export async function getSessionMeshState(sessionId: string): Promise<SessionMeshState> {
-  const state = await readSessionMeshState(
-    sessionId,
-    () => {
-      const ownership = readSessionOwnership(sessionId);
-      // Reconciliation updates older entries too. Select by insertion order.
-      const latest = getDb()
-        .prepare(
-          'SELECT handoff_id FROM mesh_handoff_journal WHERE session_id = ? ORDER BY rowid DESC LIMIT 1',
-        )
-        .get(sessionId) as { handoff_id: string } | undefined;
-      return {
-        latestId: latest?.handoff_id ?? null,
-        ownership: ownership && {
-          state: ownership.state,
-          generation: ownership.generation,
-          ownerEnrollmentId: ownership.owner_enrollment_id,
-        },
-      };
-    },
-    async (handoffId) => {
-      const result = await accountRpc<HandoffGetResult>('handoff.get', { handoffId });
-      return result.handoff;
-    },
-  );
-  return { ...state, signInAttemptId: handoffSignInAttempt(sessionId) };
+  const fence = securityScope();
+  if (syncCredentialIssue() || sessionExpired) throw new Error('The Mesh session is unavailable.');
+  const { backendId, accountId, datasetEpoch } = fence.scope;
+  const snapshot = () => {
+    assertSecurityScope(fence);
+    const ownership = readSessionOwnership(sessionId);
+    const latest = getDb()
+      .prepare(
+        `SELECT handoff_id, state FROM mesh_handoff_journal
+        WHERE session_id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?
+        ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(sessionId, backendId, accountId, datasetEpoch) as
+      { handoff_id: string; state: string } | undefined;
+    return {
+      latestId: latest?.handoff_id ?? null,
+      state: latest?.state,
+      ownership: ownership && {
+        state: ownership.state,
+        generation: ownership.generation,
+        ownerEnrollmentId: ownership.owner_enrollment_id,
+      },
+    };
+  };
+  const waiting = (id: string) => handoffAwaitsRetry(fence.scope, fence.enrollmentId, id);
+  const state = await readSessionMeshState(sessionId, snapshot, async (id) => {
+    const latest = snapshot();
+    const stable = ['completed', 'cancelled', 'failed'].includes(latest.state ?? '') || waiting(id);
+    return readMeshView(
+      'handoffs',
+      'session:' + id,
+      async (current) => {
+        const [row] = await readHandoffSummaries([id], current);
+        if (!row) throw new Error('Handoff is no longer accessible.');
+        return { ...row, checkpoint: null };
+      },
+      stable ? 15 * 60_000 : 0,
+      (row) => row.state === latest.state,
+    );
+  });
+  assertSecurityScope(fence);
+  if (syncCredentialIssue() || sessionExpired) throw new Error('The Mesh session is unavailable.');
+  const handoff = state.handoff;
+  const awaitingRetry =
+    handoff &&
+    handoff !== 'unavailable' &&
+    handoff.state === 'target-activating' &&
+    handoff.targetGeneration !== null &&
+    state.ownership?.state === 'relinquished' &&
+    waiting(handoff.id);
+  return {
+    ...state,
+    ...(awaitingRetry ? { awaitingRetry: true } : {}),
+    signInAttemptId: handoffSignInAttempt(sessionId),
+  };
 }
 
 /**
@@ -4823,7 +5037,12 @@ export async function initiateSessionHandoff(
   cloudAuthChoice?: RemoteCodexAccountAuthChoice,
   grantApproved?: boolean,
 ): Promise<InitiateHandoffResult> {
-  return initiateHandoff({ sessionId, targetEnrollmentId, cloudAuthChoice, grantApproved });
+  try {
+    return await initiateHandoff({ sessionId, targetEnrollmentId, cloudAuthChoice, grantApproved });
+  } finally {
+    meshViews.invalidate(['handoffs']);
+    startHandoffRecovery();
+  }
 }
 
 export function onSessionExpiryChanged(listener: (expired: boolean) => void): () => void {
@@ -4843,8 +5062,7 @@ function setSessionExpired(expired: boolean): void {
 function pauseForSignIn(): void {
   if (sessionExpired) return;
   setSessionExpired(true);
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   stopPolling();
   clearSessionRefresh();
   if (oneShot) return;
@@ -5001,8 +5219,7 @@ export function enableSync(): SyncRuntimeStatus {
     }
     throw new Error('This device session belongs to a different backend. Sign out first.');
   }
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   stopKeyringOnboardingPoll();
   activateBackend(backend.id);
   meshNetworkBlocked = false;
@@ -5045,8 +5262,7 @@ export function enableSync(): SyncRuntimeStatus {
 export async function signOutSync(): Promise<SyncRuntimeStatus> {
   // Fence first: any in-flight engine work from the old session fails its
   // generation check at the next durable write.
-  const generation = ++runtimeGeneration;
-  retireDeferredSyncWork();
+  const generation = advanceRuntimeGeneration();
   stopMeshNetworkMonitoring();
   meshHostPool?.stop();
   deviceIdentityBindings.clear();
@@ -5159,8 +5375,7 @@ export function getRuntimeStatus(): SyncRuntimeStatus {
  * persisted session and account binding remain intact for the next `run`.
  */
 export function stopSyncRuntimeForOneShot(): void {
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   stopMeshNetworkMonitoring();
   stopPolling();
   clearSessionRefresh();
@@ -5207,8 +5422,7 @@ export async function refreshDeviceIdentitiesForOneShot(): Promise<void> {
     // `enableSync()` starts the socket, fallback poll, worker lease, and a
     // fire-and-forget cycle. Security commands need the same local bootstrap
     // without any of those long-lived activities.
-    runtimeGeneration += 1;
-    retireDeferredSyncWork();
+    advanceRuntimeGeneration();
     activateBackend(backend.id);
     ensureCurrentEnrollment();
     initializeSyncCrypto();
@@ -5364,7 +5578,18 @@ function recordEntitlement(
  * row: a status outage must not look like either paid access or lost access.
  * Returns the current renderer-safe view either way.
  */
-export async function refreshHostedEntitlement(): Promise<SyncHostedStatus | null> {
+export async function refreshHostedEntitlement(focus = false): Promise<SyncHostedStatus | null> {
+  if (hostedRefreshInFlight) return hostedRefreshInFlight;
+  if (focus && Date.now() - lastHostedRefreshAt < HOSTED_REFRESH_MIN_INTERVAL_MS)
+    return currentHostedStatus();
+  const request = readHostedEntitlement().finally(() => {
+    if (hostedRefreshInFlight === request) hostedRefreshInFlight = null;
+  });
+  hostedRefreshInFlight = request;
+  return request;
+}
+
+async function readHostedEntitlement(): Promise<SyncHostedStatus | null> {
   const backend = getActiveBackend() ?? pinnedBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
   const token = runtimeAccessToken();
@@ -5399,7 +5624,7 @@ export async function refreshHostedEntitlement(): Promise<SyncHostedStatus | nul
   } catch {
     // Keep the last-known row; the next trigger retries.
   }
-  return hostedStatusFor(backend.id, fields.accountId);
+  return generation === runtimeGeneration ? hostedStatusFor(backend.id, fields.accountId) : null;
 }
 
 /** Throttled refresh for focus/reconnect triggers; skips when signed out. */
@@ -5673,8 +5898,7 @@ export async function requestSync(): Promise<void> {
 }
 
 export function onBackendDisconnected(): void {
-  runtimeGeneration += 1;
-  retireDeferredSyncWork();
+  advanceRuntimeGeneration();
   stopMeshNetworkMonitoring();
   stopPolling();
   teardownLiveChannel();
@@ -5867,12 +6091,13 @@ function connectLiveChannel(): void {
   liveSocket = socket;
   liveSocketGeneration = generation;
   socket.onFrame((frame) => {
-    if (generation !== runtimeGeneration) {
+    if (generation !== runtimeGeneration || socket !== liveSocket) {
       return;
     }
     switch (frame.type) {
-      case 'hello':
+      case 'hello': {
         liveState = 'live';
+        const unchanged = meshViews.connected(frame.meshViews);
         reconnectAttempt = 0;
         armFallbackPoll();
         if (isExecutionWorker()) {
@@ -5880,7 +6105,7 @@ function connectLiveChannel(): void {
           void requestSync().catch(() => undefined);
           break;
         }
-        meshHostPool?.start();
+        if (!unchanged || meshHostPool?.hasActiveDemand()) meshHostPool?.start();
         startMeshNetworkMonitoring();
         // Discovery already ran for this reconnect. Only a changed interface
         // set should trigger another pass; system resume still forces one.
@@ -5890,13 +6115,15 @@ function connectLiveChannel(): void {
         meshWorkerOnSyncReady();
         remoteChatOnReady();
         startHandoffRecovery();
-        void reconcileHandoffsWhenReady().catch((error: unknown) => {
-          console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
-        });
+        if (!unchanged)
+          void reconcileHandoffsWhenReady().catch((error: unknown) => {
+            console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
+          });
         meshObserverOnLive();
         maybeRefreshHostedEntitlement();
         void requestSync().catch(() => undefined);
         break;
+      }
       case 'sync.invalidate':
         if (isExecutionWorker()) break;
         // Data watermarks and job deliveries carry no host routing changes.
@@ -5906,8 +6133,13 @@ function connectLiveChannel(): void {
       case 'job.available':
         void handleJobAvailable(frame.jobId).catch(() => undefined);
         break;
+      case 'mesh.views-changed':
+        meshViews.changed(frame);
+        if (frame.areas.includes('handoffs')) startHandoffRecovery();
+        break;
       case 'worker.available':
       case 'machine.routes-changed':
+        meshViews.invalidate(['devices']);
         void meshHostPool?.refresh().catch(() => undefined);
         break;
       case 'activity':
@@ -5952,6 +6184,7 @@ function onLiveClosed(generation: number, socket: BackendSocket): void {
   liveSocket = null;
   liveSocketGeneration = -1;
   liveState = 'offline';
+  meshViews.disconnected();
   if (generation !== runtimeGeneration) {
     return;
   }
@@ -5979,6 +6212,7 @@ function reconnectLiveChannel(): void {
   liveSocket = null;
   liveSocketGeneration = -1;
   liveState = 'offline';
+  meshViews.rotating();
   socket?.close(1000, 'credential rotation');
   connectLiveChannel();
 }
@@ -5993,14 +6227,15 @@ function teardownLiveChannel(): void {
   liveSocket = null;
   liveSocketGeneration = -1;
   liveState = 'offline';
+  meshViews.disconnected();
   // onLiveClosed ignores this close: liveSocket is already null.
   socket?.close(1000, 'sync disabled');
 }
 
 let handoffReconciliationInFlight: Promise<void> | null = null;
-function reconcileHandoffsWhenReady(): Promise<void> {
+function reconcileHandoffsWhenReady(reason: 'ready' | 'timer' = 'ready'): Promise<void> {
   if (handoffReconciliationInFlight !== null) return handoffReconciliationInFlight;
-  handoffReconciliationInFlight = reconcileHandoffsOnBoot().finally(() => {
+  handoffReconciliationInFlight = reconcileHandoffsOnBoot(reason).finally(() => {
     handoffReconciliationInFlight = null;
   });
   return handoffReconciliationInFlight;
@@ -6011,7 +6246,7 @@ function startHandoffRecovery(): void {
   if (handoffRecoveryTimer !== null || !hasPendingHandoffRecovery()) return;
   handoffRecoveryTimer = setTimeout(() => {
     handoffRecoveryTimer = null;
-    void reconcileHandoffsWhenReady()
+    void reconcileHandoffsWhenReady('timer')
       .catch((error: unknown) => {
         console.warn('[Sync] Handoff recovery will retry:', error);
       })
@@ -6022,16 +6257,8 @@ function startHandoffRecovery(): void {
 
 function hasPendingHandoffRecovery(): boolean {
   const scope = currentScope();
-  if (scope === null) return false;
-  const row = getDb()
-    .prepare(
-      `SELECT 1 FROM mesh_handoff_journal
-       WHERE backend_id = ? AND account_id = ? AND scope_epoch = ?
-         AND state NOT IN ('completed', 'cancelled', 'failed')
-       LIMIT 1`,
-    )
-    .get(scope.backendId, scope.accountId, scope.datasetEpoch);
-  return row !== undefined;
+  const enrollmentId = auth?.getSessionScopeFields()?.enrollmentId;
+  return !!scope && !!enrollmentId && hasAutomaticHandoffRecovery(scope, enrollmentId);
 }
 
 function stopHandoffRecovery(): void {

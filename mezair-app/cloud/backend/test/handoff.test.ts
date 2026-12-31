@@ -86,6 +86,37 @@ async function advanceOk(
 await provision(SRC_AUTH);
 await provision(TGT_AUTH);
 
+describe('handoff.list', () => {
+  it('batches a bounded set for a participant without exporting checkpoint contents', async () => {
+    const sessionId = 'session-' + crypto.randomUUID();
+    const first = await createHandoff(sessionId);
+    const second = await createHandoff('other-' + crypto.randomUUID());
+    await advanceOk(first.id, 'requested', 'target-prepared-without-execution', SRC_AUTH);
+    await advanceOk(first.id, 'target-prepared-without-execution', 'source-quiescing', SRC_AUTH);
+    await advanceOk(
+      first.id,
+      'source-quiescing',
+      'source-relinquished-and-checkpointed',
+      SRC_AUTH,
+      checkpointFor(sessionId, 1),
+    );
+    const ids = [second.id, first.id];
+    const read = async (auth: string) =>
+      expectSuccess<{ handoffs: HandoffRecord[] }>(await postRpc('handoff.list', { ids }, auth))
+        .handoffs;
+    const page = await read(TGT_AUTH);
+    expect(page.map((item) => item.id)).toEqual(ids);
+    expect(page[1]).toMatchObject({ checkpointInfo: { provider: 'codex', hasMessages: false } });
+    expect(JSON.stringify(page)).not.toContain('turn summary');
+    const stranger = spikeBearer(ACCT, 'not-a-participant');
+    await provision(stranger);
+    expect(await read(stranger)).toEqual([]);
+    expect(
+      (await postRpc('handoff.list', { ids: Array(51).fill(first.id) }, SRC_AUTH)).status,
+    ).toBe(400);
+  });
+});
+
 describe('handoff.create', () => {
   it('creates a requested handoff and binds the session generation', async () => {
     const h = await createHandoff(`sess-${crypto.randomUUID()}`);

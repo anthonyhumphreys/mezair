@@ -15,7 +15,17 @@ export type UsageOperation = OperationName | (typeof BROKER_OPERATIONS)[number];
 const KNOWN_OPERATIONS: ReadonlySet<string> = new Set([...OPERATIONS, ...BROKER_OPERATIONS]);
 export const FEATURE_USAGE_SAMPLE_RATE = 0.01;
 
+const MESH_PATHS = [
+  'status',
+  'full',
+  'combined-renewal',
+  'separate-renewal',
+  'session-fallback',
+] as const;
+export type MeshUsagePath = (typeof MESH_PATHS)[number];
+
 export interface FeatureUsage {
+  meshPath?: MeshUsagePath;
   operation: UsageOperation;
   status: number;
   /** Request wall time, including waits. This is not billed Worker CPU or DO duration. */
@@ -46,6 +56,7 @@ export function emitFeatureUsage(usage: FeatureUsage, sample = Math.random()): v
   }
   emitMetric('feature.usage', {
     operation: usage.operation,
+    meshPath: usage.meshPath && MESH_PATHS.includes(usage.meshPath) ? usage.meshPath : undefined,
     status: usage.status,
     sampleRate: FEATURE_USAGE_SAMPLE_RATE,
     wallMs: boundedCount(usage.wallMs, 300_000),

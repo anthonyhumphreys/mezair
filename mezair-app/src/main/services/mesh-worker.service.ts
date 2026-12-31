@@ -138,6 +138,7 @@ import type {
 } from '../../../cloud/contract/workers.js';
 import type {
   ApprovalDecision,
+  ApprovalGetResult,
   ApprovalRecord,
   AttemptRenewResult,
   AttemptResultManifest,
@@ -884,6 +885,7 @@ async function sweepClaimableJobs(registration: WorkerRegistration): Promise<voi
 /** Called when sync is disabled, the session is lost, or the backend changes. */
 export function meshWorkerOnSyncGone(): void {
   stopHeartbeat();
+  stopApprovalWaiters();
   workerRegistration = null;
   // enabled stays set — the worker re-arms on the next ready transition.
   writeWorkerState({ incarnation: null, lease_expires_at: null });
@@ -1780,21 +1782,36 @@ export function notifyMeshWorkerAttemptEvent(attemptId: string): void {
   for (const wake of approvalWaiters.get(attemptId) ?? []) wake();
 }
 
-function waitForApprovalWake(attemptId: string, fallbackMs: number): Promise<void> {
-  return new Promise((resolve) => {
+let approvalGeneration = 0;
+
+function stopApprovalWaiters(): void {
+  approvalGeneration++;
+  for (const waiters of approvalWaiters.values()) {
+    for (const wake of waiters) wake();
+  }
+  approvalWaiters.clear();
+}
+
+// Install before the send/read so an acknowledgement or decision racing either
+// one is retained. Always unregister, including early returns and exceptions.
+function armApprovalWake(attemptId: string, fallbackMs: number) {
+  let cancel!: () => void;
+  const ready = new Promise<void>((resolve) => {
     const waiters = approvalWaiters.get(attemptId) ?? new Set<() => void>();
     let timer: ReturnType<typeof setTimeout>;
     const finish = (): void => {
+      if (!waiters.delete(finish)) return;
       clearTimeout(timer);
-      waiters.delete(finish);
       if (waiters.size === 0) approvalWaiters.delete(attemptId);
       resolve();
     };
+    cancel = finish;
     waiters.add(finish);
     approvalWaiters.set(attemptId, waiters);
     timer = setTimeout(finish, fallbackMs);
-    if (typeof timer.unref === 'function') timer.unref();
+    timer.unref?.();
   });
+  return { ready, cancel };
 }
 
 /**
@@ -1806,8 +1823,8 @@ function waitForApprovalWake(attemptId: string, fallbackMs: number): Promise<voi
  *    before the request lands and after a grant, so job state alone can
  *    never prove a grant.
  * 2. The request is only "sent" once its row exists — control frames ride a
- *    reconnecting socket, so the send retries each poll until the row
- *    appears (the backend dedupes same-digest re-requests).
+ *    reconnecting socket. Re-read before resending so a fast decision
+ *    cannot generate another pending approval.
  *
  * Reaching the TTL cap, a dead socket, or an unreachable backend all
  * resolve 'denied'. A terminal job state ends the wait early. Push only wakes
@@ -1844,59 +1861,89 @@ async function requestAndAwaitApproval(
     lastRetryReason = reason;
     appendJournal(attempt.id, event, { reason });
   };
-  while (Date.now() < deadline && !isCancelRequested(attempt.id)) {
-    if (!requestSeen) {
-      try {
-        sendControl(attempt, {
-          request: 'approval',
-          actionDigest,
-          ...(sealedDetails === undefined ? {} : { sealedDetails }),
-        });
-      } catch (error) {
-        // Socket still connecting or mid-reconnect — retried next poll.
-        journalRetry('approval-send-retry', error);
-      }
-    }
+  const generation = approvalGeneration;
+  const current = () => {
+    const active = workerContext();
+    return (
+      generation === approvalGeneration &&
+      ctx !== null &&
+      active !== null &&
+      workerRegistrationScope(active) === workerRegistrationScope(ctx)
+    );
+  };
+  const sendRequest = () => {
     try {
-      const { approvals } = await meshRpc<{ approvals: ApprovalRecord[] }>('approval.get', {
-        attemptId: attempt.id,
+      sendControl(attempt, {
+        request: 'approval',
+        actionDigest,
+        ...(sealedDetails === undefined ? {} : { sealedDetails }),
       });
-      const mine = approvals.find((row) => row.actionDigest === actionDigest);
-      if (mine !== undefined) {
-        if (!requestSeen) {
-          requestSeen = true;
-          appendJournal(attempt.id, 'approval-registered', {
-            actionDigest,
-            approvalId: mine.id,
-            expiresAt: mine.expiresAt,
-          });
-        }
-        if (mine.state !== 'pending') {
-          appendJournal(attempt.id, `approval-${mine.state}`, {
-            actionDigest,
-            approvalId: mine.id,
-          });
-          return mine.state === 'approved' ? 'approved' : 'denied';
-        }
-      }
-      const { job: current } = await meshRpc<JobGetResult>('job.get', { jobId: job.id });
-      if (current.state !== 'running' && current.state !== 'awaiting-approval') {
-        appendJournal(attempt.id, 'approval-resolved', {
-          actionDigest,
-          jobState: current.state,
-        });
-        return 'denied';
-      }
     } catch (error) {
-      // Reachability blip — keep polling inside the TTL window.
-      journalRetry('approval-poll-retry', error);
+      journalRetry('approval-send-retry', error);
     }
+  };
+  let first = true;
+  while (Date.now() < deadline && current() && !isCancelRequested(attempt.id)) {
     const fallbackMs =
       pollMs ??
       APPROVAL_RECHECK_MIN_MS +
         Math.floor(Math.random() * (APPROVAL_RECHECK_MAX_MS - APPROVAL_RECHECK_MIN_MS + 1));
-    await waitForApprovalWake(attempt.id, Math.min(fallbackMs, Math.max(1, deadline - Date.now())));
+    const wake = armApprovalWake(
+      attempt.id,
+      Math.min(fallbackMs, Math.max(1, deadline - Date.now())),
+    );
+    try {
+      const justSent = first;
+      first = false;
+      if (justSent) sendRequest();
+      try {
+        const result = await meshRpc<ApprovalGetResult>('approval.get', { attemptId: attempt.id });
+        if (!current() || isCancelRequested(attempt.id) || Date.now() >= deadline) return 'denied';
+        const mine = result.approvals.find(
+          (row) =>
+            row.attemptId === attempt.id &&
+            row.generation === attempt.fence &&
+            row.jobId === job.id &&
+            row.actionDigest === actionDigest &&
+            (sealedDetails === undefined ||
+              (row.sealedDetails !== undefined &&
+                canonicalJson(row.sealedDetails) === canonicalJson(sealedDetails))),
+        );
+        if (mine !== undefined) {
+          if (!requestSeen) {
+            requestSeen = true;
+            appendJournal(attempt.id, 'approval-registered', {
+              actionDigest,
+              approvalId: mine.id,
+              expiresAt: mine.expiresAt,
+            });
+          }
+          if (mine.state !== 'pending') {
+            appendJournal(attempt.id, `approval-${mine.state}`, {
+              actionDigest,
+              approvalId: mine.id,
+            });
+            return mine.state === 'approved' ? 'approved' : 'denied';
+          }
+        }
+        const jobState =
+          result.jobState ?? (await meshRpc<JobGetResult>('job.get', { jobId: job.id })).job.state;
+        if (!current()) return 'denied';
+        if (jobState !== 'running' && jobState !== 'awaiting-approval') {
+          appendJournal(attempt.id, 'approval-resolved', { actionDigest, jobState });
+          return 'denied';
+        }
+        if (!requestSeen && !justSent && !isCancelRequested(attempt.id)) sendRequest();
+      } catch (error) {
+        if (!current()) return 'denied';
+        journalRetry('approval-poll-retry', error);
+      }
+      await wake.ready;
+    } finally {
+      wake.cancel();
+    }
   }
+  if (!current()) return 'denied';
   appendJournal(attempt.id, 'approval-expired', { actionDigest });
   return 'denied';
 }
@@ -3737,10 +3784,7 @@ export async function reconcileMeshAttemptsOnBoot(): Promise<void> {
 export function resetMeshWorkerForTests(): void {
   workerRegistration = null;
   disablingWorker = null;
-  for (const waiters of approvalWaiters.values()) {
-    for (const wake of waiters) wake();
-  }
-  approvalWaiters.clear();
+  stopApprovalWaiters();
   stopHeartbeat();
   contextProvider = null;
   activitySequences.clear();

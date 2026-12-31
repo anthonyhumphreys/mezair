@@ -129,6 +129,7 @@ import {
   configureMeshHandoffContext,
   evaluateHandoffReadiness,
   initiateHandoff,
+  hasAutomaticHandoffRecovery,
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
 } from '../mesh-handoff.service';
@@ -908,6 +909,85 @@ describe('initiateHandoff', () => {
 });
 
 describe('reconcileHandoffsOnBoot', () => {
+  it('parks only the exact retryable activation, retaining reconnect and missing-card recovery', async () => {
+    const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+    configureMeshHandoffContext(() => ({ ...CTX, scope }));
+    writeSessionOwnership('retry', 3, 'enr-1', 'relinquished');
+    db.prepare(
+      `INSERT INTO mesh_handoff_journal
+       (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch,
+        activation_job_id,activation_target_enrollment_id)
+       VALUES ('retry-id','retry','source','target-activating','','unchanged','backend-1','account-1','1','job','enr-2')`,
+    ).run();
+    const record = (jobId: string) =>
+      JSON.stringify({
+        jobId,
+        activeTurnId: 'turn',
+        turns: [{ id: 'turn', jobId }],
+      });
+    db.prepare(
+      `INSERT INTO remote_chats
+      (id,create_request_id,backend_id,account_id,scope_epoch,workspace_id,target_enrollment_id,provider,model,
+       permission_mode,source_session_id,handoff_id,state,record_json,created_at,updated_at)
+      VALUES ('chat','request','backend-1','account-1','1','ws','enr-2','codex','test','on-request',
+              'retry','retry-id','failed',?,'','')`,
+    ).run(record('job'));
+    rpcHandler = () => ({
+      handoff: {
+        id: 'retry-id',
+        sessionId: 'retry',
+        state: 'target-activating',
+        sourceGeneration: 3,
+        targetGeneration: 4,
+        sourceEnrollmentId: 'enr-1',
+        targetEnrollmentId: 'enr-2',
+      },
+    });
+    const checkpoint = db.prepare('UPDATE mesh_handoff_journal SET source_checkpoint_json = ?');
+    for (const invalid of [
+      null,
+      '{',
+      '{}',
+      '{"sessionId":"retry","sourceGeneration":2}',
+      '{"sessionId":"other","sourceGeneration":3}',
+    ]) {
+      checkpoint.run(invalid);
+      expect(hasAutomaticHandoffRecovery(scope, 'enr-1')).toBe(true);
+    }
+    checkpoint.run(JSON.stringify({ sessionId: 'retry', sourceGeneration: 3 }));
+    expect(hasAutomaticHandoffRecovery(scope, 'enr-1')).toBe(false);
+    for (let tick = 0; tick < 12; tick++) await reconcileHandoffsOnBoot('timer');
+    expect(rpcCalls).toHaveLength(0);
+    await reconcileHandoffsOnBoot();
+    expect(rpcCalls).toHaveLength(1);
+    expect(db.prepare('SELECT updated_at FROM mesh_handoff_journal').get()).toEqual({
+      updated_at: 'unchanged',
+    });
+    expect(db.prepare('SELECT state FROM mesh_session_ownership').get()).toEqual({
+      state: 'relinquished',
+    });
+    db.prepare('UPDATE remote_chats SET record_json=?').run(
+      JSON.stringify({
+        jobId: 'next',
+        activeTurnId: 'retry',
+        turns: [
+          { id: 'turn', jobId: 'job' },
+          { id: 'retry', jobId: 'next', retryOfActivationJobId: 'job' },
+        ],
+      }),
+    );
+    await reconcileHandoffsOnBoot('timer');
+    expect(rpcCalls).toHaveLength(1);
+    db.prepare('UPDATE remote_chats SET record_json=?').run(record('next'));
+    await reconcileHandoffsOnBoot('timer');
+    expect(rpcCalls).toHaveLength(2);
+    db.prepare("UPDATE remote_chats SET scope_epoch='2', record_json=?").run(record('job'));
+    await reconcileHandoffsOnBoot('timer');
+    expect(rpcCalls).toHaveLength(3);
+    db.prepare('DELETE FROM remote_chats').run();
+    await reconcileHandoffsOnBoot('timer');
+    expect(rpcCalls).toHaveLength(4);
+  });
   it('restores ownership when the backend shows a pre-transfer cancel', async () => {
     const { repoDir } = makeRepoWithRemote('reconcile');
     const { sessionId } = seedSession('reconcile', repoDir);

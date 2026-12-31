@@ -618,7 +618,8 @@ export async function startManagedEndpointForHost(input: {
           !Number.isSafeInteger(allocation.allocationGeneration) ||
           typeof allocation.hostname !== 'string' ||
           !SAFE_HOSTNAME.test(allocation.hostname)
-        ) throw new Error('invalid allocation response');
+        )
+          throw new Error('invalid allocation response');
         reservation = {
           allocationGeneration: allocation.allocationGeneration as number,
           hostname: allocation.hostname,
@@ -626,34 +627,44 @@ export async function startManagedEndpointForHost(input: {
         break;
       }
       if (response.status !== 202) break;
-      if (attempt < 9) await new Promise((resolve) => setTimeout(resolve, Math.min(1_500, 250 + attempt * 250)));
+      if (attempt < 9)
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1_500, 250 + attempt * 250)));
     }
     if (!reservation) throw new Error('managed endpoint unavailable');
     // The broker checks the generation on each credential read. A network
     // error or temporary denial needs only another read, not a new tunnel.
     const { allocationGeneration, hostname } = reservation;
     releaseOnFailure = false;
-    const credentialResponse = await fetchImpl(`${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/connector-token`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${context.accessToken}`,
-        'content-type': 'application/json',
+    const credentialResponse = await fetchImpl(
+      `${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/connector-token`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${context.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          endpointGeneration: input.endpointGeneration,
+          allocationGeneration,
+        }),
       },
-      body: JSON.stringify({ endpointGeneration: input.endpointGeneration, allocationGeneration }),
-    });
+    );
     if (!credentialResponse.ok) {
       const { status } = credentialResponse;
       releaseOnFailure = status < 500 && status !== 408 && status !== 429;
       throw new Error('connector credential unavailable');
     }
     // A dropped response can still have successful headers.
-    const credentialPayload = await credentialResponse.json() as {
+    const credentialPayload = (await credentialResponse.json()) as {
       connectorToken?: unknown;
     } | null;
-    releaseOnFailure = true;
-    if (typeof credentialPayload?.connectorToken !== 'string' || credentialPayload.connectorToken.length < 40) {
+    if (
+      typeof credentialPayload?.connectorToken !== 'string' ||
+      credentialPayload.connectorToken.trim().length < 40
+    ) {
       throw new Error('connector credential unavailable');
     }
+    releaseOnFailure = true;
     clearManagedPresenceHeartbeat();
     const status = await managedConnector.start({
       machineId: input.machineId,

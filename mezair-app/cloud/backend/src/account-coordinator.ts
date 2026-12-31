@@ -71,6 +71,10 @@ import {
   SOCKET_FRAME_VERSION,
   SOCKET_FEATURES_HEADER,
   MACHINE_ROUTES_CHANGED_FEATURE,
+  MESH_VIEWS_FEATURE,
+  type MeshViewArea,
+  type MeshViewCursor,
+  type MeshViewsChangedFrame,
   type ActivityFrame,
   type ActivityPayload,
   type GapFrame,
@@ -178,6 +182,9 @@ import {
 import {
   canAdvanceHandoff,
   HANDOFF_TRANSITIONS,
+  HANDOFF_PAGE_SIZE,
+  summarizeHandoff,
+  type HandoffListResult,
   type HandoffAdvanceResult,
   type HandoffCancelResult,
   type HandoffCreateResult,
@@ -305,6 +312,7 @@ interface SocketAttachment {
   accountId: string;
   enrollmentId: string;
   machineRouteHints?: boolean;
+  meshViews?: boolean;
   subscriptions?: SocketSubscription[];
 }
 
@@ -766,6 +774,7 @@ interface DashboardCommandRow {
  * never silently dropped. `attemptId` is '' on job-scope rows.
  */
 interface DeliverableFrame {
+  eventKind: string;
   jobId: string;
   attemptId: string;
   frame: SocketFrame;
@@ -1200,6 +1209,8 @@ export class AccountCoordinator extends DurableObject<Env> {
   private flushDueAt = 0;
   /** Replaceable discovery hints share the existing short delivery-coalescing window. */
   private machineRoutesChanged = new Set<string>();
+  private viewCursor?: MeshViewCursor;
+  private readonly changedViews = new Set<MeshViewArea>();
   /** MESH-03: per-account socket-ingest rate window (in-memory burst cap). */
   private socketWindow = { start: 0, messages: 0, bytes: 0 };
 
@@ -1438,6 +1449,10 @@ export class AccountCoordinator extends DurableObject<Env> {
       const stats = await this.runSweep(Date.now());
       return Response.json(stats);
     }
+    if (url.pathname === '/internal/roster-changed' && request.method === 'POST') {
+      this.viewsChanged('devices');
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === '/internal/revoke-enrollment' && request.method === 'POST') {
       // Worker-internal: close every socket attached to a revoked enrollment,
       // and (MESH-01) mark its worker record revoked so worker.* ops reject
@@ -1466,6 +1481,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         'DELETE FROM presence_advertisements WHERE enrollment_id = ?',
         body.enrollmentId,
       );
+      this.viewsChanged('devices');
       return Response.json({ closed, workerRevoked });
     }
     if (url.pathname === '/internal/delete-account' && request.method === 'POST') {
@@ -1642,7 +1658,12 @@ export class AccountCoordinator extends DurableObject<Env> {
       return this.acceptClient(request);
     }
     if (request.method === 'POST') {
-      return this.handleRpc(request);
+      return this.handleRpc(
+        request,
+        url.origin === 'https://internal.mezair' && url.pathname === '/v1/rpc'
+          ? url.searchParams.get('checked')
+          : null,
+      );
     }
     return rpcErrorResponse(undefined, 'malformed-request');
   }
@@ -2015,6 +2036,30 @@ export class AccountCoordinator extends DurableObject<Env> {
       }
       ttl = Math.floor(ttlRaw);
     }
+    // A delayed retransmission can arrive after the user has already approved.
+    // A new action gets a freshly sealed envelope even when the command is identical.
+    const encodedDetails = sealedDetails === undefined ? null : JSON.stringify(sealedDetails);
+    if (encodedDetails !== null) {
+      const replay = this.ctx.storage.sql
+        .exec<{ approval_id: string; expires_at: number }>(
+          `SELECT approval_id, expires_at FROM approvals
+         WHERE attempt_id = ? AND generation = ? AND action_digest = ?
+           AND approver_enrollment_id IS ? AND sealed_details = ? LIMIT 1`,
+          attempt.attempt_id,
+          attempt.fence,
+          actionDigest,
+          approverEnrollmentId,
+          encodedDetails,
+        )
+        .toArray()[0];
+      if (replay)
+        return this.statusAck(attempt, 'approval.requested', {
+          approvalId: replay.approval_id,
+          actionDigest,
+          deduplicated: true,
+          expiresAt: new Date(replay.expires_at).toISOString(),
+        });
+    }
     const now = Date.now();
     if (job.state !== 'running') {
       throw new RpcFailure('conflict', { reason: 'job-not-running', state: job.state });
@@ -2045,7 +2090,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       job.job_id,
       attempt.attempt_id,
       actionDigest,
-      sealedDetails === undefined ? null : JSON.stringify(sealedDetails),
+      encodedDetails,
       attempt.fence,
       approverEnrollmentId,
       expiresAt,
@@ -2107,6 +2152,11 @@ export class AccountCoordinator extends DurableObject<Env> {
     const attachment: SocketAttachment = {
       accountId: auth.accountId,
       enrollmentId: auth.enrollmentId,
+      meshViews:
+        this.env.MEZAIR_MESH_VIEW_HINTS !== 'false' &&
+        auth.enrollmentClass !== 'ephemeral' &&
+        features.length <= 512 &&
+        features.split(',').some((value) => value.trim() === MESH_VIEWS_FEATURE),
       machineRouteHints:
         features.length <= 512 &&
         features.split(',').some((value) => value.trim() === MACHINE_ROUTES_CHANGED_FEATURE),
@@ -2121,6 +2171,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       version: SOCKET_FRAME_VERSION,
       id: crypto.randomUUID(),
       enrollmentId: auth.enrollmentId,
+      ...(attachment.meshViews ? { meshViews: this.meshViewCursor() } : {}),
       ...(worker !== null && worker.incarnation !== null
         ? { workerIncarnation: worker.incarnation }
         : {}),
@@ -2133,7 +2184,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     });
   }
 
-  private async handleRpc(request: Request): Promise<Response> {
+  private async handleRpc(request: Request, checkedRenewal: string | null): Promise<Response> {
     const auth = this.identityOf(request);
     if (auth === null) {
       return rpcErrorResponse(undefined, 'unauthenticated');
@@ -2182,7 +2233,12 @@ export class AccountCoordinator extends DurableObject<Env> {
       HOSTED_OPERATION_CLASS[rpc.operation as OperationName] ??
       BROWSER_WORKSPACE_RPC_CLASS[rpc.operation as keyof typeof BROWSER_WORKSPACE_RPC_CLASS];
     if (hostedOperationClass === 'mutating') {
-      const denial = await this.hostedWriteDenial(auth, rpc.requestId);
+      const limitChecked =
+        this.env.MEZAIR_MESH_INLINE_RENEWALS !== 'false' &&
+        (rpc.operation === 'worker.connect' || rpc.operation === 'device.advertise') &&
+        checkedRenewal === rpc.operation &&
+        parseVerifiedAuth(request) !== null;
+      const denial = await this.hostedWriteDenial(auth, rpc.requestId, limitChecked);
       if (denial !== null) {
         return denial;
       }
@@ -2328,6 +2384,8 @@ export class AccountCoordinator extends DurableObject<Env> {
         // generation authority — ownership moves once, by CAS.
         case 'handoff.create':
           return this.handleHandoffCreate(auth, rpc.requestId, rpc.params);
+        case 'handoff.list':
+          return this.handleHandoffList(auth, rpc.requestId, rpc.params);
         case 'handoff.get':
           return this.handleHandoffGet(auth, rpc.requestId, rpc.params);
         case 'handoff.advance':
@@ -2360,14 +2418,22 @@ export class AccountCoordinator extends DurableObject<Env> {
   private async hostedWriteDenial(
     auth: SpikeAuth,
     requestId: string | undefined,
+    limitChecked = false,
   ): Promise<Response | null> {
     if (!hostedEnforcementEnabled(this.env)) return null;
     const access = await checkHostedAccess(this.env, auth.accountId, Date.now());
     if (!access.allowed) {
-      return rpcErrorResponse(requestId, access.reason === 'billing-unavailable' ? 'unavailable' : 'forbidden', {
-        reason: access.reason,
-      });
+      return rpcErrorResponse(
+        requestId,
+        access.reason === 'billing-unavailable' ? 'unavailable' : 'forbidden',
+        {
+          reason: access.reason,
+        },
+      );
     }
+    // A current validation already counted active devices for these two operations.
+    // Entitlement, fair use and local revocation checks still apply to every write.
+    if (limitChecked) return null;
     let response: Response;
     try {
       response = await this.env.SESSIONS.get(this.env.SESSIONS.idFromName('sessions')).fetch(
@@ -4390,7 +4456,8 @@ export class AccountCoordinator extends DurableObject<Env> {
   private handleDevicePolicyPublish(auth: SpikeAuth, requestId: string, params: unknown): Response {
     const policy = parseDevicePolicyParams(params);
     const now = Date.now();
-    const previous = policy.worker.allowJobs ? this.readWorker(auth.enrollmentId) : null;
+    const previous = this.readWorker(auth.enrollmentId);
+    const nextPolicy = JSON.stringify(policy);
     this.ctx.storage.sql.exec(
       `INSERT INTO workers (
          enrollment_id, account_id, policy, incarnation, capabilities,
@@ -4406,11 +4473,15 @@ export class AccountCoordinator extends DurableObject<Env> {
          revoked_at = NULL`,
       auth.enrollmentId,
       auth.accountId,
-      JSON.stringify(policy),
+      nextPolicy,
       now,
     );
+    // Published policy, but not ordinary lease renewal, changes destination availability.
+    if (previous?.policy !== nextPolicy || previous.revoked_at !== null)
+      this.viewsChanged('devices');
     this.bumpCounter('policy_publishes', 1);
     if (
+      policy.worker.allowJobs &&
       previous?.incarnation != null &&
       previous.account_id === auth.accountId &&
       previous.revoked_at === null &&
@@ -4505,6 +4576,51 @@ export class AccountCoordinator extends DurableObject<Env> {
     });
     if (routesChanged) this.queueMachineRoutesChanged(auth.enrollmentId);
     return rpcSuccessResponse(requestId, result);
+  }
+
+  /** Keep one cursor across hibernation. A lease tick, read or socket rotation never advances it. */
+  private meshViewCursor(): MeshViewCursor {
+    if (this.viewCursor) return this.viewCursor;
+    const stored = this.readMetaOrNull('mesh_view_cursor');
+    if (stored !== null) return (this.viewCursor = JSON.parse(stored) as MeshViewCursor);
+    this.viewCursor = { streamId: crypto.randomUUID(), revision: 0 };
+    this.writeMeta('mesh_view_cursor', JSON.stringify(this.viewCursor));
+    return this.viewCursor;
+  }
+
+  /** Coalesce after commit. Only acknowledged viewers receive replaceable, content-free hints. */
+  private viewsChanged(area: MeshViewArea): void {
+    if (this.env.MEZAIR_MESH_VIEW_HINTS === 'false') return;
+    // Record progress once per batch inside the request, before scheduling delivery.
+    // Accounts with no negotiated viewers have no cursor to maintain.
+    if (this.changedViews.size === 0) {
+      if (!this.viewCursor && this.readMetaOrNull('mesh_view_cursor') === null) return;
+      const cursor = this.meshViewCursor();
+      this.writeMeta(
+        'mesh_view_cursor',
+        JSON.stringify({ ...cursor, revision: cursor.revision + 1 }),
+      );
+    }
+    this.changedViews.add(area);
+    this.ensureFlushScheduled();
+  }
+
+  private flushViewChanges(): void {
+    const cursor = this.viewCursor;
+    if (this.changedViews.size === 0 || !cursor) return;
+    cursor.revision++;
+    const frame: MeshViewsChangedFrame = {
+      type: 'mesh.views-changed',
+      version: SOCKET_FRAME_VERSION,
+      id: crypto.randomUUID(),
+      ...cursor,
+      areas: [...this.changedViews],
+    };
+    this.changedViews.clear();
+    for (const socket of this.ctx.getWebSockets()) {
+      const attachment: unknown = socket.deserializeAttachment();
+      if (isSocketAttachment(attachment) && attachment.meshViews) this.trySend(socket, frame);
+    }
   }
 
   private queueMachineRoutesChanged(enrollmentId: string): void {
@@ -4802,6 +4918,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       this.resolveEnvironmentTargets(environmentId, auth.enrollmentId);
     }
     this.bumpCounter('capability_publishes', 1);
+    this.viewsChanged('devices');
     const result: WorkerCapabilitiesPublishResult = { published: true };
     return rpcSuccessResponse(requestId, result);
   }
@@ -5290,6 +5407,7 @@ export class AccountCoordinator extends DurableObject<Env> {
 
   /** `job.get`: job summary plus its attempts, fence-ordered. */
   private async handleJobGet(requestId: string, params: unknown): Promise<Response> {
+    const status = isRecord(params) && params['view'] === 'status';
     const { jobId } = parseJobIdParams(params);
     const result = this.commit(() => {
       const now = Date.now();
@@ -5303,8 +5421,19 @@ export class AccountCoordinator extends DurableObject<Env> {
       const attempts = this.ctx.storage.sql
         .exec<AttemptRow>('SELECT * FROM attempts WHERE job_id = ? ORDER BY fence ASC', jobId)
         .toArray();
-      return { job, attempts };
+      // The approval records use the same account, expiry and projection as approval.get.
+      // Return a single snapshot, with no input/output payload or R2 reads for the UI.
+      const approvals = status ? this.approvalsForJob(job.account_id, jobId, now) : undefined;
+      return { job: status ? this.readJobRequired(jobId) : job, attempts, approvals };
     });
+    if (status) {
+      const view: JobGetResult = {
+        job: this.jobSummary(result.job, true),
+        attempts: result.attempts.map((attempt) => this.attemptView(attempt, result.job, true)),
+        approvals: result.approvals,
+      };
+      return rpcSuccessResponse(requestId, view);
+    }
     const out: JobGetResult = {
       job: await this.jobSummaryWithArchivedInputs(result.job),
       attempts: await Promise.all(
@@ -5343,7 +5472,8 @@ export class AccountCoordinator extends DurableObject<Env> {
                 )
                 .toArray();
       }
-      const out: JobListResult = { jobs: rows.map((row) => this.jobSummary(row)) };
+      const status = isRecord(params) && params['view'] === 'status';
+      const out: JobListResult = { jobs: rows.map((row) => this.jobSummary(row, status)) };
       return out;
     });
     return rpcSuccessResponse(requestId, result);
@@ -6098,7 +6228,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     row.updated_at = now;
   }
 
-  private jobSummary(row: JobRow): JobSummary {
+  private jobSummary(row: JobRow, status = false): JobSummary {
     if (!isJobKind(row.kind) || !isJobState(row.state) || !isRetryPolicy(row.retry_policy)) {
       throw new RpcFailure('unavailable', { reason: 'corrupt-job' });
     }
@@ -6118,7 +6248,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       retryPolicy: row.retry_policy,
       placementExplanation: row.placement_explanation,
       ...(row.state_reason === null ? {} : { stateReason: row.state_reason }),
-      ...(row.sealed_inputs === null
+      ...(status || row.sealed_inputs === null
         ? {}
         : { sealedInputs: JSON.parse(row.sealed_inputs) as SealedTaskPayload }),
       ...(row.sealed_inputs_r2_key !== null && (row.sealed_inputs_retention_until ?? 0) > Date.now()
@@ -6128,10 +6258,10 @@ export class AccountCoordinator extends DurableObject<Env> {
       (row.sealed_inputs_retention_until ?? Number.POSITIVE_INFINITY) <= Date.now()
         ? { sealedInputsExpired: true }
         : {}),
-      ...(row.result_recipients === null
+      ...(status || row.result_recipients === null
         ? {}
         : { resultRecipients: JSON.parse(row.result_recipients) as string[] }),
-      keyDelivery: this.jobKeyDelivery(row),
+      ...(status ? {} : { keyDelivery: this.jobKeyDelivery(row) }),
     };
   }
 
@@ -6207,7 +6337,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     return targets.every((target) => covered.has(target)) ? 'delivered' : 'pending';
   }
 
-  private attemptView(row: AttemptRow, job: JobRow): ExecutionAttempt {
+  private attemptView(row: AttemptRow, job: JobRow, status = false): ExecutionAttempt {
     if (!isAttemptState(row.state)) {
       throw new RpcFailure('unavailable', { reason: 'corrupt-attempt-state' });
     }
@@ -6219,10 +6349,10 @@ export class AccountCoordinator extends DurableObject<Env> {
       leaseExpiresAt: new Date(row.lease_expires_at).toISOString(),
       state: row.state,
       // Also cover legacy rows, even after their ciphertext moved to R2 or expired.
-      ...(row.result !== null && mayExposeDiagnosticResult(job, row)
+      ...(!status && row.result !== null && mayExposeDiagnosticResult(job, row)
         ? { result: JSON.parse(row.result) as unknown }
         : {}),
-      ...(row.sealed_result === null
+      ...(status || row.sealed_result === null
         ? {}
         : { sealedResult: JSON.parse(row.sealed_result) as SealedTaskPayload }),
       ...(row.sealed_result === null &&
@@ -6303,6 +6433,11 @@ export class AccountCoordinator extends DurableObject<Env> {
       this.ctx.waitUntil(this.env.ARTIFACTS.delete(key).catch(() => undefined));
     }
     if (frames.length > 0) {
+      // Logs, activity gaps and artifact uploads cannot change the job status view.
+      if (frames.some(({ eventKind }) => /^(job|attempt|approval)\./.test(eventKind)))
+        this.viewsChanged('jobs');
+      if (frames.some(({ eventKind }) => eventKind.startsWith('environment.')))
+        this.viewsChanged('devices');
       this.deliverQueued(frames);
     }
     return result;
@@ -6677,6 +6812,7 @@ export class AccountCoordinator extends DurableObject<Env> {
 
   private queueDeliverable(row: EventRow): void {
     this.eventOutbox.push({
+      eventKind: row.kind,
       jobId: row.job_id,
       attemptId: row.attempt_id,
       frame: this.frameForEventRow(row),
@@ -6881,6 +7017,7 @@ export class AccountCoordinator extends DurableObject<Env> {
    * that still cannot send stays lagging (bounded backlog, then dropped).
    */
   private flushDeliveries(): void {
+    this.flushViewChanges();
     this.flushMachineRoutesChanged();
     const live = new Set<WebSocket>(this.ctx.getWebSockets());
     for (const [ws, state] of this.deliveries) {
@@ -7512,6 +7649,17 @@ export class AccountCoordinator extends DurableObject<Env> {
     };
   }
 
+  private approvalsForJob(accountId: string, jobId: string, now: number): ApprovalRecord[] {
+    return this.ctx.storage.sql
+      .exec<ApprovalRow>(
+        'SELECT * FROM approvals WHERE job_id = ? AND account_id = ? ORDER BY created_at ASC',
+        jobId,
+        accountId,
+      )
+      .toArray()
+      .map((row) => this.approvalView(this.expireApprovalIfDue(row, now)));
+  }
+
   /**
    * `approval.get` (either actor): fetch by approvalId or list by
    * jobId/attemptId — exactly one selector. Pending approvals past their
@@ -7522,6 +7670,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     const now = Date.now();
     const result = this.commit((): ApprovalGetResult => {
       let rows: ApprovalRow[];
+      let jobState: JobState | undefined;
       if (selector.approvalId !== undefined) {
         const row = this.readApproval(selector.approvalId);
         if (row === null || row.account_id !== auth.accountId) {
@@ -7534,12 +7683,8 @@ export class AccountCoordinator extends DurableObject<Env> {
           throw new RpcFailure('not-found', { reason: 'job' });
         }
         this.expireJobApprovals(job.job_id, now);
-        rows = this.ctx.storage.sql
-          .exec<ApprovalRow>(
-            'SELECT * FROM approvals WHERE job_id = ? ORDER BY created_at ASC',
-            selector.jobId,
-          )
-          .toArray();
+        this.bumpCounter('approval_gets', 1);
+        return { approvals: this.approvalsForJob(auth.accountId, selector.jobId, now) };
       } else {
         const attempt = this.readAttempt(selector.attemptId as string);
         if (attempt === null) {
@@ -7549,7 +7694,11 @@ export class AccountCoordinator extends DurableObject<Env> {
         if (job.account_id !== auth.accountId) {
           throw new RpcFailure('not-found', { reason: 'attempt' });
         }
-        this.expireJobApprovals(attempt.job_id, now);
+        const expired = this.expireJobApprovals(attempt.job_id, now);
+        const state = expired ? this.readJobRequired(attempt.job_id).state : job.state;
+        if (!isJobState(state))
+          throw new RpcFailure('unavailable', { reason: 'corrupt-job-state' });
+        jobState = state;
         rows = this.ctx.storage.sql
           .exec<ApprovalRow>(
             'SELECT * FROM approvals WHERE attempt_id = ? ORDER BY created_at ASC',
@@ -7561,7 +7710,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         .filter((row) => row.account_id === auth.accountId)
         .map((row) => this.approvalView(this.expireApprovalIfDue(row, now)));
       this.bumpCounter('approval_gets', 1);
-      return { approvals };
+      return { approvals, jobState };
     });
     return rpcSuccessResponse(requestId, result);
   }
@@ -7703,6 +7852,20 @@ export class AccountCoordinator extends DurableObject<Env> {
     );
     if (!result.ok) {
       throw result.failure;
+    }
+    if (!result.result.duplicate) {
+      // A worker need not subscribe to its own activity. Wake only the executing
+      // enrollment after commit. The socket never carries authority to execute.
+      const attempt = this.readAttemptRequired(result.result.approval.attemptId);
+      const frame = this.statusAck(attempt, 'approval.decided', {});
+      for (const socket of this.ctx.getWebSockets()) {
+        const attachment: unknown = socket.deserializeAttachment();
+        if (
+          isSocketAttachment(attachment) &&
+          attachment.enrollmentId === attempt.worker_enrollment_id
+        )
+          this.trySend(socket, frame);
+      }
     }
     return rpcSuccessResponse(requestId, result.result);
   }
@@ -11195,6 +11358,7 @@ export class AccountCoordinator extends DurableObject<Env> {
    */
   private handleHandoffCreate(auth: SpikeAuth, requestId: string, params: unknown): Response {
     const create = parseHandoffCreateParams(params);
+    let changed = false;
     const result = this.commit((): HandoffCreateResult => {
       this.assertNotRevoked(auth);
       this.provisionEnrollment(auth);
@@ -11252,9 +11416,39 @@ export class AccountCoordinator extends DurableObject<Env> {
         now,
         now,
       );
+      changed = true;
       this.bumpCounter('handoff_creates', 1);
       return { handoff: this.handoffRecord(this.readHandoffRequired(create.handoffId)) };
     });
+    if (changed) this.viewsChanged('handoffs');
+    return rpcSuccessResponse(requestId, result);
+  }
+
+  private handleHandoffList(auth: SpikeAuth, requestId: string, params: unknown): Response {
+    const ids = isRecord(params) ? params['ids'] : undefined;
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > HANDOFF_PAGE_SIZE ||
+      !ids.every((id): id is string => isBoundedId(id)) ||
+      new Set(ids).size !== ids.length
+    ) {
+      throw new RpcFailure('malformed-request', { reason: 'handoff-ids' });
+    }
+    this.assertNotRevoked(auth);
+    // Each account has its own database. The local journal can only list this enrollment's
+    // transfers. Preserve client order and avoid holding a page of checkpoint bodies in JS.
+    const summaries = new Map<string, HandoffListResult['handoffs'][number]>();
+    for (const row of this.ctx.storage.sql.exec<HandoffRow>(
+      `SELECT * FROM handoffs WHERE handoff_id IN (${ids.map(() => '?').join(',')})
+       AND (source_enrollment_id = ? OR target_enrollment_id = ?)`,
+      ...ids,
+      auth.enrollmentId,
+      auth.enrollmentId,
+    )) {
+      summaries.set(row.handoff_id, summarizeHandoff(this.handoffRecord(row)));
+    }
+    const result: HandoffListResult = { handoffs: ids.flatMap((id) => summaries.get(id) ?? []) };
     return rpcSuccessResponse(requestId, result);
   }
 
@@ -11280,6 +11474,7 @@ export class AccountCoordinator extends DurableObject<Env> {
    */
   private handleHandoffAdvance(auth: SpikeAuth, requestId: string, params: unknown): Response {
     const advance = parseHandoffAdvanceParams(params);
+    let changed = false;
     const result = this.commit((): HandoffAdvanceResult => {
       this.assertNotRevoked(auth);
       const row = this.readHandoffRequired(advance.handoffId);
@@ -11360,9 +11555,11 @@ export class AccountCoordinator extends DurableObject<Env> {
           advance.handoffId,
         );
       }
+      changed = true;
       this.bumpCounter('handoff_advances', 1);
       return { handoff: this.handoffRecord(this.readHandoffRequired(advance.handoffId)) };
     });
+    if (changed) this.viewsChanged('handoffs');
     return rpcSuccessResponse(requestId, result);
   }
 
@@ -11375,6 +11572,7 @@ export class AccountCoordinator extends DurableObject<Env> {
    */
   private handleHandoffCancel(auth: SpikeAuth, requestId: string, params: unknown): Response {
     const cancel = parseHandoffCancelParams(params);
+    let changed = false;
     const result = this.commit((): HandoffCancelResult => {
       this.assertNotRevoked(auth);
       const row = this.readHandoffRequired(cancel.handoffId);
@@ -11400,9 +11598,11 @@ export class AccountCoordinator extends DurableObject<Env> {
         Date.now(),
         cancel.handoffId,
       );
+      changed = true;
       this.bumpCounter('handoff_cancels', 1);
       return { handoff: this.handoffRecord(this.readHandoffRequired(cancel.handoffId)) };
     });
+    if (changed) this.viewsChanged('handoffs');
     return rpcSuccessResponse(requestId, result);
   }
 

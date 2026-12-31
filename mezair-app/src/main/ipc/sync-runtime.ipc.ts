@@ -40,6 +40,10 @@ import {
   exportAccountDataToFile,
   exportSyncDiagnostics,
   getMeshApprovals,
+  getMeshJobDetail,
+  onMeshViewsChanged,
+  meshDeviceRoster,
+  meshViewsLive,
   getMeshJob,
   getRuntimeStatus,
   onSessionExpiryChanged,
@@ -529,7 +533,9 @@ export function registerSyncRuntimeHandlers(): void {
 
   // BILL-05: re-check hosted access via session.describe (self-host backends
   // omit the field → returns null). Explicit user/panel trigger — unthrottled.
-  ipcMain.handle('sync-runtime:hosted-refresh', () => refreshHostedEntitlement());
+  ipcMain.handle('sync-runtime:hosted-refresh', (_event, focus?: unknown) =>
+    refreshHostedEntitlement(focus === true),
+  );
 
   // Fixed https://mezair.dev/account — never derived from user input or URLs.
   ipcMain.handle('sync-runtime:open-hosted-account', () => openHostedAccountPage());
@@ -762,7 +768,34 @@ export function registerSyncRuntimeHandlers(): void {
     );
   });
 
-  ipcMain.handle('sync-runtime:mesh-handoffs', () => listMeshHandoffs());
+  ipcMain.handle('sync-runtime:mesh-handoffs', (_event, before?: unknown, fresh?: unknown) => {
+    if (
+      before !== undefined &&
+      (typeof before !== 'number' || !Number.isSafeInteger(before) || before <= 0)
+    )
+      throw new Error('Invalid handoff page cursor.');
+    return listMeshHandoffs(before, fresh === true);
+  });
+  ipcMain.handle('sync-runtime:mesh-device-roster', (_event, fresh?: unknown) =>
+    meshDeviceRoster(fresh === true),
+  );
+  ipcMain.handle('sync-runtime:mesh-job-detail', (_event, payload: unknown) => {
+    if (
+      !isRecord(payload) ||
+      typeof payload['jobId'] !== 'string' ||
+      !payload['jobId'] ||
+      payload['jobId'].length > 128
+    )
+      throw new Error('Invalid job ID.');
+    return getMeshJobDetail(payload['jobId']);
+  });
+  ipcMain.handle('sync-runtime:mesh-views-live', meshViewsLive);
+  onMeshViewsChanged((change) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed())
+        win.webContents.send('sync-runtime:mesh-views-changed', change);
+    }
+  });
 
   ipcMain.handle('sync-runtime:session-mesh-state', (_event, payload: unknown) => {
     if (!isRecord(payload) || typeof payload['sessionId'] !== 'string') {
@@ -795,13 +828,17 @@ export function registerSyncRuntimeHandlers(): void {
   });
 
   // Attempt activity push channel: per-sender subscriptions scoped by
-  // attemptId; the sender's `destroyed` releases every held subscription.
+  // listener. Closing Settings cannot tear down a chat watching the same attempt.
   const attemptObservers = new Map<number, Map<string, () => void>>();
   ipcMain.handle('sync-runtime:attempt-observe', (event, payload: unknown) => {
-    if (!isRecord(payload) || typeof payload['attemptId'] !== 'string') {
-      throw new Error('attempt-observe requires an attemptId string');
+    if (
+      !isRecord(payload) ||
+      typeof payload['attemptId'] !== 'string' ||
+      typeof payload['observerId'] !== 'string'
+    ) {
+      throw new Error('attempt-observe requires an attemptId and observerId');
     }
-    const attemptId = payload['attemptId'];
+    const { attemptId, observerId } = payload;
     const sender = event.sender;
     let subs = attemptObservers.get(sender.id);
     if (subs === undefined) {
@@ -816,23 +853,27 @@ export function registerSyncRuntimeHandlers(): void {
     // Always resubscribe rather than skip when a key exists: the service
     // drops subscriptions on sign-out/backend disconnect, and a surviving
     // map entry would otherwise swallow re-observe requests silently.
-    subs.get(attemptId)?.();
+    subs.get(observerId)?.();
     subs.set(
-      attemptId,
-      observeAttemptActivity(attemptId, (item) => {
-        if (!sender.isDestroyed()) {
-          sender.send('sync-runtime:attempt-activity', attemptId, item);
-        }
-      }),
+      observerId,
+      observeAttemptActivity(
+        attemptId,
+        (item) => {
+          if (!sender.isDestroyed()) {
+            sender.send('sync-runtime:attempt-activity', observerId, item);
+          }
+        },
+        payload['replayOnly'] === true,
+      ),
     );
   });
 
   ipcMain.handle('sync-runtime:attempt-unobserve', (event, payload: unknown) => {
-    if (!isRecord(payload) || typeof payload['attemptId'] !== 'string') {
-      throw new Error('attempt-unobserve requires an attemptId string');
+    if (!isRecord(payload) || typeof payload['observerId'] !== 'string') {
+      throw new Error('attempt-unobserve requires an observerId string');
     }
     const subs = attemptObservers.get(event.sender.id);
-    subs?.get(payload['attemptId'])?.();
-    subs?.delete(payload['attemptId']);
+    subs?.get(payload['observerId'])?.();
+    subs?.delete(payload['observerId']);
   });
 }

@@ -17,7 +17,7 @@ export function ChatRunTargetSelect({
     | 'hostedAgentsEnabled'
     | 'devices'
     | 'meshHosts'
-  > & { localOnly: string | null; terminalPilot?: boolean };
+  > & { localOnly: string | null; terminalPilot?: boolean; checkDestinations?: () => void };
   disabled: boolean;
 }) {
   const worker = run.devices.some(
@@ -33,6 +33,10 @@ export function ChatRunTargetSelect({
         className="chat-run-target min-w-0 max-w-60 cursor-pointer rounded-md bg-bg-elevated px-1.5 py-1 text-text-primary focus:outline-none disabled:cursor-default"
         value={run.target}
         disabled={disabled || run.busy || run.record !== undefined}
+        onFocus={run.checkDestinations}
+        onPointerDown={(event) => {
+          if (event.currentTarget === document.activeElement) run.checkDestinations?.();
+        }}
         onChange={(event) => run.setTarget(event.target.value)}
         title={
           run.record

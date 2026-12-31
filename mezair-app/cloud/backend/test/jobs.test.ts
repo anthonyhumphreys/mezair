@@ -158,6 +158,74 @@ async function openSocket(authorization: string): Promise<WebSocket> {
   return socket;
 }
 
+describe('Mesh presentation reads', () => {
+  it('withholds the live capability on rollback, even for a current viewer', async () => {
+    const f = fixture('view-rollback');
+    await runInDurableObject(accountStub(f.accountId), (instance) => {
+      const coordinator = instance as unknown as { env: Env };
+      coordinator.env = { ...coordinator.env, MEZAIR_MESH_VIEW_HINTS: 'false' };
+    });
+    const upgrade = await SELF.fetch('https://spike.test/v1/connect', {
+      headers: {
+        Upgrade: 'websocket',
+        Authorization: f.sourceAuth,
+        'X-Mezair-Socket-Features': 'mesh.views-changed/1',
+      },
+    });
+    const socket = upgrade.webSocket!;
+    const hello = nextFrameOfType(socket, 'hello');
+    socket.accept();
+    try {
+      expect(await hello).not.toHaveProperty('meshViews');
+      const { job } = await createJob(f.sourceAuth);
+      expect((await getJob(f.sourceAuth, job.id)).job.id).toBe(job.id);
+    } finally {
+      socket.close();
+    }
+  });
+
+  it('coalesces lifecycle hints for opted-in viewers only and omits execution payloads', async () => {
+    const f = fixture('view-jobs');
+    const legacy = await openSocket(f.sourceAuth);
+    const upgrade = await SELF.fetch('https://spike.test/v1/connect', {
+      headers: {
+        Upgrade: 'websocket',
+        Authorization: f.sourceAuth,
+        'X-Mezair-Socket-Features': 'machine.routes-changed/1, mesh.views-changed/1',
+      },
+    });
+    const socket = upgrade.webSocket!;
+    const hello = nextFrameOfType(socket, 'hello');
+    socket.accept();
+    const oldFrames: string[] = [];
+    legacy.addEventListener('message', (event) => oldFrames.push(String(event.data)));
+    try {
+      expect(await hello).toMatchObject({
+        meshViews: { streamId: expect.any(String), revision: 0 },
+      });
+      const changed = nextFrameOfType(socket, 'mesh.views-changed');
+      const { job } = await createJob(f.sourceAuth);
+      const frame = await changed;
+      expect(frame).toMatchObject({ areas: ['jobs'], revision: 1 });
+      expect(JSON.stringify(frame)).not.toContain(job.id);
+      expect(oldFrames.join(' ')).not.toContain('mesh.views-changed');
+      const view = expectSuccess<JobGetResult>(
+        await postRpc('job.get', { jobId: job.id, view: 'status' }, f.sourceAuth),
+      );
+      expect(view).toMatchObject({ job: { id: job.id }, approvals: [], attempts: [] });
+      expect(view.job).not.toHaveProperty('sealedInputs');
+      const jobs = expectSuccess<JobListResult>(
+        await postRpc('job.list', { view: 'status' }, f.sourceAuth),
+      );
+      expect(jobs.jobs[0]).not.toHaveProperty('sealedInputs');
+      expect((await getJob(f.sourceAuth, job.id)).job.sealedInputs).toEqual(SEALED_INPUTS);
+    } finally {
+      socket.close();
+      legacy.close();
+    }
+  });
+});
+
 describe('attempt-only private worker relay', () => {
   it('pairs only the job source and current worker, resets on reconnect and ends on cancellation', async () => {
     const f = fixture('private-channel');

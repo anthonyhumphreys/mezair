@@ -111,6 +111,38 @@ beforeEach(() => {
 });
 
 describe('observeAttempt', () => {
+  it('shares a finished transcript without a socket, renewal or reconnect read', async () => {
+    rpcHandler = () => ({
+      events: [durableEvent(1, 'done', 1, 'activity', { kind: 'stdout', text: 'complete' })],
+      hasMore: false,
+    });
+    const first = vi.fn();
+    const second = vi.fn();
+    const stop = observeAttempt('done', first, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    const stopOther = observeAttempt('done', second, true);
+    expect(first).toHaveBeenCalledWith(expect.objectContaining({ text: 'complete' }));
+    expect(second).toHaveBeenCalledWith(expect.objectContaining({ text: 'complete' }));
+    meshObserverOnLive();
+    stop();
+    stopOther();
+    expect(sentFrames).toEqual([]);
+    expect(rpcCalls).toHaveLength(1);
+  });
+
+  it('stops a replay and any later pages immediately on account replacement', async () => {
+    rpcHandler = () => ({
+      events: [durableEvent(1, 'old', 1, 'activity', { kind: 'stdout', text: 'private' })],
+      hasMore: true,
+    });
+    const listener = vi.fn();
+    observeAttempt('old', listener);
+    meshObserverOnGone();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(listener).not.toHaveBeenCalled();
+    expect(rpcCalls).toHaveLength(1);
+  });
+
   it('sends a subscribe frame and delivers activity to the listener', async () => {
     const received: AttemptActivity[] = [];
     const stop = observeAttempt('att-1', (a) => received.push(a));

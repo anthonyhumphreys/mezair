@@ -543,6 +543,32 @@ describe('mesh worker opt-in', () => {
     }
   });
 
+  it('renews an idle worker every minute without metadata, job or environment reads over a day', async () => {
+    rpcHandler = (operation) => {
+      if (operation === 'worker.connect')
+        return {
+          workerIncarnation: 'idle',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
+      if (operation === 'job.list') return { jobs: [] };
+      return {};
+    };
+    await setMeshWorkerEnabled(true);
+    expect(rpcCalls.some((call) => call.operation === 'worker.capabilities.publish')).toBe(true);
+    rpcCalls.length = 0;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      for (let i = 1; i <= 24 * 120; i++) {
+        vi.setSystemTime(start + i * 30_000);
+        await meshWorkerHeartbeatForTests();
+      }
+      expect(rpcCalls.map((call) => call.operation)).toEqual(Array(1440).fill('worker.connect'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retries a failed capability publication while reusing its live lease', async () => {
     let failCapabilities = true;
     rpcHandler = (operation) => {
@@ -1187,6 +1213,80 @@ describe('remote approval wait (SESSION-02)', () => {
       .get('att-approval') as { journal_json: string };
     expect(row.journal_json).toContain('approval-requested');
     expect(row.journal_json).toContain('approval-approved');
+  });
+
+  it('keeps a wake during the first read, then checks for a decision before any resend', async () => {
+    insertAttempt();
+    let reads = 0;
+    rpcHandler = (op) => {
+      if (op !== 'approval.get') return { job: { state: 'running' } };
+      if (++reads === 1) {
+        notifyMeshWorkerAttemptEvent('att-approval');
+        return { approvals: [], jobState: 'running' };
+      }
+      return {
+        approvals: [
+          {
+            id: 'ap-late',
+            jobId: 'job-approval',
+            attemptId: 'att-approval',
+            generation: 1,
+            actionDigest: 'digest-1',
+            state: 'approved',
+          },
+        ],
+        jobState: 'running',
+      };
+    };
+    await expect(
+      requestApprovalForTests(
+        makeJob('job-approval'),
+        { ...makeAttempt('job-approval'), id: 'att-approval' },
+        'digest-1',
+        500,
+        150,
+      ),
+    ).resolves.toBe('approved');
+    expect(
+      sentFrames.filter((frame) => (frame as { streamId: string }).streamId === 'control'),
+    ).toHaveLength(1);
+    expect(reads).toBe(2);
+    expect(rpcCalls.filter((call) => call.operation === 'job.get')).toHaveLength(0);
+  });
+
+  it('does not accept an old generation or an approval for a different attempt', async () => {
+    insertAttempt();
+    rpcHandler = (op) =>
+      op === 'approval.get'
+        ? {
+            jobState: 'failed',
+            approvals: [
+              {
+                jobId: 'job-approval',
+                attemptId: 'att-old',
+                generation: 1,
+                actionDigest: 'digest-1',
+                state: 'approved',
+              },
+              {
+                jobId: 'job-approval',
+                attemptId: 'att-approval',
+                generation: 2,
+                actionDigest: 'digest-1',
+                state: 'approved',
+              },
+            ],
+          }
+        : { job: { state: 'failed' } };
+    await expect(
+      requestApprovalForTests(
+        makeJob('job-approval'),
+        { ...makeAttempt('job-approval'), id: 'att-approval' },
+        'digest-1',
+        5,
+        100,
+      ),
+    ).resolves.toBe('denied');
   });
 
   it('uses a scoped push event to wake the durable approval read before its fallback', async () => {
@@ -3235,6 +3335,10 @@ describe('code-task executor (FLOW-01)', () => {
                 approvals: [
                   {
                     id: 'approved-bootstrap',
+                    jobId: job.id,
+                    attemptId: 'att-job-bootstrap',
+                    generation: 1,
+                    sealedDetails: request.sealedDetails,
                     actionDigest: request.actionDigest,
                     state: 'approved',
                   },

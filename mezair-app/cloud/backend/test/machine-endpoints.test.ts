@@ -516,8 +516,8 @@ describe('managed machine endpoint broker', () => {
     expect(await unrelated.json()).toMatchObject({ allocations: [{ state: 'ready' }] });
   });
 
-  it('releases a ready allocation through the real SQLite claim and Cloudflare cleanup', async () => {
-    env.MEZAIR_MESH_MANAGED_ENDPOINTS = 'false';
+  it.each(['false', 'true'])('releases a ready allocation through SQLite and provider cleanup (enabled=%s)', async (enabled) => {
+    env.MEZAIR_MESH_MANAGED_ENDPOINTS = enabled;
     env.CLOUDFLARE_TUNNEL_ACCOUNT_ID = 'test-cloudflare-account';
     env.CLOUDFLARE_TUNNEL_ZONE_ID = 'test-cloudflare-zone';
     env.CLOUDFLARE_TUNNEL_API_TOKEN = 'test-cloudflare-token-value';
@@ -527,9 +527,13 @@ describe('managed machine endpoint broker', () => {
     const hostname = 'host-0123456789abcdef01234567.mesh.example.test';
     const tunnelName = 'mezair-host-0123456789abcdef01234567-g1';
     const providerRequests: string[] = [];
+    let tokenStatus = 503;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input.toString());
       const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.pathname.endsWith(`/cfd_tunnel/${tunnelId}/token`)) {
+        return Response.json({ success: false }, { status: tokenStatus });
+      }
       providerRequests.push(`${method} ${url.pathname}`);
       if (method === 'GET' && url.pathname.endsWith('/cfd_tunnel')) {
         return Response.json({
@@ -590,12 +594,15 @@ describe('managed machine endpoint broker', () => {
       );
     });
 
-    const released = await machineRequest('/internal/release', {
-      accountId,
-      machineId: hostMachineId,
-      endpointGeneration,
-      allocationGeneration: 1,
-    }, isolatedStub);
+    const claim = { accountId, machineId: hostMachineId, endpointGeneration, allocationGeneration: 1 };
+    if (enabled === 'true') {
+      expect((await machineRequest('/internal/connector-token', claim, isolatedStub)).status).toBe(503);
+      tokenStatus = 404;
+      const missing = await machineRequest('/internal/connector-token', claim, isolatedStub);
+      expect(missing.status).toBe(410);
+      expect(await missing.json()).toEqual({ error: { code: 'tunnel-gone' } });
+    }
+    const released = await machineRequest('/internal/release', claim, isolatedStub);
 
     expect(released.status).toBe(200);
     expect(await released.json()).toMatchObject({ allocation: { state: 'unallocated', allocationGeneration: 1 } });

@@ -641,16 +641,17 @@ export async function startManagedEndpointForHost(input: {
       },
       body: JSON.stringify({ endpointGeneration: input.endpointGeneration, allocationGeneration }),
     });
-    releaseOnFailure = credentialResponse.status < 500 &&
-      credentialResponse.status !== 408 && credentialResponse.status !== 429;
-    const credentialPayload = await credentialResponse.json().catch(() => null) as {
+    if (!credentialResponse.ok) {
+      const { status } = credentialResponse;
+      releaseOnFailure = status < 500 && status !== 408 && status !== 429;
+      throw new Error('connector credential unavailable');
+    }
+    // A dropped response can still have successful headers.
+    const credentialPayload = await credentialResponse.json() as {
       connectorToken?: unknown;
     } | null;
-    if (
-      !credentialResponse.ok ||
-      typeof credentialPayload?.connectorToken !== 'string' ||
-      credentialPayload.connectorToken.length < 40
-    ) {
+    releaseOnFailure = true;
+    if (typeof credentialPayload?.connectorToken !== 'string' || credentialPayload.connectorToken.length < 40) {
       throw new Error('connector credential unavailable');
     }
     clearManagedPresenceHeartbeat();

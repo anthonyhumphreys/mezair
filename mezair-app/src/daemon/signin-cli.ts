@@ -203,7 +203,12 @@ function failureMessage(error: unknown): string {
     case 'account-not-admitted':
       return '[mezair-daemon] This account needs approval for hosted Mezair. Sign in with an approved account or contact your administrator.';
     case 'device-limit':
-      return '[mezair-daemon] Account device limit reached. On the selected backend, revoke an unused device under Account → Devices on the web or Settings → Sync & Mesh → Enrolled devices on Desktop. Rerun sign-in with the same flags and enter the new code.';
+      return [
+        '[mezair-daemon] Account device limit reached. On the selected backend, revoke an unused device.',
+        'For Mezair production, open Account → Devices on the web.',
+        'For staging or a custom backend, open Settings → Sync & Mesh → Enrolled devices in Mezair Desktop connected to that service.',
+        'Rerun sign-in with the same flags and enter the new code.',
+      ].join('\n');
     case 'invalid-proof':
     case 'invalid_grant':
       return '[mezair-daemon] Mezair could not verify this sign-in. Start a new sign-in and use the new code.';

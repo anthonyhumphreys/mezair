@@ -139,8 +139,10 @@ try {
   assert.match(limited.stdout, /FIRST-CODE/);
   assert.match(
     limited.stderr,
-    /device limit.*selected backend.*revoke an unused device.*same flags.*new code/i,
+    /device limit.*selected backend.*revoke an unused device.*same flags.*new code/is,
   );
+  assert.match(limited.stderr, /production.*Account → Devices/i);
+  assert.match(limited.stderr, /staging.*custom.*Enrolled devices.*connected to that service/i);
   assert.doesNotMatch(limited.stdout + limited.stderr, /private-/);
   assert.equal(existsSync(sessionPath), false);
   assert.equal(status().meshWorker.enabled, false);

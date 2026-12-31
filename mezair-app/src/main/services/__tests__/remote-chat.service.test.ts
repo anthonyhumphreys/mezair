@@ -1702,7 +1702,7 @@ describe('remote chat controller', () => {
     },
   );
 
-  it.each(['same drain', 'later report'])(
+  it.each(['same drain', 'later report', 'stale preparation report'])(
     'keeps the first confirmation when another read crosses 60 seconds (%s)',
     async (otherRead) => {
       vi.useFakeTimers();
@@ -1712,12 +1712,19 @@ describe('remote chat controller', () => {
       const jobId = 'just-before-cutoff';
       const reads: string[] = [];
       const held = Promise.withResolvers<void>();
-      let slow = otherRead === 'same drain';
+      let slow = otherRead !== 'later report';
       configureRemoteChatContext(() => ({
         ...context,
         hasHealthyHostPush: () => true,
         readHostJob: async (target, id) => {
           reads.push(id);
+          if (otherRead === 'stale preparation report' && id === 'prep-job-1') {
+            remoteChatOnHostEvent({
+              eventKind: 'attempt.reported',
+              enrollmentId: input.targetEnrollmentId,
+              jobId: id,
+            });
+          }
           if (id === other && slow) await held.promise;
           return chatJob(target, id, id === other ? 'running' : 'completed');
         },
@@ -1748,7 +1755,8 @@ describe('remote chat controller', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(getRemoteChat(chat.id)?.state).toBe('completed');
       expect(reads.filter((id) => id === jobId)).toHaveLength(1);
-      expect(reads.filter((id) => id === other)).toHaveLength(otherRead === 'same drain' ? 1 : 2);
+      expect(reads.filter((id) => id === 'prep-job-1')).toHaveLength(1);
+      expect(reads.filter((id) => id === other)).toHaveLength(otherRead === 'later report' ? 2 : 1);
       expect(vi.getTimerCount()).toBe(0);
     },
   );

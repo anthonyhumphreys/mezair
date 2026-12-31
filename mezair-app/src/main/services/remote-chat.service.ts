@@ -2008,6 +2008,8 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
   if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
   if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
     return;
+  // A queued report for the previous job cannot consume this job's confirmation.
+  fallbackReads.delete(id);
   if (chat.target === 'mezair-hosted-cloud') {
     if (!(await advanceHostedChat(chat))) return;
   } else if (turnFinished(chat)) {
@@ -2384,7 +2386,6 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
   for (const row of rows()) {
     if (batch !== 'all' && !batch.has(row.id)) continue;
     const previous = fallbackReads.get(row.id);
-    fallbackReads.delete(row.id);
     try {
       await tickChat(row.id, batch === 'all' ? undefined : batch.get(row.id));
     } catch (error) {

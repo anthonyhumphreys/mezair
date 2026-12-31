@@ -4621,6 +4621,13 @@ export async function attestDeviceAccessToken(
   }
 }
 
+/** Drop discovery results that crossed a lock, sign-out or backend change. */
+export function meshDiscoveryScopeKey(): string | null {
+  if (syncCredentialIssue()) return null;
+  const session = companionAdvertisementScopeKey();
+  return session === null ? null : JSON.stringify([session, credentialStorageGeneration]);
+}
+
 /**
  * MOB-01: publishes this host's companion endpoints/capabilities to the
  * account object. Best-effort presence metadata; callers tolerate failure

@@ -55,6 +55,7 @@ vi.mock('electron', () => ({
 import {
   bindLocalEntities,
   companionAdvertisementScopeKey,
+  meshDiscoveryScopeKey,
   publishCompanionAdvertisement,
   deviceVerificationCode,
   enableSync,
@@ -3146,10 +3147,12 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       const activePool = pools.at(-1);
       expect(activePool).toBeDefined();
       const scope = companionAdvertisementScopeKey();
+      expect(meshDiscoveryScopeKey()).not.toBeNull();
       expect(scope).not.toBeNull();
       const pending = signOutSync();
       expect(getRuntimeStatus().auth.state).toBe('signed-in');
       expect(companionAdvertisementScopeKey()).toBeNull();
+      expect(meshDiscoveryScopeKey()).toBeNull();
       const before = backend.calls.length;
       await expect(
         publishCompanionAdvertisement({ endpoints: [], capabilities: [] }, scope!),

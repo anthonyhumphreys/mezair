@@ -499,7 +499,10 @@ async function prepareProposal(
   input: ChatDelegationInput,
   signal?: AbortSignal,
 ): Promise<PreparedProposal | null> {
-  const capabilities = await discoverDelegationCapabilities(ctx);
+  // Only an explicit local ID can skip the trusted roster. Names and remote
+  // IDs still require discovery, placement checks and the approval fence.
+  const localOnly = input.tasks.every((task) => task.destinationId === 'local');
+  const capabilities = await discoverDelegationCapabilities(ctx, localOnly ? 'local' : 'all');
   const sourceSession = getCodexSession(ctx.sessionId);
   if (!sourceSession || signal?.aborted) return null;
   const names: Record<string, string> = {};

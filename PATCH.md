@@ -1203,6 +1203,10 @@ Keep requested approval profiles separate from temporary Plan clamps and from
 provider-confirmed access. Apply effective changes only after acknowledgement;
 rejected controls retain the prior effective authority. The composer identifies
 the next-turn selection separately from confirmed provider access.
+Proposals that target only the explicit local ID skip fleet, cloud and account
+reads. Local discovery stays usable when Sync cannot refresh. Named targets
+and remote IDs still need the trusted roster and the original approval checks.
+Discard discovery results that cross a change of account or credential storage.
 Local-only proposals in workspace-auto and full-access start directly after
 live scope checks. Native Accept Edits and Auto Review also allow local workers
 preserving that profile or running strictly read-only. Other modes and remote

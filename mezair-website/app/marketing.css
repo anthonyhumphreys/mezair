@@ -1,10 +1,12 @@
-/* The public marketing pages share one palette, independent of the docs theme. */
+/* The public marketing pages (.cine) share one palette, independent of the reading theme.
+   .chrome applies the same palette to the masthead, orange title band and footer that
+   docs, account and shared items place around their light or dark reading area. */
 html:has(.cine) {
   color-scheme: dark;
   background: oklch(0.16 0.02 57);
 }
 
-.cine, .cine ~ [data-initial-consent] {
+.cine, .chrome, .cine ~ [data-initial-consent] {
   --background: 0.16 0.02 57;
   --foreground: 0.976 0.009 65;
   --muted: 0.23 0.02 57;
@@ -22,6 +24,10 @@ html:has(.cine) {
   color-scheme: dark;
 }
 
+.cine, .chrome {
+  font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+}
+
 .cine {
   --band: clamp(5rem, 11vw, 10rem);
   --artifact-bg: 0.168 0.033 266;
@@ -37,9 +43,9 @@ html:has(.cine) {
   font-variation-settings: normal;
 }
 
-.cine ::selection { background: var(--paper); color: var(--ink); }
-.cine :focus-visible { outline: 3px solid oklch(var(--ring)); outline-offset: 4px; }
-.cine .orange {
+:is(.cine, .chrome) ::selection { background: var(--paper); color: var(--ink); }
+:is(.cine, .chrome) :focus-visible { outline: 3px solid oklch(var(--ring)); outline-offset: 4px; }
+:is(.cine, .chrome) .orange {
   --ring: var(--background);
   --line: oklch(var(--background) / 0.25);
   --dim: oklch(var(--background) / 0.84);
@@ -47,7 +53,7 @@ html:has(.cine) {
   color: var(--ink);
   color-scheme: light;
 }
-.cine .wrap { width: min(100% - 2.5rem, 82rem); margin-inline: auto; }
+:is(.cine, .chrome) .wrap { width: min(100% - 2.5rem, 82rem); margin-inline: auto; }
 .cine .band { padding-block: var(--band); }
 .cine .cost { padding-bottom: var(--band); }
 .cine .split {
@@ -57,19 +63,22 @@ html:has(.cine) {
   align-items: center;
 }
 
-.cine .masthead, .cine .brand, .cine .desktop-links {
+:is(.cine, .chrome) .masthead, :is(.cine, .chrome) .brand, :is(.cine, .chrome) .desktop-links {
   display: flex;
   align-items: center;
 }
-.cine .masthead { position: relative; z-index: 2; min-height: 4.5rem; justify-content: space-between; gap: 1.5rem; }
-.cine .brand { gap: 0.6rem; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
-.cine .brand svg { width: 2.8rem; }
-.cine .desktop-links { gap: clamp(1.1rem, 2vw, 1.75rem); font-size: 0.95rem; }
-.cine nav a { display: flex; align-items: center; min-height: 2.75rem; }
-.cine :is(nav, .tools) a:is(:hover, [aria-current]) { text-decoration: underline; text-underline-offset: 5px; }
-.cine .mobile-links { display: none; }
-.cine .menu-trigger { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; }
-.cine .menu-panel {
+:is(.cine, .chrome) .masthead { position: relative; z-index: 2; min-height: 4.5rem; justify-content: space-between; gap: 1.5rem; }
+:is(.cine, .chrome) .brand { gap: 0.6rem; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
+:is(.cine, .chrome) .brand svg { width: 2.8rem; }
+:is(.cine, .chrome) .desktop-links { gap: clamp(1.1rem, 2vw, 1.75rem); font-size: 0.95rem; }
+:is(.cine, .chrome) nav a { display: flex; align-items: center; min-height: 2.75rem; }
+:is(.cine, .chrome) :is(nav, .tools) a:is(:hover, [aria-current]) { text-decoration: underline; text-underline-offset: 5px; }
+:is(.cine, .chrome) .mobile-links { display: none; }
+:is(.cine, .chrome) .menu-trigger { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; }
+:is(.cine, .chrome) .masthead-actions { display: flex; align-items: center; gap: 0.5rem; }
+.chrome .theme-toggle { color: var(--ink); }
+.chrome .theme-toggle:hover { background: oklch(var(--background) / 0.12); color: var(--ink); }
+:is(.cine, .chrome) .menu-panel {
   position: absolute;
   top: 3.25rem;
   right: 0;
@@ -82,7 +91,7 @@ html:has(.cine) {
   padding: 1rem 1.5rem;
   border-radius: 1rem;
 }
-.cine .waitlist {
+:is(.cine, .chrome) .waitlist {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -94,43 +103,49 @@ html:has(.cine) {
   background: var(--orange);
   transition: background 150ms;
 }
-.cine .waitlist:hover { background: var(--paper); }
-.cine .orange .waitlist { background: var(--ink); color: var(--paper); }
-.cine .orange .waitlist:hover { background: oklch(0.29 0.046 54); }
-.cine .masthead .waitlist { min-height: 2.75rem; padding-inline: 1.1rem; font-size: 0.95rem; white-space: nowrap; }
-.cine .actions, .cine .link-row { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; align-items: center; }
-.cine .fine { flex-basis: 100%; font-size: 0.9rem; color: var(--dim); }
+:is(.cine, .chrome) .waitlist:hover { background: var(--paper); }
+:is(.cine, .chrome) .orange .waitlist { background: var(--ink); color: var(--paper); }
+:is(.cine, .chrome) .orange .waitlist:hover { background: oklch(0.29 0.046 54); }
+:is(.cine, .chrome) .masthead .waitlist { min-height: 2.75rem; padding-inline: 1.1rem; font-size: 0.95rem; white-space: nowrap; }
+:is(.cine, .chrome) .actions, :is(.cine, .chrome) .link-row { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; align-items: center; }
+:is(.cine, .chrome) .fine { flex-basis: 100%; font-size: 0.9rem; color: var(--dim); }
 .cine .link-row { margin-top: 1.25rem; gap: 0.35rem 1.5rem; }
-.cine .text-link, .cine .providers a {
+:is(.cine, .chrome) .text-link, .cine .providers a {
   font-weight: 550;
   text-decoration: underline;
   text-underline-offset: 5px;
   text-decoration-thickness: 1px;
 }
-.cine .text-link { display: inline-flex; align-items: center; min-height: 2.75rem; }
-.cine .text-link:hover, .cine .providers a:hover { text-decoration-thickness: 2px; }
+:is(.cine, .chrome) .text-link { display: inline-flex; align-items: center; min-height: 2.75rem; }
+:is(.cine, .chrome) .text-link:hover, .cine .providers a:hover { text-decoration-thickness: 2px; }
 
-.cine main :is(h1,h2) {
+.cine main :is(h1,h2), .chrome .hero h1 {
   font-weight: 800;
   font-size: clamp(2.6rem, 6.6vw, 6rem);
   letter-spacing: -0.022em;
   line-height: 0.94;
   text-wrap: balance;
 }
-.cine .hero { position: relative; overflow: hidden; padding-block: clamp(2rem, 4vw, 3.5rem) clamp(4rem, 8vw, 8rem); }
-.cine .hero .wrap { position: relative; }
-.cine .hero h1 { font-size: clamp(2.85rem, 8.7vw, 8.5rem); }
-.cine .giant { position: absolute; width: min(74vw, 70rem); right: -9vw; top: 4.5rem; color: oklch(0.702 0.176 51); }
-.cine .hero-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 2rem 4rem; margin-top: 2.5rem; }
-.cine .lead { font-size: clamp(1.25rem, 1.9vw, 1.65rem); line-height: 1.32; max-width: 32ch; font-weight: 450; text-wrap: pretty; }
+:is(.cine, .chrome) .hero { position: relative; overflow: hidden; padding-block: clamp(2rem, 4vw, 3.5rem) clamp(4rem, 8vw, 8rem); }
+:is(.cine, .chrome) .hero .wrap { position: relative; }
+:is(.cine, .chrome) .hero h1 { font-size: clamp(2.85rem, 8.7vw, 8.5rem); }
+:is(.cine, .chrome) .giant { position: absolute; width: min(74vw, 70rem); right: -9vw; top: 4.5rem; color: oklch(0.702 0.176 51); }
+:is(.cine, .chrome) .hero-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 2rem 4rem; margin-top: 2.5rem; }
+:is(.cine, .chrome) .lead { font-size: clamp(1.25rem, 1.9vw, 1.65rem); line-height: 1.32; max-width: 32ch; font-weight: 450; text-wrap: pretty; }
 .cine h2 + .lead { margin-top: 2rem; }
 .cine .detail { font-size: 1.125rem; color: var(--dim); margin-block: 1.5rem; max-width: 58ch; }
-.cine .hero .actions { max-width: 21rem; }
+:is(.cine, .chrome) .hero .actions { max-width: 21rem; }
 .cine .providers { color: var(--dim); text-wrap: pretty; }
 .cine .providers a { color: var(--paper); }
 .cine .points { margin-block: 2rem 1rem; font-size: 1.1rem; }
 .cine .points li { border-top: 1px solid var(--line); padding-block: 1rem; }
 .cine .companion { width: min(100%, 22rem); margin-inline: auto; border-radius: 2rem; overflow: hidden; }
+
+/* Reading pages: a shorter title band, with search on the orange. */
+.chrome .hero.compact { padding-bottom: clamp(3rem, 5vw, 5rem); }
+.chrome .hero.compact h1 { font-size: clamp(2.85rem, 7.4vw, 7rem); }
+.chrome .hero-search { width: min(100%, 30rem); }
+.chrome .hero-search > button { min-height: 3.5rem; font-size: 1.0625rem; border-radius: 0.6rem; }
 
 /* --- Homepage wall --------------------------------------------------------------
    The headline, copy and wall share one unit so they keep clear of each other at
@@ -235,6 +250,8 @@ html:has(.cine) {
 .cine .rates dd, .cine .plan { color: var(--dim); }
 .cine .rates dt, .cine .rates dd:last-child { color: var(--paper); font-weight: 650; font-size: 1.25rem; }
 .cine .rates dd:last-child { text-align: right; }
+.cine .rates.notice > div { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.cine .rates.notice dd { max-width: 62ch; color: var(--dim); font-size: 1.125rem; font-weight: 400; text-align: left; }
 .cine .close { text-align: center; padding-block: clamp(5rem, 10vw, 9rem); }
 .cine .closing-mark { width: min(60vw, 24rem); margin-bottom: 2.5rem; }
 .cine .close h2 { font-size: clamp(3rem, 10vw, 9.5rem); }
@@ -259,25 +276,25 @@ html:has(.cine) {
 .cine .evidence { padding: clamp(1.5rem, 4vw, 4rem); background: var(--paper); color: var(--ink); border-radius: 1rem; }
 .cine .evidence h3 { font-size: clamp(1.7rem, 3vw, 2.5rem); font-weight: 700; line-height: 1.1; margin-block: 2rem; }
 .cine .evidence dt { font-weight: 650; margin-top: 1.5rem; }
-.cine footer .font-display { font-weight: 700; font-size: 1.2rem; font-family: inherit; font-variation-settings: normal; }
-.cine footer .page-shell { width: min(100% - 2.5rem, 82rem); padding-inline: 0; max-width: none; }
-.cine footer nav a { min-height: 1.8rem; font-size: 1rem; }
+:is(.cine, .chrome) footer .font-display { font-weight: 700; font-size: 1.2rem; font-family: inherit; font-variation-settings: normal; }
+:is(.cine, .chrome) footer .page-shell { width: min(100% - 2.5rem, 82rem); padding-inline: 0; max-width: none; }
+:is(.cine, .chrome) footer nav a { min-height: 1.8rem; font-size: 1rem; }
 
 @media (max-width: 950px) {
-  .cine .desktop-links { display: none; }
-  .cine .mobile-links { display: block; }
-  .cine .masthead { gap: 0.5rem; }
-  .cine .masthead .waitlist { margin-left: auto; }
+  :is(.cine, .chrome) .desktop-links { display: none; }
+  :is(.cine, .chrome) .mobile-links { display: block; }
+  :is(.cine, .chrome) .masthead { gap: 0.5rem; }
+  :is(.cine, .chrome) .masthead-actions { margin-left: auto; }
 }
 @media (max-width: 800px) {
-  .cine .split, .cine .showcase, .cine .rates > div, .cine .plan { grid-template-columns: minmax(0, 1fr); }
+  .cine .split, .cine .showcase, .cine .rates > div, .cine .rates.notice > div, .cine .plan { grid-template-columns: minmax(0, 1fr); }
   .cine .rates dd:last-child { text-align: left; }
   .cine .plan { gap: 1rem; }
   .cine .preview { order: -1; top: 0; z-index: 1; max-height: 36svh; width: 100%; }
   .cine .showcase button { scroll-margin-top: 39svh; }
   .cine .showcase { margin-top: 2rem; }
   .cine .showcase ul { padding-bottom: 1rem; }
-  .cine .giant { right: -13vw; width: 90vw; }
+  :is(.cine, .chrome) .giant { right: -13vw; width: 90vw; }
 }
 /* Phones get their own wall under the buttons: two columns, off both edges, into the black. */
 @media (max-width: 800px) {
@@ -317,16 +334,19 @@ html:has(.cine) {
   .cine .ride-steps { display: none; }
 }
 @media (max-width: 767px) {
-  .cine footer > .page-shell { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 2rem 1rem; }
-  .cine footer nav a { font-size: 0.9375rem; }
-  .cine footer .page-shell.flex { align-items: flex-start; }
+  :is(.cine, .chrome) footer > .page-shell { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 2rem 1rem; }
+  :is(.cine, .chrome) footer nav a { font-size: 0.9375rem; }
+  :is(.cine, .chrome) footer .page-shell.flex { align-items: flex-start; }
   .cine .tools { columns: 2; column-gap: 1rem; font-size: 1rem; }
   .cine .tools a { min-height: 2.75rem; }
 }
+@media (max-width: 480px) {
+  .chrome .wide-only { display: none; }
+}
 @media (max-width: 400px) {
-  .cine .masthead .waitlist { font-size: 0.875rem; padding-inline: 0.75rem; }
-  .cine .brand { font-size: 1rem; gap: 0.3rem; }
-  .cine .brand svg { width: 2.2rem; }
+  :is(.cine, .chrome) .masthead .waitlist { font-size: 0.875rem; padding-inline: 0.75rem; }
+  :is(.cine, .chrome) .brand { font-size: 1rem; gap: 0.3rem; }
+  :is(.cine, .chrome) .brand svg { width: 2.2rem; }
 }
 /* Leave the first consent choice in flow. Reopening preferences still floats it. */
 .cine ~ [data-initial-consent] {

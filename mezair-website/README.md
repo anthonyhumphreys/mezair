@@ -39,18 +39,64 @@ token and regional ingestion host, never a personal API key. Missing configurati
 disables analytics and its consent controls.
 
 The site asks before initializing PostHog. Visitors can decline or change their
-choice through **Analytics preferences** in the footer. Do Not Track and Global
-Privacy Control suppress collection. The SDK keeps identifiers in memory, creates
-no person profiles, and disables autocapture, replay, surveys, performance capture,
-and remote feature configuration.
+choice through **Analytics preferences** in the footer, and `/privacy` explains what
+is collected. Do Not Track and Global Privacy Control suppress collection. A choice
+lasts 180 days. Bump `CONSENT_VERSION` in `lib/analytics-policy.ts`, and update
+`/privacy`, whenever the site starts collecting something new: that asks everyone
+who accepted again, while refusals carry over.
 
-Only public-page `$pageview` events and `download_clicked` events are sent, with
-`surface=website`. Downloads include only a fixed platform label. Account, auth,
-artifact shares, and local review pages are excluded. Queries, fragments,
-referrers, titles, and arbitrary SDK properties are removed before transmission.
-These counts cover consenting visits, not unique people or successful installs.
+PostHog keeps this project's events for 12 months. That setting also covers Mezair
+Desktop events. If it changes, update `/privacy` to match.
 
-Run `pnpm test:analytics` for URL exclusion checks. Desktop event names and setup
+With consent, PostHog keeps a random ID in `localStorage` (no cookies) so returning
+visits can be recognised. Declining deletes it. There are no person profiles, and
+autocapture, replay, heatmaps, surveys, exception capture and remote configuration
+stay off.
+
+`lib/analytics-policy.ts` lists every event and the only properties each may carry.
+Everything else, including what the SDK adds, is removed before transmission.
+
+| Event | Properties | Sent when |
+| --- | --- | --- |
+| `$pageview`, `$pageleave` | time on page, scroll depth | A public page opens or closes |
+| `$web_vitals` | LCP, INP, CLS, FCP | The browser reports them |
+| `download_clicked` | `platform`, `location` | A release link is clicked |
+| `waitlist_clicked` | `location` | A waitlist button is clicked |
+| `waitlist_completed` | none | Someone returns signed in from the waitlist in the same tab, including existing users |
+| `outbound_clicked` | `destination` (host only), `location` | Any other external link is clicked |
+| `feature_selected`, `mesh_chapter_selected`, `plan_expanded`, `faq_opened` | `item`, `location` | The control is opened |
+| `docs_search_performed` | `query` or `query_withheld`, `results` | A search settles |
+| `docs_search_result_opened` | the above, `rank`, `result` | A result is chosen |
+| `code_copied` | `kind`, `language` | A docs copy button is used |
+| `docs_not_found` | none | A docs address has no page |
+
+Every event also carries the clean page URL, `content_group`, referring site, UTM
+labels, browser and OS names, device type, window size, language and time zone.
+Search terms that look like emails, URLs, keys or long numbers are withheld.
+Account, auth, artifact shares, Compliance and local review pages are excluded;
+`waitlist_completed` reports `/waitlist`, not the account page.
+
+To track another control, add its event to the allowlist, then set
+`data-analytics-event` and a fixed `data-analytics-item` on it.
+
+In the PostHog project, turn on **Discard client IP data**. The site also sends a
+placeholder address and disables GeoIP.
+
+### Dashboards
+
+`pnpm posthog:dashboards` lists four dashboards: traffic, downloads and waitlist,
+docs, and engagement and speed. To create or update them:
+
+```bash
+POSTHOG_PROJECT_ID=... POSTHOG_PERSONAL_API_KEY=... pnpm posthog:dashboards --apply
+```
+
+The personal key needs dashboard and insight read/write scopes. Keep it out of the
+site's env files. Counts cover consenting visitors, not everyone, and a download
+click is not an install.
+
+Run `pnpm test:analytics` to check exclusions, allowlists, consent and that the
+dashboards only use data the site sends. Desktop event names and setup
 are documented in `../mezair-app/docs/analytics.md`.
 
 ## Documentation

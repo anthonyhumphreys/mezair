@@ -34,6 +34,7 @@ const columns = [
 
 export function SiteFooter({ showAnalyticsPreferences = true }: { showAnalyticsPreferences?: boolean }) {
   return (
+    <div className="chrome">
     <footer className="border-t bg-background">
       <div className="page-shell grid gap-12 py-14 md:grid-cols-[1.4fr_repeat(3,minmax(0,1fr))]">
         <div className="max-w-xs">
@@ -67,6 +68,7 @@ export function SiteFooter({ showAnalyticsPreferences = true }: { showAnalyticsP
       <div className="border-t">
         <div className="page-shell flex flex-col gap-2 py-5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <p>MIT licensed. © {new Date().getFullYear()} Anthony Humphreys.</p>
+          <Link href="/privacy" className="hover:text-foreground">Privacy</Link>
           {showAnalyticsPreferences && <AnalyticsPreferencesButton />}
           <Link href={githubRepositoryUrl} className="hover:text-foreground">
             Source on GitHub
@@ -74,5 +76,6 @@ export function SiteFooter({ showAnalyticsPreferences = true }: { showAnalyticsP
         </div>
       </div>
     </footer>
+    </div>
   );
 }

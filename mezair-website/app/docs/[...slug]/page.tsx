@@ -44,11 +44,11 @@ export default async function DocPage({ params }: { params: Promise<{ slug: stri
 
   return (
     <div className="min-h-screen bg-background">
-      <SiteHeader active="docs" />
+      <SiteHeader active="/docs" reading />
       <DocCodeCopy />
-      <div className="mx-auto grid max-w-[90rem] grid-cols-1 gap-10 px-5 py-10 sm:px-8 lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[16rem_minmax(0,47rem)_12rem] xl:gap-14">
+      <div className="site-wrap grid grid-cols-1 gap-10 py-10 lg:grid-cols-[15rem_minmax(0,1fr)] lg:py-14 xl:grid-cols-[15rem_minmax(0,47rem)_minmax(0,1fr)] xl:gap-14">
         <aside className="hidden lg:block">
-          <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pb-6 pr-2">
+          <div className="sticky top-6 max-h-[calc(100vh-3rem)] overflow-y-auto pb-6 pr-2">
             <DocsSearch docs={toSearchItems(docs)} />
             <div className="mt-6">
               <DocsNav docs={docs} activeSlug={activeSlug} productId={doc.productId} />
@@ -56,7 +56,7 @@ export default async function DocPage({ params }: { params: Promise<{ slug: stri
           </div>
         </aside>
 
-        <main id="main-content" className={`min-w-0 ${productLandingId ? "xl:col-span-2 xl:max-w-[56rem]" : ""}`}>
+        <main id="main-content" className={`min-w-0 ${productLandingId ? "xl:col-span-2 xl:max-w-none" : ""}`}>
           <div className="mb-5 lg:hidden">
             <DocsSearch docs={toSearchItems(docs)} />
           </div>
@@ -109,7 +109,7 @@ export default async function DocPage({ params }: { params: Promise<{ slug: stri
 
         {!productLandingId && doc.headings.length > 1 ? (
           <aside className="hidden xl:block">
-            <div className="sticky top-24">
+            <div className="sticky top-6">
               <DocsTableOfContents headings={doc.headings} />
             </div>
           </aside>
@@ -138,7 +138,7 @@ function DocPager({ doc, direction }: { doc: { slug: string; navTitle: string };
         {next ? "Next" : "Previous"}
         {next && <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />}
       </span>
-      <span className="mt-1.5 block font-semibold">{doc.navTitle}</span>
+      <span className="font-display mt-2 block text-xl">{doc.navTitle}</span>
     </Link>
   );
 }

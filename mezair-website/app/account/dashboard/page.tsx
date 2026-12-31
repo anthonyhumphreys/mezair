@@ -17,7 +17,7 @@ export default async function AccountDashboardPage() {
   return (
     <div className="grid gap-6">
       <header className="grid gap-1">
-        <h1 className="text-3xl font-semibold tracking-[-0.02em]">Encrypted dashboard</h1>
+        <h1 className="font-display text-display-2">Encrypted dashboard</h1>
         <p className="text-sm text-muted-foreground">
           A trusted device authorizes this browser session before it can read your mesh. Sign-in
           alone is not enough.

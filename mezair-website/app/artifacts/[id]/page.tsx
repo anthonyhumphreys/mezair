@@ -45,14 +45,14 @@ const MAX_TEXT_BYTES = 4 * 1024 * 1024;
 function UnavailablePage({ reason, signInId, recoveryId, heading = "This share link isn’t available" }: { reason: string; signInId?: string; recoveryId?: string; heading?: string }) {
   return (
     <div className="min-h-screen bg-background">
-      <SiteHeader />
+      <SiteHeader reading />
       {recoveryId && <ShareFragmentRecovery id={recoveryId} />}
       <main id="main-content">
         <section className="mx-auto max-w-2xl px-4 py-24 text-center sm:px-6">
           <Badge variant="secondary" className="border bg-muted/70">
             Shared item
           </Badge>
-          <h1 className="mt-6 text-2xl font-semibold">{heading}</h1>
+          <h1 className="font-display text-display-2 mt-6">{heading}</h1>
           <p className="mt-4 text-sm leading-7 text-muted-foreground">{reason}</p>
           {signInId && <ShareSignIn id={signInId} />}
         </section>
@@ -117,7 +117,7 @@ export default async function SharedArtifactPage({
     void upstream.body?.cancel().catch(() => undefined);
     return (
       <div className="min-h-screen bg-background">
-        <SiteHeader />
+        <SiteHeader reading />
         <main id="main-content">
           <section className="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center gap-3">
@@ -131,7 +131,7 @@ export default async function SharedArtifactPage({
                 <span className="text-xs text-muted-foreground">Expires {expiresLabel}</span>
               )}
             </div>
-            <h1 className="mt-4 text-2xl font-semibold leading-snug">{title}</h1>
+            <h1 className="font-display text-display-3 mt-4">{title}</h1>
             <p className="mt-2 text-xs text-muted-foreground">
               Shared from Mezair. The person who shared it can revoke this link at any time.
             </p>
@@ -240,7 +240,7 @@ export default async function SharedArtifactPage({
 
   return (
     <div className="min-h-screen bg-background">
-      <SiteHeader />
+      <SiteHeader reading />
       <main id="main-content">
         <section className="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
           <div className="flex flex-wrap items-center gap-3">
@@ -261,7 +261,7 @@ export default async function SharedArtifactPage({
               Download original file
             </a>
           </div>
-          <h1 className="mt-4 text-2xl font-semibold leading-snug">{title}</h1>
+          <h1 className="font-display text-display-3 mt-4">{title}</h1>
           <p className="mt-2 text-xs text-muted-foreground">
             Shared from Mezair. The person who shared it can revoke this link at any time.
           </p>

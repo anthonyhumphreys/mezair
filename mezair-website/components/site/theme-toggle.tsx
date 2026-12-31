@@ -46,7 +46,7 @@ function subscribeToPreference(onStoreChange: () => void): () => void {
   };
 }
 
-export function ThemeToggle() {
+export function ThemeToggle({ className }: { className?: string }) {
   const preference = useSyncExternalStore<ThemePreference>(
     subscribeToPreference,
     getStoredPreference,
@@ -65,7 +65,7 @@ export function ThemeToggle() {
   const Icon = preference === "dark" ? Moon : preference === "light" ? Sun : Monitor;
 
   return (
-    <Button type="button" variant="ghost" size="icon" aria-label={label} title={label} onClick={cyclePreference}>
+    <Button type="button" variant="ghost" size="icon" className={className} aria-label={label} title={label} onClick={cyclePreference}>
       <Icon aria-hidden="true" />
     </Button>
   );

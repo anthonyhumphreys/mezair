@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
-import { Archivo, JetBrains_Mono } from "next/font/google";
+import { Archivo, Bricolage_Grotesque, JetBrains_Mono } from "next/font/google";
 import { PrivateAnalytics } from "@/components/site/private-analytics";
 import { ThemeScript } from "@/components/site/theme-script";
 import { siteName, siteUrl } from "@/lib/metadata";
@@ -9,11 +9,18 @@ import "./globals.css";
 import "./marketing.css";
 import "./mark.css";
 
-// Variable Archivo with the width axis: normal width for text, set wide for display.
+// Archivo carries reading text. Bricolage Grotesque carries headings and the marketing pages.
 const archivo = Archivo({
   subsets: ["latin"],
   axes: ["wdth"],
   variable: "--font-sans",
+  display: "swap"
+});
+
+const display = Bricolage_Grotesque({
+  subsets: ["latin"],
+  axes: ["opsz"],
+  variable: "--font-display",
   display: "swap"
 });
 
@@ -76,10 +83,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#060a17" },
-    { media: "(prefers-color-scheme: light)", color: "#f7f9fb" }
-  ],
+  // The orange masthead sits at the top of every page.
+  themeColor: "#ff8a2a",
   colorScheme: "dark light"
 };
 
@@ -112,7 +117,7 @@ const structuredData = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${archivo.variable} ${mono.variable}`} data-scroll-behavior="smooth" suppressHydrationWarning>
+    <html lang="en" className={`${archivo.variable} ${display.variable} ${mono.variable}`} data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
         <ThemeScript />
         <script

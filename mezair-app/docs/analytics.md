@@ -41,7 +41,8 @@ paths, URLs, credentials, and account details are never forwarded. Existing rows
 are never replayed. The local activation report continues to work without consent.
 
 The website uses the same project with `surface=website`, separate browser consent,
-and public page/download events. Filter by `surface` when building PostHog insights.
+and its own event allowlist, documented in `mezair-website/README.md`. Filter by
+`surface` when building PostHog insights.
 
 Verification from `mezair-app/`:
 

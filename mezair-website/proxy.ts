@@ -16,6 +16,7 @@ const unauthenticatedPaths = [
   "/pricing",
   "/pricing/:path*",
   "/what-does-mezair-mean",
+  "/privacy",
   "/what-does-mezair-mean/:path*",
   "/waitlist",
   "/invite",

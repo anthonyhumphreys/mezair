@@ -25,9 +25,9 @@ export function AccountChrome({ header, children }: Readonly<{
   return (
     <div className="min-h-screen bg-background">
       {header}
-      <div className="mx-auto grid max-w-[90rem] grid-cols-1 gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[14rem_minmax(0,1fr)] lg:px-8">
+      <div className="site-wrap grid grid-cols-1 gap-8 py-10 lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-12">
         <aside className="lg:pt-1">
-          <div className="lg:sticky lg:top-24">
+          <div className="lg:sticky lg:top-8">
             <AccountNav />
           </div>
         </aside>

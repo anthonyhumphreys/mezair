@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowRight, Check, ChevronDown, FileCheck2, PackageSearch, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EnvelopeBoundary } from "@/components/site/envelope-boundary";
-import { WorkbenchStill } from "@/components/site/workbench";
+import { Shot } from "@/components/marketing/shot";
 import { groupProductDocs, type DocMeta } from "@/lib/docs";
 import { journeyById, type ProductId } from "@/lib/docs-navigation";
 import { productById, type ProductId as SiteProductId } from "@/lib/site";
@@ -27,8 +27,8 @@ export function ProductDocsLanding({
           <span aria-hidden="true">/</span>
           <span className="font-mono text-[0.8125rem]">{product.repoName}</span>
         </p>
-        <h1 className="font-display text-display-2 mt-5">{product.title}</h1>
-        <p className="mt-4 text-xl font-medium leading-8">{product.tagline}</p>
+        <h1 className="font-display mt-5 text-[clamp(2.85rem,6.6vw,5.5rem)]">{product.title}</h1>
+        <p className="mt-6 max-w-[32ch] font-[family-name:var(--font-display)] text-[clamp(1.25rem,1.9vw,1.65rem)] font-medium leading-[1.32]">{product.tagline}</p>
         <p className="mt-4 max-w-[66ch] text-lg leading-8 text-muted-foreground">{product.description}</p>
         <div className="mt-8 flex flex-wrap gap-3">
           <Button asChild size="lg">
@@ -46,9 +46,9 @@ export function ProductDocsLanding({
 
       <section className="mt-14 grid gap-10 border-y py-10 lg:grid-cols-2" aria-labelledby={`${productId}-scope`}>
         <div>
-          <h2 id={`${productId}-scope`} className="text-lg font-semibold">What it&apos;s for</h2>
+          <h2 id={`${productId}-scope`} className="font-display text-display-3">What it&apos;s for</h2>
           <p className="mt-3 max-w-[56ch] text-[0.9375rem] leading-7 text-muted-foreground">{product.boundary}</p>
-          <h2 className="mt-8 text-lg font-semibold">Where it&apos;s at</h2>
+          <h2 className="font-display text-display-3 mt-10">Where it&apos;s at</h2>
           <p className="mt-3 max-w-[56ch] text-[0.9375rem] leading-7 text-muted-foreground">{product.status}</p>
         </div>
         <ul className="grid content-start gap-3">
@@ -62,12 +62,12 @@ export function ProductDocsLanding({
       </section>
 
       <section className="pt-14" aria-labelledby={`${productId}-paths-title`}>
-        <h2 id={`${productId}-paths-title`} className="font-display text-display-3">Read the docs</h2>
+        <h2 id={`${productId}-paths-title`} className="font-display text-display-2">Read the docs</h2>
         <div className="mt-8 border-y">
           {journeys.map((journey) => (
             <div key={journey.id} className="grid gap-5 border-b py-7 last:border-b-0 lg:grid-cols-[12rem_1fr]">
               <div>
-                <p className="text-lg font-semibold">{journey.label}</p>
+                <p className="font-display text-xl">{journey.label}</p>
                 <p className="mt-1 text-sm leading-6 text-muted-foreground">{journeyById.get(journey.id)?.description}</p>
               </div>
               <div>
@@ -123,7 +123,7 @@ function ProductProof({ productId }: { productId: Exclude<ProductId, "start" | "
     </figure>
   );
   if (productId === "sync") return <EnvelopeBoundary />;
-  if (productId === "desktop") return <WorkbenchStill step={2} />;
+  if (productId === "desktop") return <Shot id="desktop-run-complete" className="doc-figure [&_img]:rounded-xl" sizes="(min-width: 1024px) 62rem, 94vw" priority />;
 
   if (productId === "registry") {
     const steps = [

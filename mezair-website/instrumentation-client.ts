@@ -1,3 +1,3 @@
-import { initializeWebsiteAnalytics } from "./lib/website-analytics";
+import { syncWebsiteAnalytics } from "./lib/website-analytics";
 
-initializeWebsiteAnalytics();
+syncWebsiteAnalytics();

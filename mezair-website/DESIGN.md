@@ -1,21 +1,21 @@
 ---
 name: "Mezair website"
-description: "Orange marketing pages with real Desktop captures and a quiet reading workspace for documentation."
+description: "Orange marketing pages with real Desktop captures, and warm light or dark reading pages under the same masthead."
 colors:
-  reading-light-ground: "oklch(0.986 0.004 245)"
-  reading-light-text: "oklch(0.2 0.016 255)"
-  reading-light-card: "oklch(0.997 0.002 245)"
-  reading-light-muted: "oklch(0.47 0.02 255)"
-  reading-light-rule: "oklch(0.9 0.009 252)"
-  reading-light-primary: "oklch(0.68 0.19 48)"
-  reading-light-action-ink: "oklch(0.18 0.016 255)"
-  reading-light-accent: "oklch(0.66 0.19 46)"
-  reading-dark-ground: "oklch(0.165 0.014 258)"
-  reading-dark-text: "oklch(0.94 0.006 250)"
-  reading-dark-card: "oklch(0.2 0.016 258)"
-  reading-dark-muted: "oklch(0.73 0.016 252)"
-  reading-dark-rule: "oklch(0.31 0.018 258)"
-  reading-dark-action: "oklch(0.76 0.17 54)"
+  reading-light-ground: "oklch(0.985 0.006 65)"
+  reading-light-text: "oklch(0.18 0.02 57)"
+  reading-light-card: "oklch(0.996 0.003 65)"
+  reading-light-muted: "oklch(0.46 0.025 57)"
+  reading-light-rule: "oklch(0.89 0.014 60)"
+  reading-light-primary: "oklch(0.75 0.17 54)"
+  reading-light-action-ink: "oklch(0.16 0.02 57)"
+  reading-light-accent: "oklch(0.64 0.18 48)"
+  reading-dark-ground: "oklch(0.16 0.02 57)"
+  reading-dark-text: "oklch(0.976 0.009 65)"
+  reading-dark-card: "oklch(0.2 0.02 57)"
+  reading-dark-muted: "oklch(0.745 0.018 60)"
+  reading-dark-rule: "oklch(0.315 0.022 57)"
+  reading-dark-action: "oklch(0.75 0.17 54)"
   reading-artifact-light: "oklch(0.17 0.03 265)"
   reading-artifact-dark: "oklch(0.13 0.025 265)"
   cine-ground: "oklch(0.16 0.02 57)"
@@ -46,12 +46,11 @@ typography:
     lineHeight: 0.94
     letterSpacing: "-0.022em"
   reading-display:
-    fontFamily: "Archivo, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "clamp(2.6rem, 1.4rem + 5.2vw, 5.6rem)"
-    fontWeight: 720
+    fontFamily: "Bricolage Grotesque, sans-serif"
+    fontSize: "clamp(2.4rem, 1.6rem + 3vw, 4rem)"
+    fontWeight: 800
     lineHeight: 0.98
-    letterSpacing: "-0.028em"
-    fontVariation: "\"wdth\" 116"
+    letterSpacing: "-0.022em"
   body:
     fontFamily: "Archivo, ui-sans-serif, system-ui, sans-serif"
     fontSize: "1.0625rem"
@@ -143,19 +142,21 @@ components:
 
 Mezair Desktop is the free, open-source app at the centre of the site. The marketing pages show how one developer can use their existing agents across machines. Real product captures demonstrate what runs today. The shared waitlist covers hosted Sync & Mesh and Cloud Agents. Only selected beta testers get Cloud Agents access.
 
-The orange and warm black palette covers `/`, `/sync`, `/pricing`, `/products/compliance` and `/what-does-mezair-mean`. Docs, account, workspace, authentication, the Compliance dashboard and shared artifacts keep their reading or operating themes.
+The orange and warm black palette covers `/`, `/sync`, `/pricing`, `/products/compliance`, `/what-does-mezair-mean` and `/privacy`. Docs, account and shared artifacts use the same orange masthead, black footer, Bricolage headings and warm neutrals around a light or dark reading area. The Compliance dashboard matches them with its own top bar. The browser workspace keeps the Desktop palette.
 
 ## Colors and typography
 
-`app/marketing.css` scopes the palette to `.cine` and the initial analytics choice beside it. Use the full orange field for the masthead, headline and major changes in the story. Invert the waitlist button on orange. Reserve the navy of the Desktop UI for captures and the Mesh diagram. Keep the horse-M monochrome and preserve its geometry.
+`app/marketing.css` scopes the palette to `.cine` (whole marketing pages), `.chrome` (the masthead, title band and footer around reading pages) and the initial analytics choice. Use the full orange field for the masthead, headline and major changes in the story. Invert the waitlist button on orange. Reserve the navy of the Desktop UI for captures and the Mesh diagram. Keep the horse-M monochrome and preserve its geometry.
 
-`components/marketing/page.tsx` loads Bricolage Grotesque with optical sizing. Set the homepage title in three lines at 800 weight, 0.9 line height and -0.022em tracking. It scales with the hero unit (`--u`), up to about 205px on wide displays. Keep the secondary pages a step smaller. Docs use Archivo at normal width for reading and expanded width for headings. JetBrains Mono carries commands, paths and operational detail.
+`app/layout.tsx` loads Bricolage Grotesque with optical sizing as `--font-display`; `.font-display` applies it on reading pages. Set the homepage title in three lines at 800 weight, 0.9 line height and -0.022em tracking. It scales with the hero unit (`--u`), up to about 205px on wide displays. Keep the secondary pages a step smaller. Docs use Archivo for reading text and Bricolage for headings, with a rule above each second-level heading. JetBrains Mono carries commands, paths and operational detail.
 
 ## Layout and controls
 
 Keep marketing content within 82rem with at least 1.25rem gutters. The homepage hero and feature scene scale together to 91.1 `--u` (1640px at most). Let the slanted wall cross from orange into black. Use soft shadows on product images and simple rules between prices. The menu collapses at 950px. At 800px and below, stack comparisons and place the sticky feature preview above the controls. Switch to the narrow thread at 560px.
 
-Keep “Join the waitlist” prominent. Use a normal link to `/waitlist` so the signup redirect only runs on a visitor’s request. The secondary download goes to the cross-platform releases page. Keep the direct Mac build and self-host guide accessible in the footer. The first analytics choice stays in flow. The preferences button reopens it on demand.
+`components/site/header.tsx` is the only masthead. Pass `reading` on docs, account and shared items to offer the download and theme toggle in place of the waitlist.
+
+Keep “Join the waitlist” prominent on marketing pages. Use a normal link to `/waitlist` so the signup redirect only runs on a visitor’s request. The secondary download goes to the cross-platform releases page. Keep the direct Mac build and self-host guide accessible in the footer. The first analytics choice stays in flow. The preferences button reopens it on demand.
 
 ## Components
 
@@ -163,7 +164,7 @@ Keep “Join the waitlist” prominent. Use a normal link to `/waitlist` so the 
 
 Documentation search is a 56px-tall, transparent field within a ruled dialog header, with muted placeholder text and an accent search icon. Its wrapper, result selection and close control provide the interaction structure; the bare input does not acquire an invented standalone border. Search opens with `/` or Command/Ctrl-K. Documentation code blocks use bounded dark artifact panels with copy controls; notes, tips and warnings use labeled tinted callouts.
 
-The documentation landing page uses search, task links and a product list. Do not add a second expandable index of every page. All product status labels currently read Beta.
+The documentation landing page opens with an orange title band holding search, then ruled task links and a product list. Do not add a second expandable index of every page. All product status labels currently read Beta.
 
 Setup prompts use a `prompt` fence with an Agent prompt label and a Copy prompt button. Their text wraps in the body font, including on mobile. Copy feedback restores the original action label. Public docs describe user tasks and practical limits; internal test reports, acceptance plans and launch checklists stay in repository docs and runbooks.
 

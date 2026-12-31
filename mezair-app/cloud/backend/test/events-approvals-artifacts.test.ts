@@ -717,6 +717,7 @@ describe('approvals', () => {
       await postRpc('approval.get', { attemptId: job.attemptId }, f.workerAuth),
     );
     expect(latest.jobState).toBe('running');
+    expect(latest.activeAttempt).toMatchObject({ id: job.attemptId, fence: job.fence });
     expect(latest.approvals).toHaveLength(1);
 
     const events = await pullEvents(f.sourceAuth, job.jobId);
@@ -736,6 +737,13 @@ describe('approvals', () => {
     });
     expect(events.events[5]?.payload).toMatchObject({ approvalId, decision: 'approved' });
     expect(events.events[6]?.payload).toMatchObject({ to: 'running' });
+    expectSuccess(await postRpc('job.cancel', { jobId: job.jobId }, f.sourceAuth));
+    const afterCancel = expectSuccess<ApprovalGetResult>(
+      await postRpc('approval.get', { attemptId: job.attemptId }, f.workerAuth),
+    );
+    expect(afterCancel.approvals[0]?.state).toBe('approved');
+    expect(afterCancel.jobState).toBe('cancel-requested');
+    expect(afterCancel.activeAttempt).toBeNull();
     workerSocket.close(1000, 'done');
   });
 

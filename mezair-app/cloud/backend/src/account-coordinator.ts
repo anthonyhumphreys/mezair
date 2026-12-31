@@ -1211,6 +1211,7 @@ export class AccountCoordinator extends DurableObject<Env> {
   private machineRoutesChanged = new Set<string>();
   private viewCursor?: MeshViewCursor;
   private readonly changedViews = new Set<MeshViewArea>();
+  private workerDisconnected = false;
   /** MESH-03: per-account socket-ingest rate window (in-memory burst cap). */
   private socketWindow = { start: 0, messages: 0, bytes: 0 };
 
@@ -1734,6 +1735,27 @@ export class AccountCoordinator extends DurableObject<Env> {
     }
   }
 
+  private noteWorkerDisconnect(ws: WebSocket): void {
+    if (this.env.MEZAIR_MESH_VIEW_HINTS === 'false') return;
+    const peer: unknown = ws.deserializeAttachment();
+    if (!isSocketAttachment(peer)) return;
+    const worker = this.readWorker(peer.enrollmentId);
+    if (!worker || worker.revoked_at !== null || !worker.incarnation) return;
+    if (
+      this.ctx.getWebSockets().some((other) => {
+        if (other === ws || other.readyState !== WebSocket.OPEN) return false;
+        const next: unknown = other.deserializeAttachment();
+        return isSocketAttachment(next) && next.enrollmentId === peer.enrollmentId;
+      })
+    )
+      return;
+    this.viewsChanged('devices');
+    // Leave lease expiry to the worker protocol. A single client-side timer
+    // catches the later availability transition without a new object alarm.
+    if (this.changedViews.has('devices') && isLeaseLive(worker, Date.now()))
+      this.workerDisconnected = true;
+  }
+
   async webSocketClose(
     ws: WebSocket,
     code: number,
@@ -1741,6 +1763,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     _wasClean: boolean,
   ): Promise<void> {
     this.deliveries.delete(ws);
+    if (reason !== 'credential rotation') this.noteWorkerDisconnect(ws);
     // An abnormal close can report a reserved code that cannot go on the wire.
     if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
       ws.close(code, reason);
@@ -1751,6 +1774,7 @@ export class AccountCoordinator extends DurableObject<Env> {
 
   async webSocketError(ws: WebSocket): Promise<void> {
     this.deliveries.delete(ws);
+    this.noteWorkerDisconnect(ws);
     try {
       ws.close(1011, 'socket error');
     } catch {
@@ -4615,7 +4639,9 @@ export class AccountCoordinator extends DurableObject<Env> {
       id: crypto.randomUUID(),
       ...cursor,
       areas: [...this.changedViews],
+      ...(this.workerDisconnected ? { workerDisconnected: true } : {}),
     };
+    this.workerDisconnected = false;
     this.changedViews.clear();
     for (const socket of this.ctx.getWebSockets()) {
       const attachment: unknown = socket.deserializeAttachment();
@@ -7671,6 +7697,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     const result = this.commit((): ApprovalGetResult => {
       let rows: ApprovalRow[];
       let jobState: JobState | undefined;
+      let activeAttempt: ExecutionAttempt | null | undefined;
       if (selector.approvalId !== undefined) {
         const row = this.readApproval(selector.approvalId);
         if (row === null || row.account_id !== auth.accountId) {
@@ -7695,10 +7722,33 @@ export class AccountCoordinator extends DurableObject<Env> {
           throw new RpcFailure('not-found', { reason: 'attempt' });
         }
         const expired = this.expireJobApprovals(attempt.job_id, now);
-        const state = expired ? this.readJobRequired(attempt.job_id).state : job.state;
+        const current = expired ? this.readJobRequired(attempt.job_id) : job;
+        const state = current.state;
         if (!isJobState(state))
           throw new RpcFailure('unavailable', { reason: 'corrupt-job-state' });
         jobState = state;
+        // A grant can outlive a cancellation, lease or worker replacement.
+        // Recheck authority in the same transaction as the decision read.
+        activeAttempt = null;
+        if (
+          state === 'running' &&
+          current.active_attempt_id === attempt.attempt_id &&
+          auth.enrollmentId === attempt.worker_enrollment_id &&
+          ['claimed', 'preparing', 'running'].includes(attempt.state) &&
+          attempt.lease_expires_at > now
+        ) {
+          const worker = this.readWorker(auth.enrollmentId);
+          if (
+            worker &&
+            worker.account_id === auth.accountId &&
+            worker.revoked_at === null &&
+            worker.incarnation === attempt.worker_incarnation &&
+            isLeaseLive(worker, now) &&
+            parseStoredDevicePolicy(worker.policy).worker.allowJobs
+          ) {
+            activeAttempt = this.attemptView(attempt, current, true);
+          }
+        }
         rows = this.ctx.storage.sql
           .exec<ApprovalRow>(
             'SELECT * FROM approvals WHERE attempt_id = ? ORDER BY created_at ASC',
@@ -7710,7 +7760,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         .filter((row) => row.account_id === auth.accountId)
         .map((row) => this.approvalView(this.expireApprovalIfDue(row, now)));
       this.bumpCounter('approval_gets', 1);
-      return { approvals, jobState };
+      return { approvals, jobState, activeAttempt };
     });
     return rpcSuccessResponse(requestId, result);
   }

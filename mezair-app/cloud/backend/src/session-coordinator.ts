@@ -1615,6 +1615,7 @@ export class SessionCoordinator extends DurableObject<Env> {
           row.enrollment_id,
         );
         this.invalidateRecoveryOnTrustedRevoke(row.account_id, row);
+        this.notifyRosterChanged(row.account_id);
         return authError('refresh-reuse-detected');
       }
       return authError('invalid-proof');

@@ -1919,6 +1919,34 @@ async function requestAndAwaitApproval(
             });
           }
           if (mine.state !== 'pending') {
+            if (mine.state === 'approved') {
+              // Older coordinators return only the decision. The newest attempt
+              // in a fresh job read is ordered by fence and must still be ours.
+              let active = result.activeAttempt;
+              let state = result.jobState;
+              if (active === undefined) {
+                const latest = await meshRpc<JobGetResult>('job.get', { jobId: job.id });
+                active = latest.attempts?.at(-1) ?? null;
+                state = latest.job.id === job.id ? latest.job.state : undefined;
+              }
+              if (
+                !current() ||
+                isCancelRequested(attempt.id) ||
+                Date.now() >= deadline ||
+                state !== 'running' ||
+                !active ||
+                active.id !== attempt.id ||
+                active.jobId !== job.id ||
+                active.fence !== attempt.fence ||
+                active.workerIncarnation !== attempt.workerIncarnation ||
+                !['claimed', 'preparing', 'running'].includes(active.state) ||
+                !(Date.parse(active.leaseExpiresAt) > Date.now())
+              ) {
+                if (current())
+                  appendJournal(attempt.id, 'approval-no-longer-active', { approvalId: mine.id });
+                return 'denied';
+              }
+            }
             appendJournal(attempt.id, `approval-${mine.state}`, {
               actionDigest,
               approvalId: mine.id,

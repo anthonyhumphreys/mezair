@@ -130,6 +130,7 @@ import {
   evaluateHandoffReadiness,
   initiateHandoff,
   hasAutomaticHandoffRecovery,
+  handoffActivationOutcome,
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
 } from '../mesh-handoff.service';
@@ -956,6 +957,33 @@ describe('reconcileHandoffsOnBoot', () => {
     }
     checkpoint.run(JSON.stringify({ sessionId: 'retry', sourceGeneration: 3 }));
     expect(hasAutomaticHandoffRecovery(scope, 'enr-1')).toBe(false);
+    const outcome = () => handoffActivationOutcome(scope, 'enr-1', 'retry-id');
+    expect(outcome()).toBe('retry');
+    const update = db.prepare('UPDATE remote_chats SET state=?, record_json=?');
+    for (const detail of [
+      { unknownOutcome: true },
+      {
+        error:
+          'The worker stopped reporting. Check the remote workspace before repeating this task.',
+      },
+    ]) {
+      update.run(
+        'failed',
+        JSON.stringify({
+          jobId: 'job',
+          activeTurnId: 'turn',
+          turns: [{ id: 'turn', jobId: 'job', ...detail }],
+        }),
+      );
+      expect(outcome()).toBe('uncertain');
+      expect(hasAutomaticHandoffRecovery(scope, 'enr-1')).toBe(true);
+    }
+    for (const state of ['completed', 'cancelled']) {
+      update.run(state, record('job'));
+      expect(outcome()).toBe(state);
+      expect(hasAutomaticHandoffRecovery(scope, 'enr-1')).toBe(true);
+    }
+    update.run('failed', record('job'));
     for (let tick = 0; tick < 12; tick++) await reconcileHandoffsOnBoot('timer');
     expect(rpcCalls).toHaveLength(0);
     await reconcileHandoffsOnBoot();

@@ -4,6 +4,7 @@ import {
   type MeshViewCursor,
   type MeshViewsChangedFrame,
 } from '../../../cloud/contract/socket.js';
+import { WORKER_LEASE_MS } from '../../../cloud/contract/version.js';
 import type { MeshViewChange } from '../../shared/sync-runtime.js';
 
 interface ViewEntry {
@@ -17,6 +18,8 @@ interface ViewEntry {
 export class MeshViews {
   private cursor?: MeshViewCursor;
   private rotation?: ReturnType<typeof setTimeout>;
+  private generation = 0;
+  private leaseRecheck?: ReturnType<typeof setTimeout>;
   private readonly entries = new Map<string, ViewEntry>();
   // Only a monotonic deadline survives a throttled read. No failure payload or credentials.
   private readonly retryAt = new Map<string, number>();
@@ -70,6 +73,8 @@ export class MeshViews {
   clearPresentation(): void {
     clearTimeout(this.rotation);
     this.rotation = undefined;
+    clearTimeout(this.leaseRecheck);
+    this.generation++;
     this.entries.clear();
     this.retryAt.clear();
     for (const listener of this.listeners)
@@ -82,6 +87,11 @@ export class MeshViews {
     const sameStream = previous.streamId === frame.streamId;
     if (sameStream && previous.revision >= frame.revision) return;
     this.cursor = { streamId: frame.streamId, revision: frame.revision };
+    if (frame.workerDisconnected === true) {
+      clearTimeout(this.leaseRecheck);
+      this.leaseRecheck = setTimeout(() => this.invalidate(['devices']), WORKER_LEASE_MS);
+      this.leaseRecheck.unref?.();
+    }
     this.invalidate(
       sameStream && previous.revision + 1 === frame.revision ? frame.areas : MESH_VIEW_AREAS,
     );
@@ -103,10 +113,11 @@ export class MeshViews {
     load: () => Promise<T>,
     maxAgeMs = 0,
     retain?: (value: T) => boolean,
+    fresh = false,
   ): Promise<T> {
     const entry = this.entries.get(key) ?? { area, dirty: false };
     if (entry.pending) return entry.pending as Promise<T>;
-    if (entry.cached && performance.now() - entry.cached.at < maxAgeMs)
+    if (!fresh && entry.cached && performance.now() - entry.cached.at < maxAgeMs)
       return entry.cached.value as T;
     const after = this.retryAt.get(key);
     if (after !== undefined) {
@@ -147,7 +158,13 @@ export class MeshViews {
         // A change can also cross the trailing read. Wake interested readers after
         // detaching the old promise. Don't refetch without demand or dirty sibling keys.
         if (entry.dirty && completed) {
-          for (const listener of this.listeners) listener({ areas: [area], live: this.live });
+          const generation = this.generation;
+          // Let this snapshot reach IPC before scheduling a newer one, so a
+          // continuous stream of changes cannot starve the visible result.
+          setTimeout(() => {
+            if (generation !== this.generation || this.entries.has(key)) return;
+            for (const listener of this.listeners) listener({ areas: [area], live: this.live });
+          }, 0).unref?.();
         }
         if (this.entries.size > 128) {
           for (const [id, other] of this.entries) {

@@ -1166,6 +1166,56 @@ describe('remote approval wait (SESSION-02)', () => {
     configureMeshWorkerContext(() => LIVE_CTX);
   });
 
+  function approvalSnapshot(state = 'running') {
+    return {
+      job: { id: 'job-approval', state },
+      attempts: [{ ...makeAttempt('job-approval'), id: 'att-approval' }],
+    };
+  }
+
+  it.each([
+    'cancelled',
+    'cancel-requested',
+    'expired',
+    'replaced',
+    'legacy-cancelled',
+    'legacy-replaced',
+  ])('rejects an approved row once the attempt is %s', async (reason) => {
+    insertAttempt();
+    const state = reason.replace('legacy-', '');
+    const snapshot = approvalSnapshot(state.startsWith('cancel') ? state : 'running');
+    const attempt = snapshot.attempts[0]!;
+    if (reason.endsWith('replaced')) attempt.workerIncarnation = 'other-worker';
+    if (reason === 'expired') attempt.leaseExpiresAt = new Date(0).toISOString();
+    const legacy = reason.startsWith('legacy-');
+    rpcHandler = (op) =>
+      op === 'approval.get'
+        ? {
+            ...(!legacy && { jobState: snapshot.job.state, activeAttempt: attempt }),
+            approvals: [
+              {
+                id: 'ap-late',
+                jobId: 'job-approval',
+                attemptId: 'att-approval',
+                generation: 1,
+                actionDigest: 'digest-1',
+                state: 'approved',
+              },
+            ],
+          }
+        : snapshot;
+    await expect(
+      requestApprovalForTests(
+        makeJob('job-approval'),
+        { ...makeAttempt('job-approval'), id: 'att-approval' },
+        'digest-1',
+        10,
+        150,
+      ),
+    ).resolves.toBe('denied');
+    expect(rpcCalls.filter((call) => call.operation === 'job.get')).toHaveLength(legacy ? 1 : 0);
+  });
+
   it('sends the request on the reserved control stream and approves on a decided row', async () => {
     insertAttempt();
     rpcHandler = (op, _params) => {
@@ -1186,7 +1236,7 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
-      if (op === 'job.get') return { job: { state: 'running' } };
+      if (op === 'job.get') return approvalSnapshot();
       return {};
     };
     const decision = await requestApprovalForTests(
@@ -1236,6 +1286,7 @@ describe('remote approval wait (SESSION-02)', () => {
           },
         ],
         jobState: 'running',
+        activeAttempt: approvalSnapshot().attempts[0],
       };
     };
     await expect(
@@ -1312,7 +1363,7 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
-      return { job: { state: 'awaiting-approval' } };
+      return approvalSnapshot(state === 'pending' ? 'awaiting-approval' : 'running');
     };
     const decisionPromise = requestApprovalForTests(
       makeJob('job-approval'),
@@ -1441,7 +1492,7 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
-      return { job: { state: 'awaiting-approval' } };
+      return approvalSnapshot(approvalReads < 3 ? 'awaiting-approval' : 'running');
     };
     const decision = await requestApprovalForTests(
       makeJob('job-approval'),
@@ -3332,6 +3383,8 @@ describe('code-task executor (FLOW-01)', () => {
         rpcHandler = (operation, params) =>
           operation === 'approval.get' && request !== undefined
             ? {
+                jobState: 'running',
+                activeAttempt: makeAttempt(job.id),
                 approvals: [
                   {
                     id: 'approved-bootstrap',

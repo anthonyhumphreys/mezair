@@ -102,9 +102,9 @@ function SessionOwnership({
   const trigger = useRef<HTMLButtonElement>(null);
   const current = meshState?.handoff;
   const latestHandoff = current === 'unavailable' ? undefined : (current ?? undefined);
-  const awaitingRetry = meshState?.awaitingRetry === true;
+  const outcome = meshState?.activationOutcome;
   const inFlight =
-    latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state) && !awaitingRetry;
+    latestHandoff !== undefined && !HANDOFF_TERMINAL.has(latestHandoff.state) && !outcome;
   const close = () => {
     setMoveOpen(false);
     setReviewTarget(null);
@@ -127,11 +127,15 @@ function SessionOwnership({
         setError(null);
       },
       fail: () => setMeshState(null),
-      interval: (value) => {
+      interval: (value, live) => {
         const row = value.handoff;
-        if (row === 'unavailable') return 10_000;
-        if (!row || value.awaitingRetry || HANDOFF_TERMINAL.has(row.state)) return null;
-        return 1_500;
+        if (row === 'unavailable') return live ? 30_000 : 10_000;
+        if (!row || value.activationOutcome === 'retry' || HANDOFF_TERMINAL.has(row.state))
+          return null;
+        if (value.activationOutcome) return 15 * 60_000;
+        // Sign-in can still change locally during preparation. Later phases
+        // already emit live hints and can span an entire provider turn.
+        return live && row.state !== 'requested' ? 30_000 : 1_500;
       },
     });
     const roster = watchMeshView({
@@ -272,7 +276,7 @@ function SessionOwnership({
   const worker = selected?.enrollmentClass === 'ephemeral';
   const source = self ? deviceLabel(self, devices) : 'This device';
   const interrupted = latestHandoff?.state === 'failed' || latestHandoff?.state === 'cancelled';
-  const active = inFlight || awaitingRetry ? latestHandoff : undefined;
+  const active = inFlight || outcome ? latestHandoff : undefined;
   const copiesLogin = provider === 'codex' && cloudAuthChoice === 'codex-host-auth';
   const credentialName = copiesLogin
     ? 'a reusable copy of your Codex login'
@@ -333,12 +337,10 @@ function SessionOwnership({
                   ?.enrollmentClass === 'ephemeral',
             })
           }
-          awaitingRetry={awaitingRetry}
+          stopped={!!outcome}
           status={
             active
-              ? awaitingRetry
-                ? 'Send a message to retry on the destination device.'
-                : handoffLabel(active.state)
+              ? handoffLabel(active.state, outcome)
               : current === 'unavailable'
                 ? 'Waiting for handoff status'
                 : 'Requesting handoff'

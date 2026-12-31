@@ -19,6 +19,10 @@ export function openAttemptResult(
     return opened as Record<string, unknown>;
 }
 
+// Older saved turns collapsed unknown outcomes into failed with this exact notice.
+export const UNKNOWN_TURN_FAILURE =
+  'The worker stopped reporting. Check the remote workspace before repeating this task.';
+
 // Never interpolate worker logs or coordinator text. Paths, prompts and
 // provider diagnostics can be embedded in either, including legacy reports.
 export function remoteFailure(
@@ -26,8 +30,7 @@ export function remoteFailure(
   result: JobGetResult,
   kind: 'prepare' | 'turn' | 'task' = 'turn',
 ): string {
-  if (result.job.state === 'unknown-outcome')
-    return 'The worker stopped reporting. Check the remote workspace before repeating this task.';
+  if (result.job.state === 'unknown-outcome') return UNKNOWN_TURN_FAILURE;
   if (result.job.stateReason === 'queue-deadline')
     return 'No worker picked up the task in time. Reconnect the worker and check that it accepts jobs.';
   let reason: unknown;

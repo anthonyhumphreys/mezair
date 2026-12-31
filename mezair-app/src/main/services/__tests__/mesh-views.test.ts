@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { WORKER_LEASE_MS } from '../../../../cloud/contract/version';
 import { MeshViews } from '../mesh-views';
 
 describe('Mesh view coordinator', () => {
@@ -31,6 +32,8 @@ describe('Mesh view coordinator', () => {
     const initial = read();
     views.invalidate(['jobs']);
     await initial;
+    expect(calls).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 5));
     unsubscribe();
     expect(await Promise.all(seen)).toEqual([2, 2, 3]);
     expect(await read()).toBe(3);
@@ -132,6 +135,38 @@ describe('Mesh view coordinator', () => {
     });
     await read();
     expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks availability once after a disconnected worker can expire, never across reset', () => {
+    vi.useFakeTimers();
+    try {
+      const views = new MeshViews();
+      const seen = vi.fn();
+      views.subscribe(seen);
+      views.connected({ streamId: 'first', revision: 1 });
+      const disconnect = (revision: number) =>
+        views.changed({
+          type: 'mesh.views-changed',
+          version: 1,
+          id: 'hint',
+          areas: ['devices'],
+          streamId: 'first',
+          revision,
+          workerDisconnected: true,
+        });
+      disconnect(2);
+      disconnect(3);
+      seen.mockClear();
+      vi.advanceTimersByTime(WORKER_LEASE_MS - 1);
+      expect(seen).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(WORKER_LEASE_MS);
+      expect(seen).toHaveBeenCalledExactlyOnceWith({ areas: ['devices'], live: true });
+      disconnect(4);
+      views.reset();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('repairs stream gaps and hibernation while ignoring duplicates and legacy sockets', () => {

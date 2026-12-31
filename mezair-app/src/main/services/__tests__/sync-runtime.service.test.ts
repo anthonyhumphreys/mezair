@@ -196,7 +196,7 @@ beforeEach(() => {
      DELETE FROM sync_backends; DELETE FROM sync_entitlement;
      DELETE FROM sync_keyring; DELETE FROM sync_device_keys; DELETE FROM sync_pairing;
      DELETE FROM sync_keyring_deliveries; DELETE FROM sync_recovery_secrets;
-     DELETE FROM sync_device_trust; DELETE FROM mesh_handoff_journal;
+     DELETE FROM sync_device_trust; DELETE FROM mesh_handoff_journal; DELETE FROM mesh_session_ownership;
      DELETE FROM sync_key_bootstrap_eligibility; DELETE FROM sync_keyring_rotations;
      DELETE FROM sync_revocation_rotations; DELETE FROM sync_keyring_pending_wraps;`,
   );
@@ -480,6 +480,78 @@ describe('device security runtime integration', () => {
     }
   });
 
+  it('backs off an unchanged activation and returns to a prompt check on a handoff hint', async () => {
+    vi.useFakeTimers();
+    const factory = fakeSocketFactory();
+    try {
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: (...args) => {
+          const socket = factory.createSocket(...args);
+          setTimeout(
+            () =>
+              socket.emit(
+                'message',
+                JSON.stringify({
+                  type: 'hello',
+                  version: 1,
+                  id: 'h',
+                  enrollmentId: 'enr',
+                  meshViews: { streamId: 'idle', revision: 7 },
+                }),
+              ),
+            10,
+          );
+          return socket;
+        },
+        meshRead(operation, _, enrollment) {
+          if (operation === 'handoff.get')
+            return {
+              handoff: {
+                id: 'stalled',
+                sessionId: 'session',
+                state: 'target-activating',
+                sourceEnrollmentId: enrollment,
+                targetEnrollmentId: 'peer',
+                sourceGeneration: 1,
+                targetGeneration: 2,
+                checkpoint: null,
+              },
+            };
+        },
+      });
+      vi.stubGlobal('fetch', backend.fetchFn);
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal
+        (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch)
+        VALUES ('stalled','session','source','target-activating','','',?,?,?)`,
+      ).run(SCOPE.backendId, SCOPE.accountId, SCOPE.datasetEpoch);
+      await vi.advanceTimersByTimeAsync(1000);
+      const calls = () => backend.calls.filter((call) => call.operation === 'handoff.get').length;
+      expect(calls()).toBeGreaterThan(0);
+      backend.calls.length = 0;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(calls()).toBeGreaterThanOrEqual(7);
+      expect(calls()).toBeLessThanOrEqual(9);
+      const count = calls();
+      factory.sockets.at(-1)!.emit(
+        'message',
+        JSON.stringify({
+          type: 'mesh.views-changed',
+          version: 1,
+          id: 'wake',
+          streamId: 'idle',
+          revision: 8,
+          areas: ['handoffs'],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(36_000);
+      expect(calls()).toBe(count + 1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('shares display reads, including security, without caching an authorization decision', async () => {
     const { backend } = await enrollEstablishedDevice();
     backend.calls.length = 0;
@@ -602,6 +674,80 @@ describe('device security runtime integration', () => {
       expect((await listMeshHandoffs(undefined, true)).handoffs[0]?.id).toBe('new');
     },
   );
+
+  it('adopts pre-scope history only for the original enrollment, session and generation', async () => {
+    const { backend, enrollmentId } = await enrollEstablishedDevice({
+      meshRead(operation, params, enrollment) {
+        if (operation === 'handoff.list')
+          return {
+            handoffs: (params.ids as string[]).map((id) => ({
+              id,
+              sessionId: id === 'moved' ? 'other' : id,
+              state: 'completed',
+              sourceEnrollmentId: id === 'other-device' ? 'other' : enrollment,
+              targetEnrollmentId: 'peer',
+              sourceGeneration: id === 'stale' ? 2 : 1,
+              targetGeneration: 2,
+              checkpointInfo: null,
+            })),
+          };
+      },
+    });
+    for (const id of ['ok', 'stale', 'other-device', 'moved', 'foreign']) {
+      db.prepare(`INSERT INTO mesh_session_ownership VALUES (?,1,?,'relinquished','')`).run(
+        id,
+        id === 'foreign' ? 'another' : enrollmentId,
+      );
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal
+        (handoff_id,session_id,role,state,created_at,updated_at)
+        VALUES (?,?,'source','completed','','')`,
+      ).run(id, id);
+    }
+    backend.calls.length = 0;
+    const [page, chip] = await Promise.all([listMeshHandoffs(), getSessionMeshState('ok')]);
+    expect(page.handoffs.map((row) => row.id)).toEqual(['ok']);
+    expect(chip.handoff).toMatchObject({ id: 'ok', targetEnrollmentId: 'peer' });
+    expect((await getSessionMeshState('stale')).handoff).toBe('unavailable');
+    expect(JSON.stringify(backend.calls.map((call) => call.params))).not.toContain('foreign');
+    expect(
+      db.prepare('SELECT handoff_id FROM mesh_handoff_journal WHERE account_id IS NOT NULL').all(),
+    ).toEqual([{ handoff_id: 'ok' }]);
+  });
+
+  it('reuses terminal legacy rows while one handoff moves, with a fresh manual read', async () => {
+    const { backend } = await enrollEstablishedDevice({
+      meshRead(operation, params, enrollment) {
+        if (operation !== 'handoff.get') return;
+        return {
+          handoff: {
+            id: String(params.handoffId),
+            sessionId: 'thread',
+            state: params.handoffId === '0' ? 'source-quiescing' : 'completed',
+            sourceEnrollmentId: enrollment,
+            targetEnrollmentId: 'peer',
+            sourceGeneration: 1,
+            targetGeneration: null,
+            checkpoint: null,
+          },
+        };
+      },
+    });
+    const insert = db.prepare(`INSERT INTO mesh_handoff_journal
+      (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch)
+      VALUES (?, 'thread','source','requested','','',?,?,?)`);
+    for (let i = 0; i < 50; i++)
+      insert.run(String(i), SCOPE.backendId, SCOPE.accountId, SCOPE.datasetEpoch);
+    const calls = () => backend.calls.filter((c) => c.operation === 'handoff.get').length;
+    expect((await listMeshHandoffs()).handoffs).toHaveLength(50);
+    expect(calls()).toBe(50);
+    for (let i = 0; i < 4; i++) await listMeshHandoffs();
+    expect(calls()).toBe(54);
+    await listMeshHandoffs(undefined, true);
+    expect(calls()).toBe(104);
+    await listMeshHandoffs();
+    expect(calls()).toBe(105);
+  });
 
   it('keeps automatic account trust separate from local Sync keys and host requests', async () => {
     const { backend } = await enrollEstablishedDevice({

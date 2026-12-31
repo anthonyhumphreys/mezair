@@ -4,12 +4,14 @@ import {
   installMeshPreviewBridge,
   MeshPreview,
 } from '../../src/renderer/components/chat/replay/MeshPreview';
+import { useSyncMeshSetup } from '../../src/renderer/hooks/useSyncMeshSetup';
+import type { MeshViewChange } from '../../src/shared/sync-runtime';
 import type { MezairAPI } from '../../src/shared/ipc-api';
 import '../../src/renderer/styles/global.css';
 
 // The replay bridge keeps account state and checkout paths in memory.
 window.mezair = {} as MezairAPI;
-installMeshPreviewBridge('locked');
+installMeshPreviewBridge('devices');
 const root = createRoot(document.getElementById('root')!);
 root.render(<MeshPreview view="devices" />);
 
@@ -40,6 +42,53 @@ async function click(label: string) {
   button(label)!.click();
 }
 
+function AccountProbe() {
+  const { runtime, devices } = useSyncMeshSetup();
+  return (
+    <output>
+      {runtime?.auth.accountId}/{devices[0]?.displayName}
+    </output>
+  );
+}
+
+async function checkAccountSwitch() {
+  installMeshPreviewBridge('devices');
+  const api = window.mezair.syncRuntime;
+  const listeners = new Set<(change: MeshViewChange) => void>();
+  const [runtime, security, devices] = await Promise.all([
+    api.status(),
+    api.getDeviceSecurityStatus(),
+    api.meshDeviceRoster(),
+  ]);
+  let accountId = 'previous';
+  let finish: (() => void) | undefined;
+  api.onMeshViewsChanged = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  api.status = async () => ({ ...runtime, auth: { ...runtime.auth, accountId } });
+  api.refreshHostedEntitlement = async () => {
+    if (accountId === 'previous')
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    return null;
+  };
+  api.getDeviceSecurityStatus = async () => ({ ...security, accountId });
+  api.meshDeviceRoster = async () => [{ ...devices[0]!, displayName: accountId }];
+  root.render(<AccountProbe />);
+  await until(() => finish, 'The first account must reach the entitlement read');
+  accountId = 'current';
+  for (const listener of listeners)
+    listener({ live: false, areas: ['devices', 'jobs', 'handoffs'], reset: true });
+  const matches = () => document.querySelector('output')?.textContent === 'current/current';
+  await until(matches, 'Settings must restart for the new account before the old read resolves');
+  finish!();
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  if (!matches()) throw new Error('A late account response replaced the new account');
+}
+
 Object.assign(window, {
   async checkMesh() {
     await until(
@@ -67,6 +116,7 @@ Object.assign(window, {
       }
     }
     document.documentElement.dataset.theme = 'dark';
+    installMeshPreviewBridge('locked');
     root.render(
       <MemoryRouter>
         <MeshPreview view="locked" />
@@ -105,6 +155,7 @@ Object.assign(window, {
     if (!button('Fast-forward main')) throw new Error('Updating one repo also changed its sibling');
     await click('Done');
     await until(() => button('Manage checkouts for Storefront'), 'Missing saved checkouts');
-    return { themes: themes.length, checkouts: 2 };
+    await checkAccountSwitch();
+    return { themes: themes.length, checkouts: 2, accountSwitch: true };
   },
 });

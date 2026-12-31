@@ -229,7 +229,7 @@ const sessionStates: Record<string, SessionMeshState> = {
   'session-retry': {
     ownership: { state: 'relinquished', generation: 4, ownerEnrollmentId: SELF },
     handoff: { ...handoff('target-activating'), sessionId: 'session-retry', targetGeneration: 5 },
-    awaitingRetry: true,
+    activationOutcome: 'retry',
   },
   'session-moving': {
     ownership: { state: 'owned', generation: 4, ownerEnrollmentId: SELF },

@@ -268,8 +268,9 @@ export interface MeshViewChange {
   reset?: boolean;
 }
 
+export type HandoffActivationOutcome = 'retry' | 'uncertain' | 'cancelled' | 'completed';
 export interface MeshHandoffPage {
-  handoffs: HandoffSummary[];
+  handoffs: (HandoffSummary & { activationOutcome?: HandoffActivationOutcome })[];
   before?: number;
 }
 
@@ -310,8 +311,8 @@ export type SyncInitiateHandoffResult =
 /** Local ownership mirror + live handoff rows for one chat session. */
 export interface SessionMeshState {
   signInAttemptId?: string;
-  /** Ownership stays on the target while the current failed turn awaits an explicit retry. */
-  awaitingRetry?: boolean;
+  /** A known first-turn result does not change the target's ownership. */
+  activationOutcome?: HandoffActivationOutcome;
   ownership: {
     state: 'owned' | 'relinquished';
     generation: number;

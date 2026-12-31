@@ -458,10 +458,42 @@ describe('worker incarnation lifecycle', () => {
 });
 
 describe('worker mailbox', () => {
+  it('signals a check after a disconnected worker lease without changing the lease', async () => {
+    const ids = uniqueIds('mailbox-close');
+    const workerAuth = spikeBearer(ids.accountId, ids.enrollmentId);
+    await publishPolicy(workerAuth);
+    const incarnation = await connectWorker(workerAuth);
+    const observer = (
+      await SELF.fetch('https://spike.test/v1/connect', {
+        headers: {
+          Upgrade: 'websocket',
+          Authorization: spikeBearer(ids.accountId, 'observer'),
+          'X-Mezair-Socket-Features': 'mesh.views-changed/1',
+        },
+      })
+    ).webSocket!;
+    const hello = nextFrameOfType(observer, 'hello');
+    observer.accept();
+    try {
+      await hello;
+      const worker = await openSocket(workerAuth);
+      const lost = nextFrameOfType(observer, 'mesh.views-changed');
+      worker.close(1000, 'shutdown');
+      expect(await lost).toMatchObject({ areas: ['devices'], workerDisconnected: true });
+      expect((await connectWorker(workerAuth)).workerIncarnation).toBe(
+        incarnation.workerIncarnation,
+      );
+    } finally {
+      observer.close(1000, 'done');
+    }
+  });
+
   it('announces a live worker opting back in and suppresses routine renewals', async () => {
     const ids = uniqueIds('mailbox-renewal');
     const workerAuth = spikeBearer(ids.accountId, ids.enrollmentId);
-    const observer = await openSocket(spikeBearer(ids.accountId, `enr-observer-${crypto.randomUUID()}`));
+    const observer = await openSocket(
+      spikeBearer(ids.accountId, `enr-observer-${crypto.randomUUID()}`),
+    );
     const announcements: unknown[] = [];
     observer.addEventListener('message', (event) => {
       const frame = JSON.parse(String(event.data)) as { type: string };

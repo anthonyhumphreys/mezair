@@ -1,4 +1,4 @@
-import { openAttemptResult, remoteFailure } from './mesh-attempt-result.js';
+import { openAttemptResult, remoteFailure, UNKNOWN_TURN_FAILURE } from './mesh-attempt-result.js';
 import { downloadCloudPatch } from './mesh-artifact.service.js';
 import type { CloudPatchRequest, CloudTurnReview } from '../../shared/remote-chat.js';
 import { verifyCustomerWorker } from './cloud-worker-access.service.js';
@@ -99,6 +99,8 @@ interface StoredTurn extends RemoteChatTurn {
   requestId: string;
   /** Explicit checkpoint retries keep the first activation identity for recovery. */
   retryOfActivationJobId?: string;
+  /** This attempt may already have performed the requested action. */
+  unknownOutcome?: boolean;
   permissionMode?: PermissionMode;
   reasoningEffort?: RemoteChatRecord['reasoningEffort'];
   /** Exact sealed job.create params are replayed after a crash/lost response. */
@@ -305,7 +307,10 @@ function save(record: StoredChat): void {
     .get(record.id) as { record_json: string } | undefined;
   if (priorRow !== undefined) {
     const prior = JSON.parse(priorRow.record_json) as StoredChat;
-    retryChanged = !!record.handoffId && (prior.state === 'failed') !== (record.state === 'failed');
+    retryChanged =
+      !!record.handoffId &&
+      prior.state !== record.state &&
+      (prior.state === 'failed' || ['failed', 'cancelled', 'completed'].includes(record.state));
     if (
       prior.state === 'ended' ||
       (prior.state === 'ending' && !['ending', 'ended'].includes(record.state))
@@ -1196,6 +1201,11 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
   if (accessIssue) throw new Error(accessIssue);
   const nextReasoningEffort = input.reasoningEffort ?? chat.reasoningEffort;
   const retryHandoffFromCheckpoint = chat.state === 'failed' && chat.handoffId !== undefined;
+  if (retryHandoffFromCheckpoint) {
+    const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
+    if (active?.unknownOutcome || active?.error === UNKNOWN_TURN_FAILURE)
+      throw new Error(UNKNOWN_TURN_FAILURE);
+  }
   if (
     chat.target === 'mezair-hosted-cloud' &&
     (chat.state === 'paused' || chat.state === 'checkpointing')
@@ -1556,6 +1566,7 @@ function recordPreparationStop(
       : undefined;
   if (active) {
     active.state = chat.state;
+    if (result.job.state === 'unknown-outcome') active.unknownOutcome = true;
     active.error = chat.error;
   }
 }
@@ -1650,6 +1661,7 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
       turn.resumeHandle = resumeHandle;
   }
   if (job.state === 'failed' || job.state === 'unknown-outcome') {
+    if (job.state === 'unknown-outcome') turn.unknownOutcome = true;
     turn.error = remoteFailure(assertScope(chat).scope!, result);
     chat.error = turn.error;
   }

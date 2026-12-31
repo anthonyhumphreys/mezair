@@ -608,6 +608,8 @@ export interface ApprovalGetParams {
 export interface ApprovalGetResult {
   /** On an attempt read, the state at the same snapshot as its approval rows. */
   jobState?: JobState;
+  /** Current grant authority for the owning worker. Null denies a stale attempt. */
+  activeAttempt?: ExecutionAttempt | null;
   approvals: ApprovalRecord[];
 }
 

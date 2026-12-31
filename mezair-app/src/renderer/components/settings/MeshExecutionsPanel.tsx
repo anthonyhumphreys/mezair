@@ -101,6 +101,7 @@ export function MeshExecutionsPanel({
   const before = cursors.at(-1);
   const { handoffs } = page;
   const jobWatch = useRef<MeshViewWatch | null>(null);
+  const forceHistoryRead = useRef(false);
   const historyWatch = useRef<MeshViewWatch | null>(null);
   const expanded = useRef<string | null>(null);
   const detailRequest = useRef(0);
@@ -177,7 +178,7 @@ export function MeshExecutionsPanel({
       },
       fail: (err) => setJobError(toErrorMessage(err)),
       interval: (rows, live) =>
-        live && rows.every((job) => JOB_TERMINAL.has(job.state)) ? MESH_CONSISTENCY_MS : 15_000,
+        live && rows.every((job) => JOB_TERMINAL.has(job.state)) ? 2 * MESH_CONSISTENCY_MS : 15_000,
     });
     jobWatch.current = watch;
     return () => {
@@ -188,12 +189,11 @@ export function MeshExecutionsPanel({
   }, [expand, readDetail]);
 
   useEffect(() => {
-    let initial = true;
     const watch = watchMeshView({
       area: 'handoffs',
       read: () => {
-        const fresh = !initial;
-        initial = false;
+        const fresh = forceHistoryRead.current;
+        forceHistoryRead.current = false;
         return window.mezair.syncRuntime.listMeshHandoffs(before, fresh);
       },
       accept: (next) => {
@@ -207,10 +207,14 @@ export function MeshExecutionsPanel({
       },
       fail: (err) => setHistoryError(toErrorMessage(err)),
       interval: (next, live) =>
-        live ||
-        next.handoffs.every((row) => ['completed', 'failed', 'cancelled'].includes(row.state))
-          ? MESH_CONSISTENCY_MS
-          : 15_000,
+        next.handoffs.every(
+          (row) =>
+            row.activationOutcome || ['completed', 'failed', 'cancelled'].includes(row.state),
+        )
+          ? 2 * MESH_CONSISTENCY_MS
+          : live
+            ? 30_000
+            : 15_000,
     });
     historyWatch.current = watch;
     return () => {
@@ -223,6 +227,7 @@ export function MeshExecutionsPanel({
     setError(null);
     detailState.current = null;
     void jobWatch.current?.refresh();
+    forceHistoryRead.current = true;
     void historyWatch.current?.refresh();
   };
 
@@ -553,7 +558,7 @@ export function MeshExecutionsPanel({
                     {deviceName(handoff.targetEnrollmentId)}
                   </p>
                   <span className="shrink-0 text-xs text-text-tertiary">
-                    {handoffLabel(handoff.state)}
+                    {handoffLabel(handoff.state, handoff.activationOutcome)}
                   </span>
                 </div>
                 <p className="mt-0.5 text-xs text-text-tertiary">

@@ -1730,6 +1730,31 @@ describe('remote chat controller', () => {
     expect(next.state).toBe('starting');
   });
 
+  it('keeps an unknown activation outcome distinct from a safe checkpoint retry', async () => {
+    const chat = adoptHandoffRemoteChat({
+      handoffId: 'unknown-activation',
+      sourceSessionId: 'session-a',
+      workspaceId: 'workspace-a',
+      targetEnrollmentId: 'enr-target',
+      provider: 'codex',
+      model: 'gpt-5',
+      permissionMode: 'on-request',
+      prepareJobId: 'prepare-job',
+      activationJobId: 'activation-job',
+      activationRequestJson: JSON.stringify({ requestId: 'handoff-start:unknown-activation' }),
+      credentialChoice: 'codex-account',
+    });
+    rpcHandler = () => ({ job: { id: 'activation-job', state: 'unknown-outcome' }, attempts: [] });
+    await remoteChatTick();
+    const row = db.prepare('SELECT record_json FROM remote_chats WHERE id=?').get(chat.id) as {
+      record_json: string;
+    };
+    expect(JSON.parse(row.record_json).turns[0].unknownOutcome).toBe(true);
+    await expect(
+      sendRemoteChat({ sessionId: chat.id, requestId: 'unsafe-retry', prompt: 'Retry' }),
+    ).rejects.toThrow(/check the remote workspace/i);
+  });
+
   it('retries a failed handoff as a fresh provider turn pinned to the destination checkpoint', async () => {
     const activationRequest = {
       requestId: 'handoff-start:handoff-a',

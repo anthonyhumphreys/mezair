@@ -25,17 +25,19 @@ clients, alarms, retries, edits, active jobs and other account services.
   replacement, session and security reads, Sync push and pull and a worker
   catch-up. At 103 rotations per day that puts a fully enabled idle host at
   about 5,392 invocations. A visible idle history panel with a populated page
-  adds about 480 over 24 hours. The engineering target is under 6,000 per
-  idle host. Measure against real rotations and account traffic before
-  sizing a fleet.
+  adds about 576 over 24 hours, bringing the estimate to 5,968. Aim for
+  fewer than 6,000 per idle host. Measure against real rotations and account
+  traffic before sizing a fleet.
 * The old expanded panel refreshed five endpoints every 15 seconds. At
   eight invocations per refresh this cost up to 1,920 per hour before
   handoffs. Each past handoff added up to 480 per hour. With live hints,
-  four quiet consistency checks per hour read job summaries and security.
-  Each check also reads at most one page of 50 handoffs by scoped local
-  cursor. Budget 12 invocations per hour with no rows and 20 with either
+  four visible roster checks per hour include security and worker
+  availability. Two consistency checks per hour refresh terminal jobs and
+  one page of up to 50 handoffs by scoped local cursor. With an eligible
+  peer, budget 20 invocations per hour with no rows and 24 with either
   one or 100 rows. Opening another page or manually refreshing costs a new
-  snapshot. Older coordinators retain a bounded fallback.
+  snapshot. On older coordinators, share unchanged terminal summaries
+  across polls so moving handoffs alone need frequent reads.
 * A pre-fix connector attempting cleanup every 15 seconds while it owns
   nothing can produce 5,760 releases or 23,040 invocations per day. Update
   those installations. Keep real teardown and generation checks intact.
@@ -55,9 +57,17 @@ Opening the destination picker or switching back to a stale view rechecks
 the data. A closed picker in local chat needs no recurring remote roster
 reads. Hidden views do no periodic network work. A failed activation parks
 only when the active failed turn, relinquished generation, scoped source and
-target all match. A user retry runs on the target. Unknown outcomes and
-missing cards still recover. Active approvals retain their short fallback
-and expire on screen. The worker verifies the exact pending request on wake.
+target all match. A user retry runs on the target. Unknown outcomes require
+checking the destination before repeating any work. Missing cards, cancelled
+activations and uncertain completions still get recovery reads. An unchanged
+pass backs off from 25–35 seconds to at most 15 minutes. A change hint or
+local retry brings the next check forward.
+
+After an actual worker disconnect, schedule one shared roster check when
+the lease can have expired. Routine socket rotation skips this check.
+Active approvals retain their short fallback and expire on screen. On wake
+the worker verifies the exact pending request and live job, attempt, owner,
+incarnation, fence and leases. Older servers require a separate job read.
 
 ## Release checks and rollback
 

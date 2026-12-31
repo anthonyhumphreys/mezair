@@ -272,7 +272,7 @@ import {
   initiateHandoff,
   handoffSignInAttempt,
   hasAutomaticHandoffRecovery,
-  handoffAwaitsRetry,
+  handoffActivationOutcome,
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
   type InitiateHandoffResult,
@@ -790,7 +790,7 @@ export function startSyncRuntime(): void {
       scope,
       onHandoffRetryChanged: () => {
         meshViews.invalidate(['handoffs']);
-        startHandoffRecovery();
+        startHandoffRecovery(true);
       },
       readHostJob: async (targetEnrollmentId, jobId) => {
         const result = await meshHostPool?.request<JobGetResult>(targetEnrollmentId, 'read.job', {
@@ -3941,6 +3941,7 @@ async function readMeshView<T>(
   load: (fence: ReturnType<typeof securityScope>) => Promise<T>,
   maxAgeMs = 0,
   retain?: (value: T) => boolean,
+  fresh = false,
 ): Promise<T> {
   const fence = securityScope();
   await prepareMeshRequest();
@@ -3968,6 +3969,7 @@ async function readMeshView<T>(
     },
     maxAgeMs,
     retain,
+    fresh,
   );
   check();
   return value;
@@ -3990,7 +3992,9 @@ export async function meshDeviceRoster(fresh = false): Promise<SyncDevice[]> {
       assertSecurityScope(fence);
       return (await joinDeviceRoster(fence, result, true, security)).devices;
     },
-    fresh ? 0 : 15_000,
+    15_000,
+    undefined,
+    fresh,
   );
 }
 
@@ -4904,15 +4908,74 @@ export function observeAttemptActivity(
   return observeAttempt(attemptId, listener, replayOnly);
 }
 
+// Pre-scope journals can be considered only on their original local enrollment.
+// Live participant, session and ownership evidence must agree before we adopt one.
+const VISIBLE_HANDOFF = `((j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ?)
+  OR (j.backend_id IS NULL AND j.account_id IS NULL AND j.scope_epoch IS NULL
+      AND j.source_checkpoint_json IS NULL AND j.activation_request_json IS NULL
+      AND EXISTS (SELECT 1 FROM mesh_session_ownership o
+        WHERE o.session_id = j.session_id AND o.owner_enrollment_id = ?)))`;
+
+interface JournalCandidate {
+  handoff_id: string;
+  legacy: number;
+  state: string;
+}
+
+function bindLegacySummary(row: HandoffSummary, fence: ReturnType<typeof securityScope>): boolean {
+  assertSecurityScope(fence);
+  const source = row.sourceEnrollmentId === fence.enrollmentId;
+  if (!source && row.targetEnrollmentId !== fence.enrollmentId) return false;
+  const generation = source ? row.sourceGeneration : row.targetGeneration;
+  const { backendId, accountId, datasetEpoch } = fence.scope;
+  const changed = getDb()
+    .prepare(
+      `UPDATE mesh_handoff_journal SET backend_id = ?, account_id = ?, scope_epoch = ?
+    WHERE handoff_id = ? AND session_id = ? AND role = ?
+      AND backend_id IS NULL AND account_id IS NULL AND scope_epoch IS NULL
+      AND source_checkpoint_json IS NULL AND activation_request_json IS NULL
+      AND EXISTS (SELECT 1 FROM mesh_session_ownership o
+        WHERE o.session_id = mesh_handoff_journal.session_id
+          AND o.owner_enrollment_id = ? AND o.generation = ?)`,
+    )
+    .run(
+      backendId,
+      accountId,
+      datasetEpoch,
+      row.id,
+      row.sessionId,
+      source ? 'source' : 'target',
+      fence.enrollmentId,
+      generation,
+    );
+  if (changed.changes > 0) return true;
+  // A concurrent history page and ownership chip can verify the same row.
+  return !!getDb()
+    .prepare(
+      `SELECT 1 FROM mesh_handoff_journal WHERE handoff_id = ?
+    AND session_id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?`,
+    )
+    .get(row.id, row.sessionId, backendId, accountId, datasetEpoch);
+}
+
 /** Ask a legacy backend only for the requested page, and never forward its checkpoint to the UI. */
 async function readHandoffSummaries(
-  ids: string[],
+  rows: JournalCandidate[],
   fence: ReturnType<typeof securityScope>,
+  fresh = false,
 ): Promise<HandoffSummary[]> {
-  if (!ids.length) return [];
+  if (!rows.length) return [];
+  const candidates = new Map(rows.map((row) => [row.handoff_id, row]));
+  const ids = [...candidates.keys()];
+  const visible = (row: HandoffSummary) => {
+    const candidate = candidates.get(row.id);
+    return candidate && (!candidate.legacy || bindLegacySummary(row, fence));
+  };
   if (performance.now() >= legacyHandoffBatchUntil) {
     try {
-      return (await accountRpc<HandoffListResult>('handoff.list', { ids })).handoffs;
+      const page = await accountRpc<HandoffListResult>('handoff.list', { ids });
+      assertSecurityScope(fence);
+      return page.handoffs.filter(visible);
     } catch (error) {
       if (!(error instanceof BackendRpcError) || error.code !== 'unsupported-operation')
         throw error;
@@ -4924,12 +4987,28 @@ async function readHandoffSummaries(
   for (const handoffId of ids) {
     assertSecurityScope(fence);
     try {
-      const { handoff } = await accountRpc<HandoffGetResult>('handoff.get', { handoffId });
-      if (
-        handoff.id === handoffId &&
-        [handoff.sourceEnrollmentId, handoff.targetEnrollmentId].includes(fence.enrollmentId)
-      )
-        result.push(summarizeHandoff(handoff));
+      const row = await readMeshView(
+        'handoffs',
+        'legacy:' + handoffId,
+        async () => {
+          assertSecurityScope(fence);
+          const { handoff } = await accountRpc<HandoffGetResult>('handoff.get', { handoffId });
+          if (
+            handoff.id !== handoffId ||
+            ![handoff.sourceEnrollmentId, handoff.targetEnrollmentId].includes(fence.enrollmentId)
+          )
+            return null;
+          return summarizeHandoff(handoff);
+        },
+        30 * 60_000,
+        (item) =>
+          !!item &&
+          (HANDOFF_TRANSITIONS[item.state]?.length === 0 ||
+            (item.state === 'target-activating' &&
+              handoffActivationOutcome(fence.scope, fence.enrollmentId, item.id) === 'retry')),
+        fresh,
+      );
+      if (row && visible(row)) result.push(row);
     } catch (error) {
       if (!(error instanceof BackendRpcError) || error.code !== 'not-found') throw error;
     }
@@ -4946,26 +5025,34 @@ export async function listMeshHandoffs(before?: number, fresh = false): Promise<
       // Immutable insertion order keeps later recovery writes from moving the page boundary.
       const rows = getDb()
         .prepare(
-          `SELECT rowid AS cursor, handoff_id FROM mesh_handoff_journal
-      WHERE backend_id = ? AND account_id = ? AND scope_epoch = ? AND rowid < ?
-      ORDER BY rowid DESC LIMIT ?`,
+          `SELECT j.rowid AS cursor, j.handoff_id, j.state, j.backend_id IS NULL AS legacy
+      FROM mesh_handoff_journal j WHERE ${VISIBLE_HANDOFF} AND j.rowid < ?
+      ORDER BY j.rowid DESC LIMIT ?`,
         )
         .all(
           backendId,
           accountId,
           datasetEpoch,
+          fence.enrollmentId,
           before ?? Number.MAX_SAFE_INTEGER,
           HANDOFF_PAGE_SIZE + 1,
-        ) as { cursor: number; handoff_id: string }[];
-      const ids = rows.slice(0, HANDOFF_PAGE_SIZE).map((row) => row.handoff_id);
-      const handoffs = await readHandoffSummaries(ids, fence);
+        ) as (JournalCandidate & { cursor: number })[];
+      const summaries = await readHandoffSummaries(rows.slice(0, HANDOFF_PAGE_SIZE), fence, fresh);
+      const handoffs = summaries.map((row) => {
+        const activationOutcome =
+          row.state === 'target-activating'
+            ? handoffActivationOutcome(fence.scope, fence.enrollmentId, row.id)
+            : undefined;
+        return activationOutcome ? { ...row, activationOutcome } : row;
+      });
       const more = rows.length > HANDOFF_PAGE_SIZE;
       return { handoffs, ...(more ? { before: rows[HANDOFF_PAGE_SIZE - 1]!.cursor } : {}) };
     },
-    fresh ? 0 : 15_000,
+    15_000,
     (page) =>
       page.handoffs.length > 0 &&
       page.handoffs.every((row) => HANDOFF_TRANSITIONS[row.state]?.length === 0),
+    fresh,
   );
 }
 
@@ -4978,13 +5065,14 @@ export async function getSessionMeshState(sessionId: string): Promise<SessionMes
     const ownership = readSessionOwnership(sessionId);
     const latest = getDb()
       .prepare(
-        `SELECT handoff_id, state FROM mesh_handoff_journal
-        WHERE session_id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?
-        ORDER BY rowid DESC LIMIT 1`,
+        `SELECT j.handoff_id, j.state, j.backend_id IS NULL AS legacy FROM mesh_handoff_journal j
+        WHERE j.session_id = ? AND ${VISIBLE_HANDOFF}
+        ORDER BY j.rowid DESC LIMIT 1`,
       )
-      .get(sessionId, backendId, accountId, datasetEpoch) as
-      { handoff_id: string; state: string } | undefined;
+      .get(sessionId, backendId, accountId, datasetEpoch, fence.enrollmentId) as
+      JournalCandidate | undefined;
     return {
+      latest,
       latestId: latest?.handoff_id ?? null,
       state: latest?.state,
       ownership: ownership && {
@@ -4994,15 +5082,17 @@ export async function getSessionMeshState(sessionId: string): Promise<SessionMes
       },
     };
   };
-  const waiting = (id: string) => handoffAwaitsRetry(fence.scope, fence.enrollmentId, id);
+  const outcome = (id: string) => handoffActivationOutcome(fence.scope, fence.enrollmentId, id);
   const state = await readSessionMeshState(sessionId, snapshot, async (id) => {
     const latest = snapshot();
-    const stable = ['completed', 'cancelled', 'failed'].includes(latest.state ?? '') || waiting(id);
+    const stable =
+      ['completed', 'cancelled', 'failed'].includes(latest.state ?? '') || !!outcome(id);
     return readMeshView(
       'handoffs',
       'session:' + id,
       async (current) => {
-        const [row] = await readHandoffSummaries([id], current);
+        if (latest.latest?.handoff_id !== id) throw new Error('Handoff changed.');
+        const [row] = await readHandoffSummaries([latest.latest], current);
         if (!row) throw new Error('Handoff is no longer accessible.');
         return { ...row, checkpoint: null };
       },
@@ -5013,16 +5103,16 @@ export async function getSessionMeshState(sessionId: string): Promise<SessionMes
   assertSecurityScope(fence);
   if (syncCredentialIssue() || sessionExpired) throw new Error('The Mesh session is unavailable.');
   const handoff = state.handoff;
-  const awaitingRetry =
+  const activationOutcome =
     handoff &&
     handoff !== 'unavailable' &&
     handoff.state === 'target-activating' &&
     handoff.targetGeneration !== null &&
     state.ownership?.state === 'relinquished' &&
-    waiting(handoff.id);
+    outcome(handoff.id);
   return {
     ...state,
-    ...(awaitingRetry ? { awaitingRetry: true } : {}),
+    ...(activationOutcome ? { activationOutcome } : {}),
     signInAttemptId: handoffSignInAttempt(sessionId),
   };
 }
@@ -5041,7 +5131,7 @@ export async function initiateSessionHandoff(
     return await initiateHandoff({ sessionId, targetEnrollmentId, cloudAuthChoice, grantApproved });
   } finally {
     meshViews.invalidate(['handoffs']);
-    startHandoffRecovery();
+    startHandoffRecovery(true);
   }
 }
 
@@ -6114,7 +6204,7 @@ function connectLiveChannel(): void {
         // Catch up anything missed while the channel was down.
         meshWorkerOnSyncReady();
         remoteChatOnReady();
-        startHandoffRecovery();
+        startHandoffRecovery(!unchanged);
         if (!unchanged)
           void reconcileHandoffsWhenReady().catch((error: unknown) => {
             console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
@@ -6135,7 +6225,7 @@ function connectLiveChannel(): void {
         break;
       case 'mesh.views-changed':
         meshViews.changed(frame);
-        if (frame.areas.includes('handoffs')) startHandoffRecovery();
+        if (frame.areas.includes('handoffs')) startHandoffRecovery(true);
         break;
       case 'worker.available':
       case 'machine.routes-changed':
@@ -6232,8 +6322,8 @@ function teardownLiveChannel(): void {
   socket?.close(1000, 'sync disabled');
 }
 
-let handoffReconciliationInFlight: Promise<void> | null = null;
-function reconcileHandoffsWhenReady(reason: 'ready' | 'timer' = 'ready'): Promise<void> {
+let handoffReconciliationInFlight: Promise<boolean> | null = null;
+function reconcileHandoffsWhenReady(reason: 'ready' | 'timer' = 'ready'): Promise<boolean> {
   if (handoffReconciliationInFlight !== null) return handoffReconciliationInFlight;
   handoffReconciliationInFlight = reconcileHandoffsOnBoot(reason).finally(() => {
     handoffReconciliationInFlight = null;
@@ -6242,16 +6332,27 @@ function reconcileHandoffsWhenReady(reason: 'ready' | 'timer' = 'ready'): Promis
 }
 
 let handoffRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
-function startHandoffRecovery(): void {
+let idleHandoffPasses = 0;
+let handoffRecoveryGeneration = 0;
+function startHandoffRecovery(changed = false): void {
+  if (changed) stopHandoffRecovery();
   if (handoffRecoveryTimer !== null || !hasPendingHandoffRecovery()) return;
+  const generation = handoffRecoveryGeneration;
+  const delay = Math.min(15 * 60_000, boundedFallbackDelay() * 2 ** idleHandoffPasses);
   handoffRecoveryTimer = setTimeout(() => {
     handoffRecoveryTimer = null;
     void reconcileHandoffsWhenReady('timer')
       .catch((error: unknown) => {
         console.warn('[Sync] Handoff recovery will retry:', error);
+        return false;
       })
-      .finally(startHandoffRecovery);
-  }, boundedFallbackDelay());
+      .then((progressed) => {
+        if (generation !== handoffRecoveryGeneration) return;
+        idleHandoffPasses = progressed ? 0 : Math.min(6, idleHandoffPasses + 1);
+        if (progressed) meshViews.invalidate(['handoffs']);
+        startHandoffRecovery();
+      });
+  }, delay);
   handoffRecoveryTimer.unref?.();
 }
 
@@ -6262,6 +6363,8 @@ function hasPendingHandoffRecovery(): boolean {
 }
 
 function stopHandoffRecovery(): void {
+  handoffRecoveryGeneration++;
+  idleHandoffPasses = 0;
   if (handoffRecoveryTimer === null) return;
   clearTimeout(handoffRecoveryTimer);
   handoffRecoveryTimer = null;

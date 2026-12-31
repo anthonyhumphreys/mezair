@@ -18,6 +18,8 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
 import { getDb } from '../db/database.js';
+import { UNKNOWN_TURN_FAILURE } from './mesh-attempt-result.js';
+import type { HandoffActivationOutcome } from '../../shared/sync-runtime.js';
 import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
 import type { CloudOutput } from '../../shared/cloud-live.js';
 import { rpc } from './sync-backend-client.service.js';
@@ -927,12 +929,18 @@ async function initiateHandoffWithId(input: {
 
 // A failed first turn leaves the target in charge until the user retries from the
 // checkpoint. Missing, malformed, superseded or cross-scope cards still need recovery.
-const WAITING_FOR_RETRY = `j.role = 'source' AND j.state = 'target-activating' AND EXISTS (
-  SELECT 1 FROM remote_chats c JOIN mesh_session_ownership o ON o.session_id = j.session_id
-  WHERE c.backend_id = j.backend_id AND c.account_id = j.account_id AND c.scope_epoch = j.scope_epoch
+const ACTIVATION_OUTCOME = `(SELECT CASE
+    WHEN c.state = 'cancelled' THEN 'cancelled'
+    WHEN c.state = 'completed' THEN 'completed'
+    WHEN json_extract(c.record_json,'$.turns[#-1].unknownOutcome') = 1 OR
+         json_extract(c.record_json,'$.turns[#-1].error') = ? THEN 'uncertain'
+    ELSE 'retry' END
+  FROM remote_chats c JOIN mesh_session_ownership o ON o.session_id = j.session_id
+  WHERE j.role = 'source' AND j.state = 'target-activating' AND c.backend_id = j.backend_id AND c.account_id = j.account_id AND c.scope_epoch = j.scope_epoch
     AND c.handoff_id = j.handoff_id AND c.source_session_id = j.session_id
     AND c.target_enrollment_id = j.activation_target_enrollment_id
-    AND o.owner_enrollment_id = ? AND o.state = 'relinquished' AND c.state = 'failed'
+    AND o.owner_enrollment_id = ? AND o.state = 'relinquished'
+    AND c.state IN ('failed', 'cancelled', 'completed')
     AND CASE WHEN json_valid(j.source_checkpoint_json) THEN
       json_extract(j.source_checkpoint_json, '$.sourceGeneration') = o.generation AND
       json_extract(j.source_checkpoint_json, '$.sessionId') = j.session_id
@@ -946,21 +954,25 @@ const WAITING_FOR_RETRY = `j.role = 'source' AND j.state = 'target-activating' A
     ELSE 0 END
 )`;
 
-export function handoffAwaitsRetry(
+export function handoffActivationOutcome(
   scope: SyncScope,
   enrollmentId: string,
   handoffId: string,
-): boolean {
-  return (
-    getDb()
-      .prepare(
-        `SELECT 1 FROM mesh_handoff_journal j
-      WHERE j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ? AND j.handoff_id = ?
-      AND ${WAITING_FOR_RETRY}`,
-      )
-      .get(scope.backendId, scope.accountId, scope.datasetEpoch, handoffId, enrollmentId) !==
-    undefined
-  );
+): HandoffActivationOutcome | undefined {
+  const row = getDb()
+    .prepare(
+      `SELECT ${ACTIVATION_OUTCOME} AS outcome FROM mesh_handoff_journal j
+      WHERE j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ? AND j.handoff_id = ?`,
+    )
+    .get(
+      UNKNOWN_TURN_FAILURE,
+      enrollmentId,
+      scope.backendId,
+      scope.accountId,
+      scope.datasetEpoch,
+      handoffId,
+    ) as { outcome: HandoffActivationOutcome | null } | undefined;
+  return row?.outcome ?? undefined;
 }
 
 export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: string): boolean {
@@ -970,9 +982,15 @@ export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: stri
         `SELECT 1 FROM mesh_handoff_journal j
       WHERE j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ?
       AND j.state NOT IN ('completed', 'cancelled', 'failed')
-      AND NOT (${WAITING_FOR_RETRY}) LIMIT 1`,
+      AND ${ACTIVATION_OUTCOME} IS NOT 'retry' LIMIT 1`,
       )
-      .get(scope.backendId, scope.accountId, scope.datasetEpoch, enrollmentId) !== undefined
+      .get(
+        scope.backendId,
+        scope.accountId,
+        scope.datasetEpoch,
+        UNKNOWN_TURN_FAILURE,
+        enrollmentId,
+      ) !== undefined
   );
 }
 
@@ -982,9 +1000,12 @@ export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: stri
  * reached `ownership-transferred` and ended cancelled/failed resumes under
  * its still-valid ownership; post-transfer states keep the relinquish.
  */
-export async function reconcileHandoffsOnBoot(reason: 'ready' | 'timer' = 'ready'): Promise<void> {
+export async function reconcileHandoffsOnBoot(
+  reason: 'ready' | 'timer' = 'ready',
+): Promise<boolean> {
   const ctx = contextProvider?.() ?? null;
-  if (ctx === null) return;
+  if (ctx === null) return false;
+  let progressed = false;
   const rows = getDb()
     .prepare(
       ctx.scope === undefined
@@ -1029,16 +1050,19 @@ export async function reconcileHandoffsOnBoot(reason: 'ready' | 'timer' = 'ready
       reason === 'timer' &&
       ctx.scope &&
       row.state === 'target-activating' &&
-      handoffAwaitsRetry(ctx.scope, ctx.enrollmentId, row.handoff_id)
+      handoffActivationOutcome(ctx.scope, ctx.enrollmentId, row.handoff_id) === 'retry'
     )
       continue;
     let remote: HandoffRecord;
     try {
-      remote = (await handoffRpc<HandoffGetResult>('handoff.get', { handoffId: row.handoff_id }))
-        .handoff;
+      remote = (
+        await handoffRpc<HandoffGetResult>('handoff.get', { handoffId: row.handoff_id }, ctx)
+      ).handoff;
+      assertHandoffContext(ctx);
     } catch {
       continue; // Backend unreachable — leave local state as-is.
     }
+    if (remote.state !== row.state) progressed = true;
     journalHandoffState(row.handoff_id, remote.state);
     if (row.role !== 'source') continue;
     if (
@@ -1238,4 +1262,5 @@ export async function reconcileHandoffsOnBoot(reason: 'ready' | 'timer' = 'ready
       writeSessionOwnership(row.session_id, ownership.generation, ctx.enrollmentId, 'owned');
     }
   }
+  return progressed;
 }

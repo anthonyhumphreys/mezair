@@ -636,6 +636,18 @@ export async function postAuthRoute<R = unknown>(
   } catch (error) {
     throw new Error(`backend auth route ${route} failed: ${toMessage(error)}`);
   }
+  // An edge throttle can have an HTML body. An explicit retry delay on
+  // refresh is a service interruption, never a rejection of the credential.
+  const retryAfterMs = route === 'session/refresh' ? rpcRetryDelay(response) : undefined;
+  if (retryAfterMs) {
+    await response.body?.cancel().catch(() => {});
+    throw new BackendRpcError({
+      code: 'unavailable',
+      retryable: true,
+      retryAfterMs,
+      message: 'Sync is temporarily unavailable. It will reconnect automatically.',
+    });
+  }
   let payload: unknown;
   try {
     payload = (await response.json()) as unknown;

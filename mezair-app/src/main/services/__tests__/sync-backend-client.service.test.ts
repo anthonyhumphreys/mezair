@@ -14,6 +14,7 @@ import {
   negotiateLimits,
   normalizeBaseUrl,
   openSocket,
+  postAuthRoute,
   rpc,
   toPublicDescriptor,
 } from '../sync-backend-client.service';
@@ -239,6 +240,25 @@ describe('discover over HTTP (127.0.0.1 fake server)', () => {
       await expect(discover(server.baseUrl, { allowLoopbackHttp: true })).rejects.toThrow();
     } finally {
       await server.close();
+    }
+  });
+
+  it('carries the retry delay of a temporarily unavailable refresh without losing credentials', async () => {
+    for (const body of [
+      'Temporarily unavailable',
+      JSON.stringify({ error: { code: 'unavailable', retryable: true } }),
+    ]) {
+      await expect(
+        postAuthRoute(
+          { apiUrl: 'https://test.invalid/v1/' },
+          'session/refresh',
+          {},
+          {
+            fetchFn: async () =>
+              new Response(body, { status: 503, headers: { 'Retry-After': '120' } }),
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
     }
   });
 

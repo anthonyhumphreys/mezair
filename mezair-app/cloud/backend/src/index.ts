@@ -19,7 +19,7 @@ import { handleFactoryOperation } from './hosted/factories';
 import { handleSkillRecommendationsOperation } from './hosted/skill-recommendations';
 import { isRecord, parseRpcRequest, rpcErrorResponse, rpcSuccessResponse } from './rpc';
 import { OPERATIONS, type OperationName } from '../../contract/operations';
-import type { ErrorCode } from '../../contract/envelope';
+import type { ErrorCode, RpcError, RpcRequest } from '../../contract/envelope';
 import { validateSessionAttestParams } from '../../contract/companion';
 import { selfHostAccountPage } from './account-page';
 import { LIVE_PATH } from './cloud-live';
@@ -169,6 +169,29 @@ async function forwardAuthRoute(
       body: bodyText,
     }),
   );
+}
+
+// A daily request block fails before the Durable Object can return its
+// normal envelope. Match only that platform failure. Do not infer a quota
+// from authentication, application errors or generic 5xx responses.
+function requestLimitResponse(error: unknown, requestId?: string): Response | null {
+  if (
+    !(error instanceof Error) ||
+    !/^Exceeded allowed volume of requests in Durable Objects free tier\b/i.test(error.message)
+  )
+    return null;
+  // Free resets at midnight UTC. Allow a probe every 15 minutes in case
+  // service resumes earlier, and avoid caching a temporary failure.
+  const dayMs = 86_400_000;
+  const seconds = Math.min(900, Math.ceil((dayMs - (Date.now() % dayMs)) / 1_000));
+  const body: RpcError = {
+    requestId,
+    error: { code: 'unavailable', retryable: true, retryAfterMs: seconds * 1_000 },
+  };
+  return Response.json(body, {
+    status: 503,
+    headers: { 'Retry-After': String(seconds), 'Cache-Control': 'no-store' },
+  });
 }
 
 async function handleRequest(request: Request, env: Env): Promise<Response> {
@@ -547,6 +570,22 @@ async function handleRpcInternal(
     )
       usage.batchItems = envelope.request.params['ids'].length;
   }
+  try {
+    return await dispatchRpc(request, env, envelope, bodyText, usage);
+  } catch (error) {
+    const limited = requestLimitResponse(error, envelope.request.requestId);
+    if (limited) return limited;
+    throw error;
+  }
+}
+
+async function dispatchRpc(
+  request: Request,
+  env: Env,
+  envelope: { request: RpcRequest },
+  bodyText: string,
+  usage?: Partial<FeatureUsage>,
+): Promise<Response> {
   // `account.deletionStatus` is the one op that must stay reachable after
   // deletion revokes every session — authenticate when we can, otherwise
   // forward the raw Authorization for the session object's admin check.
@@ -584,8 +623,8 @@ async function handleRpcInternal(
         // An older coordinator can briefly serve requests during rollout.
         if (response.status !== 404) return rpcErrorResponse(requestId, 'unavailable');
         if (usage) usage.meshPath = 'session-fallback';
-      } catch {
-        return rpcErrorResponse(requestId, 'unavailable');
+      } catch (error) {
+        return requestLimitResponse(error, requestId) ?? rpcErrorResponse(requestId, 'unavailable');
       }
     }
   }
@@ -966,7 +1005,15 @@ async function handleRpcInternal(
 }
 
 export default {
-  fetch: handleRequest,
+  async fetch(request: Request, env: Env): Promise<Response> {
+    try {
+      return await handleRequest(request, env);
+    } catch (error) {
+      const limited = requestLimitResponse(error);
+      if (limited) return limited;
+      throw error;
+    }
+  },
   // BILL-06: hosted cron — reconciles stale billing accounts and emits
   // the aggregate sweep. No-op on self-host (HOSTED_DB unbound).
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

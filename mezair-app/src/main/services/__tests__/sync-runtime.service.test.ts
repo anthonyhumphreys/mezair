@@ -2687,6 +2687,47 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(backend.calls.filter((c) => c.path === '/v1/session/refresh').length).toBeGreaterThan(0);
   });
 
+  it('pauses session refresh under an explicit service delay and reconnects without signing out', async () => {
+    const backend = fakeBackend({ accessTtlMs: 0 });
+    const fetchFn = backend.fetchFn;
+    let attempts = 0;
+    backend.fetchFn = async (input, init) => {
+      if (String(input).endsWith('/session/refresh') && ++attempts === 1) {
+        return Response.json(
+          { error: { code: 'unavailable', retryable: true } },
+          {
+            status: 503,
+            headers: { 'Retry-After': '900' },
+          },
+        );
+      }
+      return fetchFn(input, init);
+    };
+    await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+    const enrollmentId = getRuntimeStatus().auth.enrollmentId;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      backend.calls.length = 0;
+      enableSync();
+      await requestSync();
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(899_999);
+      await Promise.all([requestSync(), requestSync()]);
+      await expect(prepareMeshRequest()).rejects.toThrow('reconnecting');
+      expect(attempts).toBe(1);
+      expect(backend.calls).toHaveLength(0);
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(attempts).toBe(2);
+      expect(backend.calls[0]?.path).toBe('/v1/session/refresh');
+      expect(getRuntimeStatus().auth.enrollmentId).toBe(enrollmentId);
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+      expect(Date.parse(getRuntimeStatus().auth.expiresAt!)).toBeGreaterThan(Date.now());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retries a lost refresh response silently without sending the expired token', async () => {
     const backend = fakeBackend({ accessTtlMs: 0 });
     const fetchFn = backend.fetchFn;

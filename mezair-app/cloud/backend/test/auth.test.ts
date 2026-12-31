@@ -517,35 +517,93 @@ describe('session reads', () => {
         },
       }),
     } as unknown as DurableObjectNamespace;
-    const read = (operation: string, session: DeviceSession) => worker.fetch(
-      new Request('https://spike.test/v1/rpc', {
-        method: 'POST',
-        headers: {
-          authorization: bearer(session),
-          'x-mezair-account': 'ignore-this-account',
-          'x-mezair-enrollment': 'ignore-this-device',
-        },
-        body: JSON.stringify({ protocol: PROTOCOL, requestId: 'read', operation, params: {} }),
-      }),
-      { ...env, SESSIONS: sessions },
-    );
-    return { calls, read };
+    const read = (operation: string, session: DeviceSession) =>
+      worker.fetch(
+        new Request('https://spike.test/v1/rpc', {
+          method: 'POST',
+          headers: {
+            authorization: bearer(session),
+            'x-mezair-account': 'ignore-this-account',
+            'x-mezair-enrollment': 'ignore-this-device',
+          },
+          body: JSON.stringify({ protocol: PROTOCOL, requestId: 'read', operation, params: {} }),
+        }),
+        { ...env, SESSIONS: sessions },
+      );
+    return { calls, read, sessions };
   }
 
-  it.each(reads)('authenticates %s in one call and immediately rejects a rotated token', async (op) => {
+  it.each([
+    ['2026-12-31T20:53:00Z', 900],
+    ['2026-12-31T23:59:43.850Z', 17],
+  ] as const)('keeps a daily request block temporary at %s', async (now, seconds) => {
     const session = await freshSession();
-    const { calls, read } = probe();
-    const response = await read(op, session);
-    expect(response.status).toBe(200);
-    const payload = await response.json() as { requestId: string; result: unknown };
-    expect(payload.requestId).toBe('read');
-    expect(JSON.stringify(payload.result)).toContain(session.enrollmentId);
-    expect(JSON.stringify(payload.result)).not.toContain(session.accessToken);
-    expect(calls).toHaveLength(1);
-    expect((await refresh(session)).status).toBe(200);
-    expect((await read(op, session)).status).toBe(401);
-    expect(calls).toHaveLength(2);
+    const blocked = probe(() => {
+      throw new Error('Exceeded allowed volume of requests in Durable Objects free tier.');
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now));
+    try {
+      const refresh = await worker.fetch(
+        new Request('https://spike.test/v1/session/refresh', {
+          method: 'POST',
+          body: JSON.stringify({
+            refreshToken: session.refreshToken,
+            enrollmentId: session.enrollmentId,
+          }),
+        }),
+        { ...env, SESSIONS: blocked.sessions },
+      );
+      for (const response of [
+        refresh,
+        await blocked.read('device.list', session),
+        await blocked.read('job.list', session),
+      ]) {
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe(String(seconds));
+        expect(await response.json()).toEqual({
+          ...(response === refresh ? {} : { requestId: 'read' }),
+          error: { code: 'unavailable', retryable: true, retryAfterMs: seconds * 1_000 },
+        });
+      }
+      expect(blocked.calls).toEqual([
+        '/session/refresh',
+        '/internal/session-read',
+        '/internal/validate',
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
   });
+
+  it('does not infer a daily request block from a different service failure', async () => {
+    const session = await freshSession();
+    const failure = new Error('Exceeded allowed volume of rows in Durable Objects free tier.');
+    const busy = probe(() => {
+      throw failure;
+    });
+    const read = await busy.read('device.list', session);
+    expect(read.status).toBe(503);
+    expect(read.headers.has('Retry-After')).toBe(false);
+    await expect(busy.read('job.list', session)).rejects.toBe(failure);
+  });
+
+  it.each(reads)(
+    'authenticates %s in one call and immediately rejects a rotated token',
+    async (op) => {
+      const session = await freshSession();
+      const { calls, read } = probe();
+      const response = await read(op, session);
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as { requestId: string; result: unknown };
+      expect(payload.requestId).toBe('read');
+      expect(JSON.stringify(payload.result)).toContain(session.enrollmentId);
+      expect(JSON.stringify(payload.result)).not.toContain(session.accessToken);
+      expect(calls).toHaveLength(1);
+      expect((await refresh(session)).status).toBe(200);
+      expect((await read(op, session)).status).toBe(401);
+      expect(calls).toHaveLength(2);
+    },
+  );
 
   it('checks both expiry deadlines and revocation on every read', async () => {
     const sessions = env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));

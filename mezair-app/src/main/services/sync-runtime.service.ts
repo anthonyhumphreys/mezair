@@ -5298,10 +5298,17 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
     // inside the broker's 30s replay grace if a rotation response was lost.
     clearSessionRefresh();
     refreshRetryMs = Math.min(refreshRetryMs * 2 || REFRESH_MIN_DELAY_MS, 60_000);
+    // Respect a service throttle without trusting an unbounded timer from
+    // a custom backend. Stagger clients after a shared quota reset.
+    const delay = error instanceof BackendRpcError ? error.retryAfterMs : undefined;
+    const wait =
+      delay && delay > 0
+        ? Math.max(refreshRetryMs, Math.min(delay, 15 * 60_000)) + Math.floor(Math.random() * 5_000)
+        : refreshRetryMs;
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       if (generation === runtimeGeneration) void runSessionRefresh(force);
-    }, refreshRetryMs);
+    }, wait);
     refreshTimer.unref?.();
   }
 }

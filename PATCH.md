@@ -838,7 +838,9 @@ wake the waiting attempt immediately. Verify the exact sealed request and live
 authority before acting. Display state never authorizes an action. Keep lease
 and session deadlines intact when combining live renewal checks. Accept old
 Desktop attempt subscription keys within the same account, keep live output
-within the frame limit and recover gaps without reconnecting the account. See the
+within the frame limit and recover gaps without reconnecting the account.
+Treat the platform’s daily request block as temporary. Respect an explicit
+refresh delay without discarding the session or sending expired tokens. See the
 [Mesh request budget](mezair-app/docs/plans/sync-mesh/request-budget.md).
 
 For managed HTTP and WebSocket ingress, verify the exact assigned Host and

@@ -43,6 +43,24 @@ clients, alarms, retries, edits, active jobs and other account services.
   those installations. Keep real teardown and generation checks intact.
   A new backend cannot stop an old installation's timer.
 
+## Daily quota interruptions
+
+The Free allowance is shared across all Durable Objects on the account.
+Use the dashboard's limit alerts and the actual rejection reason to check
+exhaustion. [Adaptive analytics](https://developers.cloudflare.com/analytics/graphql-api/sampling/)
+can undercount traffic. During the December incident the service was blocked
+while the aggregate estimate was still below 90,000. Exclude blocked time
+from healthy run rates. A flat usage graph during an outage does not measure
+savings.
+
+When the platform specifically reports the Free request limit, return a
+retryable 503 and a delay until midnight UTC, capped at 15 minutes to allow
+an earlier recovery. Desktop staggers refreshes, retains the session and
+never submits expired credentials. Lost replies without an explicit delay
+keep the short retry inside the rotation grace period. Local delegation
+stays available without looking up a fleet or cloud destination. Account
+changes and vault transitions still discard old discovery results.
+
 ## Recovery and responsiveness
 
 Use the bare attempt ID for both live subscriptions and durable pulls.

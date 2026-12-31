@@ -50,10 +50,12 @@ durable stream and revision cover device, job and handoff changes. A gap
 triggers fresh visible snapshots. A successful routine session replacement
 at the same revision leaves unchanged views alone. Old servers, disconnection
 and failed refreshes retain fallback reads. Respect server retry delays.
-Clear display state on lock or identity change. On expiry of the same
-session, keep the recovery panel open from the moment the user requests a
-new or replacement code until they save it or issuance fails. Dispatch,
-approvals, trust, ownership and lease fencing always use live checks.
+Clear display state on lock, identity change or revocation. Only an explicit
+expiry of the same session can preserve a pending recovery panel. Finish a
+delayed issuance only for the exact envelope the server accepted. A generic
+refresh denial from an older server can also mean revocation, which
+invalidates the code. Dispatch, approvals, trust, ownership and lease
+fencing always use live checks.
 
 Opening the destination picker or switching back to a stale view rechecks
 the data. A closed picker in local chat needs no recurring remote roster
@@ -74,8 +76,12 @@ unknown the source continues to reject turns. Only a confirmed pre-transfer
 cancellation or failure for the same session, enrollment and generation
 allows it to resume. The normal transfer path makes no extra requests.
 
-Before attempting rollback, the source persists its intent. If disconnected,
-retry the failed transition from the last verified state. A competing
+Use the current credential on every handoff request after verifying the
+original session. Keep the process group or child ID locally until exit is
+confirmed. After a failed stop, probe that ID locally before another recovery
+read. Never send a termination signal to a saved ID. Persist rollback intent
+with the checkpoint and clear it only on a valid acknowledgement. If
+disconnected, retry the failed transition from the last verified state. A competing
 ownership change stops cleanup. If the server reports a conflicting move
 after its empty reservation was retired, verify that exact ID, scope, source
 and generation before clearing it and retrying the new creation once. Sign-out

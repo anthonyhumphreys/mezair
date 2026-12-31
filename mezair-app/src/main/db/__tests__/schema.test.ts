@@ -29,6 +29,22 @@ function applyMigration(db: Database.Database, migration: string): void {
   }
 }
 
+it('migration 132 keeps previous handoffs without inventing a stopped process', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`CREATE TABLE mesh_handoff_journal (handoff_id TEXT PRIMARY KEY, state TEXT);
+      INSERT INTO mesh_handoff_journal VALUES ('old', 'source-quiescing');`);
+    applyMigration(db, MIGRATIONS[132]);
+    expect(db.prepare('SELECT * FROM mesh_handoff_journal').get()).toEqual({
+      handoff_id: 'old',
+      state: 'source-quiescing',
+      source_stop_target: null,
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it('migration 115 preserves existing automation permissions without granting publishing', () => {
   const db = new Database(':memory:');
   try {
@@ -580,7 +596,7 @@ describe('fresh database schema', () => {
         ).map((column) => column.name),
       );
 
-      expect(SCHEMA_VERSION).toBe(131);
+      expect(SCHEMA_VERSION).toBe(132);
       for (const column of [
         'local_llm_mode',
         'local_llm_provider',

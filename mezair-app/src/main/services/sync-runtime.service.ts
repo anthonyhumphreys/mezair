@@ -5143,10 +5143,12 @@ function setSessionExpired(expired: boolean): void {
 }
 
 /** Keep the local account and queued edits intact while fencing authenticated work. */
-function pauseForSignIn(): void {
+function pauseForSignIn(confirmedExpiry = false): void {
   if (sessionExpired) return;
   setSessionExpired(true);
-  advanceRuntimeGeneration('session-expired');
+  // Revocation invalidates the recovery root. An older server's generic
+  // denial cannot prove that a delayed code is still usable.
+  advanceRuntimeGeneration(confirmedExpiry ? 'session-expired' : undefined);
   stopPolling();
   clearSessionRefresh();
   if (oneShot) return;
@@ -5268,7 +5270,7 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
         error.code,
       )
     ) {
-      pauseForSignIn();
+      pauseForSignIn(error.code === 'invalid-proof' && error.details?.reason === 'session-expired');
       return;
     }
     if (oneShot) return;

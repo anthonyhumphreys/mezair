@@ -1585,11 +1585,17 @@ export class SessionCoordinator extends DurableObject<Env> {
     }
     const params = body as unknown as SessionRefreshParams;
     const row = this.sessionByEnrollment(params.enrollmentId);
-    if (row === null || row.revoked_at !== null || enrollmentExpired(row, Date.now())) {
-      return authError('invalid-proof');
-    }
+    if (row === null) return authError('invalid-proof');
     const now = Date.now();
     const presentedHash = await sha256Hex(params.refreshToken);
+    if (row.revoked_at !== null || enrollmentExpired(row, now)) {
+      // Keep the legacy denial code. Only the current credential holder can
+      // distinguish expiry from revocation, which invalidates recovery codes.
+      if (row.refresh_token_hash !== presentedHash) return authError('invalid-proof');
+      return authError('invalid-proof', {
+        reason: row.revoked_at !== null ? 'enrollment-revoked' : 'session-expired',
+      });
+    }
 
     if (
       row.prev_refresh_token_hash === presentedHash &&

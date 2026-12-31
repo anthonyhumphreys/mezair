@@ -19,6 +19,7 @@ vi.mock('electron', () => ({
 }));
 
 interface RpcCall {
+  token: string;
   operation: string;
   params: unknown;
 }
@@ -34,8 +35,9 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
       _connection: unknown,
       operation: string,
       params: unknown,
+      token: string,
     ): Promise<{ result: unknown; serverTime: string }> => {
-      rpcCalls.push({ operation, params });
+      rpcCalls.push({ operation, params, token });
       return { result: rpcHandler(operation, params), serverTime: '' };
     },
   };
@@ -57,6 +59,7 @@ vi.mock('../remote-credentials.service.js', () => ({
   ensureRemoteCredentialGrant: vi.fn(async () => ({ delivered: false })),
 }));
 const stopSessionMock = vi.fn();
+const stopTargetMock = vi.fn<() => number | null>(() => null);
 const activationInputs: Array<Record<string, unknown>> = [];
 let loseActivationResponse = false;
 let targetTrustState: 'trusted' | 'pending' | 'revoked' | null = 'trusted';
@@ -75,6 +78,7 @@ vi.mock('../codex-session.service.js', () => ({
   getCodexSession: () => ({ mode: sessionMode }),
   getCodexSessionModel: () => 'model-test',
   interruptTurn: (...args: unknown[]) => interruptTurnMock(...args),
+  sessionStopTarget: () => stopTargetMock(),
   stopSessionAndWait: (...args: unknown[]) => stopSessionMock(...args),
 }));
 
@@ -135,6 +139,7 @@ import {
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
 } from '../mesh-handoff.service';
+import { verifyCustomerWorker } from '../cloud-worker-access.service';
 import { BackendRpcError } from '../sync-backend-client.service';
 import { assertSessionTurnAllowed, writeSessionOwnership } from '../mesh-ownership.service';
 import {
@@ -299,6 +304,7 @@ beforeEach(() => {
   rpcHandler = () => ({});
   interruptTurnMock.mockReset();
   stopSessionMock.mockReset();
+  stopTargetMock.mockReset();
   submitPreparedJobMock.mockClear();
   loseActivationResponse = false;
   targetTrustState = 'trusted';
@@ -377,10 +383,11 @@ describe('evaluateHandoffReadiness', () => {
 });
 
 describe('initiateHandoff', () => {
-  function useCloudHandoffScope(onPreparationChanged?: () => void) {
+  function useCloudHandoffScope(onPreparationChanged?: () => void, token = () => CTX.accessToken) {
     sessionMode = 'on-request';
     configureMeshHandoffContext(() => ({
       ...CTX,
+      accessToken: token(),
       onPreparationChanged,
       scope: { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' },
     }));
@@ -551,10 +558,14 @@ describe('initiateHandoff', () => {
       const { sessionId } = seedSession('cloud-auth', repoDir);
       installHandoffFake();
       const updates: Array<string | undefined> = [];
-      useCloudHandoffScope(() => {
-        expect(stopSessionMock).not.toHaveBeenCalled();
-        updates.push(handoffSignInAttempt(sessionId));
-      });
+      let token = CTX.accessToken;
+      useCloudHandoffScope(
+        () => {
+          expect(stopSessionMock).not.toHaveBeenCalled();
+          updates.push(handoffSignInAttempt(sessionId));
+        },
+        () => token,
+      );
       const handler = rpcHandler;
       let pending = true;
       rpcHandler = (operation, params) => {
@@ -584,7 +595,17 @@ describe('initiateHandoff', () => {
         timeout: 1500,
       });
       const preparing = [...updates];
+      const beforeRotation = rpcCalls.length;
+      token = 'rotated';
       await moving;
+      const afterRotation = rpcCalls.slice(beforeRotation);
+      expect(afterRotation[0]).toMatchObject({ operation: 'job.get', token });
+      expect(afterRotation.every((call) => call.token === token)).toBe(true);
+      expect(verifyCustomerWorker).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ accessToken: token }),
+      );
       expect(preparing).toEqual([undefined, 'sign-in']);
       expect(updates).toEqual([undefined, 'sign-in', undefined]);
       expect(activationInputs[0]).toMatchObject({
@@ -962,6 +983,119 @@ describe('initiateHandoff', () => {
         expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
         expect(starts()).toHaveLength(mode === 'cancelled' ? 0 : 1);
       } finally {
+        rmSync(join(repoDir, '..'), { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('rolls back immediately with the refreshed credential when preparation fails', async () => {
+    const { repoDir } = makeRepoWithRemote('rotation-rollback');
+    try {
+      const { sessionId } = seedSession('rotation-rollback', repoDir);
+      let token = CTX.accessToken;
+      configureMeshHandoffContext(() => ({ ...CTX, accessToken: token }));
+      installHandoffFake({
+        afterPreparation: () => {
+          token = 'rotated';
+          throw new Error('preparation failed');
+        },
+      });
+      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
+        'preparation failed',
+      );
+      expect(rpcCalls.at(-1)).toMatchObject({
+        token: 'rotated',
+        operation: 'handoff.advance',
+        params: { from: 'requested', to: 'failed' },
+      });
+      expect(rpcCalls.filter((call) => call.operation === 'handoff.advance')).toHaveLength(1);
+    } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
+  });
+
+  it('aborts an unacknowledged checkpoint across a vault lock without transferring on unlock', async () => {
+    const { repoDir } = makeRepoWithRemote('vault-checkpoint');
+    try {
+      const { sessionId } = seedSession('vault-checkpoint', repoDir);
+      let locked = false;
+      let storageGeneration = 0;
+      configureMeshHandoffContext(() => (locked ? null : { ...CTX, storageGeneration }));
+      installHandoffFake();
+      const handler = rpcHandler;
+      rpcHandler = (operation, params) => {
+        const reply = handler(operation, params);
+        if (
+          operation === 'handoff.advance' &&
+          (params as { to: string }).to === 'source-relinquished-and-checkpointed'
+        ) {
+          locked = true;
+          storageGeneration++;
+        }
+        return reply;
+      };
+      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow();
+      expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+      expect(rpcCalls.at(-1)?.params).toMatchObject({ to: 'source-relinquished-and-checkpointed' });
+      locked = false;
+      rpcHandler = handler;
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls.at(-1)?.params).toMatchObject({
+        from: 'source-relinquished-and-checkpointed',
+        to: 'failed',
+      });
+      expect(() => assertSessionTurnAllowed(sessionId)).not.toThrow();
+      expect(submitPreparedJobMock.mock.calls.some(([job]) => job.kind === 'start-session')).toBe(
+        false,
+      );
+    } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
+  });
+
+  it.each(['active', 'cancelled'] as const)(
+    'keeps ownership closed until the stopped process group actually exits (%s)',
+    async (state) => {
+      const { repoDir } = makeRepoWithRemote('stop-proof');
+      const target = process.platform === 'win32' ? 42732 : -42732;
+      const originalKill = process.kill;
+      let alive = true;
+      const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid !== target) return originalKill(pid, signal);
+        if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      });
+      try {
+        const { sessionId } = seedSession('stop-proof', repoDir);
+        installHandoffFake();
+        stopTargetMock.mockReturnValueOnce(target);
+        stopSessionMock.mockRejectedValueOnce(new Error('provider-process-group-did-not-stop'));
+        await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
+          'provider-process-group-did-not-stop',
+        );
+        const record = [...handoffRecordsForTests.values()][0]!;
+        if (state === 'cancelled') rpcHandler('handoff.cancel', { handoffId: record.id });
+        // The session registry no longer knows the process. Only the journal survives.
+        resetMeshHandoffForTests();
+        configureMeshHandoffContext(() => CTX);
+        const count = rpcCalls.length;
+        await reconcileHandoffsOnBoot();
+        await reconcileHandoffsOnBoot('timer');
+        expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+        expect(rpcCalls).toHaveLength(count);
+        alive = false;
+        await reconcileHandoffsOnBoot('timer');
+        expect(() => assertSessionTurnAllowed(sessionId)).not.toThrow();
+        expect(kill.mock.calls.filter(([pid]) => pid === target)).toEqual([
+          [target, 0],
+          [target, 0],
+          [target, 0],
+        ]);
+        expect(db.prepare('SELECT source_stop_target FROM mesh_handoff_journal').get()).toEqual({
+          source_stop_target: null,
+        });
+      } finally {
+        kill.mockRestore();
         rmSync(join(repoDir, '..'), { recursive: true, force: true });
       }
     },

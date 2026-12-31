@@ -1461,6 +1461,44 @@ describe('remote approval wait (SESSION-02)', () => {
     expect(decision).toBe('denied');
   });
 
+  it.each(['approval.get', 'job.get'])(
+    'records expiry without another send when %s crosses the deadline',
+    async (delayed) => {
+      insertAttempt();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const start = Date.now();
+        const reads: string[] = [];
+        rpcHandler = (op) => {
+          reads.push(op);
+          if (op === delayed && (delayed === 'approval.get' || reads.length === 4)) {
+            vi.setSystemTime(start + 501);
+          }
+          return op === 'approval.get' ? { approvals: [] } : { job: { state: 'running' } };
+        };
+        expect(
+          await requestApprovalForTests(
+            makeJob('job-approval'),
+            { ...makeAttempt('job-approval'), id: 'att-approval' },
+            'digest-1',
+            5,
+            500,
+          ),
+        ).toBe('denied');
+        expect(reads).toHaveLength(delayed === 'approval.get' ? 1 : 4);
+        expect(
+          sentFrames.filter((frame) => (frame as { streamId: string }).streamId === 'control'),
+        ).toHaveLength(1);
+        const row = db
+          .prepare('SELECT journal_json FROM mesh_attempts WHERE id = ?')
+          .get('att-approval') as { journal_json: string };
+        expect(row.journal_json).toContain('approval-expired');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('fails closed when the request never lands (job still running, no approval row)', async () => {
     insertAttempt();
     rpcHandler = (op) =>

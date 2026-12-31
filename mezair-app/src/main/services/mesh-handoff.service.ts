@@ -30,6 +30,7 @@ import {
   getCodexSession,
   getCodexSessionModel,
   interruptTurn,
+  sessionStopTarget,
   stopSessionAndWait,
 } from './codex-session.service.js';
 import type {
@@ -156,6 +157,7 @@ const CANCEL_PENDING = 'cancel-pending';
 interface HandoffJournalRow {
   unstarted?: number;
   checkpointed: number;
+  source_stop_target: number | null;
   handoff_id: string;
   session_id: string;
   role: 'source' | 'target';
@@ -238,12 +240,40 @@ function journalJobId(handoffId: string, phase: 'preparation' | 'activation', jo
     .run(jobId, new Date().toISOString(), handoffId);
 }
 
+async function stopHandoffSource(handoffId: string, sessionId: string): Promise<void> {
+  interruptTurn(sessionId);
+  // stopSession removes the process from the active map before waiting for
+  // exit. Preserve its identity across a failed stop and a Desktop restart.
+  const target = sessionStopTarget(sessionId);
+  if (target !== null) {
+    getDb()
+      .prepare('UPDATE mesh_handoff_journal SET source_stop_target = ? WHERE handoff_id = ?')
+      .run(target, handoffId);
+  }
+  await stopSessionAndWait(sessionId);
+}
+
+function sourceStopConfirmed(target: number | null): boolean {
+  if (target === null) return true;
+  // Only probe a saved PID/group. Never signal a numeric ID that may have
+  // been recycled. A permission failure cannot prove the process is gone.
+  if (!Number.isSafeInteger(target) || Math.abs(target) <= 1) return false;
+  try {
+    process.kill(target, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
 function journalSourceCheckpoint(handoffId: string, checkpoint: SessionCheckpoint): void {
   getDb()
     .prepare(
-      'UPDATE mesh_handoff_journal SET source_checkpoint_json = ?, updated_at = ? WHERE handoff_id = ?',
+      // A stored checkpoint proves process exit, not permission to transfer.
+      // Only a reply accepted in the original context clears rollback intent.
+      'UPDATE mesh_handoff_journal SET source_checkpoint_json = ?, source_stop_target = NULL, state = ?, updated_at = ? WHERE handoff_id = ?',
     )
-    .run(JSON.stringify(checkpoint), new Date().toISOString(), handoffId);
+    .run(JSON.stringify(checkpoint), CANCEL_PENDING, new Date().toISOString(), handoffId);
 }
 
 interface SourceRepositoryPin {
@@ -350,8 +380,7 @@ export function attachHandoffSignIn(
     attempt: entry.attempt,
     context: () => {
       if (preparingLogins.get(sessionId) !== entry) return null;
-      assertHandoffContext(entry.context);
-      return handoffContext();
+      return assertHandoffContext(entry.context);
     },
     ready: (online) => output({ kind: online ? 'connected' : 'disconnected' }),
     received: (msg) => {
@@ -613,20 +642,21 @@ export async function captureSessionCheckpoint(
 function handoffRpc<R>(
   operation: string,
   params: unknown,
-  expected?: MeshHandoffContext,
+  expected: MeshHandoffContext,
 ): Promise<R> {
-  const current = handoffContext();
-  const ctx = expected ?? current;
-  assertHandoffContext(ctx);
-  return rpc<R>({ apiUrl: ctx.apiUrl }, operation, params, ctx.accessToken).then((r) => {
-    assertHandoffContext(ctx);
+  // A long preparation can span routine access-token rotation. Resolve the
+  // current credential within the original session before every request.
+  const current = assertHandoffContext(expected);
+  return rpc<R>({ apiUrl: current.apiUrl }, operation, params, current.accessToken).then((r) => {
+    assertHandoffContext(expected);
     return r.result;
   });
 }
 
-function assertHandoffContext(expected: MeshHandoffContext): void {
+function assertHandoffContext(expected: MeshHandoffContext): MeshHandoffContext {
   const current = handoffContext();
   if (
+    current.apiUrl !== expected.apiUrl ||
     current.generation !== expected.generation ||
     current.storageGeneration !== expected.storageGeneration ||
     current.enrollmentId !== expected.enrollmentId ||
@@ -635,6 +665,7 @@ function assertHandoffContext(expected: MeshHandoffContext): void {
     current.scope?.datasetEpoch !== expected.scope?.datasetEpoch
   )
     throw new Error('sync account changed during handoff');
+  return current;
 }
 
 async function prepareHandoffTarget(input: {
@@ -812,7 +843,11 @@ function recordSourceTermination(record: HandoffRecord, ctx: MeshHandoffContext)
           'owned',
         );
     }
-    journalHandoffState(record.id, record.state);
+    getDb()
+      .prepare(
+        'UPDATE mesh_handoff_journal SET state = ?, source_stop_target = NULL, updated_at = ? WHERE handoff_id = ?',
+      )
+      .run(record.state, new Date().toISOString(), record.id);
   })();
 }
 
@@ -902,7 +937,7 @@ async function initiateHandoffWithId(input: {
     if (
       !ctx.scope ||
       !isCustomerEnvironmentProvider(target.provider) ||
-      !(await verifyCustomerWorker(ctx.scope, target, ctx)) ||
+      !(await verifyCustomerWorker(ctx.scope, target, assertHandoffContext(ctx))) ||
       deviceTrustState(ctx.scope, input.targetEnrollmentId) === 'revoked'
     )
       throw new Error(
@@ -1031,7 +1066,7 @@ async function initiateHandoffWithId(input: {
       const fresh = (await handoffRpc<DeviceListResult>('device.list', {}, ctx)).devices.find(
         (entry) => entry.enrollmentId === input.targetEnrollmentId,
       );
-      assertHandoffContext(ctx);
+      const current = assertHandoffContext(ctx);
       if (
         !fresh ||
         fresh.revoked ||
@@ -1039,7 +1074,7 @@ async function initiateHandoffWithId(input: {
         fresh.provider !== target.provider ||
         fresh.environmentId !== target.environmentId ||
         !ctx.scope ||
-        !(await verifyCustomerWorker(ctx.scope, fresh, ctx)) ||
+        !(await verifyCustomerWorker(ctx.scope, fresh, current)) ||
         deviceTrustState(ctx.scope, input.targetEnrollmentId) === 'revoked' ||
         !isCloudAgentProviderEnabled(provider)
       )
@@ -1058,8 +1093,7 @@ async function initiateHandoffWithId(input: {
     // tearing the session process down — nothing left running means proven
     // stopped.
     stopUnconfirmed = true;
-    interruptTurn(input.sessionId);
-    await stopSessionAndWait(input.sessionId);
+    await stopHandoffSource(handoffId, input.sessionId);
     stopUnconfirmed = false;
 
     const checkpoint = {
@@ -1253,11 +1287,11 @@ export async function reconcileHandoffsOnBoot(
   const rows = getDb()
     .prepare(
       ctx.scope === undefined
-        ? `SELECT handoff_id, session_id, role, state, source_checkpoint_json IS NOT NULL AS checkpointed FROM mesh_handoff_journal
+        ? `SELECT handoff_id, session_id, role, state, source_stop_target, source_checkpoint_json IS NOT NULL AS checkpointed FROM mesh_handoff_journal
            WHERE backend_id IS NULL AND account_id IS NULL AND scope_epoch IS NULL
              AND state NOT IN ('completed', 'cancelled', 'failed')`
         : `SELECT handoff_id, session_id, role, state, backend_id, account_id, scope_epoch,
-                   source_checkpoint_json IS NOT NULL AS checkpointed, (${UNSTARTED_SOURCE}) AS unstarted
+                   source_stop_target, source_checkpoint_json IS NOT NULL AS checkpointed, (${UNSTARTED_SOURCE}) AS unstarted
            FROM mesh_handoff_journal j
            WHERE ${VISIBLE_HANDOFF}
              AND (j.state NOT IN ('completed', 'cancelled', 'failed')
@@ -1298,6 +1332,8 @@ export async function reconcileHandoffsOnBoot(
       handoffActivationOutcome(ctx.scope, ctx.enrollmentId, row.handoff_id) === 'retry'
     )
       continue;
+    // Even a remote cancellation cannot reopen a still-running source.
+    if (!sourceStopConfirmed(row.source_stop_target)) continue;
     let remote: HandoffRecord;
     const empty = row.unstarted === 1 && ctx.scope && row.backend_id === ctx.scope.backendId;
     const retireEmpty = (state: 'failed' | 'cancelled' = 'cancelled'): boolean => {
@@ -1411,8 +1447,7 @@ export async function reconcileHandoffsOnBoot(
         )
           continue;
         try {
-          interruptTurn(row.session_id);
-          await stopSessionAndWait(row.session_id);
+          await stopHandoffSource(row.handoff_id, row.session_id);
         } catch {
           continue;
         }

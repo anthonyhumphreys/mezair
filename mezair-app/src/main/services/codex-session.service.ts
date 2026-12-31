@@ -2059,6 +2059,15 @@ export async function invalidateThreadAccess(
   return ids;
 }
 
+/** Local liveness probe for a handoff. Capture before stopSession forgets the process. */
+export function sessionStopTarget(sessionId: string): number | null {
+  const session = sessions.get(sessionId);
+  if (!session) return null;
+  if (process.platform === 'win32') return session.process.pid ?? null;
+  const group = session.processGroupId ?? session.process.pid;
+  return group === undefined ? null : -group;
+}
+
 /** Stop a provider session and wait until its isolated POSIX group is gone. */
 export async function stopSessionAndWait(sessionId: string): Promise<void> {
   const session = sessions.get(sessionId);

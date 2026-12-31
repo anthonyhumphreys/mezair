@@ -2802,9 +2802,10 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(queued.length).toBeGreaterThan(0);
     await vi.waitFor(() => expect(getRuntimeStatus().sessionExpired).toBe(true));
     stopViews();
-    expect(changed).toHaveBeenCalledWith(
-      expect.objectContaining({ reset: true, sessionExpired: true }),
-    );
+    // An unknown enrollment on a legacy backend may have been revoked.
+    // Keep the queue, but do not preserve an unverified recovery code.
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ reset: true }));
+    expect(changed).not.toHaveBeenCalledWith(expect.objectContaining({ sessionExpired: true }));
     expect(listOutboxRows(scope)).toEqual(queued);
     expect(openExternal).toHaveBeenCalledTimes(1);
     const recovered = await signInWithBrowser();
@@ -3138,6 +3139,8 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     'sign-out',
     'identity-review',
     'storage-reset',
+    'revoked',
+    'legacy-denial',
   ] as const)(
     'finishes only an acknowledged recovery code on same-session expiry (%s)',
     async (mode) => {
@@ -3145,9 +3148,17 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       const transport = backend.fetchFn;
       const committed = Promise.withResolvers<void>();
       const deliver = Promise.withResolvers<void>();
-      const operation = mode === 'replace' ? 'security.updateRecovery' : 'security.configure';
+      const replacing = mode === 'replace' || mode === 'revoked';
+      const operation = replacing ? 'security.updateRecovery' : 'security.configure';
       let acceptedId = '';
       backend.fetchFn = async (input, init) => {
+        if (String(input).endsWith('/session/refresh') && acceptedId && mode !== 'legacy-denial') {
+          const reason = mode === 'revoked' ? 'enrollment-revoked' : 'session-expired';
+          return Response.json(
+            { error: { code: 'invalid-proof', retryable: false, details: { reason } } },
+            { status: 401 },
+          );
+        }
         const response = await transport(input, init);
         const body = JSON.parse(String(init?.body ?? '{}')) as { operation?: string };
         if (body.operation !== operation) return response;
@@ -3164,12 +3175,11 @@ describe('real auth transport (contract routes over injected fetch)', () => {
         await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
         enableSync();
         await requestSync();
-        if (mode === 'replace') await setupDeviceRecovery('auto-trust-authenticated');
+        if (replacing) await setupDeviceRecovery('auto-trust-authenticated');
         const before = currentRecoveryId(SCOPE);
-        const reply =
-          mode === 'replace'
-            ? replaceDeviceRecovery()
-            : setupDeviceRecovery('auto-trust-authenticated');
+        const reply = replacing
+          ? replaceDeviceRecovery()
+          : setupDeviceRecovery('auto-trust-authenticated');
         await Promise.race([committed.promise, reply]);
         expect(acceptedId).toBeTruthy();
         expect(currentRecoveryId(SCOPE)).toBe(before);

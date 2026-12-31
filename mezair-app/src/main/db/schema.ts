@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 131;
+export const SCHEMA_VERSION = 132;
 
 // Local only. A crash between updating files, the branch and the index must
 // leave the reviewed commit pair available for inspection. Never replay it.
@@ -1063,6 +1063,7 @@ CREATE TABLE IF NOT EXISTS mesh_handoff_journal (
   activation_permission_mode TEXT,
   activation_auth_mode TEXT,
   source_checkpoint_json TEXT,
+  source_stop_target INTEGER,
   backend_id TEXT,
   account_id TEXT,
   scope_epoch TEXT
@@ -4349,6 +4350,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_sessions_thread ON chat_sessions(thread_id, 
   129: CHAT_RUN_INDEXES_SQL,
   130: `ALTER TABLE chat_threads ADD COLUMN model_selection_json TEXT;`,
   131: CHECKOUT_UPDATE_SQL,
+  132: `ALTER TABLE mesh_handoff_journal ADD COLUMN source_stop_target INTEGER;`,
 };
 
 // Development builds could stamp v68 or v69 without the sync table migration.

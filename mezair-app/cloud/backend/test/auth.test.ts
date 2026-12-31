@@ -579,6 +579,29 @@ describe('session reads', () => {
 });
 
 describe('device session lifecycle', () => {
+  it('identifies expired or revoked refreshes only to the credential holder', async () => {
+    const sessions = env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));
+    const session = await freshSession();
+    for (const [column, reason] of [
+      ['enrollment_expires_at', 'session-expired'],
+      ['revoked_at', 'enrollment-revoked'],
+    ]) {
+      await runInDurableObject(sessions, (_instance: SessionCoordinator, state) => {
+        state.storage.sql.exec(
+          `UPDATE device_sessions SET ${column} = 1 WHERE enrollment_id = ?`,
+          session.enrollmentId,
+        );
+      });
+      expect(await refresh(session)).toMatchObject({
+        status: 401,
+        body: { error: { code: 'invalid-proof', retryable: false, details: { reason } } },
+      });
+      const mismatch = await refresh({ ...session, refreshToken: 'unrelated' });
+      expect(mismatch.status).toBe(401);
+      expect(mismatch.body).toEqual({ error: { code: 'invalid-proof', retryable: false } });
+    }
+  });
+
   it('rotates credentials on refresh and invalidates the old access token', async () => {
     const session = await freshSession();
     const rotated = await refresh(session);
@@ -759,6 +782,10 @@ describe('device.* account lifecycle', () => {
     const { a, b } = await twoDevices();
     const revoked = await postRpc('device.revoke', { enrollmentId: b.enrollmentId }, bearer(a));
     expectSuccess<DeviceRevokeResult>(revoked);
+    expect(await refresh(b)).toMatchObject({
+      status: 401,
+      body: { error: { code: 'invalid-proof', details: { reason: 'enrollment-revoked' } } },
+    });
     // The revoked device's bearer no longer authenticates.
     const dead = await postRpc('sync.pull', { cursor: null, maxBytes: 1024 }, bearer(b));
     expect(dead.status).toBe(httpStatusForErrorCode('unauthenticated'));

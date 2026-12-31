@@ -831,7 +831,9 @@ Share presentation reads across windows within the authenticated scope.
 Negotiate content-free Mesh change hints on the existing socket. Reconcile
 on gaps, reconnect and demand. Keep history reads bounded and stop background
 recovery for an exact relinquished activation awaiting a user retry. Preserve
-the target's ownership, checkpoint and generation fences. A decision should
+the target's ownership, checkpoint and generation fences. Require proof of
+provider exit before reopening a stopped source, including across restart.
+Allow routine credential rotation within a move. A decision should
 wake the waiting attempt immediately. Verify the exact sealed request and live
 authority before acting. Display state never authorizes an action. Keep lease
 and session deadlines intact when combining live renewal checks. See the

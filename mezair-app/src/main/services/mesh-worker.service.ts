@@ -1899,7 +1899,8 @@ async function requestAndAwaitApproval(
       if (justSent) sendRequest();
       try {
         const result = await meshRpc<ApprovalGetResult>('approval.get', { attemptId: attempt.id });
-        if (!current() || isCancelRequested(attempt.id) || Date.now() >= deadline) return 'denied';
+        if (!current() || isCancelRequested(attempt.id)) return 'denied';
+        if (Date.now() >= deadline) break;
         const mine = result.approvals.find(
           (row) =>
             row.attemptId === attempt.id &&
@@ -1943,10 +1944,9 @@ async function requestAndAwaitApproval(
                   workerLease = worker.leaseExpiresAt ?? undefined;
                 else workerLease = undefined;
               }
+              if (!current() || isCancelRequested(attempt.id)) return 'denied';
+              if (Date.now() >= deadline) break;
               if (
-                !current() ||
-                isCancelRequested(attempt.id) ||
-                Date.now() >= deadline ||
                 state !== 'running' ||
                 !active ||
                 active.id !== attempt.id ||
@@ -1972,12 +1972,13 @@ async function requestAndAwaitApproval(
         }
         const jobState =
           result.jobState ?? (await meshRpc<JobGetResult>('job.get', { jobId: job.id })).job.state;
-        if (!current()) return 'denied';
+        if (!current() || isCancelRequested(attempt.id)) return 'denied';
+        if (Date.now() >= deadline) break;
         if (jobState !== 'running' && jobState !== 'awaiting-approval') {
           appendJournal(attempt.id, 'approval-resolved', { actionDigest, jobState });
           return 'denied';
         }
-        if (!requestSeen && !justSent && !isCancelRequested(attempt.id)) sendRequest();
+        if (!requestSeen && !justSent) sendRequest();
       } catch (error) {
         if (!current()) return 'denied';
         if (error instanceof BackendRpcError && error.code === 'forbidden') return 'denied';

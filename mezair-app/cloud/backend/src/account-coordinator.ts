@@ -995,8 +995,6 @@ const SUBSCRIBE_REPLAY_READ = 512;
 const SUBSCRIBE_REPLAY_SEND = 128;
 /** Coalescing window for replaceable stdout/stderr (spec §10: 100–250ms). */
 const ACTIVITY_COALESCE_MS = 150;
-/** Leave room for the envelope. trySend checks the final encoded frame. */
-const MAX_COALESCED_TEXT_BYTES = DEFAULT_LIMITS.liveFrameBytes - 512;
 /** Per-account socket-ingest burst ceilings (spec §10 byte/message caps). */
 const SOCKET_WINDOW_MS = 1_000;
 const SOCKET_MAX_MESSAGES = 64;
@@ -6948,7 +6946,12 @@ export class AccountCoordinator extends DurableObject<Env> {
       this.ensureFlushScheduled();
       return;
     }
-    if (deliverable.durable) {
+    // Status lines have individual sequence numbers. Merging them would
+    // duplicate all but the last line when a subscription replays the rows.
+    if (
+      deliverable.durable ||
+      (deliverable.frame.type === 'activity' && deliverable.frame.payload.kind === 'status')
+    ) {
       if (state.coalesced.size > 0) {
         this.flushCoalesced(ws, state);
       }
@@ -6968,7 +6971,20 @@ export class AccountCoordinator extends DurableObject<Env> {
     const key = `${frame.attemptId}|${frame.streamId}|${frame.payload.kind}`;
     const existing = state.coalesced.get(key);
     if (existing !== undefined) {
-      if (existing.frame.payload.byteLength + frame.payload.byteLength > MAX_COALESCED_TEXT_BYTES) {
+      const merged: ActivityFrame = {
+        ...existing.frame,
+        sequence: frame.sequence,
+        payload: {
+          kind: frame.payload.kind,
+          text: existing.frame.payload.text + frame.payload.text,
+          byteLength: existing.frame.payload.byteLength + frame.payload.byteLength,
+          truncated: existing.frame.payload.truncated || frame.payload.truncated,
+        },
+      };
+      if (
+        merged.payload.byteLength > DEFAULT_LIMITS.liveFrameBytes ||
+        utf8ByteLength(JSON.stringify(merged)) > DEFAULT_LIMITS.liveFrameBytes
+      ) {
         // Cap reached: flush the accumulated frame, start a fresh one.
         if (this.trySend(ws, existing.frame, existing.firstSequence)) {
           state.coalesced.delete(key);
@@ -6981,17 +6997,13 @@ export class AccountCoordinator extends DurableObject<Env> {
           return;
         }
       } else {
-        existing.frame.payload.text += frame.payload.text;
-        existing.frame.payload.byteLength += frame.payload.byteLength;
-        existing.frame.payload.truncated =
-          existing.frame.payload.truncated || frame.payload.truncated;
-        existing.frame.sequence = frame.sequence;
+        existing.frame = merged;
         this.ensureFlushScheduled();
         return;
       }
     }
     state.coalesced.set(key, {
-      frame: { ...frame, payload: { ...frame.payload } },
+      frame,
       firstSequence: frame.sequence,
     });
     this.ensureFlushScheduled();

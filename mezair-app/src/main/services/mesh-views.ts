@@ -167,7 +167,9 @@ export class MeshViews {
           // Let this snapshot reach IPC before scheduling a newer one, so a
           // continuous stream of changes cannot starve the visible result.
           setTimeout(() => {
-            if (generation !== this.generation || this.entries.has(key)) return;
+            // An intervening read can serve this wake, but cannot update
+            // listeners still displaying the older snapshot on its own.
+            if (generation !== this.generation) return;
             for (const listener of this.listeners) listener({ areas: [area], live: this.live });
           }, 0).unref?.();
         }

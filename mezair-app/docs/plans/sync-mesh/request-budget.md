@@ -58,7 +58,11 @@ report an explicit gap if an individual encoded frame still exceeds the limit.
 Recover the text from the durable journal. When many gaps arrive during
 one pull, share that read and check again from the updated cursor. In the
 50-gap fixture this takes two pulls instead of 51. The journal retention
-and per-job limits still apply.
+and per-job limits still apply. Ignore positions already delivered for that
+stream. A completed history read has no subscription to renew. A transient
+failure gets up to three retries at 2, 8 and 32 seconds, respecting a longer
+server delay. Detaching the last listener cancels them. Empty archive pages
+can advance the cursor when they cover another attempt.
 
 The existing hibernating socket negotiates `mesh.views-changed/1`. Its
 durable stream and revision cover device, job and handoff changes. A gap
@@ -90,11 +94,17 @@ If the transfer reply is lost, read the handoff once. While the result is
 unknown the source continues to reject turns. Only a confirmed pre-transfer
 cancellation or failure for the same session, enrollment and generation
 allows it to resume. The normal transfer path makes no extra requests.
+A completed transfer with a lost activation reply stays eligible for
+recovery until its chat appears. A definitive source or payload mismatch
+parks that exact request and preserves the journal for diagnosis.
 
 Use the current credential on every handoff request after verifying the
-original session. Keep the process group or child ID locally until exit is
-confirmed. After a failed stop, probe that ID locally before another recovery
-read. Never send a termination signal to a saved ID. Persist rollback intent
+original session. Save the process group or child ID in the same transaction
+that closes the local message gate. A zero records an observed absence.
+An older uncheckpointed move with no saved ID stays closed if the journal
+or ownership write could be from this boot. Probe a detached process
+locally before another recovery read. Never send a termination signal to
+a saved ID. Persist rollback intent
 with the checkpoint and clear it only on a valid acknowledgement. If
 disconnected, retry the failed transition from the last verified state. A competing
 ownership change stops cleanup. If the server reports a conflicting move

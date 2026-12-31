@@ -4,7 +4,7 @@ vi.mock('../cloud-worker-access.service.js', () => ({
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
@@ -902,6 +902,8 @@ describe('initiateHandoff', () => {
     const { repoDir } = makeRepoWithRemote('activation-replay');
     const { sessionId } = seedSession('activation-replay', repoDir);
     installHandoffFake();
+    const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+    configureMeshHandoffContext(() => ({ ...CTX, scope }));
     loseActivationResponse = true;
 
     const result = await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
@@ -919,7 +921,12 @@ describe('initiateHandoff', () => {
     backendHandoff.state = 'completed';
     backendHandoff.targetGeneration = 2;
 
+    loseActivationResponse = true;
     await reconcileHandoffsOnBoot();
+    expect(listRemoteChats('w-activation-replay')).toEqual([]);
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
+    await reconcileHandoffsOnBoot('timer');
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
     expect(listRemoteChats('w-activation-replay')).toEqual([
       expect.objectContaining({
         sourceSessionId: sessionId,
@@ -934,6 +941,40 @@ describe('initiateHandoff', () => {
       activation_job_id: 'start-session-job',
     });
     rmSync(join(repoDir, '..'), { recursive: true, force: true });
+  });
+
+  it('parks a definitively refused completed activation without losing replay evidence', async () => {
+    const { repoDir } = makeRepoWithRemote('activation-refused');
+    try {
+      const { sessionId } = seedSession('activation-refused', repoDir);
+      const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+      configureMeshHandoffContext(() => ({ ...CTX, scope }));
+      installHandoffFake();
+      loseActivationResponse = true;
+      expect((await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).ok).toBe(true);
+      const handoff = [...handoffRecordsForTests.values()][0]!;
+      handoff.state = 'completed';
+      handoff.targetGeneration = 2;
+      submitPreparedJobMock.mockRejectedValueOnce(
+        new BackendRpcError({
+          code: 'conflict',
+          retryable: false,
+          details: { reason: 'request-id-hash-mismatch' },
+        }),
+      );
+      await reconcileHandoffsOnBoot('timer');
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+      const count = rpcCalls.length;
+      await reconcileHandoffsOnBoot('timer');
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls).toHaveLength(count);
+      expect(
+        db.prepare('SELECT state,activation_request_json FROM mesh_handoff_journal').get(),
+      ).toEqual({ state: 'completed', activation_request_json: expect.any(String) });
+      expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+    } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
   });
 
   it('blocks before any backend call when readiness fails', async () => {
@@ -1075,6 +1116,57 @@ describe('initiateHandoff', () => {
         false,
       );
     } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
+  });
+
+  it('saves the source group before sending the quiesce request, even across a restart', async () => {
+    const { repoDir } = makeRepoWithRemote('before-stop');
+    const target = process.platform === 'win32' ? 42372 : -42372;
+    const originalKill = process.kill;
+    let alive = true;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid !== target) return originalKill(pid, signal);
+      if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      return true;
+    });
+    try {
+      const { sessionId } = seedSession('before-stop', repoDir);
+      installHandoffFake();
+      const handler = rpcHandler;
+      stopTargetMock.mockReturnValueOnce(target);
+      let saved: unknown;
+      rpcHandler = (op, params) => {
+        const result = handler(op, params);
+        if (op === 'handoff.advance' && (params as { to: string }).to === 'source-quiescing') {
+          saved = db
+            .prepare(
+              `SELECT o.state, j.source_stop_target FROM mesh_handoff_journal j
+            JOIN mesh_session_ownership o ON j.session_id = o.session_id`,
+            )
+            .get();
+          resetMeshHandoffForTests();
+        }
+        return result;
+      };
+      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow();
+      expect(saved).toEqual({ state: 'relinquished', source_stop_target: target });
+      expect(stopSessionMock).not.toHaveBeenCalled();
+      rpcHandler = handler;
+      configureMeshHandoffContext(() => CTX);
+      const count = rpcCalls.length;
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls).toHaveLength(count);
+      expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+      alive = false;
+      await reconcileHandoffsOnBoot('timer');
+      expect(() => assertSessionTurnAllowed(sessionId)).not.toThrow();
+      expect(kill.mock.calls.filter(([pid]) => pid === target)).toEqual([
+        [target, 0],
+        [target, 0],
+      ]);
+    } finally {
+      kill.mockRestore();
       rmSync(join(repoDir, '..'), { recursive: true, force: true });
     }
   });
@@ -1479,6 +1571,21 @@ describe('reconcileHandoffsOnBoot', () => {
     );
     await reconcileHandoffsOnBoot('timer');
     expect(rpcCalls).toHaveLength(1);
+    // A refused checkpoint retry has no job ID on either the turn or the card.
+    update.run(
+      'failed',
+      JSON.stringify({
+        activeTurnId: 'retry',
+        turns: [
+          { id: 'turn', jobId: 'job' },
+          { id: 'retry', retryOfActivationJobId: 'job' },
+        ],
+      }),
+    );
+    expect(outcome()).toBe('retry');
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+    await reconcileHandoffsOnBoot('timer');
+    expect(rpcCalls).toHaveLength(1);
     db.prepare('UPDATE remote_chats SET record_json=?').run(record('next'));
     await reconcileHandoffsOnBoot('timer');
     expect(rpcCalls).toHaveLength(2);
@@ -1497,8 +1604,8 @@ describe('reconcileHandoffsOnBoot', () => {
       const enrollment = reason === 'foreign' ? 'previous-enrollment' : 'enr-1';
       writeSessionOwnership('later-session', 5, enrollment, 'relinquished');
       db.prepare(
-        `INSERT INTO mesh_handoff_journal (handoff_id, session_id, role, state, created_at, updated_at)
-         VALUES ('earlier', 'later-session', ?, 'source-quiescing', '', '')`,
+        `INSERT INTO mesh_handoff_journal (handoff_id, session_id, role, state, created_at, updated_at, source_stop_target)
+         VALUES ('earlier', 'later-session', ?, 'source-quiescing', '', '', 0)`,
       ).run(reason === 'role' ? 'target' : 'source');
       if (reason === 'scoped')
         db.prepare(`UPDATE mesh_handoff_journal SET backend_id=?,account_id=?,scope_epoch=?`).run(
@@ -1527,7 +1634,7 @@ describe('reconcileHandoffsOnBoot', () => {
         state: 'relinquished',
         generation: 5,
       });
-      if (reason === 'foreign') expect(rpcCalls).toHaveLength(0);
+      expect(rpcCalls).toHaveLength(reason === 'foreign' ? 0 : 1);
     },
   );
 
@@ -1536,8 +1643,8 @@ describe('reconcileHandoffsOnBoot', () => {
     configureMeshHandoffContext(() => ({ ...CTX, scope }));
     writeSessionOwnership('session', 1, 'enr-1', 'relinquished');
     const insert = db.prepare(`INSERT INTO mesh_handoff_journal
-      (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch)
-      VALUES (?,'session','source',?,'','',?,?,?)`);
+      (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch,source_stop_target)
+      VALUES (?,'session','source',?,'','',?,?,?,0)`);
     for (const [id, state] of [
       ['old', 'target-prepared-without-execution'],
       ['new', 'source-relinquished-and-checkpointed'],
@@ -1578,11 +1685,25 @@ describe('reconcileHandoffsOnBoot', () => {
        VALUES ('ho-1', ?, 'source', 'source-quiescing', ?, ?)`,
     ).run(sessionId, now, now);
 
+    // A NULL from an older build is ambiguous, even with an empty session registry.
+    rpcHandler = () => {
+      throw new Error('must wait for process evidence');
+    };
+    await reconcileHandoffsOnBoot();
+    expect(rpcCalls).toHaveLength(0);
+    expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+    const previousBoot = new Date(Date.now() - (uptime() + 120) * 1000).toISOString();
+    db.prepare('UPDATE mesh_session_ownership SET updated_at = ?').run(previousBoot);
+    db.prepare('UPDATE mesh_handoff_journal SET created_at = ?, updated_at = ?').run(
+      previousBoot,
+      previousBoot,
+    );
     rpcHandler = () => {
       throw new Error('unreachable');
     };
     await reconcileHandoffsOnBoot();
     await reconcileHandoffsOnBoot();
+    expect(rpcCalls).toHaveLength(2);
     expect(hasAutomaticHandoffRecovery(scope, 'foreign')).toBe(false);
     expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
     expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');

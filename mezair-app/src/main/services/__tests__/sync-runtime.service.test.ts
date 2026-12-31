@@ -2,7 +2,7 @@ import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -442,6 +442,41 @@ describe('device security runtime integration', () => {
     expect((await peer(false))?.worker).toBeUndefined();
   });
 
+  it('clears old reconnect backoff when a stable connection rotates credentials', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const factory = fakeSocketFactory();
+      await enrollEstablishedDevice({ createSocket: factory.createSocket });
+      const hello = () =>
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'hello',
+            version: 1,
+            id: 'h',
+            enrollmentId: 'enr',
+          }),
+        );
+      for (const delay of [500, 1000, 2000]) {
+        hello();
+        factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+        await vi.advanceTimersByTimeAsync(delay);
+      }
+      hello();
+      const stable = factory.sockets.at(-1)!;
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(stable.closedWith?.reason).toBe('credential rotation');
+      const count = factory.sockets.length;
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(factory.sockets).toHaveLength(count + 1);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps presentation subscriptions quiet through healthy credential rotations', async () => {
     const factory = fakeSocketFactory();
     vi.useFakeTimers();
@@ -528,14 +563,15 @@ describe('device security runtime integration', () => {
           },
         });
         vi.stubGlobal('fetch', backend.fetchFn);
+        const beforeBoot = new Date(Date.now() - (uptime() + 120) * 1000).toISOString();
         db.prepare(
           `INSERT INTO mesh_session_ownership(session_id,generation,owner_enrollment_id,state,updated_at)
-        VALUES ('session',1,?,'relinquished','')`,
-        ).run(enrollmentId);
+        VALUES ('session',1,?,'relinquished',?)`,
+        ).run(enrollmentId, beforeBoot);
         db.prepare(
           `INSERT INTO mesh_handoff_journal(handoff_id,session_id,role,state,created_at,updated_at)
-        VALUES ('legacy','session','source','source-quiescing','','')`,
-        ).run();
+        VALUES ('legacy','session','source','source-quiescing',?,?)`,
+        ).run(beforeBoot, beforeBoot);
         available = pass === 'ready';
         observed.length = 0;
         factory.sockets[0]!.emit(
@@ -936,7 +972,14 @@ describe('device security runtime integration', () => {
     });
     ensureDeviceIdentity(SCOPE, 'enr-peer');
     setDeviceTrust(SCOPE, 'enr-peer', 'pending');
-    await approveDeviceTrust('enr-peer', deviceVerificationCode('enr-peer').code);
+    const changes: string[] = [];
+    const stop = onMeshViewsChanged(({ areas }) => changes.push(...areas));
+    try {
+      await approveDeviceTrust('enr-peer', deviceVerificationCode('enr-peer').code);
+      expect(changes).toContain('devices');
+    } finally {
+      stop();
+    }
 
     expect(deviceTrustStateForTest('enr-peer')).toBe('trusted');
     expect(backend.calls.filter((call) => call.operation === 'security.approve')).toHaveLength(0);
@@ -3424,6 +3467,29 @@ describe('live channel', () => {
   });
   afterEach(() => {
     setSyncRuntimeRpcForTests(undefined);
+  });
+
+  it('resumes visible reads after enable even when the live socket never opens', () => {
+    const factory = fakeSocketFactory();
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      devSpikeEnabled: true,
+      createSocket: factory.createSocket,
+      fetchFn: liveControlFetch,
+    });
+    pinTestBackend();
+    spikeEnroll({ accountId: 'account-1' });
+    const changes: string[] = [];
+    const stop = onMeshViewsChanged((change) =>
+      changes.push(...(change.reset ? ['reset'] : change.areas)),
+    );
+    try {
+      enableSync();
+      expect(changes[0]).toBe('reset');
+      expect(changes.slice(1)).toEqual(expect.arrayContaining(['devices', 'jobs', 'handoffs']));
+      expect(getRuntimeStatus().connectionState).toBe('connecting');
+    } finally {
+      stop();
+    }
   });
 
   it('opens the socket with the session bearer and flips to live on hello', async () => {

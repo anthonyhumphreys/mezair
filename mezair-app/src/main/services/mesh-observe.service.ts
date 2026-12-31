@@ -54,17 +54,18 @@ interface Subscription {
    * `event.pull` share (DurableEvent.cursor space).
    */
   lastCursor: number;
-  /** Highest stream-space sequence seen, for gap detection. */
-  lastSequence: number;
+  replayOnly: boolean;
   replayComplete?: boolean;
+  retryCount?: number;
+  resumeTimer?: ReturnType<typeof setTimeout>;
   replaying?: boolean;
-  replayPending?: boolean;
+  replayPending?: 'gap' | 'live';
   missing?: boolean;
   renewTimer: ReturnType<typeof setInterval> | null;
   /** Bounded recent-activity buffer for late listeners. */
   buffer: AttemptActivity[];
-  /** Sequences the backend told us were skipped (gap frames). */
-  gapped: Set<number>;
+  /** Missing stream positions. A sparse sequence jump must not allocate one entry per number. */
+  gapped: Array<{ stream: string; from: number; to: number }>;
   /**
    * Delivered stream positions (`streamId:sequence`). The backend replays
    * journaled rows on every subscribe — including renewals — and the
@@ -75,12 +76,14 @@ interface Subscription {
 
 let contextProvider: (() => MeshObserverContext | null) | null = null;
 const subscriptions = new Map<string, Subscription>();
+// Replies can arrive after the last listener leaves. Forget IDs on socket replacement.
+const sentObservations = new Set<string>();
+const HISTORY_RETRY_MS = [2_000, 8_000, 32_000];
 
 const OBSERVER_RENEW_MS = 60_000; // < 90s server-side expiry
 const BUFFER_LIMIT = 200;
-/** Cap on the dedup set; overflow trims entries below the recent window. */
+/** Cap across streams, which each have their own sequence space. */
 const SEEN_LIMIT = 4000;
-const SEEN_TRIM_BELOW = 500;
 /** `event.pull` page budget per replay — bounds a pathological backlog. */
 const REPLAY_MAX_PAGES = 10;
 
@@ -111,6 +114,10 @@ function sendFrame(frame: SubscribeFrame | UnsubscribeFrame): void {
   if (ctx?.sendFrame === undefined || ctx.isLive?.() === false) return;
   try {
     ctx.sendFrame(frame);
+    sentObservations.delete(frame.id);
+    sentObservations.add(frame.id);
+    if (sentObservations.size > 128)
+      sentObservations.delete(sentObservations.values().next().value!);
   } catch {
     // Socket mid-reconnect — the next hello re-subscribes everything.
   }
@@ -135,10 +142,10 @@ export function observeAttempt(
       attemptId,
       listeners: new Set(),
       lastCursor: 0,
-      lastSequence: 0,
+      replayOnly,
       renewTimer: null,
       buffer: [],
-      gapped: new Set(),
+      gapped: [],
       seen: new Set(),
     };
     subscriptions.set(scope, sub);
@@ -161,6 +168,7 @@ export function observeAttempt(
     current.listeners.delete(listener);
     if (current.listeners.size === 0) {
       if (current.renewTimer !== null) clearInterval(current.renewTimer);
+      clearTimeout(current.resumeTimer);
       subscriptions.delete(scope);
       if (replayOnly || current.missing) return;
       sendFrame({
@@ -197,22 +205,25 @@ export function handleObserverError(frame: SocketErrorFrame): boolean {
     // A temporary refusal will be retried by the existing subscription renewal.
     return true;
   }
-  return false;
+  return sentObservations.has(frame.id);
 }
 
 /** Re-subscribe every active scope on socket (re)connect; replay the gap. */
 export function meshObserverOnLive(): void {
+  sentObservations.clear();
   for (const sub of subscriptions.values()) {
     if (sub.missing) continue;
     if (sub.renewTimer !== null) sendSubscribe(sub);
-    else if (sub.replayComplete) continue;
+    else if (sub.replayComplete || sub.resumeTimer) continue;
     void replayEvents(sub).catch(() => undefined);
   }
 }
 
 /** Tear down on sign-out/backend change: stop timers, keep nothing. */
 export function meshObserverOnGone(): void {
+  sentObservations.clear();
   for (const sub of subscriptions.values()) {
+    clearTimeout(sub.resumeTimer);
     if (sub.renewTimer !== null) clearInterval(sub.renewTimer);
   }
   subscriptions.clear();
@@ -224,46 +235,45 @@ export function meshObserverOnGone(): void {
  * them — the UI shows an explicit hole rather than fabricating output.
  */
 function hasUnresolvedGap(sub: Subscription, seq: number): boolean {
-  for (const gapped of sub.gapped) {
-    if (gapped <= seq) return true;
-  }
-  return false;
+  return sub.gapped.some((gap) => gap.from <= seq);
 }
 
 /**
  * Bounded dedup on `(streamId, sequence)`: returns true when the position
  * was already delivered — whether live, via subscribe replay, or via pull.
- * Overflow trims entries far below the newest sequence; a trimmed position
- * re-delivering would be a stale replay anyway, so re-delivery after a
- * trim is acceptable and bounded by the window.
+ * Keep the most recent deliveries across streams. Sequence numbers
+ * from one stream never evict another stream's entire recent history.
  */
 function markSeen(sub: Subscription, streamId: string, sequence: number): boolean {
   const key = `${streamId}:${sequence}`;
   if (sub.seen.has(key)) return true;
   sub.seen.add(key);
-  if (sub.seen.size > SEEN_LIMIT) {
-    const floor = sub.lastSequence - SEEN_TRIM_BELOW;
-    const next = new Set<string>();
-    for (const entry of sub.seen) {
-      const seq = Number(entry.slice(entry.lastIndexOf(':') + 1));
-      if (!Number.isFinite(seq) || seq > floor) next.add(entry);
-    }
-    sub.seen = next;
-  }
+  if (sub.seen.size > SEEN_LIMIT) sub.seen.delete(sub.seen.values().next().value!);
+  if (sub.gapped.length) fillGap(sub, streamId, sequence);
   return false;
+}
+
+function activityText(frame: ActivityFrame): string {
+  if (frame.streamId !== 'lifecycle' || frame.payload.kind !== 'status') return frame.payload.text;
+  // Match the durable activity label. Do not expose the approval envelope.
+  try {
+    const type: unknown = JSON.parse(frame.payload.text)?.type;
+    if (typeof type === 'string' && /^[a-z]+\.[a-z-]+$/.test(type)) return `[${type}]`;
+  } catch {
+    // Older backends may not send a structured lifecycle event.
+  }
+  return '[status]';
 }
 
 /** Runtime routes inbound `activity` frames here. */
 export function handleActivityFrame(frame: ActivityFrame): void {
   const sub = subscriptions.get(`attempt:${frame.attemptId}`);
   if (sub === undefined) return;
-  if (frame.sequence > sub.lastSequence) sub.lastSequence = frame.sequence;
-  sub.gapped.delete(frame.sequence);
   if (markSeen(sub, frame.streamId, frame.sequence)) return;
   const item: AttemptActivity = {
     at: new Date().toISOString(),
     kind: frame.payload.kind,
-    text: frame.payload.text,
+    text: activityText(frame),
     sequence: frame.sequence,
     gapBefore: hasUnresolvedGap(sub, frame.sequence),
   };
@@ -276,11 +286,52 @@ export function handleActivityFrame(frame: ActivityFrame): void {
 export function handleGapFrame(frame: GapFrame): void {
   const sub = subscriptions.get(`attempt:${frame.attemptId}`);
   if (sub === undefined) return;
-  for (let seq = frame.fromSequence; seq <= frame.toSequence; seq += 1) {
-    sub.gapped.add(seq);
+  if (markGap(sub, frame.streamId, frame.fromSequence, frame.toSequence))
+    void replayEvents(sub, 'gap').catch(() => undefined);
+}
+
+function fillGap(sub: Subscription, stream: string, sequence: number): void {
+  const index = sub.gapped.findIndex(
+    (gap) => gap.stream === stream && gap.from <= sequence && sequence <= gap.to,
+  );
+  if (index < 0) return;
+  const { from, to } = sub.gapped[index]!;
+  sub.gapped.splice(index, 1);
+  if (from < sequence) sub.gapped.push({ stream, from, to: sequence - 1 });
+  if (sequence < to) sub.gapped.push({ stream, from: sequence + 1, to });
+}
+
+function markGap(sub: Subscription, stream: string, from: number, to: number): boolean {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from)
+    return false;
+  // Subtract delivered positions before merging. Work depends on the bounded
+  // delivery window, even for widely spaced sequence numbers.
+  const delivered: number[] = [];
+  if (to - from < sub.seen.size) {
+    for (let n = from; n <= to; n++) if (sub.seen.has(`${stream}:${n}`)) delivered.push(n);
+  } else {
+    for (const key of sub.seen) {
+      const split = key.lastIndexOf(':');
+      if (key.slice(0, split) !== stream) continue;
+      const n = Number(key.slice(split + 1));
+      if (n >= from && n <= to) delivered.push(n);
+    }
+    delivered.sort((a, b) => a - b);
   }
-  // The durable journal is the record — pull the missed range.
-  void replayEvents(sub).catch(() => undefined);
+  if (delivered.length === to - from + 1) return false;
+  const ranges = sub.gapped.filter((gap) => gap.stream === stream);
+  sub.gapped = sub.gapped.filter((gap) => gap.stream !== stream);
+  for (const end of [...delivered, to + 1]) {
+    if (from < end) ranges.push({ stream, from, to: end - 1 });
+    from = end + 1;
+  }
+  ranges.sort((a, b) => a.from - b.from);
+  for (const range of ranges) {
+    const last = sub.gapped.at(-1);
+    if (last?.stream === stream && last.to + 1 >= range.from) last.to = Math.max(last.to, range.to);
+    else sub.gapped.push(range);
+  }
+  return true;
 }
 
 /**
@@ -301,6 +352,20 @@ function eventToActivity(
   return { kind: 'status', text: `[${event.kind}]` };
 }
 
+// Finished transcripts have no live subscription. Yield between page
+// batches and bound retries for a transient failure while still visible.
+function resumeHistory(sub: Subscription, delay: number): void {
+  if (!sub.replayOnly || sub.resumeTimer || subscriptions.get(sub.scope) !== sub) return;
+  sub.resumeTimer = setTimeout(
+    () => {
+      sub.resumeTimer = undefined;
+      if (subscriptions.get(sub.scope) === sub) void replayEvents(sub).catch(() => undefined);
+    },
+    Math.min(delay, 2_147_483_647),
+  );
+  sub.resumeTimer.unref?.();
+}
+
 /**
  * Replays the durable journal after `lastCursor`, delivering events the
  * socket missed (or emitted before subscription). Gap rows and socket gap
@@ -308,12 +373,12 @@ function eventToActivity(
  * clear them — unretained ones stay marked so the UI shows an explicit
  * hole rather than fabricating output.
  */
-async function replayEvents(sub: Subscription): Promise<void> {
-  if (sub.missing || observerContext() === null) return;
+async function replayEvents(sub: Subscription, reason: 'live' | 'gap' = 'live'): Promise<void> {
+  if (sub.missing || sub.resumeTimer || observerContext() === null) return;
   // A single socket replay can report many gaps. Share the active pull and
   // recheck once from its latest cursor for anything that raced the response.
   if (sub.replaying) {
-    sub.replayPending = true;
+    if (!sub.replayOnly && sub.replayPending !== 'live') sub.replayPending = reason;
     return;
   }
   sub.replaying = true;
@@ -327,18 +392,15 @@ async function replayEvents(sub: Subscription): Promise<void> {
       // The account can change while the page is in flight. Never deliver into a
       // replacement subscription or continue with the next account's credentials.
       if (subscriptions.get(sub.scope) !== sub) return;
+      const before = sub.lastCursor;
       for (const event of result.events) {
         if (event.cursor <= sub.lastCursor) continue;
         sub.lastCursor = event.cursor;
         if (event.kind === 'gap') {
           const gap = event.payload as { fromSequence?: number; toSequence?: number };
-          for (let s = gap.fromSequence ?? 0; s <= (gap.toSequence ?? 0); s += 1) {
-            sub.gapped.add(s);
-          }
+          markGap(sub, event.streamId, gap.fromSequence ?? 0, gap.toSequence ?? 0);
           continue;
         }
-        sub.gapped.delete(event.sequence);
-        if (event.sequence > sub.lastSequence) sub.lastSequence = event.sequence;
         // Socket frames, subscribe replays, and pulls overlap — dedup every
         // row kind on its durable stream position, not just activity.
         if (markSeen(sub, event.streamId, event.sequence)) continue;
@@ -355,21 +417,36 @@ async function replayEvents(sub: Subscription): Promise<void> {
         if (sub.buffer.length > BUFFER_LIMIT) sub.buffer.shift();
         for (const listener of sub.listeners) listener(item);
       }
+      // An archive page for another attempt can advance the durable
+      // cursor without returning a row for this subscription.
+      if (Number.isSafeInteger(result.nextCursor) && result.nextCursor > sub.lastCursor)
+        sub.lastCursor = result.nextCursor;
       if (!result.hasMore) {
         sub.replayComplete = true;
-        break;
+        return;
       }
-      if (subscriptions.get(sub.scope) !== sub) return;
+      if (subscriptions.get(sub.scope) !== sub || sub.lastCursor === before) return;
+      sub.retryCount = 0;
     }
+    resumeHistory(sub, 0);
   } catch (error) {
-    if (!(error instanceof BackendRpcError)) throw error;
-    // A later gap or reconnect can recover the missed page.
+    if (!sub.replayOnly || (error instanceof BackendRpcError && !error.retryable)) return;
+    const retry = sub.retryCount ?? 0;
+    const delay = HISTORY_RETRY_MS[retry];
+    if (delay === undefined) return;
+    sub.retryCount = retry + 1;
+    const after = error instanceof BackendRpcError ? (error.retryAfterMs ?? 0) : 0;
+    resumeHistory(sub, Math.max(delay, after));
   } finally {
     sub.replaying = false;
-    if (sub.replayPending && subscriptions.get(sub.scope) === sub) {
-      sub.replayPending = false;
-      void replayEvents(sub).catch(() => undefined);
-    }
+    const pending = sub.replayPending;
+    sub.replayPending = undefined;
+    if (
+      pending &&
+      (pending === 'live' || sub.gapped.length) &&
+      subscriptions.get(sub.scope) === sub
+    )
+      void replayEvents(sub, pending).catch(() => undefined);
   }
 }
 

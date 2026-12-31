@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityFrame, GapFrame } from '../../../../cloud/contract/socket';
 import type { AttemptActivity } from '../mesh-observe.service';
+import { BackendRpcError } from '../sync-backend-client.service.js';
 
 interface RpcCall {
   operation: string;
@@ -29,6 +30,7 @@ import {
   configureMeshObserverContext,
   handleActivityFrame,
   handleGapFrame,
+  handleObserverError,
   meshObserverOnGone,
   meshObserverOnLive,
   observeAttempt,
@@ -352,6 +354,47 @@ describe('observeAttempt', () => {
     expect((pulls[2].params as { afterSequence: number }).afterSequence).toBe(2);
   });
 
+  it('advances past empty archive pages and skips a follow-up if the active pull resolved the gap', async () => {
+    const held = Promise.withResolvers<unknown>();
+    rpcHandler = () =>
+      rpcCalls.length === 1
+        ? held.promise
+        : {
+            events: [durableEvent(52, 'a', 1, 'activity', { kind: 'stdout', text: 'one' })],
+            nextCursor: 52,
+            hasMore: false,
+          };
+    const items: AttemptActivity[] = [];
+    const stop = observeAttempt('a', (item) => items.push(item));
+    handleGapFrame(gapFrame('a', 1, 1));
+    held.resolve({ events: [], nextCursor: 51, hasMore: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(rpcCalls).toHaveLength(2);
+    expect(rpcCalls[1]?.params).toMatchObject({ scope: 'a', afterSequence: 51 });
+    expect(items.map((item) => item.text)).toEqual(['one']);
+    stop();
+  });
+
+  it('tracks sparse gaps as ranges and removes recovered positions independently', async () => {
+    const items: AttemptActivity[] = [];
+    const stop = observeAttempt('wide', (item) => items.push(item));
+    handleActivityFrame(activityFrame('wide', 3, 'early'));
+    handleGapFrame(gapFrame('wide', 1, Number.MAX_SAFE_INTEGER));
+    handleGapFrame(gapFrame('wide', 1, 6));
+    for (const n of [1, 5, 2, 4, 6]) handleActivityFrame(activityFrame('wide', n, String(n)));
+    expect(items.map(({ gapBefore }) => gapBefore)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    handleActivityFrame(activityFrame('wide', 10, 'tail'));
+    expect(items.at(-1)?.gapBefore).toBe(true);
+    stop();
+  });
+
   it('shares a gap burst and catches up once from the latest durable cursor', async () => {
     const held = Promise.withResolvers<unknown>();
     rpcHandler = () =>
@@ -392,6 +435,85 @@ describe('observeAttempt', () => {
     expect(rpcCalls[0]?.params).toMatchObject({ scope: 'b' });
     stopA();
     stopB();
+  });
+
+  it('ignores a gap already recovered from the journal and displays only the lifecycle label', async () => {
+    rpcHandler = () => ({
+      events: [durableEvent(1, 'done', 1, 'activity', { kind: 'stdout', text: 'recovered' })],
+      hasMore: false,
+    });
+    const items: AttemptActivity[] = [];
+    const stop = observeAttempt('done', (item) => items.push(item));
+    await new Promise((resolve) => setImmediate(resolve));
+    handleGapFrame(gapFrame('done', 1, 1));
+    expect(rpcCalls).toHaveLength(1);
+    handleActivityFrame(activityFrame('done', 2, 'next'));
+    expect(items.at(-1)?.gapBefore).toBe(false);
+    handleActivityFrame({
+      ...activityFrame('done', 3, '{"type":"approval.requested","sealed":"private"}'),
+      streamId: 'lifecycle',
+    });
+    expect(items.at(-1)?.text).toBe('[approval.requested]');
+    handleGapFrame({ ...gapFrame('done', 1, 1), streamId: 'other' });
+    expect(rpcCalls).toHaveLength(2);
+    stop();
+  });
+
+  it('isolates late refusals for sent observations until the socket changes', () => {
+    const stop = observeAttempt('late', vi.fn());
+    stop();
+    const error = {
+      type: 'error' as const,
+      id: String(sentFrames[0]?.['id']),
+      version: 1 as const,
+      code: 'not-found' as const,
+      message: 'scope',
+      retryable: false,
+    };
+    expect(handleObserverError(error)).toBe(true);
+    expect(handleObserverError({ ...error, code: 'unauthenticated' })).toBe(false);
+    meshObserverOnLive();
+    expect(handleObserverError(error)).toBe(false);
+  });
+
+  it('continues a long history after a transient failure and stops after completion or detach', async () => {
+    vi.useFakeTimers();
+    try {
+      rpcHandler = (_, params) => {
+        if (rpcCalls.length === 1 || rpcCalls.length > 12)
+          throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 5_000 });
+        const cursor = (params as { afterSequence: number }).afterSequence + 1;
+        return {
+          events: [
+            durableEvent(cursor, 'long', cursor, 'activity', {
+              kind: 'stdout',
+              text: String(cursor),
+            }),
+          ],
+          hasMore: cursor < 11,
+        };
+      };
+      const listener = vi.fn();
+      const stop = observeAttempt('long', listener, true);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(rpcCalls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(listener).toHaveBeenCalledTimes(11);
+      expect(rpcCalls).toHaveLength(12);
+      meshObserverOnLive();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(rpcCalls).toHaveLength(12);
+      stop();
+      const detach = observeAttempt('removed', vi.fn(), true);
+      await vi.advanceTimersByTimeAsync(1);
+      detach();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(rpcCalls).toHaveLength(13);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sentFrames).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops renewing and sending once gone', async () => {

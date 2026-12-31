@@ -33,6 +33,8 @@ describe('Mesh view coordinator', () => {
     views.invalidate(['jobs']);
     await initial;
     expect(calls).toBe(2);
+    // A separate window can populate the cache before the original listeners wake.
+    expect(await read()).toBe(3);
     await new Promise((resolve) => setTimeout(resolve, 5));
     unsubscribe();
     expect(await Promise.all(seen)).toEqual([2, 2, 3]);

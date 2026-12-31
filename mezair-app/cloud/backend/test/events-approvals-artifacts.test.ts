@@ -1544,6 +1544,41 @@ describe('socket observation', () => {
     workerSocket.close(1000, 'done');
   });
 
+  it.each(['status', 'escaped'])(
+    'preserves separate %s frames without a catch-up pull',
+    async (kind) => {
+      const f = fixture('obs-' + kind);
+      const job = await runningJob(f);
+      const observer = await openSocket(f.sourceAuth);
+      const worker = await openSocket(f.workerAuth);
+      const frames = collectFrames(observer);
+      try {
+        send(observer, subscribeFrame('sub-1', job.attemptId));
+        await waitForFrame(frames, (fr) => (fr.type === 'activity' ? fr : null));
+        const texts =
+          kind === 'status'
+            ? ['thread ready', 'turn started']
+            : ['"'.repeat(4500), '"'.repeat(4500)];
+        for (const [index, text] of texts.entries()) {
+          const frame = activityFrame(job.attemptId, job.fence, index + 1, text, 'events');
+          if (kind === 'status') (frame['payload'] as { kind: string }).kind = 'status';
+          send(worker, frame);
+        }
+        const output = (fr: Frame) => fr['streamId'] === 'events';
+        await waitForFrame(frames, (fr) =>
+          output(fr) && (fr['sequence'] === 2 || fr.type === 'gap') ? fr : null,
+        );
+        expect(frames.filter(output).map((fr) => fr['sequence'])).toEqual([1, 2]);
+        expect(frames.filter(output).map((fr) => (fr['payload'] as { text: string }).text)).toEqual(
+          texts,
+        );
+      } finally {
+        observer.close(1000, 'done');
+        worker.close(1000, 'done');
+      }
+    },
+  );
+
   it('keeps live and replayed output within the Desktop frame budget without losing the journal', async () => {
     const f = fixture('obs-frame-size');
     const job = await runningJob(f);

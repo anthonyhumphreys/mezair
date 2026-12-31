@@ -442,6 +442,7 @@ let liveSocketGeneration = -1;
 let liveState: SyncConnectionState = 'offline';
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempt = 0;
+let liveSince: number | null = null;
 let createSocketOverride: WebSocketFactory | undefined;
 /**
  * Development fixture gate. `spikeEnroll` exists only for tests and
@@ -2416,6 +2417,7 @@ function resumeSyncAfterEnrollment(): void {
 /** Resume an already-enabled account without touching enrollment or key state. */
 function resumeEnabledSyncRuntime(): Promise<void> {
   if (isExecutionWorker()) return resumeExecutionWorker();
+  meshViews.invalidate(['devices', 'jobs', 'handoffs']);
   stopKeyringOnboardingPoll();
   startMeshNetworkMonitoring();
   meshHostPool?.start();
@@ -4256,6 +4258,7 @@ export async function approveDeviceTrust(
       throw new Error('That device is not trusted by the account yet.');
     }
     setDeviceTrust(fence.scope, enrollmentId, 'trusted');
+    meshViews.invalidate(['devices']);
     retryPendingKeyringWraps(fence.scope);
     await requestSync();
     return;
@@ -4277,6 +4280,7 @@ export async function approveDeviceTrust(
     assertSecurityScope(fence);
   }
   setDeviceTrust(fence.scope, enrollmentId, 'trusted');
+  meshViews.invalidate(['devices']);
   wrapAccountKeyFor(fence.scope, enrollmentId, peer.pub);
   await requestSync();
 }
@@ -4307,12 +4311,12 @@ async function reconcileDeviceTrust(
     roster.devices.filter((device) => device.revoked).map((device) => device.enrollmentId),
   );
   const remoteKnown = new Set(roster.devices.map((device) => device.enrollmentId));
-  const newlyRevoked: string[] = [];
+  let trustChanged = false;
   for (const enrollmentId of remoteRevoked) {
     const state = deviceTrustState(scope, enrollmentId);
     if (state !== 'revoked') {
       setDeviceTrust(scope, enrollmentId, 'revoked');
-      newlyRevoked.push(enrollmentId);
+      trustChanged = true;
     }
   }
   // Enrollments known to the account but never seen via identity entities
@@ -4320,8 +4324,10 @@ async function reconcileDeviceTrust(
   for (const enrollmentId of remoteKnown) {
     if (deviceTrustState(scope, enrollmentId) === null) {
       setDeviceTrust(scope, enrollmentId, 'pending');
+      trustChanged = true;
     }
   }
+  if (trustChanged) meshViews.invalidate(['devices']);
   // Only the local completion fence written atomically by rotateAccountKey is
   // evidence this device handled a revoke. Pulled rotation metadata is
   // backend-controlled and may arrive without a usable key wrap.
@@ -4436,6 +4442,7 @@ function applyAutomaticAuthenticatedTrust(
       enrollment.identityPub,
     );
     if (!matched) continue;
+    if (localTrustBefore !== 'trusted') meshViews.invalidate(['devices']);
 
     if (!keyBeforeDevice) retryPendingKeyringWraps(scope);
     let wrapped = false;
@@ -5333,6 +5340,8 @@ export function enableSync(): SyncRuntimeStatus {
   // also marks the first device trusted locally before key provisioning.
   initializeSyncCrypto();
   if (oneShot) return getRuntimeStatus();
+  // Enabling clears mounted views. HTTPS can already work without a socket hello.
+  meshViews.invalidate(['devices', 'jobs', 'handoffs']);
   meshHostPool?.start();
   startMeshNetworkMonitoring();
   syncLocalMeshHostListener();
@@ -6181,7 +6190,7 @@ function connectLiveChannel(): void {
   }
   liveSocket = socket;
   liveSocketGeneration = generation;
-  let liveSince: number | null = null;
+  liveSince = null;
   socket.onFrame((frame) => {
     if (generation !== runtimeGeneration || socket !== liveSocket) {
       return;
@@ -6260,7 +6269,7 @@ function connectLiveChannel(): void {
     }
   });
   socket.onClose(() => {
-    onLiveClosed(generation, socket, liveSince);
+    onLiveClosed(generation, socket);
   });
   socket.onError(() => {
     // The close event that follows drives the reconnect path.
@@ -6270,20 +6279,25 @@ function connectLiveChannel(): void {
   });
 }
 
-function onLiveClosed(generation: number, socket: BackendSocket, liveSince: number | null): void {
-  if (liveSocket !== socket) {
-    return; // stale close event from a replaced socket
-  }
+function retireLiveSocket(): void {
+  // A hello immediately followed by a close must not repeat the entire
+  // account catch-up every second. Rotation retires a healthy socket too.
+  if (liveSince !== null && Date.now() - liveSince >= RECONNECT_MAX_MS) reconnectAttempt = 0;
+  liveSince = null;
   liveSocket = null;
   liveSocketGeneration = -1;
   liveState = 'offline';
+}
+
+function onLiveClosed(generation: number, socket: BackendSocket): void {
+  if (liveSocket !== socket) {
+    return; // stale close event from a replaced socket
+  }
+  retireLiveSocket();
   meshViews.disconnected();
   if (generation !== runtimeGeneration) {
     return;
   }
-  // A hello immediately followed by a close can otherwise repeat the
-  // entire account catch-up every second. Reset only after a stable socket.
-  if (liveSince !== null && Date.now() - liveSince >= RECONNECT_MAX_MS) reconnectAttempt = 0;
   armFallbackPoll();
   scheduleLiveReconnect(generation);
 }
@@ -6305,9 +6319,7 @@ function scheduleLiveReconnect(generation: number): void {
 /** Re-auth the socket after a credential rotation. */
 function reconnectLiveChannel(): void {
   const socket = liveSocket;
-  liveSocket = null;
-  liveSocketGeneration = -1;
-  liveState = 'offline';
+  retireLiveSocket();
   meshViews.rotating();
   socket?.close(1000, 'credential rotation');
   connectLiveChannel();
@@ -6320,9 +6332,7 @@ function teardownLiveChannel(): void {
   }
   reconnectAttempt = 0;
   const socket = liveSocket;
-  liveSocket = null;
-  liveSocketGeneration = -1;
-  liveState = 'offline';
+  retireLiveSocket();
   meshViews.disconnected();
   // onLiveClosed ignores this close: liveSocket is already null.
   socket?.close(1000, 'sync disabled');

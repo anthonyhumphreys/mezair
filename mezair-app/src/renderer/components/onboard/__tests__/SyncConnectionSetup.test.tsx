@@ -78,10 +78,15 @@ describe('Sync session recovery', () => {
 
     const pending = renderToStaticMarkup(
       <SyncConnectionSetup
-        setup={{ ...setup, recoveryCodePending: true }}
+        setup={{
+          ...setup,
+          recoveryCodePending: true,
+          status: { ...setup.status!, state: 'active', backendId: 'backend' },
+        }}
         securityCompact={false}
       />,
     );
+    expect(pending).toMatch(/<button[^>]* disabled=""[^>]*>Disconnect<\/button>/);
     expect(pending).toContain('Save your recovery code below');
     expect(pending).toContain('Device security, recovery, and new-device access');
     expect(pending).toMatch(/<button[^>]*disabled[^>]*>Sign in again<\/button>/);

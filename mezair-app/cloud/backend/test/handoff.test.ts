@@ -111,9 +111,14 @@ describe('handoff.list', () => {
     const stranger = spikeBearer(ACCT, 'not-a-participant');
     await provision(stranger);
     expect(await read(stranger)).toEqual([]);
-    expect(
-      (await postRpc('handoff.list', { ids: Array(51).fill(first.id) }, SRC_AUTH)).status,
-    ).toBe(400);
+    const boundary = Array.from({ length: 50 }, () => crypto.randomUUID());
+    expect((await postRpc('handoff.list', { ids: boundary }, SRC_AUTH)).status).toBe(200);
+    expect((await postRpc('handoff.list', { ids: [...boundary, first.id] }, SRC_AUTH)).status).toBe(
+      400,
+    );
+    expect((await postRpc('handoff.list', { ids: [first.id, first.id] }, SRC_AUTH)).status).toBe(
+      400,
+    );
   });
 });
 

@@ -312,6 +312,9 @@ export function SyncMeshSettingsPanel(): ReactNode {
     runtime?.auth.state === 'signed-in' &&
     setup.credentialStorage.isReady &&
     !runtime.sessionExpired;
+  useEffect(() => {
+    if (!sessionReady) setAccountOpen(false);
+  }, [sessionReady]);
   const displayError = error;
 
   return (

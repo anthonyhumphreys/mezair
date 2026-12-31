@@ -72,19 +72,26 @@ their legacy encrypted storage; new profiles explicitly configure a vault.
 
 ## Credential storage
 
-Configure storage before signing in or saving keys. For unattended macOS/Linux
-hosts, create a protected key file outside the data directory and its backups:
+Run `mezair-daemon vault status` on the host before signing in. If the top-level
+state is `ready`, keep the existing storage. On a new macOS or Linux profile
+with storage `unavailable` and no configured vault, create a key file once.
+Keep it outside the data directory and its backups.
 
 ```sh
-mezair-daemon vault setup --key-file /absolute/private-directory/mezair-vault.key
+mkdir -p -m 700 "$HOME/.mezair-keys"
+mezair-daemon vault setup --key-file "$HOME/.mezair-keys/daemon.key"
 mezair-daemon vault status
 ```
 
-The parent directory must already exist, belong to you and be protected from
-other users' writes. A passphrase vault instead uses `vault setup
---passphrase-stdin`; pass `--vault-passphrase-stdin` to `run` or another command
-to unlock that process. Supply input through a secret manager or a protected
-file, never through a command argument. Windows supports passphrase vaults.
+The key directory must belong to you and prevent other users from writing to it.
+If a configured key file becomes unavailable, restore the original key and its
+owner-only permissions. Keep the profile and vault configuration intact.
+
+For a passphrase vault (required on new Windows hosts), pipe at least 12
+characters from a secret manager to `mezair-daemon vault setup --passphrase-stdin`
+once. Each process starts locked. Pipe the same passphrase to
+`mezair-daemon sign-in --vault-passphrase-stdin` and
+`mezair-daemon run --vault-passphrase-stdin`. Never pass the secret as an argument.
 
 See [credential storage](../../plans/sync-mesh/credential-storage-fallback.md)
 for migration, locking and backup/restore instructions.
@@ -110,14 +117,21 @@ export MEZAIR_DATA_DIR=~/.mezair-daemon   # optional; this is the default
 mezair-daemon sign-in
 ```
 
-The command discovers and pins the backend, prints the verification URI and
-public **WorkOS sign-in code**, and waits for authorization for the bounded
-provider lifetime. Enter that code only on the WorkOS page: it signs this
-daemon into your account and is not the Mezair device-verification code. The
+The command checks credential storage, discovers and pins the backend, prints
+the verification URI and public **WorkOS sign-in code**, and waits for approval
+until the code expires. Enter that code only on the WorkOS page to sign this
+daemon into your account. Device verification uses a separate code. The
 daemon never prints the private device code, access token, or refresh token.
 Press Ctrl-C to cancel; the command exits with status `130` and never clears
 saved session state. A daemon with an existing session must be signed out
 before starting a new sign-in.
+
+Browser approval can succeed even if the account has no free device slots.
+If the daemon reports a device limit, review [Account → Devices](https://mezair.dev/account/devices)
+for Mezair hosting or open Settings → Sync & Mesh → Enrolled devices on a connected
+computer. Revoke only a device you no longer use. Restart `mezair-daemon sign-in`
+and enter the new code. Older versions report a generic sign-in failure here.
+If the vault is already ready, leave it intact.
 
 Pass `--worker` only when this host should opt into Mesh execution:
 

@@ -2,8 +2,9 @@
 // missing assets or imports cannot be hidden by the operator's working directory.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,11 +17,12 @@ const home = mkdtempSync(join(tmpdir(), 'mezair-daemon-cli-'));
 const data = join(home, 'profile');
 const portOwner = createServer();
 let db;
-function invoke(args, expected = 0, nodeArgs = []) {
+function invoke(args, expected = 0, nodeArgs = [], input) {
   const result = spawnSync(process.execPath, [...nodeArgs, cli, ...args], {
     cwd: home,
     env: { HOME: home, PATH: process.env.PATH, MEZAIR_DATA_DIR: data },
     encoding: 'utf8',
+    input,
     timeout: 8000,
     killSignal: 'SIGKILL',
   });
@@ -60,9 +62,24 @@ try {
     };
   `,
   );
+  const mock = ['--import', './sign-in.mjs'];
+  const fresh = invoke(['sign-in', '--worker'], 1, mock);
+  assert.equal(fresh.stdout, '', 'An unconfigured profile must not start discovery or WorkOS');
+  assert.match(fresh.stderr, /vault setup --passphrase-stdin/);
+  assert.match(invoke(['status']).stdout, /vault setup/);
+  const passphrase = randomUUID();
+  invoke(['vault', 'setup', '--passphrase-stdin'], 0, [], passphrase);
+  const locked = invoke(['sign-in', '--api-url', custom], 1, mock);
+  assert.equal(locked.stdout, '', 'A locked profile must not start discovery or WorkOS');
+  assert.match(locked.stderr, /sign-in --vault-passphrase-stdin/);
+  assert.doesNotMatch(locked.stderr, /vault setup/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sync_backends').get().n, 0);
+  assert.equal(status().meshWorker.enabled, false);
+  console.log('PASS Missing or locked storage stops sign-in before network or backend changes');
+
   function checkSignIn(url, id) {
     const args = url === hosted ? ['sign-in'] : ['sign-in', '--api-url', url];
-    const result = invoke(args, 1, ['--import', './sign-in.mjs']);
+    const result = invoke([...args, '--vault-passphrase-stdin'], 1, mock, passphrase);
     assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
       url + '/.well-known/mezair-backend',
       'client_' + id,
@@ -75,6 +92,67 @@ try {
   checkSignIn(custom, 'custom');
   assert.equal(status().syncEnabled, false);
   console.log('PASS Hosted and overridden sign-in use the discovered backend after session expiry');
+
+  // Browser approval can succeed even when the account has no free device slot.
+  writeFileSync(
+    join(home, 'approved.mjs'),
+    `
+    import { existsSync } from 'node:fs';
+    import './sign-in.mjs';
+    const discovery = globalThis.fetch;
+    const full = existsSync('at-limit');
+    globalThis.fetch = async (url, init) => {
+      if (init.method === 'GET') return discovery(url, init);
+      if (url === 'https://api.workos.com/user_management/authorize/device') {
+        return Response.json({
+          device_code: 'private-device-code', user_code: full ? 'FIRST-CODE' : 'NEW-CODE',
+          verification_uri: 'https://example.authkit.app/device', expires_in: 60, interval: 1,
+        });
+      }
+      if (url === '${hosted}/v1/enroll' && JSON.parse(init.body).proof.deviceCode === 'private-device-code') {
+        if (full) {
+          return Response.json({
+            error: { code: 'device-limit', message: 'private-detail', details: { used: 5, limit: 5 } },
+          }, { status: 403 });
+        }
+        return Response.json({
+          accountId: 'test-account', enrollmentId: 'test-enrollment', datasetEpoch: 'one',
+          credentialGeneration: 1, accessExpiresAt: new Date(Date.now() + 3600000).toISOString(),
+          accessToken: 'private-access-token', refreshToken: 'private-refresh-token',
+        });
+      }
+      return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
+    };
+    `,
+  );
+  const approval = ['--import', './approved.mjs'];
+  const signIn = ['sign-in', '--vault-passphrase-stdin'];
+  const sessionPath = join(data, 'sync-mesh-session.json');
+  writeFileSync(join(home, 'at-limit'), '');
+  const limited = invoke([...signIn, '--worker'], 1, approval, passphrase);
+  assert.match(limited.stdout, /FIRST-CODE/);
+  assert.match(limited.stderr, /device limit.*revoke an unused device.*new code/i);
+  assert.doesNotMatch(limited.stdout + limited.stderr, /private-/);
+  assert.equal(existsSync(sessionPath), false);
+  assert.equal(status().meshWorker.enabled, false);
+  console.log('PASS Device limit explains how to retry without saving a session or enabling Mesh');
+
+  rmSync(join(home, 'at-limit'));
+  const approved = invoke(signIn, 0, approval, passphrase);
+  assert.match(approved.stdout, /NEW-CODE/);
+  assert.match(approved.stdout, /\[mezair-daemon\] signed in\./);
+  const saved = readFileSync(sessionPath, 'utf8');
+  assert.doesNotMatch(approved.stdout + approved.stderr + saved, /private-(device|access|refresh)/);
+  assert.ok(!saved.includes(passphrase));
+  const reopened = JSON.parse(
+    invoke(['status', '--json', '--vault-passphrase-stdin'], 0, [], passphrase).stdout,
+  );
+  assert.equal(reopened.auth.state, 'signed-in');
+  assert.equal(reopened.auth.enrollmentId, 'test-enrollment');
+  assert.equal(reopened.credentialIssue, undefined);
+  assert.equal(reopened.syncEnabled, false);
+  assert.equal(reopened.meshWorker.enabled, false);
+  console.log('PASS Approved sign-in persists an encrypted session without enabling Sync or Mesh');
 
   db.exec(`
     INSERT INTO mesh_attempts

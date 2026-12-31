@@ -1,6 +1,6 @@
 {
   "name": "mezair",
-  "version": "0.8.33",
+  "version": "0.8.34",
   "description": "Mezair developer mission control",
   "main": "out/main/index.js",
   "type": "module",

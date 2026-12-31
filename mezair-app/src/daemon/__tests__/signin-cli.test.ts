@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { SecretStorageStatus } from '../../shared/secret-storage.js';
 import {
   parseSignInCommand,
   runSignIn,
+  signInStorageProblem,
   type SignInCliIo,
   type SignInDeviceFlow,
   type SignInSignalSource,
@@ -79,6 +81,43 @@ describe('daemon sign-in command parsing', () => {
     expect(() =>
       parseSignInCommand(['--api-url', 'https://sync.example/?token=private'], hosted),
     ).not.toThrowError(expect.stringContaining('private'));
+  });
+});
+
+describe('sign-in credential storage guidance', () => {
+  const unavailable: SecretStorageStatus = {
+    provider: 'keychain',
+    state: 'unavailable',
+    keychainAvailable: false,
+    keyFileSupported: false,
+    vault: { configured: false, state: 'unavailable' },
+  };
+
+  it('offers only supported setup methods and accepts ready legacy storage', () => {
+    expect(signInStorageProblem(unavailable)).toContain('vault setup --passphrase-stdin');
+    expect(signInStorageProblem(unavailable)).not.toContain('--key-file');
+    expect(signInStorageProblem({ ...unavailable, keyFileSupported: true })).toContain(
+      '--key-file',
+    );
+    expect(
+      signInStorageProblem({ ...unavailable, state: 'ready', legacyFileStorage: true }),
+    ).toBeNull();
+  });
+
+  it('directs users to recover existing storage without exposing paths or suggesting setup', () => {
+    const vault = {
+      configured: true,
+      state: 'unavailable',
+      mode: 'key-file',
+      keyFilePath: '/private-key',
+    } as const;
+    const missing = signInStorageProblem({ ...unavailable, provider: 'vault', vault });
+    expect(missing).toContain('restore the original key');
+    expect(missing).not.toMatch(/vault setup|private-key/);
+    expect(signInStorageProblem({ ...unavailable, vault })).toContain('vault use vault');
+    expect(signInStorageProblem({ ...unavailable, state: 'invalid' })).toContain(
+      'restore the original configuration',
+    );
   });
 });
 
@@ -222,10 +261,18 @@ describe('daemon sign-in orchestration', () => {
     expect(text).not.toContain('private-token');
   });
 
-  it('maps stable denial and expiry outcomes without exposing runtime details', async () => {
+  it('explains known sign-in failures without exposing runtime details', async () => {
     for (const [code, expected] of [
       ['access_denied', 'sign-in denied'],
       ['expired_token', 'sign-in expired'],
+      ['account-not-admitted', 'approved account'],
+      ['device-limit', 'device limit'],
+      ['invalid-proof', 'verify this sign-in'],
+      ['invalid_client', 'device sign-in configuration'],
+      ['http-error', 'connection'],
+      ['malformed-response', 'invalid response'],
+      ['session-storage', 'could not save'],
+      ['untrusted-private-code', 'sign-in failed'],
     ] as const) {
       const io = output();
       const result = await runSignIn({
@@ -242,6 +289,7 @@ describe('daemon sign-in orchestration', () => {
       expect(result).toEqual({ exitCode: 1, cancelled: false });
       expect(io.stderrLines.join('\n')).toContain(expected);
       expect(io.stderrLines.join('\n')).not.toContain('private runtime detail');
+      expect(io.stderrLines.join('\n')).not.toContain('untrusted-private-code');
     }
   });
 });

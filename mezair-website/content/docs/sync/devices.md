@@ -55,21 +55,52 @@ this device** after reviewing what Sync will upload. New workspaces remain
 Local unless you choose Sync; repository contents and local checkouts are
 not copied. Running Mesh jobs on this device needs its separate opt-in.
 
-On a headless host running Mezair 0.8.31 or later, sign in to Mezair hosting
-and complete WorkOS device authorization in a browser on another device.
+## Headless sign-in
+
+Run `mezair-daemon vault status` on the host. If the top-level state is
+`ready`, skip setup. The daemon needs encrypted storage to save the session
+after you approve the code.
+
+On a new macOS or Linux host with storage `unavailable` and no configured vault,
+create a key file once. Keep it outside the daemon data directory and its backups.
+
+```sh
+mkdir -p -m 700 "$HOME/.mezair-keys"
+mezair-daemon vault setup --key-file "$HOME/.mezair-keys/daemon.key"
+```
+
+If you already have a key-file vault and the key is unavailable, restore the
+original key with owner-only permissions. Keep the existing vault.
+
+For a passphrase vault, including on Windows, pipe a passphrase of at least
+12 characters from a secret manager to `mezair-daemon vault setup --passphrase-stdin`
+once. Each process starts locked. Pipe the same passphrase to each command
+below with `--vault-passphrase-stdin`, including
+`mezair-daemon sign-in --vault-passphrase-stdin`.
+
+On Mezair 0.8.31 or later, sign in to Mezair hosting and complete WorkOS
+device authorization in a browser on another device.
 
 ```sh
 mezair-daemon sign-in
 mezair-daemon security status
 ```
 
-The browser address and code printed by `sign-in` are for WorkOS account
-sign-in. They are not a device-verification code. The command reports whether
+Enter the WorkOS code only at the address printed by `sign-in`. Device
+verification uses a separate code. The command reports whether
 the new device is ready or what to do next. Run the daemon to keep it connected
 while it waits for a trusted device to deliver the account key; one-shot
 sign-in exits after authentication. Add `--worker` only when you want that
 machine to execute Mesh jobs.
 See the [hosted setup guide](/docs/sync/hosted).
+
+### Sign-in fails after browser approval
+
+If the account has reached its device limit, the browser can accept the code
+while Mezair declines the new device. Older daemons may just say `sign-in failed`.
+If `mezair-daemon vault status` shows `ready`, keep the vault and check
+[Account → Devices](/account/devices). If all slots are in use, revoke only a
+device you no longer use. Run `mezair-daemon sign-in` again and enter the new code.
 
 ## Add another device
 

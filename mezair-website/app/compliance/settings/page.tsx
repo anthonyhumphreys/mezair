@@ -12,7 +12,9 @@ export default async function Settings() {
       <div className="app-grid">
         <AppSidebar organisationName={organisation.name} active="Settings" />
         <main className="main">
-          <h1>Workspace settings</h1>
+          <div className="page-head">
+            <h1>Workspace settings</h1>
+          </div>
           <section className="card">
             <div className="card-body">
               <h2>

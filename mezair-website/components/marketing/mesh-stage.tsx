@@ -658,6 +658,8 @@ export function MeshStage({ compact = false }: { compact?: boolean }) {
               aria-controls="ms-panel"
               tabIndex={selected ? 0 : -1}
               className="reel-tab"
+              data-analytics-event="mesh_chapter_selected"
+              data-analytics-item={item.id}
               onClick={() => select(index)}
             >
               <span className="reel-bar" style={{ "--p": selected && (animating || !reduced) ? progress : 0 } as CSSProperties} aria-hidden="true" />

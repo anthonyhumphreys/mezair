@@ -28,6 +28,8 @@ export function Features() {
           <li key={id}>
             <button
               type="button"
+              data-analytics-event="feature_selected"
+              data-analytics-item={id}
               aria-pressed={active === index}
               aria-controls="feature-preview"
               onMouseEnter={() => setActive(index)}

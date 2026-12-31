@@ -39,7 +39,7 @@ async function BillingData({ identity }: { identity: HostedIdentity }) {
   return (
     <div className="grid gap-6">
       <header className="grid gap-2">
-        <h1 className="text-3xl font-semibold tracking-[-0.02em]">Billing</h1>
+        <h1 className="font-display text-display-2">Billing</h1>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
           {needsSubscription && !standalone ? (
             "Choose standalone Compliance or hosted Sync & Mesh. Only Sync & Mesh requires device setup."

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { captureWebsiteEvent } from "@/lib/website-analytics";
 
 /** Wires the Copy buttons that lib/docs.ts renders on every docs code block. */
 export function DocCodeCopy() {
@@ -11,6 +12,10 @@ export function DocCodeCopy() {
       if (!button) return;
       const pre = button.closest(".doc-code")?.querySelector("pre");
       if (!pre) return;
+      captureWebsiteEvent("code_copied", {
+        kind: button.closest(".doc-prompt") ? "prompt" : "code",
+        language: /language-([a-z0-9-]+)/.exec(pre.querySelector("code")?.className ?? "")?.[1]
+      });
       try {
         await navigator.clipboard.writeText((pre.textContent ?? "").replace(/\n$/, ""));
         button.textContent = "Copied";

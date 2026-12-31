@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
-import { Hero, MarketingPage, Waitlist } from "@/components/marketing/page";
+import { Hero, MarketingPage } from "@/components/marketing/page";
+import { Waitlist } from "@/components/site/waitlist";
 import { pageMetadata } from "@/lib/metadata";
 import { plans, pricingFaqs, releasesUrl } from "@/lib/site";
 
@@ -10,6 +11,10 @@ export const metadata = pageMetadata({
     "Desktop is free. Compare free self-hosting, hosted Sync & Mesh, Team, Compliance and Cloud Agents. Paid pricing is TBC.",
   path: "/pricing"
 });
+
+/** A stable analytics label for a question. */
+const slugify = (text: string) =>
+  text.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60).replace(/^-|-$/g, "");
 
 export default function PricingPage() {
   return (
@@ -34,7 +39,7 @@ export default function PricingPage() {
             </div>
             <div>
               <details>
-                <summary>
+                <summary data-analytics-event="plan_expanded" data-analytics-item={plan.id}>
                   What’s included<span className="sr-only"> in {plan.name}</span> <Plus size={18} aria-hidden="true" />
                 </summary>
                 <ul>
@@ -73,13 +78,13 @@ export default function PricingPage() {
         </article>
         <p className="detail">You pay your own model and sandbox providers directly. Mezair adds no markup.</p>
       </section>
-      <section className="orange band">
+      <section className="orange band" id="questions">
         <div className="wrap split">
           <h2>Common questions.</h2>
           <div className="faq">
             {pricingFaqs.map(({ q, a }) => (
               <details key={q}>
-                <summary>
+                <summary data-analytics-event="faq_opened" data-analytics-item={slugify(q)}>
                   {q}
                   <Plus size={20} aria-hidden="true" />
                 </summary>

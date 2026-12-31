@@ -12,5 +12,5 @@ export const metadata: Metadata = {
 export default function AccountLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   // The header checks WorkOS on the server. Rendering it inside the client
   // navigation shell would drop the Account link during hydration.
-  return <AccountChrome header={<SiteHeader active="account" />}>{children}</AccountChrome>;
+  return <AccountChrome header={<SiteHeader active="/account" reading />}>{children}</AccountChrome>;
 }

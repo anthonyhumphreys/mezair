@@ -1,32 +1,31 @@
 @import "../../mezair-app/src/renderer/styles/chat-theme.css";
-@import "./workbench.css";
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
-  /* Cool neutrals (hue ~250) with one action accent. Light is primary. */
+  /* Warm neutrals from the marketing palette (hue ~57) with one action accent. */
   :root {
-    --background: 0.986 0.004 245;
-    --foreground: 0.2 0.016 255;
-    --card: 0.997 0.002 245;
-    --card-foreground: 0.2 0.016 255;
-    --popover: 0.997 0.002 245;
-    --popover-foreground: 0.2 0.016 255;
-    --primary: 0.68 0.19 48;
-    --primary-foreground: 0.18 0.016 255;
-    --secondary: 0.955 0.006 250;
-    --secondary-foreground: 0.2 0.016 255;
-    --muted: 0.958 0.006 250;
-    --muted-foreground: 0.47 0.02 255;
-    --accent: 0.66 0.19 46;
-    --accent-foreground: 0.18 0.016 255;
+    --background: 0.985 0.006 65;
+    --foreground: 0.18 0.02 57;
+    --card: 0.996 0.003 65;
+    --card-foreground: 0.18 0.02 57;
+    --popover: 0.996 0.003 65;
+    --popover-foreground: 0.18 0.02 57;
+    --primary: 0.75 0.17 54;
+    --primary-foreground: 0.16 0.02 57;
+    --secondary: 0.95 0.01 62;
+    --secondary-foreground: 0.18 0.02 57;
+    --muted: 0.955 0.01 62;
+    --muted-foreground: 0.46 0.025 57;
+    --accent: 0.64 0.18 48;
+    --accent-foreground: 0.16 0.02 57;
     --destructive: 0.56 0.21 27;
-    --destructive-foreground: 0.986 0.004 245;
-    --border: 0.9 0.009 252;
-    --input: 0.88 0.01 252;
-    --ring: 0.66 0.19 46;
+    --destructive-foreground: 0.985 0.006 65;
+    --border: 0.89 0.014 60;
+    --input: 0.86 0.016 60;
+    --ring: 0.6 0.17 48;
     --radius: 0.625rem;
     /* Dark artifact surfaces: the app window, terminals, code, schematics.
        Matched to Mezair Desktop's navy canvas and fixed in both site themes. */
@@ -42,25 +41,25 @@
   }
 
   .dark {
-    --background: 0.165 0.014 258;
-    --foreground: 0.94 0.006 250;
-    --card: 0.2 0.016 258;
-    --card-foreground: 0.94 0.006 250;
-    --popover: 0.205 0.016 258;
-    --popover-foreground: 0.94 0.006 250;
-    --primary: 0.76 0.17 54;
-    --primary-foreground: 0.17 0.016 258;
-    --secondary: 0.245 0.017 258;
-    --secondary-foreground: 0.94 0.006 250;
-    --muted: 0.235 0.017 258;
-    --muted-foreground: 0.73 0.016 252;
-    --accent: 0.76 0.17 54;
-    --accent-foreground: 0.17 0.016 258;
+    --background: 0.16 0.02 57;
+    --foreground: 0.976 0.009 65;
+    --card: 0.2 0.02 57;
+    --card-foreground: 0.976 0.009 65;
+    --popover: 0.205 0.02 57;
+    --popover-foreground: 0.976 0.009 65;
+    --primary: 0.75 0.17 54;
+    --primary-foreground: 0.16 0.02 57;
+    --secondary: 0.25 0.02 57;
+    --secondary-foreground: 0.976 0.009 65;
+    --muted: 0.23 0.02 57;
+    --muted-foreground: 0.745 0.018 60;
+    --accent: 0.75 0.17 54;
+    --accent-foreground: 0.16 0.02 57;
     --destructive: 0.66 0.19 25;
-    --destructive-foreground: 0.165 0.014 258;
-    --border: 0.31 0.018 258;
-    --input: 0.34 0.018 258;
-    --ring: 0.76 0.17 54;
+    --destructive-foreground: 0.16 0.02 57;
+    --border: 0.315 0.022 57;
+    --input: 0.36 0.024 57;
+    --ring: 0.75 0.17 54;
     --artifact-bg: 0.13 0.025 265;
     --artifact-raised: 0.175 0.028 262;
     --artifact-line: 0.32 0.032 262;
@@ -165,13 +164,13 @@
     @apply fixed left-4 top-3 z-50 -translate-y-20 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-transform focus:translate-y-0 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2;
   }
 
-  /* The display voice: Archivo set wide and heavy. Headings only. */
+  /* The display voice, shared with the marketing pages. Headings only. */
   .font-display {
-    font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
-    font-variation-settings: "wdth" 116;
-    font-weight: 720;
-    letter-spacing: -0.028em;
-    line-height: 0.98;
+    font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+    font-variation-settings: normal;
+    font-weight: 800;
+    letter-spacing: -0.022em;
+    line-height: 0.96;
   }
 
   .text-display-1 {
@@ -195,6 +194,12 @@
     font-size: clamp(1.0625rem, 0.98rem + 0.4vw, 1.25rem);
     line-height: 1.6;
     max-width: 62ch;
+  }
+
+  /* The marketing column, for reading pages. */
+  .site-wrap {
+    width: min(100% - 2.5rem, 82rem);
+    margin-inline: auto;
   }
 
   .page-shell {
@@ -422,14 +427,17 @@
     margin-top: 0;
   }
 
+  .doc-markdown :is(h1, h2, h3) {
+    font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+    font-variation-settings: normal;
+  }
+
   .doc-markdown h1 {
     @apply mb-6 text-foreground;
-    font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
-    font-variation-settings: "wdth" 114;
-    font-weight: 720;
-    font-size: clamp(2.1rem, 1.6rem + 2vw, 3rem);
-    line-height: 1.04;
-    letter-spacing: -0.028em;
+    font-size: clamp(2.4rem, 1.6rem + 3vw, 4rem);
+    font-weight: 800;
+    line-height: 0.98;
+    letter-spacing: -0.022em;
   }
 
   /* The paragraph straight after the title reads as the page's summary. */
@@ -440,23 +448,23 @@
   }
 
   .doc-markdown h2 {
-    @apply mt-16 scroll-mt-24 text-foreground;
-    font-size: 1.625rem;
-    font-weight: 680;
-    line-height: 1.2;
+    @apply mt-16 scroll-mt-8 border-t pt-6 text-foreground;
+    font-size: clamp(1.7rem, 1.4rem + 1vw, 2.1rem);
+    font-weight: 750;
+    line-height: 1.1;
     letter-spacing: -0.018em;
   }
 
   .doc-markdown h3 {
-    @apply mt-10 scroll-mt-24 text-foreground;
-    font-size: 1.25rem;
-    font-weight: 650;
-    line-height: 1.3;
+    @apply mt-10 scroll-mt-8 text-foreground;
+    font-size: 1.35rem;
+    font-weight: 700;
+    line-height: 1.2;
     letter-spacing: -0.01em;
   }
 
   .doc-markdown h4 {
-    @apply mt-8 scroll-mt-24 text-base font-semibold text-foreground;
+    @apply mt-8 scroll-mt-8 text-base font-semibold text-foreground;
   }
 
   .doc-markdown p {
@@ -528,7 +536,8 @@
   }
 
   .doc-markdown .doc-heading-anchor {
-    @apply font-[inherit] no-underline;
+    @apply no-underline;
+    font: inherit;
   }
 
   .doc-markdown .doc-heading-anchor > span {

@@ -2,9 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { ArrowRight, CornerDownLeft, Search, X } from "lucide-react";
-import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { DocSearchItem } from "@/lib/docs";
 import { cn } from "@/lib/utils";
+import { captureWebsiteEvent, searchProperties } from "@/lib/website-analytics";
 
 function rankResult(doc: DocSearchItem, query: string) {
   const title = `${doc.title} ${doc.navTitle}`.toLowerCase();
@@ -42,9 +43,11 @@ export function DocsSearch({
   compact?: boolean;
 }) {
   const router = useRouter();
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const trackedQuery = useRef("");
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query.trim().toLowerCase());
   const [active, setActive] = useState<{ query: string; index: number } | null>(null);
@@ -85,6 +88,18 @@ export function DocsSearch({
     active?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
+  // Count a search once typing settles or a result is chosen, not on every keystroke.
+  const trackSearch = useCallback((term: string, count: number) => {
+    if (term.length < 2 || trackedQuery.current === term) return;
+    trackedQuery.current = term;
+    captureWebsiteEvent("docs_search_performed", { ...searchProperties(term), results: count });
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => trackSearch(deferredQuery, results.length), 1200);
+    return () => window.clearTimeout(timer);
+  }, [deferredQuery, results.length, trackSearch]);
+
   function openSearch() {
     const dialog = dialogRef.current;
     if (!dialog || dialog.open) return;
@@ -96,11 +111,20 @@ export function DocsSearch({
     dialogRef.current?.close();
     setQuery("");
     setActive(null);
+    trackedQuery.current = "";
   }
 
   function goTo(index: number) {
     const doc = results[index];
     if (!doc) return;
+    if (deferredQuery) {
+      trackSearch(deferredQuery, results.length);
+      captureWebsiteEvent("docs_search_result_opened", {
+        ...searchProperties(deferredQuery),
+        rank: index + 1,
+        result: `/docs/${doc.slug}`
+      });
+    }
     closeSearch();
     router.push(`/docs/${doc.slug}`);
   }
@@ -130,6 +154,8 @@ export function DocsSearch({
       const isEditing = target?.matches("input, textarea, select, [contenteditable='true']");
       if (isEditing) return;
       if (event.key === "/" || (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey))) {
+        // Doc pages mount a second, hidden copy for the other layout. Only the visible one answers.
+        if (!buttonRef.current?.getClientRects().length) return;
         event.preventDefault();
         openSearch();
       }
@@ -150,10 +176,11 @@ export function DocsSearch({
           compact ? "w-11 justify-center px-0 sm:w-64 sm:justify-start sm:px-3" : "w-full",
           className
         )}
-        aria-label="Search documentation"
+        ref={buttonRef}
+        aria-label="Search the docs"
       >
         <Search className="size-4 shrink-0" aria-hidden="true" />
-        <span className={cn("min-w-0 flex-1 truncate", compact && "hidden sm:block")}>Search documentation</span>
+        <span className={cn("min-w-0 flex-1 truncate", compact && "hidden sm:block")}>Search the docs</span>
         <kbd className={cn("hidden rounded border bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground sm:inline", compact && "lg:inline")}>⌘ K</kbd>
       </button>
 

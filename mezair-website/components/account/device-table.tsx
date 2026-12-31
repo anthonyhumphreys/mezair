@@ -60,7 +60,7 @@ export function DeviceTable({ devices }: { devices: HostedDeviceSummary[] }) {
 
   return (
     <>
-      <div className="overflow-x-auto rounded-lg border">
+      <div className="relative overflow-x-auto rounded-lg border">
         <table className="w-full border-collapse text-sm">
           <caption className="sr-only">Paired devices on this account</caption>
           <thead>

@@ -1,12 +1,8 @@
 # Host connections for Sync and Mesh
 
-Status: implementation is integrated at source checkpoint `47dd506`; automated
-local project checks passed. Security review evidence and its remaining limits
-are recorded in the [implementation review](../../plans/sync-mesh/host-local-implementation-review.md).
-Current managed staging transport results are in the
-[transport evidence](staging-transport-evidence.md). Physical WAN reachability
-and commercial terms remain open. No provider bill has been verified. This guide describes
-the operator-controlled rollout, not production availability.
+See the [implementation review](../../plans/sync-mesh/host-local-implementation-review.md)
+for the security checks and the [transport evidence](staging-transport-evidence.md)
+for live provider results. Check the selected Worker for rollout status.
 
 ## User flow
 
@@ -170,8 +166,7 @@ for the accepted secret sources.
 
 Before a managed rollout, confirm the provider's current account limits,
 hostname and DNS capacity, allowed traffic, price and billing behavior for
-this workload. Those commercial limits have not been verified. Public account
-quotas do not establish Mezair's contracted capacity or cost.
+this workload. Public quotas do not establish contracted capacity or cost.
 
 ## Acceptance still required
 
@@ -180,12 +175,13 @@ that one user's machines can reach each other over the public internet, that
 NAT and ISP filtering permit the connection, that reconnect survives sleep,
 or that managed tunnels are available at the needed price and capacity.
 
-Before enabling this path beyond a staging cohort, record results from
+The December 2026 beta rollout can proceed after CI and live staging and
+provider checks, with physical acceptance still open for this cohort.
+Before expanding beyond that cohort, record results from
 physical hosts on separate WANs. Include first connection, idle reconnect,
 host sleep and resume, route change, revocation, managed allocation failure,
 and recovery through the existing hosted operation path where supported.
-Keep managed backend provisioning off in production until those results and
-the managed provider terms have an owner and approval.
+Review the results and provider terms before expanding access.
 
 For the worker lifecycle, trust tiers and daemon controls, see
 [the headless daemon guide](headless-daemon.md). For the staged service

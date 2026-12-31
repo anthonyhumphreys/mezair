@@ -1,10 +1,32 @@
 # Managed staging transport evidence
 
-Updated 6 October 2026. This record covers disposable synthetic-host transport
-checks. It does not establish app sign-in, session authentication or physical
-WAN acceptance.
+## 31 December 2026
 
-## Staging configuration
+The dedicated Mezair account now serves DNS for `mezair.dev`. The existing
+website and mail records remain DNS-only. Managed hosts get individual
+proxied names under the active wildcard certificate. The October credential
+and expiry below describe the previous deployment. Use the separate tunnel
+secrets in the matching GitHub environments for this rollout.
+
+The staging credential, Cloudflare provider and Desktop connector created a
+disposable tunnel to a loopback fixture. The original Mesh info route
+returned 421 over verified TLS. The connector supplied the assigned host
+in both Host and X-Forwarded-Host, with X-Forwarded-Proto set to HTTPS.
+Checking these values together fixed both HTTP and WebSocket ingress.
+
+At 01:34 UTC the public marker, encrypted snapshot and event passed. After
+restarting the connector on the same reservation, the client read another
+snapshot and received the missed event once. No broker bearer reached the
+listener. Cleanup removed the test record and tunnel and verified the
+original eleven DNS records. Both authoritative servers supplied the test
+address while recursive caches were changing. TLS verification stayed on.
+
+The test used the actual client and host session code with synthetic
+enrollment and ticket issuance. It did not exercise WorkOS sign-in, the
+deployed broker or separate physical networks. Keep those checks separate
+from the provider transport result.
+
+## Historical staging configuration on 6 October 2026
 
 Managed endpoints are enabled in staging for `mezair.dev`. Cloud Agents and
 hosted checkout remain off; production managed endpoints remain off.

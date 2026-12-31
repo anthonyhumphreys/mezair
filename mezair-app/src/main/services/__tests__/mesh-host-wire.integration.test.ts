@@ -223,7 +223,9 @@ async function createStreamHarness(dispatchOperation?: MeshHostSessionBindings['
   async function connect(session: Awaited<ReturnType<typeof bootstrap>>, managed = false) {
     const listener = listeners.find((item) => item.managed === managed)!;
     const socket = new NodeWebSocket(`ws://127.0.0.1:${listener.port}${MESH_MACHINE_ROUTE_PATHS.socket}`,
-      [MESH_MACHINE_SOCKET_SUBPROTOCOL], managed ? { headers: { host: 'mesh.example.test' } } : undefined);
+      [MESH_MACHINE_SOCKET_SUBPROTOCOL], managed ? {
+        headers: { host: 'mesh.example.test', 'x-forwarded-host': 'mesh.example.test', 'x-forwarded-proto': 'https' },
+      } : undefined);
     sockets.push(socket);
     const payloads: MeshMachineServerPayload[] = [];
     const frameSequences: number[] = [];

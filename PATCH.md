@@ -826,6 +826,9 @@ Keep the reservation across temporary connector-token failures. Share
 discovery across concurrent readers, recheck offline hosts on demand,
 preserve trailing route hints and avoid roster fetches on unrelated Sync
 changes and job deliveries.
+For managed HTTP and WebSocket ingress, verify the exact assigned Host and
+loopback peers. If the connector sends forwarded authority, require the same
+hostname and HTTPS together. Private listeners continue to reject forwarding.
 
 `MEZAIR_MESH_ROUTE_UPGRADES=false` disables desktop/daemon upgrades;
 `EXPO_PUBLIC_MEZAIR_MESH_ROUTE_UPGRADES=false` does so for a native mobile build.

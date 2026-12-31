@@ -38,6 +38,15 @@ clients, alarms, retries, edits, active jobs and other account services.
   one or 100 rows. Opening another page or manually refreshing costs a new
   snapshot. On older coordinators, share unchanged terminal summaries
   across polls so moving handoffs alone need frequent reads.
+* Discovery checks up to 50 host enrollments per live session read.
+  A roster with ten distinct advertised hosts uses one trust read instead
+  of ten, in addition to the caller, presence and allocation lookups.
+  An older coordinator falls back to individual checks. Host renewals
+  request only their own presence entry. The account still checks for
+  duplicate machine IDs across every advertisement. In a local Worker
+  with one client and ten advertised hosts, discovery took five object
+  calls instead of 14. The internal presence reply on release fell from
+  5,684 to 671 bytes. Release retained all four checks.
 * A pre-fix connector attempting cleanup every 15 seconds while it owns
   nothing can produce 5,760 releases or 23,040 invocations per day. Update
   those installations. Keep real teardown and generation checks intact.

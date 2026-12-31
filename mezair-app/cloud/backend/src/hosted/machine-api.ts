@@ -13,7 +13,7 @@ import {
 import { isXWingPublicKey } from '../../../contract/recipient-seal';
 
 type EnrollmentAdmissionIssue = Extract<MeshMachineAdmissionIssueRequest, { kind: 'enrollment' }>;
-import type { VerifiedAuth } from '../auth';
+import { ACTIVE_DEVICE_BATCH_LIMIT, type VerifiedAuth } from '../auth';
 import { isRecord } from '../rpc';
 import { machineEndpointStub, type MachineEndpointAllocationView } from './machine-endpoints';
 import { normalizeLoopbackService } from './cloudflare-tunnel';
@@ -36,18 +36,21 @@ export async function handleMachineApiRequest(
     if (
       auth.enrollmentClass === 'ephemeral' ||
       !(await isTrustedEnrollment(env, auth.accountId, auth.enrollmentId))
-    ) return apiError(403, 'untrusted-enrollment');
+    )
+      return apiError(403, 'untrusted-enrollment');
     return listMachineHosts(env, auth.accountId, auth.enrollmentId);
   }
   if (url.pathname === '/v1/mesh/admission-tickets/consume' && request.method === 'POST') {
     const denial = await machineAccessDenial(env, auth.accountId);
     if (denial !== null) return denial;
     const body = await readJson(request);
-    if (!isRecord(body) || typeof body['ticket'] !== 'string') return apiError(400, 'malformed-request');
-    const presence = await readPresence(env, auth);
+    if (!isRecord(body) || typeof body['ticket'] !== 'string')
+      return apiError(400, 'malformed-request');
+    const presence = await readPresence(env, auth, true);
     if (presence === null) return apiError(503, 'unavailable');
     const host = presence.devices.find(
-      (device) => device.self && device.enrollmentId === auth.enrollmentId && isMachine(device.machine),
+      (device) =>
+        device.self && device.enrollmentId === auth.enrollmentId && isMachine(device.machine),
     );
     if (host?.machine === undefined) return apiError(403, 'host-not-advertised');
     if (!(await isTrustedEnrollment(env, auth.accountId, auth.enrollmentId))) {
@@ -86,7 +89,7 @@ export async function handleMachineApiRequest(
     const denial = await machineAccessDenial(env, auth.accountId);
     if (denial !== null) return denial;
   }
-  const presence = await readPresence(env, auth);
+  const presence = await readPresence(env, auth, action !== 'admission-tickets');
   if (presence === null) return apiError(503, 'unavailable');
   if (action === 'admission-tickets') {
     if (auth.enrollmentClass === 'ephemeral') return apiError(403, 'untrusted-enrollment');
@@ -254,13 +257,19 @@ export async function listMachineHostsForAccount(
       if (isAllocationView(allocation)) allocationsByMachine.set(allocation.machineId, allocation);
     }
   }
+  const candidates = presence.devices.filter(
+    (device): device is DevicePresenceEntry & { machine: MachineMetadata } =>
+      isMachine(device.machine) && machineIdCounts.get(device.machine.machineId) === 1,
+  );
+  const trusted = await trustedHosts(env, accountId, [
+    ...new Set(candidates.map((device) => device.enrollmentId)),
+  ]);
+  if (trusted === null) return null;
   const now = Date.now();
   const hosts: MeshMachineHost[] = [];
-  for (const device of presence.devices) {
+  for (const device of candidates) {
+    if (!trusted.has(device.enrollmentId)) continue;
     const machine = device.machine;
-    if (!isMachine(machine)) continue;
-    if (machineIdCounts.get(machine.machineId) !== 1) continue;
-    if (!(await isTrustedEnrollment(env, accountId, device.enrollmentId))) continue;
     const adExpiry = Date.parse(device.lastSeenAt) + COMPANION_ADVERTISEMENT_TTL_MS;
     const allocation = allocationsByMachine.get(machine.machineId);
     const allocationGeneration = allocation?.allocationGeneration ?? 0;
@@ -384,7 +393,11 @@ export async function issueHostedMachineAdmission(
   });
 }
 
-async function readPresence(env: Env, auth: VerifiedAuth): Promise<DevicePresenceResult | null> {
+async function readPresence(
+  env: Env,
+  auth: VerifiedAuth,
+  selfOnly = false,
+): Promise<DevicePresenceResult | null> {
   try {
     const response = await env.ACCOUNT.get(env.ACCOUNT.idFromName(auth.accountId)).fetch(
       'https://internal.mezair/v1/rpc',
@@ -401,11 +414,13 @@ async function readPresence(env: Env, auth: VerifiedAuth): Promise<DevicePresenc
           protocol: PROTOCOL,
           requestId: crypto.randomUUID(),
           operation: 'device.presence',
-          params: {},
+          params: selfOnly ? { selfOnly: true } : {},
         }),
       },
     );
-    const payload = (await response.json().catch(() => null)) as { result?: { devices?: unknown } } | null;
+    const payload = (await response.json().catch(() => null)) as {
+      result?: { devices?: unknown };
+    } | null;
     if (!response.ok || !Array.isArray(payload?.result?.devices)) return null;
     return { devices: payload.result.devices as DevicePresenceEntry[] };
   } catch {
@@ -413,7 +428,58 @@ async function readPresence(env: Env, auth: VerifiedAuth): Promise<DevicePresenc
   }
 }
 
-async function isTrustedEnrollment(env: Env, accountId: string, enrollmentId: string): Promise<boolean> {
+/** Never cache membership. Only an absent batch route permits a legacy retry. */
+async function trustedHosts(
+  env: Env,
+  accountId: string,
+  ids: string[],
+): Promise<Set<string> | null> {
+  const trusted = new Set<string>();
+  let legacy = ids.length === 1;
+  for (let i = 0; i < ids.length; i += ACTIVE_DEVICE_BATCH_LIMIT) {
+    const enrollmentIds = ids.slice(i, i + ACTIVE_DEVICE_BATCH_LIMIT);
+    if (!legacy) {
+      try {
+        const response = await env.SESSIONS.get(env.SESSIONS.idFromName('sessions')).fetch(
+          'https://internal.mezair/internal/active-devices-for-account',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ accountId, enrollmentIds }),
+          },
+        );
+        if (response.status === 404) legacy = true;
+        else {
+          if (!response.ok) return null;
+          const payload: unknown = await response.json();
+          if (
+            !isRecord(payload) ||
+            !Array.isArray(payload['active']) ||
+            payload['active'].length > enrollmentIds.length
+          )
+            return null;
+          for (const id of payload['active']) {
+            if (typeof id !== 'string' || !enrollmentIds.includes(id)) return null;
+            trusted.add(id);
+          }
+          continue;
+        }
+      } catch {
+        return null;
+      }
+    }
+    for (const id of enrollmentIds) {
+      if (await isTrustedEnrollment(env, accountId, id)) trusted.add(id);
+    }
+  }
+  return trusted;
+}
+
+async function isTrustedEnrollment(
+  env: Env,
+  accountId: string,
+  enrollmentId: string,
+): Promise<boolean> {
   try {
     const response = await env.SESSIONS.get(env.SESSIONS.idFromName('sessions')).fetch(
       'https://internal.mezair/internal/device-active-for-account',

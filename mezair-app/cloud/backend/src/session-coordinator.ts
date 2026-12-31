@@ -39,6 +39,7 @@ import {
   type SyncAccountStats,
 } from '../../contract/auth';
 import {
+  ACTIVE_DEVICE_BATCH_LIMIT,
   generateDeviceToken,
   parseDeviceBearer,
   parseVerifiedAuth,
@@ -169,15 +170,20 @@ interface SessionRow {
   identity_pub: string | null;
   identity_bound_at: number | null;
   trust_source:
-    | 'first-device'
-    | 'manual-approval'
-    | 'pairing'
-    | 'recovery'
-    | 'automatic-auth'
-    | null;
+    'first-device' | 'manual-approval' | 'pairing' | 'recovery' | 'automatic-auth' | null;
   trust_generation: number | null;
   [key: string]: string | number | null;
 }
+
+type ActiveDeviceRow = Pick<
+  SessionRow,
+  | 'enrollment_id'
+  | 'account_id'
+  | 'revoked_at'
+  | 'trust_state'
+  | 'enrollment_class'
+  | 'enrollment_expires_at'
+>;
 
 interface CodeRow {
   code_hash: string;
@@ -658,7 +664,9 @@ export class SessionCoordinator extends DurableObject<Env> {
     return { auth, row };
   }
 
-  private trustState(row: SessionRow): 'pending' | 'trusted' | 'revoked' {
+  private trustState(
+    row: Pick<SessionRow, 'revoked_at' | 'trust_state'>,
+  ): 'pending' | 'trusted' | 'revoked' {
     if (row.revoked_at !== null || row.trust_state === 'revoked') return 'revoked';
     return row.trust_state === 'trusted' ? 'trusted' : 'pending';
   }
@@ -890,6 +898,8 @@ export class SessionCoordinator extends DurableObject<Env> {
         // stub.fetch — index.ts routes no public traffic here.
         case 'POST /internal/device-list-for-account':
           return await this.handleDeviceListForAccount(request);
+        case 'POST /internal/active-devices-for-account':
+          return await this.handleActiveDevicesForAccount(request);
         case 'POST /internal/device-active-for-account':
           return await this.handleDeviceActiveForAccount(request);
         case 'POST /internal/device-rename-for-account':
@@ -3252,15 +3262,49 @@ export class SessionCoordinator extends DurableObject<Env> {
       return authError('malformed-request');
     }
     const row = this.sessionByEnrollment(body['enrollmentId']);
-    const now = Date.now();
-    const active =
-      row !== null &&
-      row.account_id === body['accountId'] &&
-      row.revoked_at === null &&
+    return Response.json({
+      active: row !== null && this.activeDevice(row, body['accountId'], Date.now()),
+    });
+  }
+
+  private activeDevice(row: ActiveDeviceRow, accountId: string, now: number): boolean {
+    return (
+      row.account_id === accountId &&
       this.trustState(row) === 'trusted' &&
       (row.enrollment_class === null || row.enrollment_class === 'device') &&
-      (row.enrollment_expires_at === null || row.enrollment_expires_at > now);
-    return Response.json({ active }, { status: 200 });
+      (row.enrollment_expires_at === null || row.enrollment_expires_at > now)
+    );
+  }
+
+  /** A single live snapshot for discovery. Tickets and writes still recheck trust individually. */
+  private async handleActiveDevicesForAccount(request: Request): Promise<Response> {
+    const body = await readJson(request);
+    if (!isRecord(body)) return authError('malformed-request');
+    const accountId = body['accountId'];
+    const ids = body['enrollmentIds'];
+    if (
+      typeof accountId !== 'string' ||
+      !accountId ||
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.length > ACTIVE_DEVICE_BATCH_LIMIT ||
+      !ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)
+    )
+      return authError('malformed-request');
+    const now = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec<ActiveDeviceRow>(
+        `SELECT enrollment_id, account_id, revoked_at, trust_state, enrollment_class, enrollment_expires_at
+       FROM device_sessions WHERE account_id = ? AND enrollment_id IN (${ids.map(() => '?').join(',')})`,
+        accountId,
+        ...ids,
+      )
+      .toArray();
+    return Response.json({
+      active: rows
+        .filter((row) => this.activeDevice(row, accountId, now))
+        .map((row) => row.enrollment_id),
+    });
   }
 
   /**

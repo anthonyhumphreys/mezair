@@ -825,7 +825,9 @@ rollout changes. Keep allocation renewal separate from authorization refresh.
 Keep the reservation across temporary connector-token failures. Share
 discovery across concurrent readers, recheck offline hosts on demand,
 preserve trailing route hints and avoid roster fetches on unrelated Sync
-changes and job deliveries.
+changes and job deliveries. Batch live trust checks for discovery. Keep
+individual checks on admission and writes, and check every advertised
+machine ID for collisions even when returning just the caller's record.
 
 Share presentation reads across windows within the authenticated scope.
 Negotiate content-free Mesh change hints on the existing socket. Reconcile

@@ -31,6 +31,9 @@ export interface VerifiedAuth {
   environmentId?: string;
 }
 
+/** Maximum candidates per internal Mesh roster trust read. */
+export const ACTIVE_DEVICE_BATCH_LIMIT = 50;
+
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ACCOUNT_ID_PATTERN = /^[A-Za-z0-9_~-]{1,128}$/;
 const TOKEN_PATTERN = /^mezair_(at|rt)_[A-Za-z0-9_-]{32,128}$/;

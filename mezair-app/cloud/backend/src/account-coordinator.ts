@@ -4781,9 +4781,12 @@ export class AccountCoordinator extends DurableObject<Env> {
       enrollment_id: string;
       last_seen: number;
     }
+    // Host lifecycle reads only need the caller's advertisement. Keep
+    // every ad in the machine ownership check, even on a scoped read.
+    const selfOnly = isRecord(params) && params['selfOnly'] === true;
     const lastSeen = new Map<string, number>();
     const note = (enrollmentId: string, seenAt: number | null): void => {
-      if (seenAt === null) return;
+      if (seenAt === null || (selfOnly && enrollmentId !== auth.enrollmentId)) return;
       const current = lastSeen.get(enrollmentId);
       if (current === undefined || seenAt > current) lastSeen.set(enrollmentId, seenAt);
     };

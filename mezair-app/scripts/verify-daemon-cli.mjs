@@ -69,9 +69,10 @@ try {
   assert.match(invoke(['status']).stdout, /vault setup/);
   const passphrase = randomUUID();
   invoke(['vault', 'setup', '--passphrase-stdin'], 0, [], passphrase);
-  const locked = invoke(['sign-in', '--api-url', custom], 1, mock);
+  const locked = invoke(['sign-in', '--api-url', custom, '--worker'], 1, mock);
   assert.equal(locked.stdout, '', 'A locked profile must not start discovery or WorkOS');
-  assert.match(locked.stderr, /sign-in --vault-passphrase-stdin/);
+  assert.match(locked.stderr, /original.*sign-in.*flags.*--vault-passphrase-stdin/);
+  assert.ok(!locked.stderr.includes(custom));
   assert.doesNotMatch(locked.stderr, /vault setup/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sync_backends').get().n, 0);
   assert.equal(status().meshWorker.enabled, false);

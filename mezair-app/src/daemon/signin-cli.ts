@@ -70,7 +70,7 @@ export const SIGN_IN_USAGE =
 export function signInStorageProblem(storage: SecretStorageStatus): string | null {
   if (storage.state === 'ready') return null;
   if (storage.state === 'locked') {
-    return 'Vault locked. Pipe the passphrase to `mezair-daemon sign-in --vault-passphrase-stdin`.';
+    return 'Vault locked. Keep your original `mezair-daemon sign-in` flags, add `--vault-passphrase-stdin` and pipe the passphrase to that command.';
   }
   if (storage.state === 'invalid') {
     return 'Credential storage configuration is unreadable. Check `mezair-daemon vault status` and restore the original configuration before signing in.';

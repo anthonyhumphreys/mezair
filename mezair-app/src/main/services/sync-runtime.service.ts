@@ -474,6 +474,8 @@ let pendingPairingRedemption: PendingPairingRedemption | null = null;
  * callback from an old account/backend can never mutate new-scope state.
  */
 let runtimeGeneration = 0;
+let expiredSessionGeneration: number | null = null;
+let credentialStorageGeneration = 0;
 const meshViews = new MeshViews();
 let legacyHandoffBatchUntil = 0;
 
@@ -482,12 +484,17 @@ export const meshViewsLive = (): boolean => meshViews.live;
 
 export function onMeshCredentialStorageChanged(): void {
   if (!auth?.getSessionScopeFields()) return;
-  if (syncCredentialIssue() || !runtimeAccessToken()) meshViews.clearPresentation();
-  else meshViews.invalidate(['devices', 'jobs', 'handoffs']);
+  if (syncCredentialIssue() || !runtimeAccessToken()) {
+    credentialStorageGeneration++;
+    stopHandoffRecovery();
+    meshViews.clearPresentation();
+  } else meshViews.invalidate(['devices', 'jobs', 'handoffs']);
 }
 
 function advanceRuntimeGeneration(reason?: 'session-expired'): number {
+  expiredSessionGeneration = reason === 'session-expired' ? runtimeGeneration : null;
   runtimeGeneration += 1;
+  stopHandoffRecovery();
   handoffReconciliationInFlight = null;
   legacyHandoffBatchUntil = 0;
   hostedRefreshInFlight = null;
@@ -754,6 +761,7 @@ export function startSyncRuntime(): void {
   // SESSION-03: handoff orchestration reads the same session context; the
   // local ownership mirror must be reconciled before any session resumes.
   configureMeshHandoffContext(() => {
+    if (meshNetworkBlocked || syncCredentialIssue()) return null;
     const backend = getActiveBackend();
     const fields = auth?.getSessionScopeFields() ?? null;
     const token = runtimeAccessToken();
@@ -765,7 +773,10 @@ export function startSyncRuntime(): void {
       !sessionBoundToBackend(backend, fields)
     )
       return null;
+    if (backend.identityReviewRequired) return null;
     return {
+      generation: runtimeGeneration,
+      storageGeneration: credentialStorageGeneration,
       apiUrl: apiUrlFor(backend),
       backendUrl: backend.baseUrl,
       accessToken: token,
@@ -3551,11 +3562,23 @@ function securityContext(fence: {
   enrollmentId: string;
   generation: number;
 }): SyncDeviceSecurityContext {
+  const storageGeneration = credentialStorageGeneration;
   return {
     scope: fence.scope,
     enrollmentId: fence.enrollmentId,
     rpc: (operation, params) => accountRpc(operation, params),
-    assertCurrent: () => assertSecurityScope(fence),
+    assertCurrent: (completion) => {
+      // No further RPC is permitted by this exception. The server has already
+      // committed this exact envelope, so finish local custody and delivery
+      // only if expiry was the sole change to the issuing session.
+      if (storageGeneration !== credentialStorageGeneration || syncCredentialIssue())
+        throw new Error('Credential storage changed while device security was updating.');
+      const sameExpiredSession =
+        completion === 'accepted-recovery' &&
+        sessionExpired &&
+        expiredSessionGeneration === fence.generation;
+      assertSecurityScope(sameExpiredSession ? { ...fence, generation: runtimeGeneration } : fence);
+    },
   };
 }
 
@@ -5351,7 +5374,6 @@ export async function signOutSync(): Promise<SyncRuntimeStatus> {
   keyRotationBlockedScopeKey = null;
   meshWorkerOnSyncGone();
   remoteChatOnGone();
-  stopHandoffRecovery();
   meshObserverOnGone();
   lastError = null;
   setSessionExpired(false);
@@ -6316,6 +6338,7 @@ let idleHandoffPasses = 0;
 let handoffRecoveryDue = 0;
 let handoffRecoveryGeneration = 0;
 function startHandoffRecovery(changed = false): void {
+  if (meshNetworkBlocked || sessionExpired) return;
   if (!changed && handoffRecoveryTimer !== null) return;
   const delay = Math.min(
     15 * 60_000,

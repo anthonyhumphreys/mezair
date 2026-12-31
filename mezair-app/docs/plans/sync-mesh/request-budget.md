@@ -72,7 +72,14 @@ A missing create can retire an empty reservation without changing ownership.
 If the transfer reply is lost, read the handoff once. While the result is
 unknown the source continues to reject turns. Only a confirmed pre-transfer
 cancellation or failure for the same session, enrollment and generation
-allows it to resume. Lost replies add no requests to a successful transfer.
+allows it to resume. The normal transfer path makes no extra requests.
+
+Before attempting rollback, the source persists its intent. If disconnected,
+retry the failed transition from the last verified state. A competing
+ownership change stops cleanup. If the server reports a conflicting move
+after its empty reservation was retired, verify that exact ID, scope, source
+and generation before clearing it and retrying the new creation once. Sign-out
+fences in-flight recovery and stops the timer before remote revocation.
 
 After an actual worker disconnect, schedule one shared roster check when
 the lease can have expired. A replacement socket within two seconds of a

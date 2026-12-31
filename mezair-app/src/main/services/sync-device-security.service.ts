@@ -50,8 +50,8 @@ export interface SyncDeviceSecurityContext {
   scope: SyncScope;
   enrollmentId: string;
   rpc<R>(operation: string, params: unknown): Promise<R>;
-  /** Throws when the sign-in/session generation or backend binding changed. */
-  assertCurrent(): void;
+  /** Only an already acknowledged, exact envelope may finish across session expiry. */
+  assertCurrent(completion?: 'accepted-recovery'): void;
 }
 
 interface RecoveryView {
@@ -475,8 +475,8 @@ export async function setupDeviceRecovery(
     };
     ctx.assertCurrent();
     const accepted = await ctx.rpc<unknown>('security.configure', body);
-    ctx.assertCurrent();
     assertAcceptedRecoveryEnvelope(ctx, accepted, setup.envelope);
+    ctx.assertCurrent('accepted-recovery');
     commitRecoverySetup(ctx.scope, setup.code, setup.recoveryId);
     return { recoveryCode: setup.code };
   });
@@ -582,8 +582,8 @@ export async function replaceDeviceRecovery(
       payloadHash,
       proof,
     });
-    ctx.assertCurrent();
     assertAcceptedRecoveryEnvelope(ctx, accepted, setup.envelope);
+    ctx.assertCurrent('accepted-recovery');
     commitRecoverySetup(ctx.scope, setup.code, setup.recoveryId);
     return { recoveryCode: setup.code };
   });

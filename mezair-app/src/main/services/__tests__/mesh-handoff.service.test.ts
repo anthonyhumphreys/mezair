@@ -257,6 +257,7 @@ function installHandoffFake(
       const to = params['to'] as string;
       const record = records.get(id);
       if (record === undefined) throw new Error('not-found');
+      if (params['from'] !== record.state) throw new Error('state mismatch');
       if (options.failAdvanceTo === to) throw new Error('injected-advance-failure');
       states.set(id, to);
       record.state = to as HandoffRecord['state'];
@@ -944,7 +945,14 @@ describe('initiateHandoff', () => {
           });
         else await expect(move).rejects.toThrow();
         expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
-        expect(rpcCalls.filter((call) => call.operation === 'handoff.cancel')).toHaveLength(0);
+        expect(
+          rpcCalls.some(
+            (call) =>
+              call.operation === 'handoff.cancel' ||
+              (call.operation === 'handoff.advance' &&
+                (call.params as { to: string }).to === 'failed'),
+          ),
+        ).toBe(false);
         const starts = () =>
           submitPreparedJobMock.mock.calls.filter(([job]) => job.kind === 'start-session');
         expect(starts()).toHaveLength(mode === 'online' ? 1 : 0);
@@ -959,6 +967,63 @@ describe('initiateHandoff', () => {
     },
   );
 
+  it.each(['prepare', 'quiesce', 'stop', 'checkpoint'] as const)(
+    'recovers an undelivered rollback before transfer (%s)',
+    async (stage) => {
+      const { repoDir } = makeRepoWithRemote('missed-rollback');
+      try {
+        const { sessionId } = seedSession('missed-rollback', repoDir);
+        installHandoffFake({ failAdvanceTo: stage === 'quiesce' ? 'source-quiescing' : undefined });
+        const handler = rpcHandler;
+        if (stage === 'stop')
+          stopSessionMock.mockRejectedValueOnce(new Error('could not prove stop'));
+        rpcHandler = (operation, params) => {
+          if (
+            operation === 'handoff.cancel' ||
+            (operation === 'handoff.advance' && (params as { to: string }).to === 'failed')
+          )
+            throw new Error('rollback never reached server');
+          if (stage === 'prepare' && operation === 'job.get')
+            throw new Error('offline during preparation');
+          const result = handler(operation, params);
+          if (
+            stage === 'checkpoint' &&
+            operation === 'handoff.advance' &&
+            (params as { to: string }).to === 'source-relinquished-and-checkpointed'
+          )
+            throw new Error('checkpoint reply lost');
+          return result;
+        };
+        await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow();
+        expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({
+          state: 'cancel-pending',
+        });
+        if (stage !== 'prepare')
+          expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+        rpcHandler = handler;
+        const previous = [...handoffRecordsForTests.values()][0]!.state;
+        expect(await reconcileHandoffsOnBoot('timer')).toBe(true);
+        expect(rpcCalls.at(-1)).toMatchObject({
+          operation: 'handoff.advance',
+          params: { from: previous, to: 'failed' },
+        });
+        expect(() => assertSessionTurnAllowed(sessionId)).not.toThrow();
+        expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({
+          state: 'failed',
+        });
+        if (stage === 'stop') expect(stopSessionMock).toHaveBeenCalledTimes(2);
+        expect(submitPreparedJobMock.mock.calls.some(([job]) => job.kind === 'start-session')).toBe(
+          false,
+        );
+        const count = rpcCalls.length;
+        await reconcileHandoffsOnBoot('timer');
+        expect(rpcCalls).toHaveLength(count);
+      } finally {
+        rmSync(join(repoDir, '..'), { recursive: true, force: true });
+      }
+    },
+  );
+
   it('waits for live cancellation evidence after a lost pre-transfer cancel reply', async () => {
     const { repoDir } = makeRepoWithRemote('lost-cancel');
     try {
@@ -967,7 +1032,8 @@ describe('initiateHandoff', () => {
       const handler = rpcHandler;
       rpcHandler = (operation, params) => {
         const result = handler(operation, params);
-        if (operation === 'handoff.cancel') throw new Error('lost cancel reply');
+        if (operation === 'handoff.advance' && (params as { to: string }).to === 'failed')
+          throw new Error('lost cancel reply');
         return result;
       };
       await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow();
@@ -993,13 +1059,90 @@ describe('initiateHandoff', () => {
       .prepare('SELECT state FROM mesh_session_ownership WHERE session_id = ?')
       .get(sessionId) as { state: string };
     expect(ownership.state).toBe('owned');
-    // The backend saw a cancel.
-    expect(rpcCalls.some((c) => c.operation === 'handoff.cancel')).toBe(true);
+    expect(rpcCalls.at(-1)).toMatchObject({
+      operation: 'handoff.advance',
+      params: { from: 'target-prepared-without-execution', to: 'failed' },
+    });
+    expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({ state: 'failed' });
     rmSync(join(repoDir, '..'), { recursive: true, force: true });
   });
 });
 
 describe('reconcileHandoffsOnBoot', () => {
+  it.each([
+    'same',
+    'other-session',
+    'other-enrollment',
+    'unknown-id',
+    'already-preparing',
+  ] as const)(
+    'only repairs our retired empty reservation when a delayed create blocks a later move (%s)',
+    async (mode) => {
+      const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+      configureMeshHandoffContext(() => ({ ...CTX, scope }));
+      const { repoDir } = makeRepoWithRemote('late-create');
+      try {
+        const { sessionId } = seedSession('late-create', repoDir);
+        installHandoffFake();
+        const handler = rpcHandler;
+        const old = 'delayed';
+        let delayed: unknown;
+        rpcHandler = (op, params) => {
+          if (op === 'handoff.create') {
+            delayed = params;
+            throw new Error('timeout');
+          }
+          if (op === 'handoff.get')
+            throw new BackendRpcError({
+              code: 'not-found',
+              retryable: false,
+              details: { reason: 'handoff' },
+            });
+          return handler(op, params);
+        };
+        await expect(
+          initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2', handoffId: old }),
+        ).rejects.toThrow('timeout');
+        await reconcileHandoffsOnBoot('timer');
+        expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+        handler('handoff.create', delayed);
+        const record = handoffRecordsForTests.get(old)!;
+        if (mode === 'other-session') record.sessionId = 'other';
+        if (mode === 'other-enrollment') record.sourceEnrollmentId = 'another';
+        if (mode === 'already-preparing') record.state = 'target-prepared-without-execution';
+        let attempts = 0;
+        rpcCalls.length = 0;
+        rpcHandler = (op, params) => {
+          if (op === 'handoff.create' && ++attempts === 1)
+            throw new BackendRpcError({
+              code: 'conflict',
+              retryable: false,
+              details: {
+                reason: 'handoff-in-flight',
+                handoffId: mode === 'unknown-id' ? 'unknown' : old,
+              },
+            });
+          return handler(op, params);
+        };
+        const move = initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+        if (mode === 'same') {
+          await expect(move).resolves.toMatchObject({ ok: true });
+          expect(record.state).toBe('failed');
+          expect(attempts).toBe(2);
+          expect(rpcCalls.filter((c) => c.operation === 'handoff.get')).toHaveLength(1);
+        } else {
+          await expect(move).rejects.toThrow('conflict');
+          expect(attempts).toBe(1);
+          expect(
+            rpcCalls.some((c) => ['handoff.advance', 'handoff.cancel'].includes(c.operation)),
+          ).toBe(false);
+        }
+      } finally {
+        rmSync(join(repoDir, '..'), { recursive: true, force: true });
+      }
+    },
+  );
+
   it('releases an unstarted move when its create committed but the reply was lost', async () => {
     const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
     configureMeshHandoffContext(() => ({ ...CTX, scope }));
@@ -1022,10 +1165,11 @@ describe('reconcileHandoffsOnBoot', () => {
       expect(rpcCalls.map((call) => call.operation).slice(-3)).toEqual([
         'handoff.create',
         'handoff.get',
-        'handoff.cancel',
+        'handoff.advance',
       ]);
+      expect(rpcCalls.at(-1)?.params).toMatchObject({ from: 'requested', to: 'failed' });
       expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({
-        state: 'cancelled',
+        state: 'failed',
       });
       expect(db.prepare('SELECT * FROM mesh_session_ownership').get()).toBeUndefined();
       expect(submitPreparedJobMock).not.toHaveBeenCalled();

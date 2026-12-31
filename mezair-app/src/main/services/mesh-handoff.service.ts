@@ -34,7 +34,6 @@ import {
 } from './codex-session.service.js';
 import type {
   HandoffAdvanceResult,
-  HandoffCancelResult,
   HandoffCheckpoint,
   HandoffCreateResult,
   HandoffGetResult,
@@ -63,6 +62,9 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 // ---- context ---------------------------------------------------------------
 
 export interface MeshHandoffContext {
+  /** Fence in-flight work even while revocation still retains the old credentials. */
+  generation?: number;
+  storageGeneration?: number;
   apiUrl: string;
   accessToken: string;
   enrollmentId: string;
@@ -144,12 +146,16 @@ export function bindLegacyHandoff(
     .get(row.id, row.sessionId, role, backendId, accountId, datasetEpoch);
 }
 
-const UNSTARTED_SOURCE = `role = 'source' AND state = 'requested'
-  AND preparation_request_json IS NULL AND preparation_job_id IS NULL
-  AND source_checkpoint_json IS NULL AND activation_request_json IS NULL AND activation_job_id IS NULL`;
+const EMPTY_SOURCE = `role = 'source' AND preparation_request_json IS NULL
+  AND preparation_request_id IS NULL AND preparation_job_id IS NULL
+  AND source_checkpoint_json IS NULL AND activation_request_json IS NULL
+  AND activation_request_id IS NULL AND activation_job_id IS NULL`;
+const UNSTARTED_SOURCE = `state = 'requested' AND ${EMPTY_SOURCE}`;
+const CANCEL_PENDING = 'cancel-pending';
 
 interface HandoffJournalRow {
   unstarted?: number;
+  checkpointed: number;
   handoff_id: string;
   session_id: string;
   role: 'source' | 'target';
@@ -612,12 +618,17 @@ function handoffRpc<R>(
   const current = handoffContext();
   const ctx = expected ?? current;
   assertHandoffContext(ctx);
-  return rpc<R>({ apiUrl: ctx.apiUrl }, operation, params, ctx.accessToken).then((r) => r.result);
+  return rpc<R>({ apiUrl: ctx.apiUrl }, operation, params, ctx.accessToken).then((r) => {
+    assertHandoffContext(ctx);
+    return r.result;
+  });
 }
 
 function assertHandoffContext(expected: MeshHandoffContext): void {
   const current = handoffContext();
   if (
+    current.generation !== expected.generation ||
+    current.storageGeneration !== expected.storageGeneration ||
     current.enrollmentId !== expected.enrollmentId ||
     current.scope?.backendId !== expected.scope?.backendId ||
     current.scope?.accountId !== expected.scope?.accountId ||
@@ -670,6 +681,110 @@ async function prepareHandoffTarget(input: {
   return params;
 }
 
+// A failed source move is a terminal transition in the existing protocol.
+// Compare the exact state the source saw, even on older coordinators. A
+// concurrent ownership transfer makes this fail instead of stopping a target.
+async function failInterruptedMove(
+  ctx: MeshHandoffContext,
+  record: HandoffRecord,
+): Promise<HandoffRecord | null> {
+  if (
+    record.sourceEnrollmentId !== ctx.enrollmentId ||
+    record.targetGeneration !== null ||
+    ![
+      'requested',
+      'target-prepared-without-execution',
+      'source-quiescing',
+      'source-relinquished-and-checkpointed',
+    ].includes(record.state)
+  )
+    return null;
+  const result = await handoffRpc<HandoffAdvanceResult>(
+    'handoff.advance',
+    {
+      handoffId: record.id,
+      from: record.state,
+      to: 'failed',
+    },
+    ctx,
+  ).catch(() => null);
+  const stopped = result?.handoff;
+  return stopped &&
+    stopped.state === 'failed' &&
+    stopped.targetGeneration === null &&
+    stopped.id === record.id &&
+    stopped.sessionId === record.sessionId &&
+    stopped.sourceGeneration === record.sourceGeneration &&
+    stopped.sourceEnrollmentId === record.sourceEnrollmentId &&
+    stopped.targetEnrollmentId === record.targetEnrollmentId
+    ? stopped
+    : null;
+}
+
+// A timed-out create can arrive after a definitive missing read. Resolve
+// only the conflicting, locally retired reservation, once, on demand.
+async function clearDelayedCreate(
+  ctx: MeshHandoffContext,
+  error: unknown,
+  sessionId: string,
+  generation: number,
+): Promise<boolean> {
+  const scope = ctx.scope;
+  if (
+    !scope ||
+    !(error instanceof BackendRpcError) ||
+    error.code !== 'conflict' ||
+    error.details?.reason !== 'handoff-in-flight'
+  )
+    return false;
+  const id = error.details.handoffId;
+  if (typeof id !== 'string' || activeHandoffs.has(id)) return false;
+  assertHandoffContext(ctx);
+  const retired = () =>
+    getDb()
+      .prepare(
+        `SELECT 1 FROM mesh_handoff_journal WHERE handoff_id = ? AND session_id = ?
+       AND backend_id = ? AND account_id = ? AND scope_epoch = ? AND state = 'cancelled' AND ${EMPTY_SOURCE}`,
+      )
+      .get(id, sessionId, scope.backendId, scope.accountId, scope.datasetEpoch);
+  if (!retired()) return false;
+  const { handoff } = await handoffRpc<HandoffGetResult>('handoff.get', { handoffId: id }, ctx);
+  const owner = readSessionOwnership(sessionId);
+  if (
+    handoff.id !== id ||
+    handoff.sessionId !== sessionId ||
+    handoff.state !== 'requested' ||
+    handoff.sourceGeneration !== generation ||
+    !retired() ||
+    (owner
+      ? owner.state !== 'owned' ||
+        owner.owner_enrollment_id !== ctx.enrollmentId ||
+        owner.generation !== generation
+      : generation !== 1)
+  )
+    return false;
+  return (await failInterruptedMove(ctx, handoff)) !== null;
+}
+
+function isLatestSourceMove(record: HandoffRecord, ctx: MeshHandoffContext): boolean {
+  // A cancelled move does not increment the generation. A subsequent
+  // move can already have relinquished that same generation.
+  const latest = getDb()
+    .prepare(
+      `SELECT handoff_id FROM mesh_handoff_journal
+         WHERE session_id = ? AND role = 'source' AND
+           (backend_id IS NULL OR (backend_id = ? AND account_id = ? AND scope_epoch = ?))
+         ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(
+      record.sessionId,
+      ctx.scope?.backendId ?? null,
+      ctx.scope?.accountId ?? null,
+      ctx.scope?.datasetEpoch ?? null,
+    ) as { handoff_id: string } | undefined;
+  return latest?.handoff_id === record.id;
+}
+
 // A missing reply is never proof that a transfer failed. Only a verified
 // terminal record may reopen a relinquished source. Commit both local state
 // changes together so a restart cannot strand it behind a terminal journal.
@@ -689,22 +804,7 @@ function recordSourceTermination(record: HandoffRecord, ctx: MeshHandoffContext)
       record.cancelledFrom !== 'ownership-transferred' &&
       record.cancelledFrom !== 'target-activating'
     ) {
-      // A cancelled move does not increment the generation. A subsequent
-      // move can already have relinquished that same generation.
-      const latest = getDb()
-        .prepare(
-          `SELECT handoff_id FROM mesh_handoff_journal
-         WHERE session_id = ? AND role = 'source' AND
-           (backend_id IS NULL OR (backend_id = ? AND account_id = ? AND scope_epoch = ?))
-         ORDER BY rowid DESC LIMIT 1`,
-        )
-        .get(
-          record.sessionId,
-          ctx.scope?.backendId ?? null,
-          ctx.scope?.accountId ?? null,
-          ctx.scope?.datasetEpoch ?? null,
-        ) as { handoff_id: string } | undefined;
-      if (latest?.handoff_id === record.id)
+      if (isLatestSourceMove(record, ctx))
         writeSessionOwnership(
           record.sessionId,
           owner.generation,
@@ -814,18 +914,24 @@ async function initiateHandoffWithId(input: {
   }
   validateRemoteCredentialAvailability(authMode, provider);
 
+  assertHandoffContext(ctx);
   journalHandoff(handoffId, input.sessionId, 'source', ctx);
-  const created = await handoffRpc<HandoffCreateResult>(
-    'handoff.create',
-    {
-      handoffId,
-      sessionId: input.sessionId,
-      sourceEnrollmentId: ctx.enrollmentId,
-      targetEnrollmentId: input.targetEnrollmentId,
-      sourceGeneration: generation,
-    },
-    ctx,
-  );
+  const create = () =>
+    handoffRpc<HandoffCreateResult>(
+      'handoff.create',
+      {
+        handoffId,
+        sessionId: input.sessionId,
+        sourceEnrollmentId: ctx.enrollmentId,
+        targetEnrollmentId: input.targetEnrollmentId,
+        sourceGeneration: generation,
+      },
+      ctx,
+    );
+  const created = await create().catch(async (error: unknown) => {
+    if (!(await clearDelayedCreate(ctx, error, input.sessionId, generation))) throw error;
+    return create();
+  });
   assertHandoffContext(ctx);
   journalHandoffState(handoffId, created.handoff.state);
   if (created.handoff.state !== 'requested') {
@@ -877,6 +983,8 @@ async function initiateHandoffWithId(input: {
       owner.owner_enrollment_id === ctx.enrollmentId
     );
   };
+  let rollbackFrom: HandoffRecord = { ...created.handoff };
+  let stopUnconfirmed = false;
   let activationRequest: JobCreateParams;
   try {
     // The backend remains at `requested` until the target has actually
@@ -903,6 +1011,7 @@ async function initiateHandoffWithId(input: {
         );
     }
     await assertSourceRepositoryPins(input.sessionId, sourcePins);
+    assertHandoffContext(ctx);
     journalActivationMetadata({
       handoffId,
       workspaceId: sourceContext.workspaceId,
@@ -914,6 +1023,7 @@ async function initiateHandoffWithId(input: {
     });
 
     const prepared = await advance('requested', 'target-prepared-without-execution');
+    rollbackFrom = { ...prepared.handoff };
     journalHandoffState(handoffId, prepared.handoff.state);
     await assertSourceRepositoryPins(input.sessionId, sourcePins);
 
@@ -937,22 +1047,27 @@ async function initiateHandoffWithId(input: {
       assertHandoffContext(ctx);
       validateRemoteCredentialAvailability(authMode, provider);
     }
+    assertHandoffContext(ctx);
     // Durable reject-new-messages BEFORE interrupt/quiesce (spec ordering).
     writeSessionOwnership(input.sessionId, generation, ctx.enrollmentId, 'relinquished');
     const quiescing = await advance('target-prepared-without-execution', 'source-quiescing');
+    rollbackFrom = { ...quiescing.handoff };
     journalHandoffState(handoffId, quiescing.handoff.state);
 
     // Interrupt any running turn, then verify child-process quiescence by
     // tearing the session process down — nothing left running means proven
     // stopped.
+    stopUnconfirmed = true;
     interruptTurn(input.sessionId);
     await stopSessionAndWait(input.sessionId);
+    stopUnconfirmed = false;
 
     const checkpoint = {
       ...(await captureSessionCheckpoint(input.sessionId, generation, permissionMode)),
       provider,
       model,
     };
+    assertHandoffContext(ctx);
     assertCheckpointPins(checkpoint, sourcePins);
     journalSourceCheckpoint(handoffId, checkpoint);
     const activationRequestId = `handoff-start:${handoffId}`;
@@ -987,18 +1102,15 @@ async function initiateHandoffWithId(input: {
     assertHandoffContext(ctx);
     journalHandoffState(handoffId, relinquished.handoff.state);
   } catch (error) {
-    // The transfer has not been attempted. Even here the cancel may race a
-    // disconnect or account change. Leave the journal open on ambiguity.
-    const cancelled = await handoffRpc<HandoffCancelResult>(
-      'handoff.cancel',
-      {
-        handoffId,
-        reason: 'source-failed',
-      },
-      ctx,
-    ).catch(() => null);
-    if (cancelled && matchesSource(cancelled.handoff))
-      recordSourceTermination(cancelled.handoff, ctx);
+    // Persist rollback intent before attempting cleanup. A lost checkpoint
+    // reply must not make recovery advance a move the source abandoned.
+    assertHandoffContext(ctx);
+    journalHandoffState(handoffId, CANCEL_PENDING);
+    if (stopUnconfirmed) throw error;
+    if (matchesSource(rollbackFrom)) {
+      const failed = await failInterruptedMove(ctx, rollbackFrom);
+      if (failed && matchesSource(failed)) recordSourceTermination(failed, ctx);
+    }
     throw error;
   }
 
@@ -1141,11 +1253,11 @@ export async function reconcileHandoffsOnBoot(
   const rows = getDb()
     .prepare(
       ctx.scope === undefined
-        ? `SELECT handoff_id, session_id, role, state FROM mesh_handoff_journal
+        ? `SELECT handoff_id, session_id, role, state, source_checkpoint_json IS NOT NULL AS checkpointed FROM mesh_handoff_journal
            WHERE backend_id IS NULL AND account_id IS NULL AND scope_epoch IS NULL
              AND state NOT IN ('completed', 'cancelled', 'failed')`
         : `SELECT handoff_id, session_id, role, state, backend_id, account_id, scope_epoch,
-                   (${UNSTARTED_SOURCE}) AS unstarted
+                   source_checkpoint_json IS NOT NULL AS checkpointed, (${UNSTARTED_SOURCE}) AS unstarted
            FROM mesh_handoff_journal j
            WHERE ${VISIBLE_HANDOFF}
              AND (j.state NOT IN ('completed', 'cancelled', 'failed')
@@ -1188,17 +1300,18 @@ export async function reconcileHandoffsOnBoot(
       continue;
     let remote: HandoffRecord;
     const empty = row.unstarted === 1 && ctx.scope && row.backend_id === ctx.scope.backendId;
-    const retireEmpty = (): boolean => {
+    const retireEmpty = (state: 'failed' | 'cancelled' = 'cancelled'): boolean => {
       assertHandoffContext(ctx);
       if (!ctx.scope || !empty || handoffInProgress(row.handoff_id, row.session_id)) return false;
       return (
         getDb()
           .prepare(
-            `UPDATE mesh_handoff_journal SET state = 'cancelled', updated_at = ?
+            `UPDATE mesh_handoff_journal SET state = ?, updated_at = ?
           WHERE handoff_id = ? AND session_id = ? AND backend_id = ? AND account_id = ?
             AND scope_epoch = ? AND ${UNSTARTED_SOURCE}`,
           )
           .run(
+            state,
             new Date().toISOString(),
             row.handoff_id,
             row.session_id,
@@ -1243,24 +1356,22 @@ export async function reconcileHandoffsOnBoot(
           : record.sourceGeneration === 1);
       if (!ours(remote) || handoffInProgress(row.handoff_id, row.session_id)) continue;
       if (remote.state === 'requested') {
-        const cancelled = await handoffRpc<HandoffCancelResult>(
-          'handoff.cancel',
-          {
-            handoffId: row.handoff_id,
-            reason: 'source-failed',
-          },
-          ctx,
-        ).catch(() => null);
-        if (!cancelled || !ours(cancelled.handoff)) continue;
-        remote = cancelled.handoff;
+        const failed = await failInterruptedMove(ctx, remote);
+        if (!failed || !ours(failed)) continue;
+        remote = failed;
       }
-      if ((remote.state === 'cancelled' || remote.state === 'failed') && retireEmpty())
+      if ((remote.state === 'cancelled' || remote.state === 'failed') && retireEmpty(remote.state))
         progressed = true;
       continue;
     }
     const current = (record: HandoffRecord): boolean => {
       assertHandoffContext(ctx);
-      if (record.id !== row.handoff_id || record.sessionId !== row.session_id) return false;
+      if (
+        record.id !== row.handoff_id ||
+        record.sessionId !== row.session_id ||
+        handoffInProgress(row.handoff_id, row.session_id)
+      )
+        return false;
       const source = row.role === 'source';
       const participant = source ? record.sourceEnrollmentId : record.targetEnrollmentId;
       const generation = source ? record.sourceGeneration : record.targetGeneration;
@@ -1271,13 +1382,49 @@ export async function reconcileHandoffsOnBoot(
         owner.generation === generation
       );
     };
-    if (handoffInProgress(row.handoff_id, row.session_id) || !current(remote)) continue;
+    if (!current(remote)) continue;
     if (
       row.backend_id === null &&
       ctx.scope &&
       !bindLegacyHandoff(remote, ctx.scope, ctx.enrollmentId)
     )
       continue;
+    // A crashed preparation cannot resume without its initiating call.
+    // Preserve explicit rollback intent even when a checkpoint was written
+    // before a failed advance. Never move a partially cancelled session.
+    const needsStop = remote.state === 'source-quiescing' && !row.checkpointed;
+    if (
+      row.role === 'source' &&
+      remote.targetGeneration === null &&
+      (remote.state === 'requested' ||
+        remote.state === 'target-prepared-without-execution' ||
+        needsStop ||
+        (row.state === CANCEL_PENDING &&
+          (remote.state === 'source-quiescing' ||
+            remote.state === 'source-relinquished-and-checkpointed')))
+    ) {
+      journalHandoffState(row.handoff_id, CANCEL_PENDING);
+      if (needsStop) {
+        if (
+          readSessionOwnership(row.session_id)?.state !== 'relinquished' ||
+          !isLatestSourceMove(remote, ctx)
+        )
+          continue;
+        try {
+          interruptTurn(row.session_id);
+          await stopSessionAndWait(row.session_id);
+        } catch {
+          continue;
+        }
+        if (!current(remote) || !isLatestSourceMove(remote, ctx)) continue;
+      }
+      const failed = await failInterruptedMove(ctx, remote);
+      if (failed && current(failed)) {
+        recordSourceTermination(failed, ctx);
+        progressed = true;
+      }
+      continue;
+    }
     if (remote.state !== row.state || (row.backend_id === null && ctx.scope)) progressed = true;
     if (row.role === 'source' && (remote.state === 'cancelled' || remote.state === 'failed')) {
       recordSourceTermination(remote, ctx);

@@ -82,6 +82,7 @@ import {
   requestSync,
   resetEncryptedSyncAccount,
   setupDeviceRecovery,
+  replaceDeviceRecovery,
   setMeshWorkerOptIn,
   setSyncRuntimeRpcForTests,
   signInWithWorkOSDevice,
@@ -94,6 +95,7 @@ import {
   listMeshHandoffs,
   listMeshJobs,
   onMeshViewsChanged,
+  onMeshCredentialStorageChanged,
   getMeshJobDetail,
   getSessionMeshState,
   listCloudEnvironments,
@@ -111,6 +113,7 @@ import {
 import {
   deriveSas,
   currentAccountKey,
+  currentRecoveryId,
   deviceTrustState,
   ensureDeviceIdentity,
   hasAccountKey,
@@ -1517,7 +1520,24 @@ function fakeBackend(
           },
         });
       }
-      if (operation === 'security.configure') {
+      if (operation === 'security.challenge' && recoveryEnvelope) {
+        const params = body['params'] as Record<string, unknown>;
+        return Response.json({
+          requestId,
+          serverTime: new Date().toISOString(),
+          result: {
+            ...params,
+            challengeId: 'sch_update_recovery',
+            challenge: 'challenge-value',
+            accountId: session.accountId,
+            enrollmentId: session.enrollmentId,
+            accountRevision: 1,
+            recoveryRevision: 1,
+            recoveryId: recoveryEnvelope['recoveryId'],
+          },
+        });
+      }
+      if (operation === 'security.configure' || operation === 'security.updateRecovery') {
         const params = body['params'] as {
           policy?: unknown;
           recovery?: { envelope?: unknown };
@@ -2968,11 +2988,90 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(backend.calls.some((c) => c.path === '/v1/session/revoke')).toBe(true);
   });
 
+  it('fences a checkpointed handoff while sign-out is waiting for revocation', async () => {
+    vi.useFakeTimers();
+    const reading = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    const revoke = Promise.withResolvers<void>();
+    const backend = fakeBackend({
+      meshRead(operation, _, enrollment) {
+        if (operation === 'handoff.get')
+          return {
+            handoff: {
+              id: 'move',
+              sessionId: 'session',
+              sourceEnrollmentId: enrollment,
+              sourceGeneration: 1,
+              targetEnrollmentId: 'peer',
+              targetGeneration: null,
+              state: 'source-relinquished-and-checkpointed',
+            },
+          };
+      },
+    });
+    const transport = backend.fetchFn;
+    backend.fetchFn = async (input, init) => {
+      if (String(input).endsWith('/v1/session/revoke')) await revoke.promise;
+      const response = await transport(input, init);
+      if (JSON.parse(String(init?.body ?? '{}')).operation === 'handoff.get') {
+        reading.resolve();
+        await deliver.promise;
+      }
+      return response;
+    };
+    try {
+      vi.stubGlobal('fetch', backend.fetchFn);
+      await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+      const enrollment = getRuntimeStatus().auth.enrollmentId!;
+      db.prepare(
+        `INSERT INTO mesh_session_ownership (session_id,generation,owner_enrollment_id,state,updated_at)
+        VALUES ('session',1,?,'relinquished','')`,
+      ).run(enrollment);
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal
+        (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch,
+        source_checkpoint_json,preparation_request_json,preparation_job_id,activation_request_json,
+        activation_workspace_id,activation_target_enrollment_id,activation_provider,activation_model,
+        activation_permission_mode,activation_auth_mode)
+        VALUES ('move','session','source','source-quiescing','','',?,?,?,?,'{}','prep','{}',
+        'workspace','peer','codex','model','on-request','target-local')`,
+      ).run(
+        SCOPE.backendId,
+        SCOPE.accountId,
+        SCOPE.datasetEpoch,
+        JSON.stringify({ sessionId: 'session', sourceGeneration: 1 }),
+      );
+      enableSync();
+      await reading.promise;
+      const pending = signOutSync();
+      expect(getRuntimeStatus().auth.state).toBe('signed-in');
+      deliver.resolve();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(
+        backend.calls
+          .filter((call) => call.operation?.startsWith('handoff.'))
+          .map((call) => call.operation),
+      ).toEqual(['handoff.get']);
+      expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({
+        state: 'source-quiescing',
+      });
+      revoke.resolve();
+      await pending;
+    } finally {
+      deliver.resolve();
+      revoke.resolve();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('fences outbound Mesh and advertisements before a pending sign-out revocation completes', async () => {
     const backend = fakeBackend();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     let releaseRevoke: (() => void) | undefined;
-    const revokePending = new Promise<void>((resolve) => { releaseRevoke = resolve; });
+    const revokePending = new Promise<void>((resolve) => {
+      releaseRevoke = resolve;
+    });
     const fetchFn: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (new URL(url).pathname === '/v1/session/revoke') await revokePending;
@@ -2980,10 +3079,12 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     };
     const pools: MeshHostRuntimePool[] = [];
     const originalStart = MeshHostRuntimePool.prototype.start;
-    const capturePool = vi.spyOn(MeshHostRuntimePool.prototype, 'start').mockImplementation(function (this: MeshHostRuntimePool) {
-      pools.push(this);
-      originalStart.call(this);
-    });
+    const capturePool = vi
+      .spyOn(MeshHostRuntimePool.prototype, 'start')
+      .mockImplementation(function (this: MeshHostRuntimePool) {
+        pools.push(this);
+        originalStart.call(this);
+      });
     try {
       initSyncRuntime(dir, { fetchFn });
       pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
@@ -3005,17 +3106,23 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       expect(getRuntimeStatus().auth.state).toBe('signed-in');
       expect(companionAdvertisementScopeKey()).toBeNull();
       const before = backend.calls.length;
-      await expect(publishCompanionAdvertisement({ endpoints: [], capabilities: [] }, scope!))
-        .rejects.toThrow('scope changed');
-      await expect(publishCompanionAdvertisement({ endpoints: [], capabilities: [] }))
-        .rejects.toThrow('scope changed');
+      await expect(
+        publishCompanionAdvertisement({ endpoints: [], capabilities: [] }, scope!),
+      ).rejects.toThrow('scope changed');
+      await expect(
+        publishCompanionAdvertisement({ endpoints: [], capabilities: [] }),
+      ).rejects.toThrow('scope changed');
       await expect(activePool!.request('peer', 'read.snapshot', {})).resolves.toBeNull();
       const release = activePool!.retain('peer');
       await activePool!.refresh();
       release();
-      expect(backend.calls.slice(before).some((call) =>
-        call.path.startsWith('/v1/mesh/') || call.operation === 'device.advertise',
-      )).toBe(false);
+      expect(
+        backend.calls
+          .slice(before)
+          .some(
+            (call) => call.path.startsWith('/v1/mesh/') || call.operation === 'device.advertise',
+          ),
+      ).toBe(false);
       releaseRevoke?.();
       await pending;
     } finally {
@@ -3023,6 +3130,77 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       capturePool.mockRestore();
     }
   });
+
+  it.each([
+    'create',
+    'replace',
+    'wrong-envelope',
+    'sign-out',
+    'identity-review',
+    'storage-reset',
+  ] as const)(
+    'finishes only an acknowledged recovery code on same-session expiry (%s)',
+    async (mode) => {
+      const backend = fakeBackend();
+      const transport = backend.fetchFn;
+      const committed = Promise.withResolvers<void>();
+      const deliver = Promise.withResolvers<void>();
+      const operation = mode === 'replace' ? 'security.updateRecovery' : 'security.configure';
+      let acceptedId = '';
+      backend.fetchFn = async (input, init) => {
+        const response = await transport(input, init);
+        const body = JSON.parse(String(init?.body ?? '{}')) as { operation?: string };
+        if (body.operation !== operation) return response;
+        const receipt = (await response.json()) as {
+          result: { recovery: { envelope: { recoveryId: string; ct: string } } };
+        };
+        acceptedId = receipt.result.recovery.envelope.recoveryId;
+        committed.resolve();
+        await deliver.promise;
+        if (mode === 'wrong-envelope') receipt.result.recovery.envelope.ct = 'different';
+        return Response.json(receipt);
+      };
+      try {
+        await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+        enableSync();
+        await requestSync();
+        if (mode === 'replace') await setupDeviceRecovery('auto-trust-authenticated');
+        const before = currentRecoveryId(SCOPE);
+        const reply =
+          mode === 'replace'
+            ? replaceDeviceRecovery()
+            : setupDeviceRecovery('auto-trust-authenticated');
+        await Promise.race([committed.promise, reply]);
+        expect(acceptedId).toBeTruthy();
+        expect(currentRecoveryId(SCOPE)).toBe(before);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 16 * 60_000);
+        backend.sessions.clear();
+        await expect(requestSync()).rejects.toThrow();
+        expect(getRuntimeStatus().sessionExpired).toBe(true);
+        if (mode === 'sign-out') await signOutSync();
+        if (mode === 'storage-reset') onMeshCredentialStorageChanged();
+        if (mode === 'identity-review')
+          pinBackend({
+            baseUrl: 'https://changed.example.test/',
+            descriptor: oidcDescriptorFixture(),
+          });
+        deliver.resolve();
+        if (mode === 'create' || mode === 'replace') {
+          const result = await reply;
+          expect(result.recoveryCode.length).toBeGreaterThan(0);
+          expect(currentRecoveryId(SCOPE)).toBe(acceptedId);
+        } else {
+          await expect(reply).rejects.toThrow();
+          expect(currentRecoveryId(SCOPE)).toBe(before);
+        }
+        expect(backend.calls.filter((call) => call.operation === operation)).toHaveLength(1);
+      } finally {
+        deliver.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('flags sessionExpired when the backend rejects the refresh credential', async () => {
     // accessTtlMs 0 → the first requestSync must refresh before cycling.

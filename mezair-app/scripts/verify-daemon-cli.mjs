@@ -103,6 +103,12 @@ try {
     const full = existsSync('at-limit');
     globalThis.fetch = async (url, init) => {
       if (init.method === 'GET') return discovery(url, init);
+      if (url === '${hosted}/v1/session/revoke' &&
+          new Headers(init.headers).get('authorization') === 'Bearer private-access-token' &&
+          JSON.parse(init.body).refreshToken === 'private-refresh-token') {
+        console.log('authenticated sign-out');
+        return Response.json({ revoked: true });
+      }
       if (url === 'https://api.workos.com/user_management/authorize/device') {
         return Response.json({
           device_code: 'private-device-code', user_code: full ? 'FIRST-CODE' : 'NEW-CODE',
@@ -131,7 +137,10 @@ try {
   writeFileSync(join(home, 'at-limit'), '');
   const limited = invoke([...signIn, '--worker'], 1, approval, passphrase);
   assert.match(limited.stdout, /FIRST-CODE/);
-  assert.match(limited.stderr, /device limit.*revoke an unused device.*new code/i);
+  assert.match(
+    limited.stderr,
+    /device limit.*selected backend.*revoke an unused device.*same flags.*new code/i,
+  );
   assert.doesNotMatch(limited.stdout + limited.stderr, /private-/);
   assert.equal(existsSync(sessionPath), false);
   assert.equal(status().meshWorker.enabled, false);
@@ -152,13 +161,18 @@ try {
   assert.equal(reopened.credentialIssue, undefined);
   assert.equal(reopened.syncEnabled, false);
   assert.equal(reopened.meshWorker.enabled, false);
-  console.log('PASS Approved sign-in persists an encrypted session without enabling Sync or Mesh');
+  const logout = invoke(['sign-out', '--vault-passphrase-stdin'], 0, approval, passphrase);
+  assert.match(logout.stdout, /authenticated sign-out/);
+  assert.doesNotMatch(logout.stdout + logout.stderr, /private-/);
+  console.log(
+    'PASS Approved sign-in persists usable encrypted credentials without enabling Sync or Mesh',
+  );
 
   db.exec(`
     INSERT INTO mesh_attempts
       (id, job_id, enrollment_id, incarnation, fence, kind, state, manifest_json, created_at, updated_at)
     VALUES ('a', 'j', 'e', 'i', 1, 'diagnostic', 'running', '{}', datetime('now'), datetime('now'));
-    INSERT INTO mesh_worker_state (id, enabled, incarnation, lease_expires_at, updated_at)
+    INSERT OR REPLACE INTO mesh_worker_state (id, enabled, incarnation, lease_expires_at, updated_at)
     VALUES (1, 1, 'i', datetime('now', '+1 hour'), datetime('now'));
     INSERT OR REPLACE INTO mobile_companion_settings (id, enabled, host, port, instance_id, updated_at)
     VALUES (1, 1, '127.0.0.1', 0, 'test', datetime('now'));

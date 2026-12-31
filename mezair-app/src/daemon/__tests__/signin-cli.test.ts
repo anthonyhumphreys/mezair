@@ -271,7 +271,7 @@ describe('daemon sign-in orchestration', () => {
       ['invalid_client', 'device sign-in configuration'],
       ['http-error', 'connection'],
       ['malformed-response', 'invalid response'],
-      ['session-storage', 'could not save'],
+      ['session-storage', 'only the new enrollment'],
       ['untrusted-private-code', 'sign-in failed'],
     ] as const) {
       const io = output();

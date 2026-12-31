@@ -127,11 +127,19 @@ saved session state. A daemon with an existing session must be signed out
 before starting a new sign-in.
 
 Browser approval can succeed even if the account has no free device slots.
-If the daemon reports a device limit, review [Account → Devices](https://mezair.dev/account/devices)
-for Mezair hosting or open Settings → Sync & Mesh → Enrolled devices on a connected
-computer. Revoke only a device you no longer use. Restart `mezair-daemon sign-in`
-and enter the new code. Older versions report a generic sign-in failure here.
-If the vault is already ready, leave it intact.
+Check the device list for the same account and backend you selected. For
+Mezair production, open [Account → Devices](https://mezair.dev/account/devices).
+For staging or a custom backend, open Settings → Sync & Mesh → Enrolled devices
+on a computer connected to that service.
+
+- At the device limit, revoke only a device you no longer use.
+- If the session could not be saved, check `mezair-daemon vault status` and
+  profile write permissions. The backend has already enrolled this host.
+  Revoke only that new entry if you can identify it.
+
+Older versions may report a generic sign-in failure in either case. Keep a
+working vault intact. Repeat the original command with the same flags,
+including any `--api-url`, and enter the new code.
 
 Pass `--worker` only when this host should opt into Mesh execution:
 

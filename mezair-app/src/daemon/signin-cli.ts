@@ -203,7 +203,7 @@ function failureMessage(error: unknown): string {
     case 'account-not-admitted':
       return '[mezair-daemon] This account needs approval for hosted Mezair. Sign in with an approved account or contact your administrator.';
     case 'device-limit':
-      return '[mezair-daemon] Account device limit reached. Revoke an unused device under Account → Devices on the web or Settings → Sync & Mesh → Enrolled devices on Desktop. Then restart sign-in with a new code.';
+      return '[mezair-daemon] Account device limit reached. On the selected backend, revoke an unused device under Account → Devices on the web or Settings → Sync & Mesh → Enrolled devices on Desktop. Rerun sign-in with the same flags and enter the new code.';
     case 'invalid-proof':
     case 'invalid_grant':
       return '[mezair-daemon] Mezair could not verify this sign-in. Start a new sign-in and use the new code.';
@@ -216,7 +216,7 @@ function failureMessage(error: unknown): string {
     case 'malformed-response':
       return '[mezair-daemon] Sign-in received an invalid response. Check the selected service and daemon version.';
     case 'session-storage':
-      return '[mezair-daemon] Authorization succeeded but Mezair could not save the session. Check `mezair-daemon vault status` and profile write permissions before retrying.';
+      return '[mezair-daemon] Mezair enrolled this device but could not save the session. Check `mezair-daemon vault status` and profile write permissions. On the selected backend, revoke only the new enrollment if you can identify it. Rerun sign-in with the same flags and enter the new code.';
     default:
       return '[mezair-daemon] sign-in failed; no saved session was cleared.';
   }

@@ -99,8 +99,14 @@ See the [hosted setup guide](/docs/sync/hosted).
 If the account has reached its device limit, the browser can accept the code
 while Mezair declines the new device. Older daemons may just say `sign-in failed`.
 If `mezair-daemon vault status` shows `ready`, keep the vault and check
-[Account → Devices](/account/devices). If all slots are in use, revoke only a
-device you no longer use. Run `mezair-daemon sign-in` again and enter the new code.
+[Account → Devices](/account/devices) for the same hosted account. If you set
+`--api-url`, check the device list on that service. If all slots are in use,
+revoke only a device you no longer use.
+
+If Mezair enrolled the host but could not save the session, check the vault
+and profile write permissions. Revoke only the new entry from that attempt
+if you can identify it. Repeat the original sign-in command with the same
+flags and enter the new code.
 
 ## Add another device
 

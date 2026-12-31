@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCHEMA_SQL } from '../../db/schema.js';
+import type { ManagedHostEndpointResult } from '../mesh-managed-connector.service.js';
 
 const inMemoryDb = new Database(':memory:');
 inMemoryDb.exec(SCHEMA_SQL);
@@ -24,9 +25,11 @@ const mocks = vi.hoisted(() => ({
   publishCompanionAdvertisement: vi.fn(async () => ({})),
   connectorStatus: vi.fn(() => ({ state: 'running' })),
   stopIngress: vi.fn(async () => ({})),
-  startIngress: vi.fn(async (_identity: { machineId: string; endpointGeneration: string; localOrigin: string }) => ({
+  startIngress: vi.fn(async (
+    _identity: { machineId: string; endpointGeneration: string; localOrigin: string },
+  ): Promise<Omit<ManagedHostEndpointResult, 'allocationGeneration'>> => ({
     status: { state: 'unsupported' },
-    managedOrigin: null as string | null,
+    managedOrigin: null,
   })),
   listDevices: vi.fn(
     async (): Promise<{ devices: { enrollmentId: string; displayName: string }[] }> => ({
@@ -209,7 +212,8 @@ describe('Mesh host re-enrollment', () => {
       advertised: true, managedEndpointsEnabled: enabled,
     }));
     const managedOrigin = 'https://host.mesh.example.test';
-    mocks.startIngress.mockResolvedValue({ status: { state: 'running' }, managedOrigin });
+    const reservation = { hostname: 'host.mesh.example.test', allocationGeneration: 4 };
+    mocks.startIngress.mockResolvedValue({ status: { state: 'running' }, managedOrigin, reservation });
     try {
       await startMobileCompanionServer();
       await refreshMobileCompanionAdvertisement();
@@ -218,9 +222,16 @@ describe('Mesh host re-enrollment', () => {
       await startMobileCompanionServer();
       expect(mocks.startIngress).toHaveBeenCalledTimes(1);
       mocks.connectorStatus.mockReturnValueOnce({ state: 'error' });
+      mocks.startIngress.mockResolvedValueOnce({ status: { state: 'error' }, managedOrigin: null, reservation });
       await startMobileCompanionServer();
       expect(mocks.startIngress).toHaveBeenCalledTimes(2);
-      expect(mocks.startIngress.mock.calls[1]).toEqual(mocks.startIngress.mock.calls[0]);
+      expect(getMeshMachineHostStatus().managedOrigin).toBeNull();
+      const retry = { ...mocks.startIngress.mock.calls[0][0], reservation };
+      expect(mocks.startIngress.mock.calls[1][0]).toEqual(retry);
+      vi.setSystemTime(Date.now() + 60_000);
+      await startMobileCompanionServer();
+      expect(mocks.startIngress.mock.calls[2][0]).toEqual(retry);
+      expect(getMeshMachineHostStatus().managedOrigin).toBe(managedOrigin);
       expect(mocks.stopIngress).not.toHaveBeenCalled();
       enabled = false;
       vi.setSystemTime(Date.now() + 10 * 60_000);
@@ -228,7 +239,7 @@ describe('Mesh host re-enrollment', () => {
       expect(mocks.stopIngress).toHaveBeenCalledTimes(1);
       expect(getMeshMachineHostStatus()).toMatchObject({ running: true, managedOrigin: null });
       await startMobileCompanionServer();
-      expect(mocks.startIngress).toHaveBeenCalledTimes(2);
+      expect(mocks.startIngress).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
       mocks.startIngress.mockResolvedValue({ status: { state: 'unsupported' }, managedOrigin: null });

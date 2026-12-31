@@ -125,7 +125,9 @@ The normal host advertisement carries the broker's managed endpoint setting.
 When disabled, the host keeps private routes and checks again on its next
 advertisement. Older brokers omit the setting. Failed starts retry after
 30 seconds, doubling up to ten minutes. A new listener generation starts
-fresh. A running connector renews its seven-day reservation every ten minutes.
+fresh. Temporary credential failures retain the reservation and local port
+while the host retries the token request. A running connector renews its
+seven-day reservation every ten minutes.
 This does not change the 60-second session authorization limit.
 
 The provider creates proxied CNAMEs and repairs matching DNS-only records on

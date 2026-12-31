@@ -54,6 +54,8 @@ export interface ManagedHostEndpointResult {
   status: ManagedConnectorStatus;
   managedOrigin: string | null;
   allocationGeneration: number | null;
+  /** Only valid while the same generation keeps the original loopback port bound. */
+  reservation?: Pick<ManagedConnectorAssignment, 'allocationGeneration' | 'hostname'>;
 }
 
 export interface MeshManagedEndpointLifecycleOptions {
@@ -515,14 +517,15 @@ export function configureMeshManagedEndpointLifecycle(
 }
 
 async function unsupportedEndpoint(
-  input: { machineId: string; endpointGeneration: string },
+  input: { machineId: string; endpointGeneration: string; reservation?: ManagedHostEndpointResult['reservation'] },
   reason: 'disabled' | 'binary-unavailable',
 ): Promise<ManagedHostEndpointResult> {
   const current = managedConnector.status();
-  // No allocation was attempted. Only a prior connector (including a crashed
-  // process) for this exact listener can have anything to release.
-  if (current.machineId === input.machineId && current.endpointGeneration === input.endpointGeneration) {
-    await stopManagedEndpointForHost(input);
+  // Release only a reservation or prior connector owned by this listener.
+  if (input.reservation || (
+    current.machineId === input.machineId && current.endpointGeneration === input.endpointGeneration
+  )) {
+    await stopManagedEndpointForHost({ ...input, allocationGeneration: input.reservation?.allocationGeneration });
   }
   return { status: { state: 'unsupported', reason }, managedOrigin: null, allocationGeneration: null };
 }
@@ -531,6 +534,7 @@ export async function startManagedEndpointForHost(input: {
   machineId: string;
   endpointGeneration: string;
   localOrigin: string;
+  reservation?: ManagedHostEndpointResult['reservation'];
 }): Promise<ManagedHostEndpointResult> {
   const lifecycle = managedEndpointLifecycle;
   if (lifecycle === null || !(lifecycle.enabled ?? isMeshManagedEndpointEnabled)()) {
@@ -547,7 +551,7 @@ export async function startManagedEndpointForHost(input: {
   const fetchImpl = lifecycle.fetch ?? fetch;
   let context: MeshManagedEndpointContext | null = null;
   let baseUrl = '';
-  let acquiredAllocationGeneration: number | null = null;
+  let reservation = input.reservation;
   let releaseOnFailure = false;
   try {
     context = lifecycle.context();
@@ -567,6 +571,7 @@ export async function startManagedEndpointForHost(input: {
         status: current,
         managedOrigin: `https://${current.hostname}`,
         allocationGeneration: current.allocationGeneration,
+        reservation: { hostname: current.hostname, allocationGeneration: current.allocationGeneration },
       };
     }
     const requestId = randomUUID();
@@ -577,11 +582,9 @@ export async function startManagedEndpointForHost(input: {
         state?: unknown;
         allocationGeneration?: unknown;
         hostname?: unknown;
-        url?: unknown;
       };
     } | null;
-    let allocationResult: { response: Response; payload: AllocationPayload } | null = null;
-    for (let attempt = 0; attempt < 10; attempt += 1) {
+    for (let attempt = 0; !reservation && attempt < 10; attempt += 1) {
       releaseOnFailure = true;
       const response = await fetchImpl(endpointUrl, {
         method: 'POST',
@@ -601,30 +604,35 @@ export async function startManagedEndpointForHost(input: {
       // failure we still need the generation-fenced release.
       const code = payload?.error?.code;
       if (
-        attempt === 0 && response.status === 429 &&
-        (code === 'rate-limited' || code === 'quota-exceeded' || code === 'capacity-exceeded')
+        attempt === 0 && (
+          (response.status === 503 && code === 'managed-endpoints-disabled') ||
+          (response.status === 429 &&
+            (code === 'rate-limited' || code === 'quota-exceeded' || code === 'capacity-exceeded'))
+        )
       ) {
         releaseOnFailure = false;
       }
-      allocationResult = { response, payload };
-      if (payload?.allocation?.state === 'ready' || response.status !== 202) break;
+      const allocation = payload?.allocation;
+      if (response.ok && allocation?.state === 'ready') {
+        if (
+          !Number.isSafeInteger(allocation.allocationGeneration) ||
+          typeof allocation.hostname !== 'string' ||
+          !SAFE_HOSTNAME.test(allocation.hostname)
+        ) throw new Error('invalid allocation response');
+        reservation = {
+          allocationGeneration: allocation.allocationGeneration as number,
+          hostname: allocation.hostname,
+        };
+        break;
+      }
+      if (response.status !== 202) break;
       if (attempt < 9) await new Promise((resolve) => setTimeout(resolve, Math.min(1_500, 250 + attempt * 250)));
     }
-    const allocationResponse = allocationResult?.response;
-    const allocationPayload = allocationResult?.payload;
-    const allocation = allocationPayload?.allocation;
-    if (allocationResponse === undefined || !allocationResponse.ok || allocation?.state !== 'ready') {
-      throw new Error('managed endpoint unavailable');
-    }
-    if (
-      !Number.isSafeInteger(allocation.allocationGeneration) ||
-      typeof allocation.hostname !== 'string' ||
-      !SAFE_HOSTNAME.test(allocation.hostname)
-    ) {
-      throw new Error('invalid allocation response');
-    }
-    const allocationGeneration = allocation.allocationGeneration as number;
-    acquiredAllocationGeneration = allocationGeneration;
+    if (!reservation) throw new Error('managed endpoint unavailable');
+    // The broker checks the generation on each credential read. A network
+    // error or temporary denial needs only another read, not a new tunnel.
+    const { allocationGeneration, hostname } = reservation;
+    releaseOnFailure = false;
     const credentialResponse = await fetchImpl(`${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/connector-token`, {
       method: 'POST',
       headers: {
@@ -633,6 +641,8 @@ export async function startManagedEndpointForHost(input: {
       },
       body: JSON.stringify({ endpointGeneration: input.endpointGeneration, allocationGeneration }),
     });
+    releaseOnFailure = credentialResponse.status < 500 &&
+      credentialResponse.status !== 408 && credentialResponse.status !== 429;
     const credentialPayload = await credentialResponse.json().catch(() => null) as {
       connectorToken?: unknown;
     } | null;
@@ -648,7 +658,7 @@ export async function startManagedEndpointForHost(input: {
       machineId: input.machineId,
       endpointGeneration: input.endpointGeneration,
       allocationGeneration,
-      hostname: allocation.hostname,
+      hostname,
       connectorToken: credentialPayload.connectorToken,
       localOrigin: input.localOrigin,
     });
@@ -657,10 +667,11 @@ export async function startManagedEndpointForHost(input: {
       return { status, managedOrigin: null, allocationGeneration };
     }
     armManagedPresenceHeartbeat(fetchImpl, baseUrl, input, allocationGeneration);
-    return { status, managedOrigin: `https://${allocation.hostname}`, allocationGeneration };
+    return { status, managedOrigin: `https://${hostname}`, allocationGeneration, reservation };
   } catch {
     if (context !== null && baseUrl !== '' && releaseOnFailure) {
-      await postManagedEndpointRelease(fetchImpl, baseUrl, context, input, acquiredAllocationGeneration ?? undefined).catch(() => undefined);
+      await postManagedEndpointRelease(fetchImpl, baseUrl, context, input, reservation?.allocationGeneration).catch(() => undefined);
+      reservation = undefined;
     }
     return {
       status: {
@@ -670,7 +681,8 @@ export async function startManagedEndpointForHost(input: {
         reason: 'broker-unavailable',
       },
       managedOrigin: null,
-      allocationGeneration: null,
+      allocationGeneration: reservation?.allocationGeneration ?? null,
+      reservation,
     };
   }
 }

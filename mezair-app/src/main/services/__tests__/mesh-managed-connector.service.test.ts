@@ -202,7 +202,32 @@ describe('managed endpoint availability', () => {
     expect(calls).toEqual(['allocate', 'connector-token', ...Array(6).fill('presence'), 'release']);
   });
 
-  it('skips a release only for a definitive first-attempt quota denial', async () => {
+  it('retains the reservation across temporary token failures, releasing it on abandonment', async () => {
+    configureMeshManagedConnector({ env: { PATH: '/opt' }, pathExists: async () => true });
+    const fetchBroker = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ allocation: {
+        state: 'ready', hostname: assignment.hostname, allocationGeneration: 4,
+      } }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockRejectedValueOnce(new Error('network interrupted'))
+      .mockResolvedValueOnce(Response.json({}));
+    configureMeshManagedEndpointLifecycle({
+      enabled: () => true,
+      context: () => ({ apiUrl: 'https://backend.example.test/v1', accessToken: 'test-token' }),
+      fetch: fetchBroker,
+    });
+    const first = await startManagedEndpointForHost(assignment);
+    expect(first.managedOrigin).toBeNull();
+    expect(first.reservation).toEqual({ hostname: assignment.hostname, allocationGeneration: 4 });
+    const retry = await startManagedEndpointForHost({ ...assignment, reservation: first.reservation });
+    expect(retry.reservation).toEqual(first.reservation);
+    await stopManagedEndpointForHost(assignment);
+    expect(fetchBroker.mock.calls.map(([url, init]) =>
+      JSON.parse(init?.body as string).action ?? String(url).split('/').at(-1),
+    )).toEqual(['allocate', 'connector-token', 'connector-token', 'release']);
+  });
+
+  it('skips a release only for a definitive first-attempt denial', async () => {
     vi.useFakeTimers();
     configureMeshManagedConnector({ env: { PATH: '/opt' }, pathExists: async () => true });
     const denied = () => Response.json({ error: { code: 'rate-limited' } }, { status: 429 });
@@ -212,6 +237,9 @@ describe('managed endpoint availability', () => {
       context: () => ({ apiUrl: 'https://backend.example.test/v1', accessToken: 'test-token' }),
       fetch: fetchBroker,
     });
+    await startManagedEndpointForHost(assignment);
+    expect(fetchBroker).toHaveBeenCalledTimes(1);
+    fetchBroker.mockClear().mockResolvedValueOnce(Response.json({ error: { code: 'managed-endpoints-disabled' } }, { status: 503 }));
     await startManagedEndpointForHost(assignment);
     expect(fetchBroker).toHaveBeenCalledTimes(1);
     fetchBroker.mockClear().mockResolvedValueOnce(Response.json({ allocation: { state: 'allocating' } }, { status: 202 }));

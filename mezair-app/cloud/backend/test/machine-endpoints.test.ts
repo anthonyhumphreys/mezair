@@ -179,7 +179,9 @@ describe('managed machine endpoint broker', () => {
         }),
       }), bindings, { accountId: 'account', enrollmentId: 'host', enrollmentClass: 'device' },
     );
-    expect((await endpoint('allocate')).status).toBe(503);
+    const denial = await endpoint('allocate');
+    expect(denial.status).toBe(503);
+    expect(await denial.json()).toEqual({ error: { code: 'managed-endpoints-disabled' } });
     expect(endpointFetch).not.toHaveBeenCalled();
     await endpoint('release');
     expect(endpointFetch).toHaveBeenCalledTimes(1);

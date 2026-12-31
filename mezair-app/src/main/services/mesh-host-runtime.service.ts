@@ -129,6 +129,7 @@ export class MeshHostRuntimePool {
   private readonly requestDemand = new Map<string, number>();
   private refreshInFlight: Promise<void> | null = null;
   private refreshAgain = false;
+  private nextDemandRefresh = 0;
   private periodicTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private networkGeneration = 0;
@@ -162,6 +163,7 @@ export class MeshHostRuntimePool {
     this.periodicTimer = null;
     this.refreshInFlight = null;
     this.refreshAgain = false;
+    this.nextDemandRefresh = 0;
     this.scope = null;
   }
 
@@ -391,9 +393,16 @@ export class MeshHostRuntimePool {
 
   private async ensureConnected(id: string): Promise<MeshMachineSessionConnection | null> {
     if (this.context() === null) return null;
-    // Consumers can share a roster request. Only an actual change hint needs
-    // to queue another discovery after the current snapshot.
-    if (!this.entries.has(id)) await (this.refreshInFlight ?? this.refresh());
+    // A host can reconnect without changing routes. Share one on-demand
+    // recheck across the roster, leaving route-change hints unthrottled.
+    const cached = this.entries.get(id)?.host;
+    if (!cached?.online || cached.routes.length === 0) {
+      if (this.refreshInFlight !== null) await this.refreshInFlight;
+      else if (this.now() >= this.nextDemandRefresh) {
+        this.nextDemandRefresh = this.now() + 10_000;
+        await this.refresh();
+      }
+    }
     const entry = this.entries.get(id);
     if (entry === undefined || !entry.host.online || entry.host.routes.length === 0) return null;
     if (entry.active?.connection != null) return entry.active.connection;

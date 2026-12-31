@@ -401,6 +401,31 @@ describe('Mesh host route migration', () => {
     }
   });
 
+  it('rechecks a cached offline host on demand without polling for every read', async () => {
+    let now = 0;
+    let online = false;
+    const discover = vi.fn(async () => [{ ...host, online }]);
+    const connect = vi.fn(async () => ({
+      routeKind: 'private', request: vi.fn(async () => 'direct'), close: vi.fn(),
+    } as unknown as MeshMachineSessionConnection));
+    const pool = new MeshHostRuntimePool(context, { discover, connect }, { now: () => now });
+    const read = () => pool.request(host.enrollmentId, 'read.job', {});
+    try {
+      await pool.refresh();
+      await Promise.all([read(), read()]);
+      await read();
+      expect(discover).toHaveBeenCalledTimes(2);
+      expect(connect).not.toHaveBeenCalled();
+      online = true;
+      now += 10_000;
+      expect(await Promise.all([read(), read()])).toEqual(['direct', 'direct']);
+      expect(discover).toHaveBeenCalledTimes(3);
+      expect(connect).toHaveBeenCalledTimes(1);
+    } finally {
+      pool.stop();
+    }
+  });
+
   it('coalesces a route hint received during discovery into a subsequent fetch', async () => {
     let finish!: (hosts: MeshMachineHost[]) => void;
     const discover = vi

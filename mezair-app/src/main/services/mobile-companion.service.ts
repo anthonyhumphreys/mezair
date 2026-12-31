@@ -164,6 +164,7 @@ import {
   getMeshManagedConnectorStatus,
   startManagedEndpointForHost,
   stopManagedEndpointForHost,
+  type ManagedHostEndpointResult,
 } from './mesh-managed-connector.service.js';
 import {
   createMeshHostSessionService,
@@ -452,6 +453,7 @@ let unregisterMeshHostSessionService: (() => void) | null = null;
 let meshHostPrivateServer: MeshHostSessionServer | null = null;
 let meshHostManagedServer: MeshHostSessionServer | null = null;
 let meshManagedIngressServer: Server | null = null;
+let meshManagedReservation: ManagedHostEndpointResult['reservation'];
 let meshManagedOrigin: string | null = null;
 let meshHostBindFailed = false;
 let meshHostLifecycleTimer: ReturnType<typeof setInterval> | null = null;
@@ -686,17 +688,20 @@ async function startManagedMeshIngress(): Promise<void> {
       machineId: identity.machineId,
       endpointGeneration: identity.endpointGeneration,
       localOrigin: `http://127.0.0.1:${port}`,
+      reservation: meshManagedReservation,
     });
+    meshManagedReservation = assignment.reservation;
     if (assignment.status.state !== 'running' || assignment.managedOrigin === null) {
+      // Keep the local port reserved without accepting managed traffic until
+      // the broker can issue a credential for this specific generation.
+      if (meshManagedReservation) return;
       await closeHttpServer(loopbackServer);
       meshManagedIngressServer = null;
       return;
     }
     const managed = new URL(assignment.managedOrigin);
     if (managed.protocol !== 'https:' || managed.username !== '' || managed.password !== '') {
-      await stopManagedEndpointForHost(identity);
-      await closeHttpServer(loopbackServer);
-      meshManagedIngressServer = null;
+      await stopManagedMeshIngress();
       return;
     }
     meshManagedOrigin = managed.origin;
@@ -706,10 +711,8 @@ async function startManagedMeshIngress(): Promise<void> {
     });
     loopbackServer.on('upgrade', handleManagedUpgrade);
   } catch {
-    if (meshManagedOrigin !== null) await stopManagedEndpointForHost(identity).catch(() => undefined);
-    if (meshManagedIngressServer === loopbackServer) meshManagedIngressServer = null;
-    await closeHttpServer(loopbackServer).catch(() => undefined);
-    detachManagedHandler();
+    if (meshManagedIngressServer === loopbackServer) await stopManagedMeshIngress();
+    else await closeHttpServer(loopbackServer).catch(() => undefined);
   }
 }
 
@@ -727,8 +730,12 @@ function detachManagedHandler(): void {
 async function stopManagedMeshIngress(): Promise<void> {
   const previousIdentity = meshHostIdentity;
   if (previousIdentity !== null && meshManagedIngressServer !== null) {
-    await stopManagedEndpointForHost(previousIdentity).catch(() => undefined);
+    await stopManagedEndpointForHost({
+      ...previousIdentity,
+      allocationGeneration: meshManagedReservation?.allocationGeneration,
+    }).catch(() => undefined);
   }
+  meshManagedReservation = undefined;
   detachManagedHandler();
   const managedServer = meshManagedIngressServer;
   if (managedServer !== null) {

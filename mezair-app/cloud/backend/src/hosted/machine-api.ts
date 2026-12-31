@@ -161,7 +161,7 @@ export async function handleMachineApiRequest(
       }
       // Older clients still attempt allocation. Avoid waking the coordinator
       // solely to reject it, but always forward releases for prior allocations.
-      if (env.MEZAIR_MESH_MANAGED_ENDPOINTS !== 'true') return apiError(503, 'provider-unavailable');
+      if (env.MEZAIR_MESH_MANAGED_ENDPOINTS !== 'true') return apiError(503, 'managed-endpoints-disabled');
       return callMachineEndpoints(env, '/internal/allocate', {
         accountId: auth.accountId,
         machineId,

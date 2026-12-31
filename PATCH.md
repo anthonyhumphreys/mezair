@@ -822,8 +822,10 @@ listener generation. A disabled broker or missing local connector must not
 cause a provisioning loop. Retry failures with bounded backoff, reuse the
 listener port after a connector crash and preserve private sessions through
 rollout changes. Keep allocation renewal separate from authorization refresh.
-Share discovery across concurrent readers, preserve trailing route hints and
-avoid roster fetches on unrelated Sync changes and job deliveries.
+Keep the reservation across temporary connector-token failures. Share
+discovery across concurrent readers, recheck offline hosts on demand,
+preserve trailing route hints and avoid roster fetches on unrelated Sync
+changes and job deliveries.
 
 `MEZAIR_MESH_ROUTE_UPGRADES=false` disables desktop/daemon upgrades;
 `EXPO_PUBLIC_MEZAIR_MESH_ROUTE_UPGRADES=false` does so for a native mobile build.

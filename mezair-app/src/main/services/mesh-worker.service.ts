@@ -89,7 +89,11 @@ import type {
 import { GROK_SDK_VERSION } from './cloud-grok.service.js';
 import { isSealedCheckpoint } from '../../../cloud/contract/handoff.js';
 import { resolveBackendPaths } from '../../../cloud/contract/discovery.js';
-import { authorizeTaskKeyDelivery, storeSourceTaskKey } from './mesh-task-delivery.js';
+import {
+  authorizeTaskKeyDelivery,
+  sourceTaskKeyStatus,
+  storeSourceTaskKey,
+} from './mesh-task-delivery.js';
 import {
   deviceTrustState,
   listDeviceIdentities,
@@ -3894,7 +3898,12 @@ async function deliverTaskKeys(
   submitted?: JobCreateParams,
 ): Promise<void> {
   const delivery = authorizeTaskKeyDelivery(scope, ctx.enrollmentId, job, submitted);
-  if (!delivery || !['queued', 'running', 'awaiting-approval'].includes(job.state)) return;
+  if (!delivery) {
+    // A task-only vault lock during create need not change the Sync session.
+    if (submitted) assertSubmissionKey(ctx, submitted);
+    return;
+  }
+  if (!['queued', 'running', 'awaiting-approval'].includes(job.state)) return;
   // Once bound locally, a later observation can retry wrapping or sending
   // without replaying job.create.
   await sendTaskKeyWraps(scope, job, ctx, delivery).catch(() => undefined);
@@ -4093,6 +4102,24 @@ export function assertJobCompatibility(
   }
 }
 
+function assertSubmissionKey(ctx: MeshWorkerContext, params: JobCreateParams): void {
+  if (params.sealedInputs === undefined) return;
+  const status = ctx.scope && sourceTaskKeyStatus(ctx.scope, ctx.enrollmentId, params);
+  if (status === 'ready') return;
+  if (status === 'mismatch')
+    throw new BackendRpcError({
+      code: 'forbidden',
+      retryable: false,
+      details: { reason: 'job-source-changed' },
+      message: 'This job no longer matches the original device or its saved key.',
+    });
+  throw new BackendRpcError({
+    code: 'unavailable',
+    retryable: true,
+    message: 'Unlock credential storage to resume this job.',
+  });
+}
+
 /** Sends a prepared `job.create` and delivers TCK wraps. */
 export async function submitPreparedJob(
   params: JobCreateParams,
@@ -4112,6 +4139,7 @@ export async function submitPreparedJob(
   assertJobCompatibility(params);
   const ctx = validatedContext ?? workerContext();
   if (!ctx) throw new Error('Mesh worker has no active sync session.');
+  assertSubmissionKey(ctx, params);
   let result: { job: JobSummary };
   try {
     result = await meshRpcWithContext<{ job: JobSummary }>(ctx, 'job.create', params);

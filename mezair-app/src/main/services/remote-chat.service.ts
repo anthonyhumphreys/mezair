@@ -1434,8 +1434,7 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   chat.cancelRequested = true;
   save(chat);
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
-  const activeSubmissionPending = active?.jobId === undefined && active?.requestJson !== undefined;
-  const jobId = active?.jobId ?? (activeSubmissionPending ? undefined : chat.prepareJobId);
+  const jobId = currentJobId(chat, active);
   if (jobId !== undefined) {
     const { job } = await jobRpc<{ job: JobSummary }>('job.cancel', { jobId }, chat);
     if (job.state === 'cancelled') {
@@ -1920,8 +1919,37 @@ async function advanceHostedChat(chat: StoredChat): Promise<boolean> {
   return true;
 }
 
-function currentJobId(chat: StoredChat): string | undefined {
-  return chat.turns.find((turn) => turn.id === chat.activeTurnId)?.jobId ?? chat.prepareJobId;
+function currentJobId(
+  chat: StoredChat,
+  active = chat.turns.find((turn) => turn.id === chat.activeTurnId),
+): string | undefined {
+  // A saved start still awaiting acknowledgement cannot receive host events
+  // for its new job. A completed preparation is no longer the active job.
+  return active?.jobId ?? (active?.requestJson === undefined ? chat.prepareJobId : undefined);
+}
+
+async function submitSavedStart(chat: StoredChat, turn: StoredTurn): Promise<void> {
+  if (turn.requestJson === undefined) throw new Error('remote chat lost exact job.create request');
+  const started = await submitExactRequest(turn.requestJson, chat);
+  if (!started) return;
+  const latest = readStored(chat.id);
+  if (
+    !latest ||
+    latest.activeTurnId !== turn.id ||
+    turnFinished(latest) ||
+    latest.state === 'ended' ||
+    latest.state === 'paused'
+  )
+    return;
+  const active = latest.turns.find((candidate) => candidate.id === turn.id);
+  if (!active || active.jobId !== undefined || active.requestJson !== turn.requestJson) return;
+  active.jobId = started.id;
+  latest.jobId = started.id;
+  latest.hostedIdleSince = undefined;
+  latest.error = undefined;
+  if (!latest.cancelRequested) latest.state = 'starting';
+  save(latest);
+  if (latest.cancelRequested) await cancelRemoteChat(latest.id);
 }
 
 async function tickChat(id: string, reportedJobId?: string): Promise<void> {
@@ -1935,19 +1963,11 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
   }
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
   if (active === undefined) return;
+  // Resume the exact start (including a pending cancellation) without
+  // polling a preparation that already finished.
+  if (active.jobId === undefined && active.requestJson !== undefined)
+    return submitSavedStart(chat, active);
   if (chat.cancelRequested) {
-    if (active.jobId === undefined && active.requestJson !== undefined) {
-      const started = await submitExactRequest(active.requestJson, chat);
-      if (!started) return;
-      const latest = readStored(chat.id) ?? chat;
-      const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
-      if (latestActive !== undefined) latestActive.jobId = started.id;
-      latest.jobId = started.id;
-      latest.hostedIdleSince = undefined;
-      save(latest);
-      await cancelRemoteChat(latest.id);
-      return;
-    }
     const activeJobId = active.jobId ?? chat.prepareJobId;
     if (activeJobId === undefined) {
       chat.state = 'cancelled';
@@ -2004,14 +2024,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     latest.hostedResumeManifest = undefined;
     latest.state = 'starting';
     save(latest);
-    const started = await submitExactRequest(latestActive.requestJson, latest);
-    if (!started) return;
-    const submitted = readStored(latest.id) ?? latest;
-    const submittedTurn = submitted.turns.find((turn) => turn.id === submitted.activeTurnId);
-    if (submittedTurn !== undefined) submittedTurn.jobId = started.id;
-    submitted.jobId = started.id;
-    save(submitted);
-    return;
+    return submitSavedStart(latest, latestActive);
   }
   if (chat.prepareJobId === undefined) {
     if (
@@ -2062,60 +2075,38 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
     await syncCheckout(chat, preparation);
     if (job.state === 'completed') {
-      if (active.requestJson === undefined) {
-        const prepared = JSON.parse(chat.prepareRequestJson ?? '') as JobCreateParams;
-        if (prepared.inputManifest === undefined)
-          throw new Error('remote workspace preparation lost its target manifest pins');
-        const params = await prepareStartSessionJob({
-          requestId: `remote-chat-start:${chat.id}:${active.id}`,
-          workspaceId: chat.workspaceId,
-          targetEnrollmentId: chat.targetEnrollmentId,
-          provider: chat.provider,
-          model: chat.model,
-          reasoningEffort: active.reasoningEffort ?? chat.reasoningEffort,
-          permissionMode: chat.permissionMode,
-          ...(chat.credentialChoice === undefined ? {} : { authMode: chat.credentialChoice }),
-          authSessionId: chat.sourceSessionId ?? chat.id,
-          ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
-          prompt: active.providerPrompt ?? active.prompt,
-          manifestPin: chat.hostedRetryManifestPin ?? {
-            workspaceDefinitionRevision: prepared.inputManifest.workspaceDefinitionRevision,
-            repositories: prepared.inputManifest.repositories,
-            bootstrapDigest: prepared.inputManifest.bootstrapDigest,
-          },
-        });
-        const latest = readStored(chat.id);
-        if (latest === null) throw new Error(`remote chat not found: ${chat.id}`);
-        if (latest.cancelRequested || latest.state === 'ended' || latest.activeTurnId !== active.id)
-          return;
-        const latestActive = latest.turns.find((turn) => turn.id === active.id);
-        if (latestActive === undefined) throw new Error('remote chat lost its active turn');
-        latestActive.requestJson = JSON.stringify(params);
-        latest.hostedRetryManifestPin = undefined;
-        latest.hostedPrepareRequestId = undefined;
-        save(latest);
-      }
-      const beforeStart = readStored(chat.id);
-      if (
-        beforeStart === null ||
-        beforeStart.cancelRequested ||
-        beforeStart.state === 'ended' ||
-        beforeStart.activeTurnId !== active.id
-      )
+      const prepared = JSON.parse(chat.prepareRequestJson ?? '') as JobCreateParams;
+      if (prepared.inputManifest === undefined)
+        throw new Error('remote workspace preparation lost its target manifest pins');
+      const params = await prepareStartSessionJob({
+        requestId: `remote-chat-start:${chat.id}:${active.id}`,
+        workspaceId: chat.workspaceId,
+        targetEnrollmentId: chat.targetEnrollmentId,
+        provider: chat.provider,
+        model: chat.model,
+        reasoningEffort: active.reasoningEffort ?? chat.reasoningEffort,
+        permissionMode: chat.permissionMode,
+        ...(chat.credentialChoice === undefined ? {} : { authMode: chat.credentialChoice }),
+        authSessionId: chat.sourceSessionId ?? chat.id,
+        ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
+        prompt: active.providerPrompt ?? active.prompt,
+        manifestPin: chat.hostedRetryManifestPin ?? {
+          workspaceDefinitionRevision: prepared.inputManifest.workspaceDefinitionRevision,
+          repositories: prepared.inputManifest.repositories,
+          bootstrapDigest: prepared.inputManifest.bootstrapDigest,
+        },
+      });
+      const latest = readStored(chat.id);
+      if (latest === null) throw new Error(`remote chat not found: ${chat.id}`);
+      if (latest.cancelRequested || latest.state === 'ended' || latest.activeTurnId !== active.id)
         return;
-      const beforeStartTurn = beforeStart.turns.find((turn) => turn.id === active.id);
-      if (beforeStartTurn?.requestJson === undefined)
-        throw new Error('remote chat lost exact job.create request');
-      const started = await submitExactRequest(beforeStartTurn.requestJson, beforeStart);
-      if (!started) return;
-      const submitted = readStored(chat.id) ?? beforeStart;
-      const submittedTurn = submitted.turns.find((turn) => turn.id === active.id);
-      if (submittedTurn !== undefined) submittedTurn.jobId = started.id;
-      submitted.jobId = started.id;
-      submitted.state = 'starting';
-      save(submitted);
-      if (submitted.cancelRequested) await cancelRemoteChat(submitted.id);
-      return;
+      const latestActive = latest.turns.find((turn) => turn.id === active.id);
+      if (latestActive === undefined) throw new Error('remote chat lost its active turn');
+      latestActive.requestJson = JSON.stringify(params);
+      latest.hostedRetryManifestPin = undefined;
+      latest.hostedPrepareRequestId = undefined;
+      save(latest);
+      return submitSavedStart(latest, latestActive);
     } else if (
       job.state === 'failed' ||
       job.state === 'cancelled' ||
@@ -2130,7 +2121,6 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     }
     return;
   }
-  if (active.jobId === undefined) throw new Error('remote chat lost exact job.create request');
   await observeJob(chat, active, active.jobId);
   save(chat);
 }
@@ -2239,7 +2229,7 @@ function nextFallbackDelay(): number | null {
       continue;
     }
     const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
-    const jobId = active?.jobId ?? chat.prepareJobId;
+    const jobId = currentJobId(chat, active);
     const needsGrant =
       active?.jobId !== undefined &&
       !active.credentialMarker &&

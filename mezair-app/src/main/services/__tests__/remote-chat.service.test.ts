@@ -254,6 +254,7 @@ describe('remote chat controller', () => {
 
   it.each([
     ['forbidden', 'target-not-eligible', 'Allow this device to run Mesh jobs'],
+    ['forbidden', 'job-source-changed', 'original device'],
     ['forbidden', 'device-limit-exceeded', 'device limit'],
     ['forbidden', 'unknown-reason', 'backend refused'],
     ['conflict', 'target-not-live', 'offline'],
@@ -1532,6 +1533,40 @@ describe('remote chat controller', () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]).toEqual(calls[1]);
     expect(JSON.stringify(calls[0])).toBe(exactBefore);
+  });
+
+  it('recovers an interrupted start automatically when unlock races a healthy host refresh', async () => {
+    vi.useFakeTimers();
+    const chat = await createRemoteChat(input);
+    const gate = Promise.withResolvers<void>();
+    const sent = Promise.withResolvers<void>();
+    const healthy = () => ({ ...context, hasHealthyHostPush: () => true });
+    configureRemoteChatContext(healthy);
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    submit = async () => {
+      sent.resolve();
+      await gate.promise;
+      throw new BackendRpcError({ code: 'unavailable', retryable: true });
+    };
+    remoteChatOnReady();
+    await sent.promise;
+    configureRemoteChatContext(() => null);
+    remoteChatOnGone();
+    configureRemoteChatContext(healthy);
+    remoteChatOnReady();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(2);
+    submit = async () => ({ id: 'same-start-job' });
+    const beforeRetry = Date.now();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(Date.now() - beforeRetry).toBeGreaterThanOrEqual(25_000);
+    expect(Date.now() - beforeRetry).toBeLessThanOrEqual(35_000);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toEqual(calls[1]);
+    expect(rpcCalls.map((call) => call.operation)).toEqual(['job.get']);
+    expect(getRemoteChat(chat.id)?.jobId).toBe('same-start-job');
+    expect(getRemoteChat(chat.id)?.error).toBeUndefined();
   });
 
   it('replays the saved start after a vault lock interrupts job confirmation', async () => {

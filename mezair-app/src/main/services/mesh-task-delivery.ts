@@ -1,7 +1,7 @@
 import type { JobCreateParams, JobSummary } from '../../../cloud/contract/jobs.js';
 import type { SyncScope } from '../../shared/sync-mesh.js';
 import { getDb } from '../db/database.js';
-import { storeTaskKey, taskKeyFor } from './sync-keyring.service.js';
+import { storeTaskKey, taskKeyFor, unwrapSecretBytes } from './sync-keyring.service.js';
 import { canonicalJson } from './sync-persistence.service.js';
 
 type DeliveryIntent = Pick<
@@ -35,6 +35,31 @@ function intentFor(
 // a worker or reader, and possession of that key never authorizes forwarding.
 function sourceRow(scope: SyncScope, requestId: string) {
   return [scope.backendId, scope.accountId, 'req:' + requestId] as const;
+}
+
+/** A replay is idempotent only for its original source enrollment.
+ * The task key may live in a locked vault even while Sync tokens are readable. */
+export function sourceTaskKeyStatus(
+  scope: SyncScope,
+  sourceEnrollmentId: string,
+  params: JobCreateParams,
+): 'ready' | 'unavailable' | 'mismatch' {
+  const row = getDb()
+    .prepare(
+      `SELECT key_wrapped, delivery_json FROM mesh_task_keys
+       WHERE backend_id = ? AND account_id = ? AND job_id = ?`,
+    )
+    .get(...sourceRow(scope, params.requestId)) as
+    { key_wrapped: Buffer; delivery_json: string | null } | undefined;
+  if (!row) return 'mismatch';
+  // Pre-binding releases saved only the request key. Preserve exact replay
+  // for those rows and require the normal delivery checks on the receipt.
+  if (row.delivery_json !== null) {
+    const { intent } = JSON.parse(row.delivery_json) as SourceBinding;
+    if (canonicalJson(intent) !== canonicalJson(intentFor(scope, sourceEnrollmentId, params)))
+      return 'mismatch';
+  }
+  return unwrapSecretBytes(row.key_wrapped)?.length === 32 ? 'ready' : 'unavailable';
 }
 
 function writeBinding(scope: SyncScope, binding: SourceBinding): void {

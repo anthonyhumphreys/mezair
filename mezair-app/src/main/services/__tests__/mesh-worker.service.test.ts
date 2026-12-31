@@ -20,6 +20,7 @@ import { REMOTE_REVIEW_CAPABILITY_REQUIREMENTS_FEATURE } from '../../../shared/r
 const db = new Database(':memory:');
 db.exec(SCHEMA_SQL);
 
+const workerTestStorage = vi.hoisted(() => ({ dir: '/tmp' }));
 const meshVerificationDialog = vi.hoisted(() => ({
   showMessageBox: vi.fn().mockResolvedValue({ response: 0 }),
 }));
@@ -34,7 +35,7 @@ const remoteReviewBackendState = vi.hoisted(() => ({
 
 vi.mock('../../db/database.js', () => ({ getDb: () => db }));
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp', getVersion: () => 'test', isReady: () => true },
+  app: { getPath: () => workerTestStorage.dir, getVersion: () => 'test', isReady: () => true },
   BrowserWindow: {
     getFocusedWindow: () => ({ isVisible: () => true, isMinimized: () => false }),
     getAllWindows: () => [{ isVisible: () => true, isMinimized: () => false }],
@@ -404,6 +405,65 @@ describe('source task-key delivery', () => {
       expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
     },
   );
+
+  it.each(['before', 'during'])(
+    'waits for a locked task key %s create even with a readable session',
+    async (when) => {
+      const storage = await import('../auth.service');
+      const dir = mkdtempSync(join(tmpdir(), 'mezair-worker-key-'));
+      workerTestStorage.dir = dir;
+      const passphrase = 'test vault passphrase';
+      try {
+        await storage.configureSecretVault({ mode: 'passphrase', passphrase });
+        storage.selectSecretStorageProvider('vault');
+        const { params, job } = request();
+        storage.selectSecretStorageProvider('keychain');
+        if (when === 'before') storage.lockSecretVault();
+        rpcHandler = (op) => {
+          if (op === 'job.create') {
+            storage.lockSecretVault();
+            return { job };
+          }
+          return {};
+        };
+        await expect(submitPreparedJob(params)).rejects.toMatchObject({
+          code: 'unavailable',
+          retryable: true,
+        });
+        await expect(submitPreparedJob(params)).rejects.toMatchObject({
+          code: 'unavailable',
+          retryable: true,
+        });
+        expect(rpcCalls.map((call) => call.operation)).toEqual(
+          when === 'before' ? [] : ['job.create'],
+        );
+        await storage.unlockSecretVault(passphrase);
+        rpcHandler = (op) => (op === 'job.create' ? { job } : {});
+        await expect(submitPreparedJob(params)).resolves.toEqual(job);
+        expect(delivered()).toHaveLength(2);
+        expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
+      } finally {
+        storage.resetSecretStorageForTests();
+        workerTestStorage.dir = '/tmp';
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses replay under a replacement enrollment without creating another job', async () => {
+    const { params, job } = request();
+    rpcHandler = () => {
+      configureMeshWorkerContext(() => ({ ...CTX, enrollmentId: 'replacement' }));
+      return { job };
+    };
+    await expect(submitPreparedJob(params)).rejects.toMatchObject({ retryable: true });
+    await expect(submitPreparedJob(params)).rejects.toMatchObject({
+      retryable: false,
+      details: { reason: 'job-source-changed' },
+    });
+    expect(rpcCalls.map((call) => call.operation)).toEqual(['job.create']);
+    expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+  });
 
   it('keeps the exact request replayable when local key binding rolls back', async () => {
     const { params, job } = request();

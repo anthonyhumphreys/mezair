@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeviceSession, EnrollmentCodeIssueResult } from '../../contract/auth';
 import type { MeshMachineHostsResponse } from '../../contract/machine';
+import { handleMachineApiRequest, listMachineHostsForAccount } from '../src/hosted/machine-api';
 import {
   createProvider,
   machineEndpointStub,
@@ -132,6 +133,60 @@ afterEach(() => {
 });
 
 describe('managed machine endpoint broker', () => {
+  it('skips unused broker calls while preserving trust checks and cleanup', async () => {
+    const host = hostAdvertisement('host', machineId(), generation());
+    const device = { enrollmentId: 'host', self: true, lastSeenAt: new Date().toISOString(), ...host };
+    const devices = [
+      { enrollmentId: 'client' },
+      { enrollmentId: 'phone' },
+      device,
+    ];
+    const trust = vi.fn(async () => Response.json({ active: true }));
+    const endpointFetch = vi.fn(async () => Response.json({ allocations: [] }));
+    const namespace = (fetch: () => Promise<Response>) => ({
+      idFromName: () => 'test',
+      get: () => ({ fetch }),
+    });
+    const bindings = {
+      MEZAIR_MESH_MANAGED_ENDPOINTS: 'false',
+      ACCOUNT: namespace(async () => Response.json({ result: { devices } })),
+      SESSIONS: namespace(trust),
+      MACHINE_ENDPOINTS: namespace(endpointFetch),
+    } as unknown as Env;
+    const result = await listMachineHostsForAccount(bindings, 'account', 'client');
+    expect(result?.hosts).toMatchObject([{ enrollmentId: 'host', allocationState: 'disabled' }]);
+    expect(endpointFetch).not.toHaveBeenCalled();
+    expect(trust).toHaveBeenCalledTimes(1);
+    bindings.MEZAIR_MESH_MANAGED_ENDPOINTS = 'true';
+    expect((await listMachineHostsForAccount(bindings, 'account', 'client'))?.hosts)
+      .toMatchObject([{ enrollmentId: 'host', allocationState: 'unallocated' }]);
+    expect(endpointFetch).toHaveBeenCalledTimes(1);
+    devices.pop();
+    expect((await listMachineHostsForAccount(bindings, 'account', 'client'))?.hosts).toEqual([]);
+    expect(endpointFetch).toHaveBeenCalledTimes(1);
+    expect(trust).toHaveBeenCalledTimes(2);
+    // An older Desktop can still ask for allocation even if the hint was false.
+    devices.push(device);
+    bindings.MEZAIR_MESH_MANAGED_ENDPOINTS = 'false';
+    endpointFetch.mockClear();
+    const endpoint = (action: string) => handleMachineApiRequest(
+      new Request(`https://spike.test/v1/mesh/hosts/${host.machine.machineId}/endpoint`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action, endpointGeneration: host.machine.endpointGeneration,
+          localOrigin: 'http://127.0.0.1:43127', requestId: randomId('request'),
+        }),
+      }), bindings, { accountId: 'account', enrollmentId: 'host', enrollmentClass: 'device' },
+    );
+    const denial = await endpoint('allocate');
+    expect(denial.status).toBe(503);
+    expect(await denial.json()).toEqual({ error: { code: 'managed-endpoints-disabled' } });
+    expect(endpointFetch).not.toHaveBeenCalled();
+    await endpoint('release');
+    expect(endpointFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves conservative network hints and omits loopback and unusable remote origins', async () => {
     const accountId = randomId('acct-routes');
     const source = await enroll(accountId, 'Mesh client');
@@ -184,7 +239,9 @@ describe('managed machine endpoint broker', () => {
     const hostAuth = `Bearer ${host.accessToken}`;
     const sourceAuth = `Bearer ${source.accessToken}`;
 
-    expectSuccess(await postRpc('device.advertise', hostAdvertisement(host.enrollmentId, hostMachineId, endpointGeneration), hostAuth));
+    const advertised = expectSuccess(await postRpc('device.advertise',
+      hostAdvertisement(host.enrollmentId, hostMachineId, endpointGeneration), hostAuth));
+    expect(advertised).toMatchObject({ advertised: true, managedEndpointsEnabled: false });
 
     const discovery = await SELF.fetch('https://spike.test/v1/mesh/hosts', {
       headers: { authorization: sourceAuth },
@@ -459,8 +516,8 @@ describe('managed machine endpoint broker', () => {
     expect(await unrelated.json()).toMatchObject({ allocations: [{ state: 'ready' }] });
   });
 
-  it('releases a ready allocation through the real SQLite claim and Cloudflare cleanup', async () => {
-    env.MEZAIR_MESH_MANAGED_ENDPOINTS = 'false';
+  it.each(['false', 'true'])('releases a ready allocation through SQLite and provider cleanup (enabled=%s)', async (enabled) => {
+    env.MEZAIR_MESH_MANAGED_ENDPOINTS = enabled;
     env.CLOUDFLARE_TUNNEL_ACCOUNT_ID = 'test-cloudflare-account';
     env.CLOUDFLARE_TUNNEL_ZONE_ID = 'test-cloudflare-zone';
     env.CLOUDFLARE_TUNNEL_API_TOKEN = 'test-cloudflare-token-value';
@@ -470,9 +527,13 @@ describe('managed machine endpoint broker', () => {
     const hostname = 'host-0123456789abcdef01234567.mesh.example.test';
     const tunnelName = 'mezair-host-0123456789abcdef01234567-g1';
     const providerRequests: string[] = [];
+    let tokenStatus = 503;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input.toString());
       const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.pathname.endsWith(`/cfd_tunnel/${tunnelId}/token`)) {
+        return Response.json({ success: false }, { status: tokenStatus });
+      }
       providerRequests.push(`${method} ${url.pathname}`);
       if (method === 'GET' && url.pathname.endsWith('/cfd_tunnel')) {
         return Response.json({
@@ -533,12 +594,15 @@ describe('managed machine endpoint broker', () => {
       );
     });
 
-    const released = await machineRequest('/internal/release', {
-      accountId,
-      machineId: hostMachineId,
-      endpointGeneration,
-      allocationGeneration: 1,
-    }, isolatedStub);
+    const claim = { accountId, machineId: hostMachineId, endpointGeneration, allocationGeneration: 1 };
+    if (enabled === 'true') {
+      expect((await machineRequest('/internal/connector-token', claim, isolatedStub)).status).toBe(503);
+      tokenStatus = 404;
+      const missing = await machineRequest('/internal/connector-token', claim, isolatedStub);
+      expect(missing.status).toBe(410);
+      expect(await missing.json()).toEqual({ error: { code: 'tunnel-gone' } });
+    }
+    const released = await machineRequest('/internal/release', claim, isolatedStub);
 
     expect(released.status).toBe(200);
     expect(await released.json()).toMatchObject({ allocation: { state: 'unallocated', allocationGeneration: 1 } });

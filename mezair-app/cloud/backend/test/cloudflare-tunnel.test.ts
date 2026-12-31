@@ -79,7 +79,10 @@ describe('Cloudflare managed tunnel adapter', () => {
       operationId,
       localService: 'http://127.0.0.1:43127',
     });
-    expect(allocation).toEqual({ tunnelId, connectorToken, dnsRecordId, hostname });
+    expect(calls.filter((call) => call.path.endsWith('/token'))).toHaveLength(0);
+    expect(allocation).toEqual({ tunnelId, dnsRecordId, hostname });
+    await expect(tunnels.readTunnelToken(tunnelId)).resolves.toBe(connectorToken);
+    expect(calls.filter((call) => call.path.endsWith('/token'))).toHaveLength(1);
     expect(createCalls).toBe(1);
     expect(calls.filter((call) => call.method === 'POST' && call.path.endsWith('/cfd_tunnel'))).toHaveLength(1);
     expect(calls.filter((call) => call.method === 'PUT' && call.path.endsWith('/configurations'))).toHaveLength(1);
@@ -236,7 +239,7 @@ describe('Cloudflare managed tunnel adapter', () => {
     };
     const tunnels = provider(request as typeof fetch);
     const input = { stableName: tunnelName, stableHostLabel: 'host-0123456789abcdef01234567', operationId };
-    const allocation = { tunnelId, connectorToken, dnsRecordId, hostname };
+    const allocation = { tunnelId, dnsRecordId, hostname };
 
     await expect(tunnels.ensure(input)).resolves.toEqual(allocation);
     expect(updates).toBe(expectedUpdates);

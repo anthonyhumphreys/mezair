@@ -2830,7 +2830,7 @@ describe('live channel', () => {
     expect(getRuntimeStatus().connectionState).toBe('live');
   });
 
-  it('drives a sync cycle on sync.invalidate frames', async () => {
+  it('drives sync on invalidation and reserves host discovery for route and availability hints', async () => {
     const factory = fakeSocketFactory();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     initSyncRuntime(dir, {
@@ -2848,11 +2848,21 @@ describe('live channel', () => {
       expect(calls).toBeGreaterThan(0);
     });
     const before = calls;
-    factory.sockets[0]?.emit(
-      'message',
-      JSON.stringify({ type: 'sync.invalidate', version: 1, id: 'i1' }),
-    );
-    await vi.waitFor(() => expect(calls).toBeGreaterThan(before));
+    const refresh = vi.spyOn(MeshHostRuntimePool.prototype, 'refresh');
+    try {
+      const emit = (frame: Record<string, unknown>) =>
+        factory.sockets[0]?.emit('message', JSON.stringify({ version: 1, ...frame }));
+      emit({ type: 'sync.invalidate', id: 'i1' });
+      await vi.waitFor(() => expect(calls).toBeGreaterThan(before));
+      emit({ type: 'job.available', id: 'j1', jobId: 'job1' });
+      expect(refresh).not.toHaveBeenCalled();
+      emit({ type: 'machine.routes-changed', id: 'm1', enrollmentId: 'peer' });
+      expect(refresh).toHaveBeenCalledTimes(1);
+      emit({ type: 'worker.available', id: 'w1', enrollmentId: 'peer', incarnation: 'worker1' });
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      refresh.mockRestore();
+    }
   });
 
   it('reconnects with jittered backoff after the socket closes', async () => {

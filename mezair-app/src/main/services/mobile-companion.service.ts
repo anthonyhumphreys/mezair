@@ -161,8 +161,10 @@ import {
 import { isMeshMachineEndpointEnabled } from './mesh-machine-endpoint.service.js';
 import { BackendRpcError } from './sync-backend-client.service.js';
 import {
+  getMeshManagedConnectorStatus,
   startManagedEndpointForHost,
   stopManagedEndpointForHost,
+  type ManagedHostEndpointResult,
 } from './mesh-managed-connector.service.js';
 import {
   createMeshHostSessionService,
@@ -437,7 +439,9 @@ let server: Server | null = null;
 let serverRunning = false;
 let serverError: string | null = null;
 let meshHostEndpointGeneration: string | null = null;
-let advertisedMeshGeneration: string | null = null;
+let managedEligibleGeneration: string | null = null;
+let managedRetryDelayMs = 0;
+let managedRetryAt = 0;
 let meshHostIdentityKey: string | null = null;
 let meshHostIdentity: {
   hostEnrollmentId: string;
@@ -449,8 +453,7 @@ let unregisterMeshHostSessionService: (() => void) | null = null;
 let meshHostPrivateServer: MeshHostSessionServer | null = null;
 let meshHostManagedServer: MeshHostSessionServer | null = null;
 let meshManagedIngressServer: Server | null = null;
-let meshManagedUpgradeHandler:
-  ((req: IncomingMessage, socket: import('node:net').Socket, head: Buffer) => void) | null = null;
+let meshManagedReservation: ManagedHostEndpointResult['reservation'];
 let meshManagedOrigin: string | null = null;
 let meshHostBindFailed = false;
 let meshHostLifecycleTimer: ReturnType<typeof setInterval> | null = null;
@@ -638,12 +641,25 @@ async function reconcileMeshHostEndpointRuntime(): Promise<void> {
   // The broker needs the private host advertisement before it can allocate ingress.
   if (identityChanged) void advertiseCompanionPresence();
   const previousManagedOrigin = meshManagedOrigin;
-  if (
-    meshManagedIngressServer === null &&
-    meshHostEndpointGeneration !== null &&
-    advertisedMeshGeneration === meshHostEndpointGeneration
-  ) {
-    await startManagedMeshIngress();
+  if (managedEligibleGeneration === null || managedEligibleGeneration !== meshHostEndpointGeneration) {
+    if (meshManagedIngressServer !== null) await stopManagedMeshIngress();
+  } else {
+    if (meshManagedOrigin !== null && getMeshManagedConnectorStatus().state === 'error') {
+      // Keep the port so a restarted connector can reuse its broker allocation.
+      detachManagedHandler();
+    }
+    if (Date.now() >= managedRetryAt) {
+      if (meshManagedOrigin === null) {
+        await startManagedMeshIngress();
+        // A successful spawn can still exit immediately. Reset the delay only
+        // after the connector survives its retry window.
+        managedRetryDelayMs = Math.min(10 * 60_000, managedRetryDelayMs * 2 || 30_000);
+        managedRetryAt = Date.now() + managedRetryDelayMs;
+      } else {
+        managedRetryDelayMs = 0;
+        managedRetryAt = 0;
+      }
+    }
   }
   refreshMeshHostStatus();
   if (previousManagedOrigin !== meshManagedOrigin) void advertiseCompanionPresence();
@@ -653,7 +669,7 @@ async function startManagedMeshIngress(): Promise<void> {
   const service = meshHostSessionService;
   const identity = meshHostIdentity;
   if (service === null || identity === null) return;
-  const loopbackServer = createServer((req, res) => {
+  const loopbackServer = meshManagedIngressServer ?? createServer((req, res) => {
     const handler = meshHostManagedServer;
     if (handler === null) {
       sendJson(res, 404, { error: 'Machine endpoint not found.' });
@@ -665,23 +681,27 @@ async function startManagedMeshIngress(): Promise<void> {
     });
   });
   try {
-    const port = await listenLoopback(loopbackServer);
+    const address = loopbackServer.address();
+    const port = address && typeof address !== 'string' ? address.port : await listenLoopback(loopbackServer);
     meshManagedIngressServer = loopbackServer;
     const assignment = await startManagedEndpointForHost({
       machineId: identity.machineId,
       endpointGeneration: identity.endpointGeneration,
       localOrigin: `http://127.0.0.1:${port}`,
+      reservation: meshManagedReservation,
     });
+    meshManagedReservation = assignment.reservation;
     if (assignment.status.state !== 'running' || assignment.managedOrigin === null) {
+      // Keep the local port reserved without accepting managed traffic until
+      // the broker can issue a credential for this specific generation.
+      if (meshManagedReservation) return;
       await closeHttpServer(loopbackServer);
       meshManagedIngressServer = null;
       return;
     }
     const managed = new URL(assignment.managedOrigin);
     if (managed.protocol !== 'https:' || managed.username !== '' || managed.password !== '') {
-      await stopManagedEndpointForHost(identity);
-      await closeHttpServer(loopbackServer);
-      meshManagedIngressServer = null;
+      await stopManagedMeshIngress();
       return;
     }
     meshManagedOrigin = managed.origin;
@@ -689,37 +709,46 @@ async function startManagedMeshIngress(): Promise<void> {
       kind: 'managed',
       allowedHost: managed.hostname,
     });
-    meshManagedUpgradeHandler = (req, socket, head) => {
-      const handled = meshHostManagedServer?.handleUpgrade(req, socket, head) ?? false;
-      if (!handled) socket.destroy();
-    };
-    loopbackServer.on('upgrade', meshManagedUpgradeHandler);
+    loopbackServer.on('upgrade', handleManagedUpgrade);
   } catch {
-    if (meshManagedIngressServer === loopbackServer) meshManagedIngressServer = null;
-    await closeHttpServer(loopbackServer).catch(() => undefined);
-    meshHostManagedServer?.dispose();
-    meshHostManagedServer = null;
-    meshManagedOrigin = null;
+    if (meshManagedIngressServer === loopbackServer) await stopManagedMeshIngress();
+    else await closeHttpServer(loopbackServer).catch(() => undefined);
+  }
+}
+
+function handleManagedUpgrade(req: IncomingMessage, socket: import('node:net').Socket, head: Buffer): void {
+  if (!meshHostManagedServer?.handleUpgrade(req, socket, head)) socket.destroy();
+}
+
+function detachManagedHandler(): void {
+  meshManagedIngressServer?.removeListener('upgrade', handleManagedUpgrade);
+  meshHostManagedServer?.dispose();
+  meshHostManagedServer = null;
+  meshManagedOrigin = null;
+}
+
+async function stopManagedMeshIngress(): Promise<void> {
+  const previousIdentity = meshHostIdentity;
+  if (previousIdentity !== null && meshManagedIngressServer !== null) {
+    await stopManagedEndpointForHost({
+      ...previousIdentity,
+      allocationGeneration: meshManagedReservation?.allocationGeneration,
+    }).catch(() => undefined);
+  }
+  meshManagedReservation = undefined;
+  detachManagedHandler();
+  const managedServer = meshManagedIngressServer;
+  if (managedServer !== null) {
+    meshManagedIngressServer = null;
+    await closeHttpServer(managedServer);
   }
 }
 
 async function stopMeshHostEndpointRuntime(): Promise<void> {
-  const previousIdentity = meshHostIdentity;
-  if (previousIdentity !== null) {
-    await stopManagedEndpointForHost(previousIdentity).catch(() => undefined);
-  }
-  meshHostManagedServer?.dispose();
-  meshHostManagedServer = null;
-  const managedServer = meshManagedIngressServer;
-  if (managedServer !== null) {
-    if (meshManagedUpgradeHandler !== null) {
-      managedServer.removeListener('upgrade', meshManagedUpgradeHandler);
-    }
-    meshManagedUpgradeHandler = null;
-    meshManagedIngressServer = null;
-    await closeHttpServer(managedServer);
-  }
-  meshManagedOrigin = null;
+  await stopManagedMeshIngress();
+  managedEligibleGeneration = null;
+  managedRetryDelayMs = 0;
+  managedRetryAt = 0;
   meshHostPrivateServer?.dispose();
   meshHostPrivateServer = null;
   unregisterMeshHostSessionService?.();
@@ -728,7 +757,6 @@ async function stopMeshHostEndpointRuntime(): Promise<void> {
   meshHostIdentity = null;
   meshHostIdentityKey = null;
   meshHostEndpointGeneration = null;
-  advertisedMeshGeneration = null;
 }
 
 async function listenLoopback(listener: Server): Promise<number> {
@@ -958,8 +986,10 @@ const companionAdvertisementPublisher = new LatestMeshAdvertisementPublisher({
         ? owner
         : null;
     };
+    let managedEndpointsEnabled: boolean | undefined;
     try {
-      await publishCompanionAdvertisement(payload, scope);
+      const result = await publishCompanionAdvertisement(payload, scope);
+      managedEndpointsEnabled = result.managedEndpointsEnabled;
     } catch (error) {
       if (
         machine &&
@@ -979,10 +1009,16 @@ const companionAdvertisementPublisher = new LatestMeshAdvertisementPublisher({
     }
     // request() can join an older in-flight publication. Only an acknowledgement
     // for this exact generation makes it eligible for managed allocation.
-    if (!machine || advertisedMeshGeneration === machine.endpointGeneration) return;
+    if (!machine) return;
     await meshHostLifecyclePromise;
     if (!currentOwner()) return;
-    advertisedMeshGeneration = machine.endpointGeneration;
+    // Recheck on normal advertisement refresh, without a discovery poll.
+    // An older broker has no hint and still gets a bounded allocation attempt.
+    const eligible = managedEndpointsEnabled === false ? null : machine.endpointGeneration;
+    if (managedEligibleGeneration === eligible) return;
+    managedEligibleGeneration = eligible;
+    managedRetryDelayMs = 0;
+    managedRetryAt = 0;
     await syncMeshHostEndpointRuntime();
   },
 });

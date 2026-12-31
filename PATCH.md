@@ -816,6 +816,20 @@ pulls missed jobs and Sync changes. Lease renewals do not broadcast another
 availability hint. Presence publishes changed routes immediately and refreshes
 unchanged routes before they expire. Reserved WebSocket close codes are never
 echoed by the close callback.
+
+Machine advertisements acknowledge managed endpoint availability for that
+listener generation. A disabled broker or missing local connector must not
+cause a provisioning loop. Retry failures with bounded backoff, reuse the
+listener port after a connector crash and preserve private sessions through
+rollout changes. Keep allocation renewal separate from authorization refresh.
+Keep the reservation across temporary connector-token failures. Share
+discovery across concurrent readers, recheck offline hosts on demand,
+preserve trailing route hints and avoid roster fetches on unrelated Sync
+changes and job deliveries.
+For managed HTTP and WebSocket ingress, verify the exact assigned Host and
+loopback peers. If the connector sends forwarded authority, require the same
+hostname and HTTPS together. Private listeners continue to reject forwarding.
+
 `MEZAIR_MESH_ROUTE_UPGRADES=false` disables desktop/daemon upgrades;
 `EXPO_PUBLIC_MEZAIR_MESH_ROUTE_UPGRADES=false` does so for a native mobile build.
 Neither switch disables ordinary reconnect or changes authorization.
@@ -1002,6 +1016,8 @@ Hosted coding agents stay forced off in these workflows. Admission approval
 never substitutes for subscription entitlement.
 Managed Tunnel DNS reconciliation must restore proxied CNAMEs even when the
 tunnel target already matches; successful allocation cannot leave DNS-only ingress.
+Use only the dedicated Mezair account and a zone it controls. Read connector
+credentials only on the authenticated, generation-checked token route.
 WorkOS staging has public signup and its waitlist disabled for internal testing;
 production retains waitlist approval.
 Headless `sign-in` defaults to the production hosted API in standalone and

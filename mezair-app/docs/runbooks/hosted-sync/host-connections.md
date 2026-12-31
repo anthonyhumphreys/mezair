@@ -1,12 +1,8 @@
 # Host connections for Sync and Mesh
 
-Status: implementation is integrated at source checkpoint `47dd506`; automated
-local project checks passed. Security review evidence and its remaining limits
-are recorded in the [implementation review](../../plans/sync-mesh/host-local-implementation-review.md).
-Current managed staging transport results are in the
-[transport evidence](staging-transport-evidence.md). Physical WAN reachability
-and commercial terms remain open. No provider bill has been verified. This guide describes
-the operator-controlled rollout, not production availability.
+See the [implementation review](../../plans/sync-mesh/host-local-implementation-review.md)
+for the security checks and the [transport evidence](staging-transport-evidence.md)
+for live provider results. Check the selected Worker for rollout status.
 
 ## User flow
 
@@ -117,11 +113,18 @@ and provider credentials. The backend needs:
 
 The runtime token needs account-scoped **Cloudflare One Connector: cloudflared
 Write** (or **Cloudflare Tunnel Write**) and **DNS Write** for the selected
-Cloudflare zone. Keep staging and production tokens separate. The zone must
-control the generated hostnames; the old `anvilstack.dev` zone ID is not a
-`mezair.dev` zone ID. On 13 November 2026, `mezair.dev` still delegated DNS to
-Vercel. Choose an accessible Cloudflare-managed domain or arrange a reviewed DNS
-cutover before enabling allocation.
+Cloudflare zone. Keep staging and production tokens separate. For hosted
+Mezair, verify that the dedicated Mezair account controls both the tunnels
+and the active `mezair.dev` zone. Never reuse a retired account or domain.
+
+The normal host advertisement carries the broker's managed endpoint setting.
+When disabled, the host keeps private routes and checks again on its next
+advertisement. Older brokers omit the setting. Failed starts retry after
+30 seconds, doubling up to ten minutes. A new listener generation starts
+fresh. Temporary credential failures retain the reservation and local port
+while the host retries the token request. A running connector renews its
+seven-day reservation every ten minutes.
+This does not change the 60-second session authorization limit.
 
 The provider creates proxied CNAMEs and repairs matching DNS-only records on
 reconciliation. Check certificate coverage for the generated hostname as well:
@@ -163,8 +166,7 @@ for the accepted secret sources.
 
 Before a managed rollout, confirm the provider's current account limits,
 hostname and DNS capacity, allowed traffic, price and billing behavior for
-this workload. Those commercial limits have not been verified. Public account
-quotas do not establish Mezair's contracted capacity or cost.
+this workload. Public quotas do not establish contracted capacity or cost.
 
 ## Acceptance still required
 
@@ -173,12 +175,13 @@ that one user's machines can reach each other over the public internet, that
 NAT and ISP filtering permit the connection, that reconnect survives sleep,
 or that managed tunnels are available at the needed price and capacity.
 
-Before enabling this path beyond a staging cohort, record results from
+The December 2026 beta rollout can proceed after CI and live staging and
+provider checks, with physical acceptance still open for this cohort.
+Before expanding beyond that cohort, record results from
 physical hosts on separate WANs. Include first connection, idle reconnect,
 host sleep and resume, route change, revocation, managed allocation failure,
 and recovery through the existing hosted operation path where supported.
-Keep managed backend provisioning off in production until those results and
-the managed provider terms have an owner and approval.
+Review the results and provider terms before expanding access.
 
 For the worker lifecycle, trust tiers and daemon controls, see
 [the headless daemon guide](headless-daemon.md). For the staged service

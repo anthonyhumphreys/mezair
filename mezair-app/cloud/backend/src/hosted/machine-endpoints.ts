@@ -513,7 +513,10 @@ export class MachineEndpointCoordinator extends DurableObject<Env> {
         { connectorToken, hostname: row.hostname, endpointGeneration: row.endpoint_generation, allocationGeneration: row.allocation_generation },
         { headers: { 'cache-control': 'no-store', pragma: 'no-cache' } },
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof CloudflareTunnelError && error.phase === 'token-read' && error.status === 404) {
+        return jsonError(410, 'tunnel-gone');
+      }
       return jsonError(503, 'provider-unavailable');
     }
   }

@@ -5899,16 +5899,14 @@ function connectLiveChannel(): void {
         break;
       case 'sync.invalidate':
         if (isExecutionWorker()) break;
-        void meshHostPool?.refresh().catch(() => undefined);
+        // Data watermarks and job deliveries carry no host routing changes.
+        // Discovery has dedicated hints and a periodic refresh while in use.
         void requestSync().catch(() => undefined);
         break;
       case 'job.available':
-        void meshHostPool?.refresh().catch(() => undefined);
         void handleJobAvailable(frame.jobId).catch(() => undefined);
         break;
       case 'worker.available':
-        void meshHostPool?.refresh().catch(() => undefined);
-        break;
       case 'machine.routes-changed':
         void meshHostPool?.refresh().catch(() => undefined);
         break;

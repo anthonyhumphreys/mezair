@@ -181,6 +181,11 @@ describe('Mesh host session HTTP adapter', () => {
         method: 'POST',
         url: '/api/machine/v2/sessions/challenge',
         host: 'mesh.example.net',
+        headers: {
+          'x-forwarded-host': 'mesh.example.net',
+          'x-forwarded-proto': 'https',
+          'x-forwarded-for': '192.0.2.1',
+        },
       }, {
         v: 1,
         mode: 'admission',
@@ -192,6 +197,42 @@ describe('Mesh host session HTTP adapter', () => {
       expect(consumeAdmissionTicket).toHaveBeenCalledExactlyOnceWith('one-use-ticket');
     } finally {
       server.dispose();
+      service.shutdown();
+    }
+  });
+
+  it('rejects conflicting tunnel headers and never accepts them on the private listener', async () => {
+    const host = 'mesh.example.net';
+    const forwarded = { 'x-forwarded-host': host, 'x-forwarded-proto': 'https' };
+    const service = createService();
+    const options = { sessions: service, enabled: () => true, isOriginApproved: () => false };
+    const managed = new MeshHostSessionServer({ ...options, ingress: { kind: 'managed', allowedHost: host } });
+    const direct = new MeshHostSessionServer({ ...options, ingress: { kind: 'private' } });
+    const status = async (server: MeshHostSessionServer, authority: string, headers: Record<string, string>) => {
+      const req = makeRequest({ method: 'GET', url: '/api/machine/v2/info', host: authority, headers });
+      const res = new MockResponse();
+      await server.handleRequest(req, res as unknown as ServerResponse);
+      return res.statusCode;
+    };
+    try {
+      expect(await status(direct, '127.0.0.1:43210', {})).toBe(200);
+      expect(await status(direct, '127.0.0.1:43210', forwarded)).toBe(421);
+      expect(await status(managed, 'another.example.net', forwarded)).toBe(421);
+      const invalidHeaders: Record<string, string>[] = [
+        { ...forwarded, 'x-forwarded-host': 'another.example.net' },
+        { ...forwarded, 'x-forwarded-host': host + ', ' + host },
+        { ...forwarded, 'x-forwarded-proto': 'http' },
+        { 'x-forwarded-host': host },
+        { 'x-forwarded-proto': 'https' },
+        { ...forwarded, forwarded: 'host=another.example.net' },
+        { ...forwarded, 'x-real-ip': '192.0.2.1' },
+      ];
+      for (const headers of invalidHeaders) {
+        expect(await status(managed, host, headers)).toBe(421);
+      }
+    } finally {
+      managed.dispose();
+      direct.dispose();
       service.shutdown();
     }
   });

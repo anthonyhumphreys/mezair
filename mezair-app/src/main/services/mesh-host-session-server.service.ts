@@ -472,21 +472,27 @@ function isCanonicalOrigin(value: string): boolean {
 }
 
 function isTrustedIngress(req: IncomingMessage, ingress: MeshHostIngress): boolean {
-  if (hasForwardedAuthority(req, ingress)) return false;
+  if (req.headers.forwarded !== undefined || req.headers['x-real-ip'] !== undefined) return false;
   const hostHeader = req.headers.host;
   if (typeof hostHeader !== 'string' || req.socket.localPort === undefined) return false;
+  if (ingress.kind === 'managed') {
+    // cloudflared echoes the public authority. Never use it to select a host.
+    const allowed = ingress.allowedHost.toLowerCase();
+    const forwardedHost = req.headers['x-forwarded-host'];
+    const proto = req.headers['x-forwarded-proto'];
+    return (
+      hostHeader.toLowerCase() === allowed &&
+      isLoopback(req.socket.localAddress) &&
+      isLoopback(req.socket.remoteAddress) &&
+      ((forwardedHost === undefined && proto === undefined) ||
+        (forwardedHost === allowed && proto === 'https'))
+    );
+  }
+  if (Object.keys(req.headers).some((name) => name.startsWith('x-forwarded-'))) return false;
   try {
     const host = new URL(`http://${hostHeader}`);
     if (host.username !== '' || host.password !== '' || host.pathname !== '/' || host.search || host.hash) {
       return false;
-    }
-    if (ingress.kind === 'managed') {
-      return (
-        host.hostname.toLowerCase() === ingress.allowedHost.toLowerCase() &&
-        host.port === '' &&
-        isLoopback(req.socket.localAddress) &&
-        isLoopback(req.socket.remoteAddress)
-      );
     }
     if (Number(host.port || 80) !== req.socket.localPort) return false;
     const authorityHost = normalizeAddress(host.hostname);
@@ -498,17 +504,6 @@ function isTrustedIngress(req: IncomingMessage, ingress: MeshHostIngress): boole
   } catch {
     return false;
   }
-}
-
-function hasForwardedAuthority(req: IncomingMessage, ingress: MeshHostIngress): boolean {
-  return Object.entries(req.headers).some(([name, value]) =>
-    (name === 'forwarded' ||
-      name === 'x-forwarded-host' ||
-      name === 'x-forwarded-proto' ||
-      name === 'x-real-ip' ||
-      (ingress.kind === 'private' && name.startsWith('x-forwarded-'))) &&
-    value !== undefined,
-  );
 }
 
 function normalizeAddress(address: string): string {

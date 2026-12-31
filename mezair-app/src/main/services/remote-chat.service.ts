@@ -171,9 +171,20 @@ let tickTimer: ReturnType<typeof setTimeout> | null = null;
 let tickInFlight: Promise<void> | null = null;
 // A full refresh supersedes individual reports. Keep reports received during a slow read
 // for the next pass, even when the current pass is already reading the same job.
-let pendingRefresh: Map<string, string> | 'all' = new Map();
+interface ChatRefresh {
+  turnId: string | undefined;
+  jobId?: string;
+}
+interface FallbackRead extends ChatRefresh {
+  at: number;
+  failures: number;
+}
+let pendingRefresh: Map<string, ChatRefresh> | 'all' = new Map();
+let fallbackReads = new Map<string, FallbackRead>();
 let refreshingAll = false;
 const REMOTE_CHAT_STARTUP_MS = 60_000;
+const REMOTE_CHAT_FAST_MS = 3_000;
+const REMOTE_CHAT_RETRY_MAX_MS = 15 * 60_000;
 const REMOTE_CHAT_FALLBACK_MIN_MS = 25_000;
 const REMOTE_CHAT_FALLBACK_MAX_MS = 35_000;
 const provisioning = new Map<string, Promise<void>>();
@@ -1935,7 +1946,7 @@ function queueRecoveredJobRead(chat: StoredChat, jobId: string): void {
   // Reconnecting can disarm a fallback timer before it fires. Keep this
   // one read independent of the current transport.
   if (watching && pendingRefresh !== 'all' && chat.target !== 'mezair-hosted-cloud')
-    pendingRefresh.set(chat.id, jobId);
+    pendingRefresh.set(chat.id, { turnId: chat.activeTurnId, jobId });
 }
 
 async function submitSavedStart(
@@ -1966,15 +1977,16 @@ async function submitSavedStart(
   if (latest.cancelRequested) await cancelRemoteChat(latest.id);
   else if (
     source === 'replay' ||
-    Date.now() - Date.parse(active.createdAt) >= REMOTE_CHAT_STARTUP_MS
+    Date.now() - Date.parse(active.createdAt) >= REMOTE_CHAT_STARTUP_MS - REMOTE_CHAT_FAST_MS
   )
     queueRecoveredJobRead(latest, started.id);
 }
 
-async function tickChat(id: string, reportedJobId?: string): Promise<void> {
+async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
   const chat = readStored(id);
   if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
-  if (reportedJobId !== undefined && currentJobId(chat) !== reportedJobId) return;
+  if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
+    return;
   if (chat.target === 'mezair-hosted-cloud') {
     if (!(await advanceHostedChat(chat))) return;
   } else if (turnFinished(chat)) {
@@ -2191,6 +2203,7 @@ export function remoteChatOnReady(): void {
 export function remoteChatOnGone(): void {
   watching = false;
   pendingRefresh = new Map();
+  fallbackReads.clear();
   if (tickTimer !== null) clearTimeout(tickTimer);
   tickTimer = null;
   for (const release of remoteChatHostReleases.values()) release();
@@ -2214,7 +2227,7 @@ export function remoteChatOnHostEvent(event?: {
       if (['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(row.state)) continue;
       const chat = JSON.parse(row.record_json) as StoredChat;
       if (currentJobId(chat) === event.jobId) {
-        pendingRefresh.set(row.id, event.jobId);
+        pendingRefresh.set(row.id, { turnId: chat.activeTurnId, jobId: event.jobId });
       }
     }
     if (!pendingRefresh.size) return;
@@ -2226,66 +2239,90 @@ export function remoteChatOnHostConnectivityChanged(): void {
   scheduleFallbackTick();
 }
 
-function nextFallbackDelay(): number | null {
-  const current = contextProvider?.() ?? null;
-  if (current === null) return null;
-  const now = Date.now();
-  const fallback =
+function fallbackDelay(): number {
+  return (
     REMOTE_CHAT_FALLBACK_MIN_MS +
-    Math.floor(Math.random() * (REMOTE_CHAT_FALLBACK_MAX_MS - REMOTE_CHAT_FALLBACK_MIN_MS + 1));
-  let delay = Infinity;
-  for (const row of rows()) {
-    if (row.state === 'paused' || row.state === 'ended') continue;
-    const chat = JSON.parse(row.record_json) as StoredChat;
-    const hosted = chat.target === 'mezair-hosted-cloud';
-    if (turnFinished(chat)) {
-      if (hosted) {
-        // A finished hosted turn still owes a checkpoint. Do not require a
-        // push event, and back off on a failed overdue suspension request.
-        const left = checkpointImmediately(chat)
-          ? 0
-          : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
-        delay = Math.min(delay, left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback);
-      }
-      continue;
-    }
-    const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
-    const jobId = currentJobId(chat, active);
-    const needsGrant =
-      active?.jobId !== undefined &&
-      !active.credentialMarker &&
-      ['openai-api-key', 'codex-host-auth', 'cloud-provider'].includes(chat.credentialChoice ?? '');
-    const healthy =
-      !hosted &&
-      jobId !== undefined &&
-      current.hasHealthyHostPush?.(chat.targetEnrollmentId) === true;
-    // Several durable phases precede the first token. Give startup a short,
-    // bounded fast path, including the worker's one-minute grant window.
-    const starting = ['provisioning', 'preparing', 'starting'].includes(chat.state);
-    const age = now - Date.parse(active?.createdAt ?? chat.createdAt);
-    const fast =
-      (starting || needsGrant) && age >= 0 && age < REMOTE_CHAT_STARTUP_MS && !chat.error;
-    // A failed catch-up may have been the last chance to see a report.
-    if (healthy && !fast && !needsGrant && !(starting && chat.error)) continue;
-    delay = Math.min(delay, fast ? 3000 : fallback);
-  }
-  return Number.isFinite(delay) ? delay : null;
+    Math.floor(Math.random() * (REMOTE_CHAT_FALLBACK_MAX_MS - REMOTE_CHAT_FALLBACK_MIN_MS + 1))
+  );
 }
 
 function scheduleFallbackTick(): void {
-  const delay = watching ? nextFallbackDelay() : null;
+  // The active drain reschedules once after its last batch.
+  if (tickInFlight !== null) return;
+  const current = watching ? contextProvider?.() : null;
+  const now = Date.now();
+  const fallback = fallbackDelay();
+  const next = new Map<string, FallbackRead>();
+  let earliest = Infinity;
+  for (const row of current ? rows() : []) {
+    if (row.state === 'paused' || row.state === 'ended') continue;
+    const chat = JSON.parse(row.record_json) as StoredChat;
+    const hosted = chat.target === 'mezair-hosted-cloud';
+    const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
+    const jobId = currentJobId(chat, active);
+    const turnId = chat.activeTurnId;
+    const prior = fallbackReads.get(row.id);
+    const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
+    let delay: number;
+    if (turnFinished(chat)) {
+      if (!hosted) continue;
+      // Finished hosted turns still owe a checkpoint.
+      const left = checkpointImmediately(chat)
+        ? 0
+        : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
+      delay = left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback;
+    } else if (previous?.failures && chat.error && !chat.cancelRequested) {
+      // Transport changes and refreshes of other chats must not shorten a
+      // failed read's backoff. A live report still goes straight to the drain.
+      next.set(row.id, previous);
+      earliest = Math.min(earliest, previous.at);
+      continue;
+    } else {
+      const needsGrant =
+        active?.jobId !== undefined &&
+        !active.credentialMarker &&
+        ['openai-api-key', 'codex-host-auth', 'cloud-provider'].includes(
+          chat.credentialChoice ?? '',
+        );
+      const healthy =
+        !hosted &&
+        jobId !== undefined &&
+        current?.hasHealthyHostPush?.(chat.targetEnrollmentId) === true;
+      const starting = ['provisioning', 'preparing', 'starting'].includes(chat.state);
+      const age = now - Date.parse(active?.createdAt ?? chat.createdAt);
+      const fast =
+        (starting || needsGrant) && age >= 0 && age < REMOTE_CHAT_STARTUP_MS && !chat.error;
+      if (healthy && !fast && !needsGrant) continue;
+      delay = fast ? REMOTE_CHAT_FAST_MS : fallback;
+    }
+    // Preserve earlier deadlines for the same turn across connectivity events.
+    const at = Math.min(now + delay, previous?.at ?? Infinity);
+    next.set(row.id, { turnId, jobId, at, failures: 0 });
+    earliest = Math.min(earliest, at);
+  }
+  fallbackReads = next;
   if (tickTimer !== null) {
-    // Frequent host events must not keep moving a pending deadline forward.
-    if (delay !== null && tickDueAt <= Date.now() + delay) return;
+    if (tickDueAt === earliest) return;
     clearTimeout(tickTimer);
     tickTimer = null;
   }
-  if (delay === null) return;
-  tickDueAt = Date.now() + delay;
-  tickTimer = setTimeout(() => {
-    tickTimer = null;
-    void remoteChatTick();
-  }, delay);
+  if (!Number.isFinite(earliest)) return;
+  tickDueAt = earliest;
+  tickTimer = setTimeout(
+    () => {
+      tickTimer = null;
+      // A timer only wakes due turns. A full reconnect or explicit resnapshot
+      // already includes them.
+      if (pendingRefresh !== 'all') {
+        const cutoff = Math.max(earliest, Date.now());
+        for (const [id, target] of fallbackReads) {
+          if (target.at <= cutoff && !pendingRefresh.has(id)) pendingRefresh.set(id, target);
+        }
+      }
+      void drainRefreshes();
+    },
+    Math.max(0, earliest - now),
+  );
   tickTimer.unref?.();
 }
 
@@ -2296,6 +2333,10 @@ export function remoteChatTick(): Promise<void> {
 
 function drainRefreshes(): Promise<void> {
   if (tickInFlight !== null) return tickInFlight;
+  // Keep unrelated deadlines, but do not enqueue a duplicate timer read
+  // while a slow live update is already reading the same job.
+  if (tickTimer !== null) clearTimeout(tickTimer);
+  tickTimer = null;
   tickInFlight = Promise.resolve().then(async () => {
     try {
       while (pendingRefresh === 'all' || pendingRefresh.size > 0) {
@@ -2313,10 +2354,12 @@ function drainRefreshes(): Promise<void> {
   return tickInFlight;
 }
 
-async function refreshChats(batch: Map<string, string> | 'all'): Promise<void> {
+async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<void> {
   if ((contextProvider?.() ?? null) === null) return;
   for (const row of rows()) {
     if (batch !== 'all' && !batch.has(row.id)) continue;
+    const previous = fallbackReads.get(row.id);
+    fallbackReads.delete(row.id);
     try {
       await tickChat(row.id, batch === 'all' ? undefined : batch.get(row.id));
     } catch (error) {
@@ -2336,6 +2379,30 @@ async function refreshChats(batch: Map<string, string> | 'all'): Promise<void> {
           if (chat.cancelRequested) continue;
           failActiveTurn(chat, chat.error);
           continue;
+        }
+        const jobId = currentJobId(chat);
+        if (
+          watching &&
+          jobId &&
+          !chat.cancelRequested &&
+          !turnFinished(chat) &&
+          chat.target !== 'mezair-hosted-cloud' &&
+          ['preparing', 'starting'].includes(chat.state)
+        ) {
+          const failures =
+            previous && previous.turnId === chat.activeTurnId && previous.jobId === jobId
+              ? previous.failures + 1
+              : 1;
+          const delay = Math.min(REMOTE_CHAT_RETRY_MAX_MS, fallbackDelay() * 2 ** (failures - 1));
+          // Keep setTimeout within the supported range even for a malformed delay.
+          const retryAfter =
+            error instanceof BackendRpcError ? Math.min(error.retryAfterMs ?? 0, 2_147_483_647) : 0;
+          fallbackReads.set(row.id, {
+            turnId: chat.activeTurnId,
+            jobId,
+            failures,
+            at: Date.now() + Math.max(delay, retryAfter),
+          });
         }
         save(chat);
       }

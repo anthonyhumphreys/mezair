@@ -22,7 +22,7 @@ import { UNKNOWN_TURN_FAILURE, UNREADABLE_TURN_FAILURE } from './mesh-attempt-re
 import type { HandoffActivationOutcome } from '../../shared/sync-runtime.js';
 import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
 import type { CloudOutput } from '../../shared/cloud-live.js';
-import { rpc } from './sync-backend-client.service.js';
+import { BackendRpcError, rpc } from './sync-backend-client.service.js';
 import { getFullStatus } from './git.service.js';
 import { detectUnsupportedCheckout } from './workspace-materialization.service.js';
 import { readSessionOwnership, writeSessionOwnership } from './mesh-ownership.service.js';
@@ -73,7 +73,11 @@ export interface MeshHandoffContext {
 }
 
 let contextProvider: (() => MeshHandoffContext | null) | null = null;
-const activeHandoffIds = new Set<string>();
+const activeHandoffs = new Map<string, string>();
+
+function handoffInProgress(handoffId: string, sessionId: string): boolean {
+  return activeHandoffs.has(handoffId) || Array.from(activeHandoffs.values()).includes(sessionId);
+}
 
 export function configureMeshHandoffContext(provider: () => MeshHandoffContext | null): void {
   contextProvider = provider;
@@ -89,7 +93,7 @@ function handoffContext(): MeshHandoffContext {
 
 export function resetMeshHandoffForTests(): void {
   contextProvider = null;
-  activeHandoffIds.clear();
+  activeHandoffs.clear();
   preparingLogins.clear();
 }
 
@@ -140,7 +144,12 @@ export function bindLegacyHandoff(
     .get(row.id, row.sessionId, role, backendId, accountId, datasetEpoch);
 }
 
+const UNSTARTED_SOURCE = `role = 'source' AND state = 'requested'
+  AND preparation_request_json IS NULL AND preparation_job_id IS NULL
+  AND source_checkpoint_json IS NULL AND activation_request_json IS NULL AND activation_job_id IS NULL`;
+
 interface HandoffJournalRow {
+  unstarted?: number;
   handoff_id: string;
   session_id: string;
   role: 'source' | 'target';
@@ -661,15 +670,60 @@ async function prepareHandoffTarget(input: {
   return params;
 }
 
+// A missing reply is never proof that a transfer failed. Only a verified
+// terminal record may reopen a relinquished source. Commit both local state
+// changes together so a restart cannot strand it behind a terminal journal.
+function recordSourceTermination(record: HandoffRecord, ctx: MeshHandoffContext): void {
+  assertHandoffContext(ctx);
+  if (record.state !== 'cancelled' && record.state !== 'failed') return;
+  getDb().transaction(() => {
+    const owner = readSessionOwnership(record.sessionId);
+    if (
+      owner?.owner_enrollment_id !== record.sourceEnrollmentId ||
+      owner.generation !== record.sourceGeneration
+    )
+      return;
+    if (
+      owner.state === 'relinquished' &&
+      record.targetGeneration === null &&
+      record.cancelledFrom !== 'ownership-transferred' &&
+      record.cancelledFrom !== 'target-activating'
+    ) {
+      // A cancelled move does not increment the generation. A subsequent
+      // move can already have relinquished that same generation.
+      const latest = getDb()
+        .prepare(
+          `SELECT handoff_id FROM mesh_handoff_journal
+         WHERE session_id = ? AND role = 'source' AND
+           (backend_id IS NULL OR (backend_id = ? AND account_id = ? AND scope_epoch = ?))
+         ORDER BY rowid DESC LIMIT 1`,
+        )
+        .get(
+          record.sessionId,
+          ctx.scope?.backendId ?? null,
+          ctx.scope?.accountId ?? null,
+          ctx.scope?.datasetEpoch ?? null,
+        ) as { handoff_id: string } | undefined;
+      if (latest?.handoff_id === record.id)
+        writeSessionOwnership(
+          record.sessionId,
+          owner.generation,
+          owner.owner_enrollment_id,
+          'owned',
+        );
+    }
+    journalHandoffState(record.id, record.state);
+  })();
+}
+
 export type InitiateHandoffResult =
   { ok: true; handoff: HandoffRecord } | { ok: false; blockers: HandoffBlocker[] };
 
 /**
  * Source-side orchestration. Durable writes precede backend advances at
  * every step so a crash is reconstructable from the journal + ownership
- * rows, never from memory. Pre-transfer failure cancels and restores local
- * ownership; post-transfer failure marks the handoff failed and leaves the
- * target owning recovery.
+ * rows, never from memory. Restore the source only on confirmed pre-transfer
+ * cancellation. Leave ambiguous transfer attempts to durable recovery.
  */
 export function initiateHandoff(input: {
   sessionId: string;
@@ -679,10 +733,11 @@ export function initiateHandoff(input: {
   grantApproved?: boolean;
 }): Promise<InitiateHandoffResult> {
   const handoffId = input.handoffId ?? randomUUID();
-  if (activeHandoffIds.has(handoffId)) throw new Error(`handoff already active: ${handoffId}`);
-  activeHandoffIds.add(handoffId);
+  if (handoffInProgress(handoffId, input.sessionId))
+    throw new Error(`handoff already active: ${handoffId}`);
+  activeHandoffs.set(handoffId, input.sessionId);
   return initiateHandoffWithId({ ...input, handoffId }).finally(() => {
-    activeHandoffIds.delete(handoffId);
+    activeHandoffs.delete(handoffId);
   });
 }
 
@@ -809,6 +864,20 @@ async function initiateHandoffWithId(input: {
     );
   };
 
+  const matchesSource = (record: HandoffRecord): boolean => {
+    assertHandoffContext(ctx);
+    const owner = readSessionOwnership(input.sessionId);
+    return (
+      record.id === handoffId &&
+      record.sessionId === input.sessionId &&
+      record.sourceEnrollmentId === ctx.enrollmentId &&
+      record.targetEnrollmentId === input.targetEnrollmentId &&
+      record.sourceGeneration === generation &&
+      owner?.generation === generation &&
+      owner.owner_enrollment_id === ctx.enrollmentId
+    );
+  };
+  let activationRequest: JobCreateParams;
   try {
     // The backend remains at `requested` until the target has actually
     // materialised this workspace at its pinned commits.
@@ -887,7 +956,7 @@ async function initiateHandoffWithId(input: {
     assertCheckpointPins(checkpoint, sourcePins);
     journalSourceCheckpoint(handoffId, checkpoint);
     const activationRequestId = `handoff-start:${handoffId}`;
-    const activationRequest = await prepareStartSessionJob({
+    activationRequest = await prepareStartSessionJob({
       requestId: activationRequestId,
       workspaceId: sourceContext.workspaceId,
       targetEnrollmentId: input.targetEnrollmentId,
@@ -915,64 +984,76 @@ async function initiateHandoffWithId(input: {
       'source-relinquished-and-checkpointed',
       checkpoint,
     );
+    assertHandoffContext(ctx);
     journalHandoffState(handoffId, relinquished.handoff.state);
-
-    // Post-transfer failures from here on must not restore ownership.
-    const transferred = await advance(
-      'source-relinquished-and-checkpointed',
-      'ownership-transferred',
-    );
-    journalHandoffState(handoffId, transferred.handoff.state);
-    try {
-      assertHandoffContext(ctx);
-      const activationJob = await submitPreparedJob(activationRequest);
-      assertHandoffContext(ctx);
-      journalJobId(handoffId, 'activation', activationJob.id);
-      const preparationJobId = (
-        getDb()
-          .prepare('SELECT preparation_job_id FROM mesh_handoff_journal WHERE handoff_id = ?')
-          .get(handoffId) as { preparation_job_id: string | null } | undefined
-      )?.preparation_job_id;
-      if (preparationJobId !== undefined && preparationJobId !== null) {
-        adoptHandoffRemoteChat({
-          handoffId,
-          sourceSessionId: input.sessionId,
-          workspaceId: sourceContext.workspaceId,
-          targetEnrollmentId: input.targetEnrollmentId,
-          provider,
-          model,
-          permissionMode,
-          prepareJobId: preparationJobId,
-          activationJobId: activationJob.id,
-          activationRequestJson: JSON.stringify(activationRequest),
-          credentialChoice: authMode,
-        });
-      }
-    } catch {
-      // The exact request is already in the journal. Boot reconciliation
-      // replays it idempotently without restoring source ownership.
-    }
-    return { ok: true, handoff: transferred.handoff };
   } catch (error) {
-    // Pre-transfer: the source never relinquished on the backend — cancel
-    // the handoff and restore local ownership (proven-stopped resume under
-    // still-valid ownership, spec §11).
-    if (readSessionOwnership(input.sessionId)?.state === 'relinquished') {
-      const row = getDb()
-        .prepare('SELECT state FROM mesh_handoff_journal WHERE handoff_id = ?')
-        .get(handoffId) as { state: string } | undefined;
-      const preTransfer = row === undefined || row.state !== 'ownership-transferred';
-      if (preTransfer) {
-        writeSessionOwnership(input.sessionId, generation, ctx.enrollmentId, 'owned');
-      }
-    }
-    await handoffRpc<HandoffCancelResult>('handoff.cancel', {
-      handoffId,
-      reason: 'source-failed',
-    }).catch(() => undefined);
-    journalHandoffState(handoffId, 'cancelled');
+    // The transfer has not been attempted. Even here the cancel may race a
+    // disconnect or account change. Leave the journal open on ambiguity.
+    const cancelled = await handoffRpc<HandoffCancelResult>(
+      'handoff.cancel',
+      {
+        handoffId,
+        reason: 'source-failed',
+      },
+      ctx,
+    ).catch(() => null);
+    if (cancelled && matchesSource(cancelled.handoff))
+      recordSourceTermination(cancelled.handoff, ctx);
     throw error;
   }
+
+  // The ownership CAS may have committed even if the connection dropped.
+  // Read once on error only. Never send a blind cancellation across this boundary.
+  const transferred = await advance(
+    'source-relinquished-and-checkpointed',
+    'ownership-transferred',
+  ).catch(() => handoffRpc<HandoffGetResult>('handoff.get', { handoffId }, ctx).catch(() => null));
+  if (!transferred || !matchesSource(transferred.handoff)) {
+    throw new Error('Checking session ownership after an interrupted transfer.');
+  }
+  const record = transferred.handoff;
+  if (record.state === 'cancelled' || record.state === 'failed') {
+    recordSourceTermination(record, ctx);
+    throw new Error('The session transfer was interrupted.');
+  }
+  if (
+    record.targetGeneration !== generation + 1 ||
+    !['ownership-transferred', 'target-activating', 'completed'].includes(record.state) ||
+    readSessionOwnership(input.sessionId)?.state !== 'relinquished'
+  ) {
+    throw new Error('Checking session ownership after an interrupted transfer.');
+  }
+  journalHandoffState(handoffId, record.state);
+  try {
+    assertHandoffContext(ctx);
+    const activationJob = await submitPreparedJob(activationRequest);
+    assertHandoffContext(ctx);
+    journalJobId(handoffId, 'activation', activationJob.id);
+    const preparationJobId = (
+      getDb()
+        .prepare('SELECT preparation_job_id FROM mesh_handoff_journal WHERE handoff_id = ?')
+        .get(handoffId) as { preparation_job_id: string | null } | undefined
+    )?.preparation_job_id;
+    if (preparationJobId !== undefined && preparationJobId !== null) {
+      adoptHandoffRemoteChat({
+        handoffId,
+        sourceSessionId: input.sessionId,
+        workspaceId: sourceContext.workspaceId,
+        targetEnrollmentId: input.targetEnrollmentId,
+        provider,
+        model,
+        permissionMode,
+        prepareJobId: preparationJobId,
+        activationJobId: activationJob.id,
+        activationRequestJson: JSON.stringify(activationRequest),
+        credentialChoice: authMode,
+      });
+    }
+  } catch {
+    // The exact request is already in the journal. Boot reconciliation
+    // replays it idempotently without restoring source ownership.
+  }
+  return { ok: true, handoff: record };
 }
 
 // A failed first turn leaves the target in charge until the user retries from the
@@ -1029,7 +1110,7 @@ export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: stri
     getDb()
       .prepare(
         `SELECT 1 FROM mesh_handoff_journal j
-      WHERE j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ?
+      WHERE ${VISIBLE_HANDOFF}
       AND j.state NOT IN ('completed', 'cancelled', 'failed')
       AND ${ACTIVATION_OUTCOME} IS NOT 'retry' LIMIT 1`,
       )
@@ -1037,6 +1118,7 @@ export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: stri
         scope.backendId,
         scope.accountId,
         scope.datasetEpoch,
+        enrollmentId,
         UNKNOWN_TURN_FAILURE,
         UNREADABLE_TURN_FAILURE,
         enrollmentId,
@@ -1062,7 +1144,8 @@ export async function reconcileHandoffsOnBoot(
         ? `SELECT handoff_id, session_id, role, state FROM mesh_handoff_journal
            WHERE backend_id IS NULL AND account_id IS NULL AND scope_epoch IS NULL
              AND state NOT IN ('completed', 'cancelled', 'failed')`
-        : `SELECT handoff_id, session_id, role, state, backend_id, account_id, scope_epoch
+        : `SELECT handoff_id, session_id, role, state, backend_id, account_id, scope_epoch,
+                   (${UNSTARTED_SOURCE}) AS unstarted
            FROM mesh_handoff_journal j
            WHERE ${VISIBLE_HANDOFF}
              AND (j.state NOT IN ('completed', 'cancelled', 'failed')
@@ -1086,7 +1169,7 @@ export async function reconcileHandoffsOnBoot(
           ]),
     ) as HandoffJournalRow[];
   for (const row of rows) {
-    if (activeHandoffIds.has(row.handoff_id)) continue;
+    if (handoffInProgress(row.handoff_id, row.session_id)) continue;
     if (
       ctx.scope !== undefined &&
       row.backend_id !== null &&
@@ -1104,13 +1187,76 @@ export async function reconcileHandoffsOnBoot(
     )
       continue;
     let remote: HandoffRecord;
+    const empty = row.unstarted === 1 && ctx.scope && row.backend_id === ctx.scope.backendId;
+    const retireEmpty = (): boolean => {
+      assertHandoffContext(ctx);
+      if (!ctx.scope || !empty || handoffInProgress(row.handoff_id, row.session_id)) return false;
+      return (
+        getDb()
+          .prepare(
+            `UPDATE mesh_handoff_journal SET state = 'cancelled', updated_at = ?
+          WHERE handoff_id = ? AND session_id = ? AND backend_id = ? AND account_id = ?
+            AND scope_epoch = ? AND ${UNSTARTED_SOURCE}`,
+          )
+          .run(
+            new Date().toISOString(),
+            row.handoff_id,
+            row.session_id,
+            ctx.scope.backendId,
+            ctx.scope.accountId,
+            ctx.scope.datasetEpoch,
+          ).changes > 0
+      );
+    };
     try {
       remote = (
         await handoffRpc<HandoffGetResult>('handoff.get', { handoffId: row.handoff_id }, ctx)
       ).handoff;
       assertHandoffContext(ctx);
-    } catch {
-      continue; // Backend unreachable — leave local state as-is.
+    } catch (error) {
+      // A rejected create can leave only an empty local reservation. Never
+      // retire it on a transport error or infer ownership from a missing row.
+      if (
+        error instanceof BackendRpcError &&
+        error.code === 'not-found' &&
+        !error.retryable &&
+        error.details?.reason === 'handoff' &&
+        retireEmpty()
+      )
+        progressed = true;
+      continue;
+    }
+    // The create may have committed without delivering its reply. An empty,
+    // inactive reservation has no job to resume. Release only our own, with
+    // no ownership write, so the next move is not blocked by this request.
+    if (empty) {
+      const owner = readSessionOwnership(row.session_id);
+      const ours = (record: HandoffRecord) =>
+        record.id === row.handoff_id &&
+        record.sessionId === row.session_id &&
+        record.sourceEnrollmentId === ctx.enrollmentId &&
+        record.targetGeneration === null &&
+        (owner
+          ? owner.owner_enrollment_id === ctx.enrollmentId &&
+            owner.state === 'owned' &&
+            owner.generation === record.sourceGeneration
+          : record.sourceGeneration === 1);
+      if (!ours(remote) || handoffInProgress(row.handoff_id, row.session_id)) continue;
+      if (remote.state === 'requested') {
+        const cancelled = await handoffRpc<HandoffCancelResult>(
+          'handoff.cancel',
+          {
+            handoffId: row.handoff_id,
+            reason: 'source-failed',
+          },
+          ctx,
+        ).catch(() => null);
+        if (!cancelled || !ours(cancelled.handoff)) continue;
+        remote = cancelled.handoff;
+      }
+      if ((remote.state === 'cancelled' || remote.state === 'failed') && retireEmpty())
+        progressed = true;
+      continue;
     }
     const current = (record: HandoffRecord): boolean => {
       assertHandoffContext(ctx);
@@ -1125,14 +1271,18 @@ export async function reconcileHandoffsOnBoot(
         owner.generation === generation
       );
     };
-    if (!current(remote)) continue;
+    if (handoffInProgress(row.handoff_id, row.session_id) || !current(remote)) continue;
     if (
       row.backend_id === null &&
       ctx.scope &&
       !bindLegacyHandoff(remote, ctx.scope, ctx.enrollmentId)
     )
       continue;
-    if (remote.state !== row.state) progressed = true;
+    if (remote.state !== row.state || (row.backend_id === null && ctx.scope)) progressed = true;
+    if (row.role === 'source' && (remote.state === 'cancelled' || remote.state === 'failed')) {
+      recordSourceTermination(remote, ctx);
+      continue;
+    }
     journalHandoffState(row.handoff_id, remote.state);
     if (row.role !== 'source') continue;
     if (
@@ -1241,6 +1391,7 @@ export async function reconcileHandoffsOnBoot(
             );
             if (!current(checkpointed.handoff)) continue;
             journalHandoffState(row.handoff_id, checkpointed.handoff.state);
+            progressed = true;
           }
           remote = (
             await handoffRpc<HandoffAdvanceResult>(
@@ -1255,6 +1406,7 @@ export async function reconcileHandoffsOnBoot(
           ).handoff;
           if (!current(remote)) continue;
           journalHandoffState(row.handoff_id, remote.state);
+          progressed = true;
         } catch {
           continue;
         }
@@ -1262,13 +1414,11 @@ export async function reconcileHandoffsOnBoot(
         continue;
       }
     }
-    const transferred =
-      remote.targetGeneration !== null ||
-      remote.state === 'ownership-transferred' ||
-      remote.state === 'target-activating' ||
-      remote.state === 'completed';
-    const ownership = readSessionOwnership(row.session_id);
-    if (transferred) {
+    if (
+      remote.targetGeneration === remote.sourceGeneration + 1 &&
+      ['ownership-transferred', 'target-activating', 'completed'].includes(remote.state) &&
+      readSessionOwnership(row.session_id)?.state === 'relinquished'
+    ) {
       const activation = getDb()
         .prepare(
           `SELECT activation_request_json, activation_job_id, preparation_job_id,
@@ -1300,6 +1450,7 @@ export async function reconcileHandoffsOnBoot(
             if (!current(remote)) continue;
             activationJobId = job.id;
             journalJobId(row.handoff_id, 'activation', job.id);
+            progressed = true;
           }
           if (
             activationJobId !== null &&
@@ -1329,17 +1480,6 @@ export async function reconcileHandoffsOnBoot(
           // Keep the exact request for a later Ready reconciliation.
         }
       }
-    }
-    if (
-      !transferred &&
-      (remote.state === 'cancelled' || remote.state === 'failed') &&
-      ownership !== null &&
-      ownership.state === 'relinquished' &&
-      ownership.generation === remote.sourceGeneration &&
-      ownership.owner_enrollment_id === ctx.enrollmentId
-    ) {
-      // Proven-stopped source resumes under its still-valid generation.
-      writeSessionOwnership(row.session_id, ownership.generation, ctx.enrollmentId, 'owned');
     }
   }
   return progressed;

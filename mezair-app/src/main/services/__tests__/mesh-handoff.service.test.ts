@@ -135,6 +135,7 @@ import {
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
 } from '../mesh-handoff.service';
+import { BackendRpcError } from '../sync-backend-client.service';
 import { assertSessionTurnAllowed, writeSessionOwnership } from '../mesh-ownership.service';
 import {
   configureRemoteChatContext,
@@ -804,6 +805,9 @@ describe('initiateHandoff', () => {
     );
 
     const initiating = initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+    expect(() => initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).toThrow(
+      'handoff already active',
+    );
     await Promise.race([stopStarted.promise, initiating]);
     expect(stopSessionMock).toHaveBeenCalledTimes(1);
     const getsBefore = rpcCalls.filter((call) => call.operation === 'handoff.get').length;
@@ -912,6 +916,69 @@ describe('initiateHandoff', () => {
     rmSync(join(repoDir, '..'), { recursive: true, force: true });
   });
 
+  it.each(['online', 'offline', 'cancelled'] as const)(
+    'does not revive the source after losing a committed transfer reply (%s)',
+    async (mode) => {
+      const { repoDir } = makeRepoWithRemote('lost-reply');
+      try {
+        const { sessionId } = seedSession('lost-reply', repoDir);
+        installHandoffFake();
+        const handler = rpcHandler;
+        rpcHandler = (operation, params) => {
+          const result = handler(operation, params);
+          if (
+            operation === 'handoff.advance' &&
+            (params as { to: string }).to === 'ownership-transferred'
+          ) {
+            if (mode === 'cancelled') handler('handoff.cancel', params);
+            throw new Error('lost transfer reply');
+          }
+          if (operation === 'handoff.get' && mode === 'offline') throw new Error('offline');
+          return result;
+        };
+        const move = initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+        if (mode === 'online')
+          await expect(move).resolves.toMatchObject({
+            ok: true,
+            handoff: { state: 'ownership-transferred' },
+          });
+        else await expect(move).rejects.toThrow();
+        expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+        expect(rpcCalls.filter((call) => call.operation === 'handoff.cancel')).toHaveLength(0);
+        const starts = () =>
+          submitPreparedJobMock.mock.calls.filter(([job]) => job.kind === 'start-session');
+        expect(starts()).toHaveLength(mode === 'online' ? 1 : 0);
+        rpcHandler = handler;
+        await reconcileHandoffsOnBoot('timer');
+        await reconcileHandoffsOnBoot('timer');
+        expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+        expect(starts()).toHaveLength(mode === 'cancelled' ? 0 : 1);
+      } finally {
+        rmSync(join(repoDir, '..'), { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('waits for live cancellation evidence after a lost pre-transfer cancel reply', async () => {
+    const { repoDir } = makeRepoWithRemote('lost-cancel');
+    try {
+      const { sessionId } = seedSession('lost-cancel', repoDir);
+      installHandoffFake({ failAdvanceTo: 'source-quiescing' });
+      const handler = rpcHandler;
+      rpcHandler = (operation, params) => {
+        const result = handler(operation, params);
+        if (operation === 'handoff.cancel') throw new Error('lost cancel reply');
+        return result;
+      };
+      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow();
+      expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+      expect(await reconcileHandoffsOnBoot('timer')).toBe(true);
+      expect(() => assertSessionTurnAllowed(sessionId)).not.toThrow();
+    } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
+  });
+
   it('restores local ownership and cancels when a pre-transfer step fails', async () => {
     const { repoDir } = makeRepoWithRemote('prefail');
     const { sessionId } = seedSession('prefail', repoDir);
@@ -933,6 +1000,68 @@ describe('initiateHandoff', () => {
 });
 
 describe('reconcileHandoffsOnBoot', () => {
+  it('releases an unstarted move when its create committed but the reply was lost', async () => {
+    const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+    configureMeshHandoffContext(() => ({ ...CTX, scope }));
+    const { repoDir } = makeRepoWithRemote('lost-create');
+    try {
+      const { sessionId } = seedSession('lost-create', repoDir);
+      installHandoffFake();
+      const handler = rpcHandler;
+      rpcHandler = (operation, params) => {
+        const result = handler(operation, params);
+        if (operation === 'handoff.create') throw new Error('create reply lost');
+        return result;
+      };
+      await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
+        'create reply lost',
+      );
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
+      expect(await reconcileHandoffsOnBoot('timer')).toBe(true);
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+      expect(rpcCalls.map((call) => call.operation).slice(-3)).toEqual([
+        'handoff.create',
+        'handoff.get',
+        'handoff.cancel',
+      ]);
+      expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({
+        state: 'cancelled',
+      });
+      expect(db.prepare('SELECT * FROM mesh_session_ownership').get()).toBeUndefined();
+      expect(submitPreparedJobMock).not.toHaveBeenCalled();
+    } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
+  });
+
+  it('retires only a scoped, empty source reservation after a definitive missing handoff', async () => {
+    const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+    configureMeshHandoffContext(() => ({ ...CTX, scope }));
+    db.prepare(
+      `INSERT INTO mesh_handoff_journal
+      (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch)
+      VALUES ('not-created','session','source','requested','','',?,?,?)`,
+    ).run(scope.backendId, scope.accountId, scope.datasetEpoch);
+    for (const [retryable, reason] of [
+      [true, 'handoff'],
+      [false, 'other'],
+      [false, 'handoff'],
+    ] as const) {
+      rpcHandler = () => {
+        throw new BackendRpcError({ code: 'not-found', retryable, details: { reason } });
+      };
+      const definitive = !retryable && reason === 'handoff';
+      expect(await reconcileHandoffsOnBoot('timer')).toBe(definitive);
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(!definitive);
+    }
+    expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({
+      state: 'cancelled',
+    });
+    expect(db.prepare('SELECT * FROM mesh_session_ownership').get()).toBeUndefined();
+    await reconcileHandoffsOnBoot('timer');
+    expect(rpcCalls).toHaveLength(3);
+  });
+
   it('parks only the exact retryable activation, retaining reconnect and missing-card recovery', async () => {
     const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
     configureMeshHandoffContext(() => ({ ...CTX, scope }));
@@ -1085,11 +1214,44 @@ describe('reconcileHandoffsOnBoot', () => {
     },
   );
 
-  it('restores ownership when the backend shows a pre-transfer cancel', async () => {
-    configureMeshHandoffContext(() => ({
-      ...CTX,
-      scope: { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' },
-    }));
+  it('never restores an older move over a later transfer of the same generation', async () => {
+    const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+    configureMeshHandoffContext(() => ({ ...CTX, scope }));
+    writeSessionOwnership('session', 1, 'enr-1', 'relinquished');
+    const insert = db.prepare(`INSERT INTO mesh_handoff_journal
+      (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch)
+      VALUES (?,'session','source',?,'','',?,?,?)`);
+    for (const [id, state] of [
+      ['old', 'target-prepared-without-execution'],
+      ['new', 'source-relinquished-and-checkpointed'],
+    ])
+      insert.run(id, state, scope.backendId, scope.accountId, scope.datasetEpoch);
+    rpcHandler = (_, params) => {
+      if ((params as { handoffId: string }).handoffId === 'new')
+        throw new Error('transfer reply lost');
+      return {
+        handoff: {
+          id: 'old',
+          sessionId: 'session',
+          state: 'cancelled',
+          cancelledFrom: 'target-prepared-without-execution',
+          sourceEnrollmentId: 'enr-1',
+          targetEnrollmentId: 'enr-2',
+          sourceGeneration: 1,
+          targetGeneration: null,
+        },
+      };
+    };
+    await reconcileHandoffsOnBoot('timer');
+    expect(() => assertSessionTurnAllowed('session')).toThrow('session-relinquished');
+    expect(
+      db.prepare("SELECT state FROM mesh_handoff_journal WHERE handoff_id = 'old'").get(),
+    ).toEqual({ state: 'cancelled' });
+  });
+
+  it('retries a legacy pre-transfer cancellation after startup and socket reads fail', async () => {
+    const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+    configureMeshHandoffContext(() => ({ ...CTX, scope }));
     const { repoDir } = makeRepoWithRemote('reconcile');
     const { sessionId } = seedSession('reconcile', repoDir);
     writeSessionOwnership(sessionId, 1, 'enr-1', 'relinquished');
@@ -1098,6 +1260,15 @@ describe('reconcileHandoffsOnBoot', () => {
       `INSERT INTO mesh_handoff_journal (handoff_id, session_id, role, state, created_at, updated_at)
        VALUES ('ho-1', ?, 'source', 'source-quiescing', ?, ?)`,
     ).run(sessionId, now, now);
+
+    rpcHandler = () => {
+      throw new Error('unreachable');
+    };
+    await reconcileHandoffsOnBoot();
+    await reconcileHandoffsOnBoot();
+    expect(hasAutomaticHandoffRecovery(scope, 'foreign')).toBe(false);
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
+    expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
 
     rpcHandler = (op) =>
       op === 'handoff.get'
@@ -1118,7 +1289,8 @@ describe('reconcileHandoffsOnBoot', () => {
             },
           }
         : {};
-    await reconcileHandoffsOnBoot();
+    expect(await reconcileHandoffsOnBoot('timer')).toBe(true);
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
 
     const ownership = db
       .prepare('SELECT state FROM mesh_session_ownership WHERE session_id = ?')

@@ -103,41 +103,90 @@ async function checkAccountSwitch() {
   api.getDeviceSecurityStatus = async () => ({
     ...security,
     accountId,
-    configured: false,
+    configured: accountId === 'replace',
     canConfigure: true,
   });
-  const sample = 'synthetic-unsaved-code';
-  api.setupDeviceRecovery = async () => ({ recoveryCode: sample });
+  const reset = () => {
+    for (const listener of listeners)
+      listener({
+        live: false,
+        areas: ['devices', 'jobs', 'handoffs'],
+        reset: true,
+        ...(expired && { sessionExpired: true }),
+      });
+  };
   root.render(
     <MemoryRouter>
       <RecoveryProbe />
     </MemoryRouter>,
   );
-  await click('Continue and create recovery code');
-  const visible = () => document.body.textContent?.includes(sample);
-  await until(visible, 'Missing unsaved recovery code');
-  expired = true;
-  for (const listener of listeners)
-    listener({
-      live: false,
-      areas: ['devices', 'jobs', 'handoffs'],
-      reset: true,
-      sessionExpired: true,
-    });
-  await until(() => button('Sign in again'), 'Expected an expired session');
-  if (!visible() || !button('Sign in again')?.disabled)
-    throw new Error('Session expiry lost an unsaved code or allowed sign-in too early');
+  let deliverOld: (() => void) | undefined;
+  for (const mode of ['shown', 'create', 'replace', 'reject', 'switch', 'acknowledge']) {
+    const sample = 'synthetic-unsaved-code-' + mode;
+    let finishCode: (() => void) | undefined;
+    const issue = async () => {
+      if (mode !== 'shown')
+        await new Promise<void>((resolve) => {
+          finishCode = resolve;
+        });
+      if (mode === 'reject') throw new Error('Synthetic issuance failure');
+      return { recoveryCode: sample };
+    };
+    api.setupDeviceRecovery = api.replaceDeviceRecovery = issue;
+    accountId = mode;
+    expired = false;
+    reset();
+    await until(() => document.body.textContent?.includes('Account ' + mode), 'Expected ' + mode);
+    if (document.body.textContent?.includes('synthetic-unsaved-code-'))
+      throw new Error('A recovery code crossed accounts');
+    await click(mode === 'replace' ? 'Replace recovery code' : 'Continue and create recovery code');
+    const visible = () => document.body.textContent?.includes(sample);
+    await until(() => (mode === 'shown' ? visible() : finishCode), 'Missing ' + mode + ' request');
+    expired = true;
+    reset();
+    await until(() => button('Sign in again'), 'Expected an expired session');
+    if (!button('Sign in again')?.disabled)
+      throw new Error('Sign-in allowed before recovery code delivery during ' + mode);
+    if (mode === 'switch') {
+      deliverOld = finishCode;
+      continue;
+    }
+    deliverOld?.();
+    await new Promise(requestAnimationFrame);
+    if (document.body.textContent?.includes('synthetic-unsaved-code-switch'))
+      throw new Error('A late recovery code crossed accounts');
+    finishCode?.();
+    if (mode === 'reject') {
+      await until(
+        () => button('Sign in again')?.disabled === false,
+        'Failed issuance blocked sign-in',
+      );
+      continue;
+    }
+    await until(visible, 'Session expiry lost the ' + mode + ' recovery code');
+    if (!button('Sign in again')?.disabled)
+      throw new Error('Sign-in allowed before saving the ' + mode + ' recovery code');
+    if (mode === 'acknowledge') {
+      const label = [...document.querySelectorAll('label')].find((el) =>
+        el.textContent?.includes('I saved this recovery code'),
+      );
+      label?.querySelector('input')?.click();
+      await click('Done');
+      await until(
+        () => !visible() && button('Sign in again')?.disabled === false,
+        'Saving did not release sign-in',
+      );
+    }
+  }
   accountId = 'different';
   expired = false;
-  for (const listener of listeners)
-    listener({ live: false, areas: ['devices', 'jobs', 'handoffs'], reset: true });
+  reset();
   await until(
-    () =>
-      document.body.textContent?.includes('Account different') &&
-      button('Continue and create recovery code'),
+    () => document.body.textContent?.includes('Account different'),
     'Expected the next account',
   );
-  if (visible()) throw new Error('A recovery code crossed accounts');
+  if (document.body.textContent?.includes('synthetic-unsaved-code-'))
+    throw new Error('A recovery code crossed accounts');
 }
 
 Object.assign(window, {

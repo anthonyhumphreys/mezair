@@ -480,6 +480,92 @@ describe('device security runtime integration', () => {
     }
   });
 
+  it.each(['timer', 'ready'] as const)(
+    'repairs a pre-scope handoff on %s and wakes ownership views',
+    async (pass) => {
+      vi.useFakeTimers();
+      const factory = fakeSocketFactory();
+      const observed: string[] = [];
+      const stop = onMeshViewsChanged((change) => observed.push(...change.areas));
+      let available = false;
+      let reads = 0;
+      try {
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: factory.createSocket,
+          meshRead(operation, _, enrollment) {
+            if (operation !== 'handoff.get') return;
+            reads++;
+            if (!available) throw new Error('offline');
+            if (pass === 'timer')
+              factory.sockets[0]!.emit(
+                'message',
+                JSON.stringify({
+                  type: 'mesh.views-changed',
+                  version: 1,
+                  id: 'wake',
+                  streamId: 'legacy',
+                  revision: 2,
+                  areas: ['handoffs'],
+                }),
+              );
+            return {
+              handoff: {
+                id: 'legacy',
+                sessionId: 'session',
+                state: 'cancelled',
+                cancelledFrom: 'source-quiescing',
+                sourceEnrollmentId: enrollment,
+                targetEnrollmentId: 'peer',
+                sourceGeneration: 1,
+                targetGeneration: null,
+                checkpoint: null,
+              },
+            };
+          },
+        });
+        vi.stubGlobal('fetch', backend.fetchFn);
+        db.prepare(
+          `INSERT INTO mesh_session_ownership(session_id,generation,owner_enrollment_id,state,updated_at)
+        VALUES ('session',1,?,'relinquished','')`,
+        ).run(enrollmentId);
+        db.prepare(
+          `INSERT INTO mesh_handoff_journal(handoff_id,session_id,role,state,created_at,updated_at)
+        VALUES ('legacy','session','source','source-quiescing','','')`,
+        ).run();
+        available = pass === 'ready';
+        observed.length = 0;
+        factory.sockets[0]!.emit(
+          'message',
+          JSON.stringify({
+            type: 'hello',
+            version: 1,
+            id: 'h',
+            enrollmentId,
+            meshViews: { streamId: 'legacy', revision: 1 },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(500);
+        expect(reads).toBe(1);
+        if (pass === 'timer') {
+          available = true;
+          observed.length = 0;
+          await vi.advanceTimersByTimeAsync(36_000);
+          expect(reads).toBe(2);
+        }
+        expect(db.prepare('SELECT state FROM mesh_session_ownership').get()).toEqual({
+          state: 'owned',
+        });
+        expect(observed.filter((area) => area === 'handoffs')).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(100_000);
+        expect(reads).toBe(pass === 'timer' ? 2 : 1);
+      } finally {
+        stop();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('backs off an unchanged activation and returns to a prompt check on a handoff hint', async () => {
     vi.useFakeTimers();
     const factory = fakeSocketFactory();

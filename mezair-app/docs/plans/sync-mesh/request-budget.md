@@ -50,9 +50,10 @@ durable stream and revision cover device, job and handoff changes. A gap
 triggers fresh visible snapshots. A successful routine session replacement
 at the same revision leaves unchanged views alone. Old servers, disconnection
 and failed refreshes retain fallback reads. Respect server retry delays.
-Clear display state on lock or identity change. Session expiry alone must
-leave an unsaved recovery code visible. Dispatch, approvals, trust,
-ownership and lease fencing always use live checks.
+Clear display state on lock or identity change. On expiry of the same
+session, keep the recovery panel open from the moment the user requests a
+new or replacement code until they save it or issuance fails. Dispatch,
+approvals, trust, ownership and lease fencing always use live checks.
 
 Opening the destination picker or switching back to a stale view rechecks
 the data. A closed picker in local chat needs no recurring remote roster
@@ -65,6 +66,13 @@ pass backs off from 25–35 seconds to at most 15 minutes. A change hint or
 local retry brings the next check forward. Repeated hints never postpone a
 pending check. Local preparation and sign-in events wake the move prompt
 even when the server has no hint support.
+
+Startup and timer recovery use the same enrollment check for old journals.
+A missing create can retire an empty reservation without changing ownership.
+If the transfer reply is lost, read the handoff once. While the result is
+unknown the source continues to reject turns. Only a confirmed pre-transfer
+cancellation or failure for the same session, enrollment and generation
+allows it to resume. Lost replies add no requests to a successful transfer.
 
 After an actual worker disconnect, schedule one shared roster check when
 the lease can have expired. A replacement socket within two seconds of a

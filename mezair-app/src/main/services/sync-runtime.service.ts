@@ -488,6 +488,7 @@ export function onMeshCredentialStorageChanged(): void {
 
 function advanceRuntimeGeneration(reason?: 'session-expired'): number {
   runtimeGeneration += 1;
+  handoffReconciliationInFlight = null;
   legacyHandoffBatchUntil = 0;
   hostedRefreshInFlight = null;
   retireDeferredSyncWork();
@@ -5064,6 +5065,14 @@ export async function getSessionMeshState(sessionId: string): Promise<SessionMes
   });
   assertSecurityScope(fence);
   if (syncCredentialIssue() || sessionExpired) throw new Error('The Mesh session is unavailable.');
+  // A failed create can leave an empty reservation with no server record.
+  // Don't poll it indefinitely. A relinquished owner always fails closed.
+  if (
+    state.handoff === 'unavailable' &&
+    state.ownership?.state !== 'relinquished' &&
+    snapshot().state === 'cancelled'
+  )
+    return { ...state, handoff: null };
   const handoff = state.handoff;
   const activationOutcome =
     handoff &&
@@ -6287,10 +6296,19 @@ function teardownLiveChannel(): void {
 let handoffReconciliationInFlight: Promise<boolean> | null = null;
 function reconcileHandoffsWhenReady(reason: 'ready' | 'timer' = 'ready'): Promise<boolean> {
   if (handoffReconciliationInFlight !== null) return handoffReconciliationInFlight;
-  handoffReconciliationInFlight = reconcileHandoffsOnBoot(reason).finally(() => {
-    handoffReconciliationInFlight = null;
-  });
-  return handoffReconciliationInFlight;
+  const generation = runtimeGeneration;
+  const pass = reconcileHandoffsOnBoot(reason)
+    .then((progressed) => {
+      // A hint can supersede a timer while the read is pending. Ownership may
+      // still have changed after the view last read its local mirror.
+      if (progressed && generation === runtimeGeneration) meshViews.invalidate(['handoffs']);
+      return progressed;
+    })
+    .finally(() => {
+      if (handoffReconciliationInFlight === pass) handoffReconciliationInFlight = null;
+    });
+  handoffReconciliationInFlight = pass;
+  return pass;
 }
 
 let handoffRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -6324,7 +6342,6 @@ function startHandoffRecovery(changed = false): void {
       .then((progressed) => {
         if (generation !== handoffRecoveryGeneration) return;
         idleHandoffPasses = progressed ? 0 : Math.min(6, idleHandoffPasses + 1);
-        if (progressed) meshViews.invalidate(['handoffs']);
         startHandoffRecovery();
       });
   }, delay);

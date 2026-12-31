@@ -484,7 +484,17 @@ export function SyncConnectionSetup({
     !identityReviewRequired &&
     !setup.statusLoading &&
     !setup.isBusy &&
-    (hostedOrLocal || setup.authModes.includes('oidc-pkce') || setup.authModes.includes('workos-device'));
+    (hostedOrLocal ||
+      setup.authModes.includes('oidc-pkce') ||
+      setup.authModes.includes('workos-device'));
+  // Batch updates can replace the account in a single render. An unsaved
+  // recovery code belongs only to its original account and enrollment.
+  const securityKey = JSON.stringify([
+    setup.status?.backendId,
+    runtime?.auth.accountId,
+    runtime?.auth.enrollmentId,
+    runtime?.datasetEpoch,
+  ]);
   const showSecurity =
     setup.signedIn &&
     setup.credentialStorage.isReady &&
@@ -910,6 +920,7 @@ export function SyncConnectionSetup({
           )}
           {securityCompact ? (
             <DeviceSecurityPanel
+              key={securityKey}
               onRefresh={setup.refresh}
               onError={handleSecurityError}
               onRecoveryCodePending={setup.setRecoveryCodePending}
@@ -930,6 +941,7 @@ export function SyncConnectionSetup({
                 Device security, recovery, and new-device access
               </summary>
               <DeviceSecurityPanel
+                key={securityKey}
                 onRefresh={setup.refresh}
                 onError={handleSecurityError}
                 onRecoveryCodePending={setup.setRecoveryCodePending}

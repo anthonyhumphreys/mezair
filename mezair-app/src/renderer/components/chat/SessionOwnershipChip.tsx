@@ -133,9 +133,9 @@ function SessionOwnership({
         if (!row || value.activationOutcome === 'retry' || HANDOFF_TERMINAL.has(row.state))
           return null;
         if (value.activationOutcome) return 15 * 60_000;
-        // Sign-in can still change locally during preparation. Later phases
-        // already emit live hints and can span an entire provider turn.
-        return live && row.state !== 'requested' ? 30_000 : 1_500;
+        // Preparation and sign-in changes wake us locally, even without a
+        // socket. Keep the short fallback for older coordinators.
+        return live ? 30_000 : 1_500;
       },
     });
     const roster = watchMeshView({

@@ -256,14 +256,21 @@ export function useSyncMeshSetup({
       liveViews.current = change.live;
       if (!change.reset) return;
       invalidate();
-      setRuntime(null);
-      setStatus(null);
+      // Keep the existing security panel mounted while the same account
+      // saves its one-time recovery code. Lock, sign-out and account changes
+      // must still remove it and discard any previous account's code.
+      if (change.sessionExpired) {
+        setRuntime((previous) => previous && { ...previous, sessionExpired: true });
+      } else {
+        setRuntime(null);
+        setStatus(null);
+        setRecoveryCodePending(false);
+      }
       setSecurity(null);
       setDevices([]);
       setConflicts([]);
       setAdoptionPreview([]);
       setAdoptionPreviewAvailable(false);
-      setRecoveryCodePending(false);
       setDiscovery(null);
       setError(null);
       pending = true;

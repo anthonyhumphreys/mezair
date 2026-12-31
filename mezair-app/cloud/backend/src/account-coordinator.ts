@@ -1212,6 +1212,7 @@ export class AccountCoordinator extends DurableObject<Env> {
   private viewCursor?: MeshViewCursor;
   private readonly changedViews = new Set<MeshViewArea>();
   private workerDisconnected = false;
+  private readonly workerRotations = new Map<string, ReturnType<typeof setTimeout>>();
   /** MESH-03: per-account socket-ingest rate window (in-memory burst cap). */
   private socketWindow = { start: 0, messages: 0, bytes: 0 };
 
@@ -1735,7 +1736,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     }
   }
 
-  private noteWorkerDisconnect(ws: WebSocket): void {
+  private noteWorkerDisconnect(ws: WebSocket, rotating = false): void {
     if (this.env.MEZAIR_MESH_VIEW_HINTS === 'false') return;
     const peer: unknown = ws.deserializeAttachment();
     if (!isSocketAttachment(peer)) return;
@@ -1749,6 +1750,34 @@ export class AccountCoordinator extends DurableObject<Env> {
       })
     )
       return;
+    const enrollmentId = peer.enrollmentId;
+    if (rotating && isLeaseLive(worker, Date.now())) {
+      // Closing for reauthentication is only an intention. A successful hello
+      // cancels this short grace period without advancing the view cursor.
+      if (!this.workerRotations.has(enrollmentId)) {
+        this.workerRotations.set(
+          enrollmentId,
+          setTimeout(() => {
+            this.workerRotations.delete(enrollmentId);
+            this.signalWorkerLoss(enrollmentId);
+          }, 2_000),
+        );
+      }
+      return;
+    }
+    this.cancelWorkerRotation(enrollmentId);
+    this.signalWorkerLoss(enrollmentId, worker);
+  }
+
+  private cancelWorkerRotation(enrollmentId: string): void {
+    const pending = this.workerRotations.get(enrollmentId);
+    if (pending === undefined) return;
+    clearTimeout(pending);
+    this.workerRotations.delete(enrollmentId);
+  }
+
+  private signalWorkerLoss(enrollmentId: string, worker = this.readWorker(enrollmentId)): void {
+    if (!worker || worker.revoked_at !== null || !worker.incarnation) return;
     this.viewsChanged('devices');
     // Leave lease expiry to the worker protocol. A single client-side timer
     // catches the later availability transition without a new object alarm.
@@ -1763,7 +1792,7 @@ export class AccountCoordinator extends DurableObject<Env> {
     _wasClean: boolean,
   ): Promise<void> {
     this.deliveries.delete(ws);
-    if (reason !== 'credential rotation') this.noteWorkerDisconnect(ws);
+    this.noteWorkerDisconnect(ws, reason === 'credential rotation');
     // An abnormal close can report a reserved code that cannot go on the wire.
     if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
       ws.close(code, reason);
@@ -2201,6 +2230,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         : {}),
     };
     pair[1].send(JSON.stringify(hello));
+    this.cancelWorkerRotation(auth.enrollmentId);
     return new Response(null, {
       status: 101,
       webSocket: pair[0],
@@ -7698,6 +7728,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       let rows: ApprovalRow[];
       let jobState: JobState | undefined;
       let activeAttempt: ExecutionAttempt | null | undefined;
+      let workerLeaseExpiresAt: string | undefined;
       if (selector.approvalId !== undefined) {
         const row = this.readApproval(selector.approvalId);
         if (row === null || row.account_id !== auth.accountId) {
@@ -7743,10 +7774,12 @@ export class AccountCoordinator extends DurableObject<Env> {
             worker.account_id === auth.accountId &&
             worker.revoked_at === null &&
             worker.incarnation === attempt.worker_incarnation &&
+            worker.lease_expires_at !== null &&
             isLeaseLive(worker, now) &&
             parseStoredDevicePolicy(worker.policy).worker.allowJobs
           ) {
             activeAttempt = this.attemptView(attempt, current, true);
+            workerLeaseExpiresAt = new Date(worker.lease_expires_at).toISOString();
           }
         }
         rows = this.ctx.storage.sql
@@ -7760,7 +7793,7 @@ export class AccountCoordinator extends DurableObject<Env> {
         .filter((row) => row.account_id === auth.accountId)
         .map((row) => this.approvalView(this.expireApprovalIfDue(row, now)));
       this.bumpCounter('approval_gets', 1);
-      return { approvals, jobState, activeAttempt };
+      return { approvals, jobState, activeAttempt, workerLeaseExpiresAt };
     });
     return rpcSuccessResponse(requestId, result);
   }

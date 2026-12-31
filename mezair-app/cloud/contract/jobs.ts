@@ -610,6 +610,8 @@ export interface ApprovalGetResult {
   jobState?: JobState;
   /** Current grant authority for the owning worker. Null denies a stale attempt. */
   activeAttempt?: ExecutionAttempt | null;
+  /** Check on receipt too. The worker lease can expire before its attempt. */
+  workerLeaseExpiresAt?: string;
   approvals: ApprovalRecord[];
 }
 

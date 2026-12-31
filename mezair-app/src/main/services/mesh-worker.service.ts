@@ -135,6 +135,7 @@ import type {
   DevicePolicy,
   WorkerCapabilities,
   WorkerConnectResult,
+  WorkerDescribeResult,
 } from '../../../cloud/contract/workers.js';
 import type {
   ApprovalDecision,
@@ -1924,10 +1925,23 @@ async function requestAndAwaitApproval(
               // in a fresh job read is ordered by fence and must still be ours.
               let active = result.activeAttempt;
               let state = result.jobState;
+              let workerLease = result.workerLeaseExpiresAt;
               if (active === undefined) {
-                const latest = await meshRpc<JobGetResult>('job.get', { jobId: job.id });
+                // The attempt may outlive the worker. Neither read renews a lease.
+                const [latest, worker] = await Promise.all([
+                  meshRpc<JobGetResult>('job.get', { jobId: job.id }),
+                  meshRpc<WorkerDescribeResult>('worker.describe', {}),
+                ]);
                 active = latest.attempts?.at(-1) ?? null;
                 state = latest.job.id === job.id ? latest.job.state : undefined;
+                if (
+                  worker.available === true &&
+                  worker.enrollmentId === ctx?.enrollmentId &&
+                  worker.workerIncarnation === attempt.workerIncarnation &&
+                  worker.policy?.worker?.allowJobs === true
+                )
+                  workerLease = worker.leaseExpiresAt ?? undefined;
+                else workerLease = undefined;
               }
               if (
                 !current() ||
@@ -1940,6 +1954,8 @@ async function requestAndAwaitApproval(
                 active.fence !== attempt.fence ||
                 active.workerIncarnation !== attempt.workerIncarnation ||
                 !['claimed', 'preparing', 'running'].includes(active.state) ||
+                !workerLease ||
+                !(Date.parse(workerLease) > Date.now()) ||
                 !(Date.parse(active.leaseExpiresAt) > Date.now())
               ) {
                 if (current())
@@ -1964,6 +1980,7 @@ async function requestAndAwaitApproval(
         if (!requestSeen && !justSent && !isCancelRequested(attempt.id)) sendRequest();
       } catch (error) {
         if (!current()) return 'denied';
+        if (error instanceof BackendRpcError && error.code === 'forbidden') return 'denied';
         journalRetry('approval-poll-retry', error);
       }
       await wake.ready;

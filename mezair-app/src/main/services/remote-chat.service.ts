@@ -1,4 +1,9 @@
-import { openAttemptResult, remoteFailure, UNKNOWN_TURN_FAILURE } from './mesh-attempt-result.js';
+import {
+  openAttemptResult,
+  remoteFailure,
+  UNKNOWN_TURN_FAILURE,
+  UNREADABLE_TURN_FAILURE,
+} from './mesh-attempt-result.js';
 import { downloadCloudPatch } from './mesh-artifact.service.js';
 import type { CloudPatchRequest, CloudTurnReview } from '../../shared/remote-chat.js';
 import { verifyCustomerWorker } from './cloud-worker-access.service.js';
@@ -1203,6 +1208,7 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
   const retryHandoffFromCheckpoint = chat.state === 'failed' && chat.handoffId !== undefined;
   if (retryHandoffFromCheckpoint) {
     const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
+    if (active?.error === UNREADABLE_TURN_FAILURE) throw new Error(UNREADABLE_TURN_FAILURE);
     if (active?.unknownOutcome || active?.error === UNKNOWN_TURN_FAILURE)
       throw new Error(UNKNOWN_TURN_FAILURE);
   }
@@ -1633,8 +1639,8 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
     }
     if (typeof record?.['assistantOutput'] !== 'string') {
       chat.state = turn.state = 'failed';
-      chat.error = turn.error =
-        'The worker finished, but this device could not open the encrypted reply. Check Sync and the remote workspace before repeating the task.';
+      turn.unknownOutcome = true;
+      chat.error = turn.error = UNREADABLE_TURN_FAILURE;
       return;
     }
     turn.response = record['assistantOutput'];

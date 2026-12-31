@@ -533,19 +533,29 @@ describe('device security runtime integration', () => {
       expect(calls()).toBeGreaterThanOrEqual(7);
       expect(calls()).toBeLessThanOrEqual(9);
       const count = calls();
-      factory.sockets.at(-1)!.emit(
-        'message',
-        JSON.stringify({
-          type: 'mesh.views-changed',
-          version: 1,
-          id: 'wake',
-          streamId: 'idle',
-          revision: 8,
-          areas: ['handoffs'],
-        }),
-      );
-      await vi.advanceTimersByTimeAsync(36_000);
+      const hint = (revision: number) =>
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'mesh.views-changed',
+            version: 1,
+            id: 'wake',
+            streamId: 'idle',
+            revision,
+            areas: ['handoffs'],
+          }),
+        );
+      hint(8);
+      await vi.advanceTimersByTimeAsync(20_000);
+      hint(9);
+      await vi.advanceTimersByTimeAsync(16_000);
       expect(calls()).toBe(count + 1);
+      for (let revision = 10; revision < 16; revision++) {
+        hint(revision);
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+      expect(calls()).toBeGreaterThanOrEqual(count + 3);
+      expect(calls()).toBeLessThanOrEqual(count + 5);
     } finally {
       vi.unstubAllGlobals();
       vi.useRealTimers();
@@ -2677,12 +2687,18 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
     const first = await signInWithBrowser();
+    const changed = vi.fn();
+    const stopViews = onMeshViewsChanged(changed);
     backend.sessions.delete(first.enrollmentId!);
     enableSync();
     const scope = activeSyncScope()!;
     const queued = listOutboxRows(scope);
     expect(queued.length).toBeGreaterThan(0);
     await vi.waitFor(() => expect(getRuntimeStatus().sessionExpired).toBe(true));
+    stopViews();
+    expect(changed).toHaveBeenCalledWith(
+      expect.objectContaining({ reset: true, sessionExpired: true }),
+    );
     expect(listOutboxRows(scope)).toEqual(queued);
     expect(openExternal).toHaveBeenCalledTimes(1);
     const recovered = await signInWithBrowser();

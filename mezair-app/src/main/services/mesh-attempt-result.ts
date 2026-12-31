@@ -23,6 +23,9 @@ export function openAttemptResult(
 export const UNKNOWN_TURN_FAILURE =
   'The worker stopped reporting. Check the remote workspace before repeating this task.';
 
+export const UNREADABLE_TURN_FAILURE =
+  'The worker finished, but this device could not open the encrypted reply. Check Sync and the remote workspace before repeating the task.';
+
 // Never interpolate worker logs or coordinator text. Paths, prompts and
 // provider diagnostics can be embedded in either, including legacy reports.
 export function remoteFailure(

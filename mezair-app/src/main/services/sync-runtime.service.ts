@@ -273,6 +273,8 @@ import {
   handoffSignInAttempt,
   hasAutomaticHandoffRecovery,
   handoffActivationOutcome,
+  VISIBLE_HANDOFF,
+  bindLegacyHandoff,
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
   type InitiateHandoffResult,
@@ -484,12 +486,12 @@ export function onMeshCredentialStorageChanged(): void {
   else meshViews.invalidate(['devices', 'jobs', 'handoffs']);
 }
 
-function advanceRuntimeGeneration(): number {
+function advanceRuntimeGeneration(reason?: 'session-expired'): number {
   runtimeGeneration += 1;
   legacyHandoffBatchUntil = 0;
   hostedRefreshInFlight = null;
   retireDeferredSyncWork();
-  meshViews.reset();
+  meshViews.reset(reason);
   return runtimeGeneration;
 }
 interface BrowserSignInAttempt {
@@ -768,6 +770,7 @@ export function startSyncRuntime(): void {
       accessToken: token,
       enrollmentId: fields.enrollmentId,
       ...(scope === null ? {} : { scope }),
+      onPreparationChanged: () => meshViews.invalidate(['handoffs']),
     };
   });
   configureRemoteChatContext(() => {
@@ -4908,54 +4911,10 @@ export function observeAttemptActivity(
   return observeAttempt(attemptId, listener, replayOnly);
 }
 
-// Pre-scope journals can be considered only on their original local enrollment.
-// Live participant, session and ownership evidence must agree before we adopt one.
-const VISIBLE_HANDOFF = `((j.backend_id = ? AND j.account_id = ? AND j.scope_epoch = ?)
-  OR (j.backend_id IS NULL AND j.account_id IS NULL AND j.scope_epoch IS NULL
-      AND j.source_checkpoint_json IS NULL AND j.activation_request_json IS NULL
-      AND EXISTS (SELECT 1 FROM mesh_session_ownership o
-        WHERE o.session_id = j.session_id AND o.owner_enrollment_id = ?)))`;
-
 interface JournalCandidate {
   handoff_id: string;
   legacy: number;
   state: string;
-}
-
-function bindLegacySummary(row: HandoffSummary, fence: ReturnType<typeof securityScope>): boolean {
-  assertSecurityScope(fence);
-  const source = row.sourceEnrollmentId === fence.enrollmentId;
-  if (!source && row.targetEnrollmentId !== fence.enrollmentId) return false;
-  const generation = source ? row.sourceGeneration : row.targetGeneration;
-  const { backendId, accountId, datasetEpoch } = fence.scope;
-  const changed = getDb()
-    .prepare(
-      `UPDATE mesh_handoff_journal SET backend_id = ?, account_id = ?, scope_epoch = ?
-    WHERE handoff_id = ? AND session_id = ? AND role = ?
-      AND backend_id IS NULL AND account_id IS NULL AND scope_epoch IS NULL
-      AND source_checkpoint_json IS NULL AND activation_request_json IS NULL
-      AND EXISTS (SELECT 1 FROM mesh_session_ownership o
-        WHERE o.session_id = mesh_handoff_journal.session_id
-          AND o.owner_enrollment_id = ? AND o.generation = ?)`,
-    )
-    .run(
-      backendId,
-      accountId,
-      datasetEpoch,
-      row.id,
-      row.sessionId,
-      source ? 'source' : 'target',
-      fence.enrollmentId,
-      generation,
-    );
-  if (changed.changes > 0) return true;
-  // A concurrent history page and ownership chip can verify the same row.
-  return !!getDb()
-    .prepare(
-      `SELECT 1 FROM mesh_handoff_journal WHERE handoff_id = ?
-    AND session_id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?`,
-    )
-    .get(row.id, row.sessionId, backendId, accountId, datasetEpoch);
 }
 
 /** Ask a legacy backend only for the requested page, and never forward its checkpoint to the UI. */
@@ -4969,7 +4928,10 @@ async function readHandoffSummaries(
   const ids = [...candidates.keys()];
   const visible = (row: HandoffSummary) => {
     const candidate = candidates.get(row.id);
-    return candidate && (!candidate.legacy || bindLegacySummary(row, fence));
+    if (!candidate) return false;
+    if (!candidate.legacy) return true;
+    assertSecurityScope(fence);
+    return bindLegacyHandoff(row, fence.scope, fence.enrollmentId);
   };
   if (performance.now() >= legacyHandoffBatchUntil) {
     try {
@@ -5152,7 +5114,7 @@ function setSessionExpired(expired: boolean): void {
 function pauseForSignIn(): void {
   if (sessionExpired) return;
   setSessionExpired(true);
-  advanceRuntimeGeneration();
+  advanceRuntimeGeneration('session-expired');
   stopPolling();
   clearSessionRefresh();
   if (oneShot) return;
@@ -6333,12 +6295,25 @@ function reconcileHandoffsWhenReady(reason: 'ready' | 'timer' = 'ready'): Promis
 
 let handoffRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
 let idleHandoffPasses = 0;
+let handoffRecoveryDue = 0;
 let handoffRecoveryGeneration = 0;
 function startHandoffRecovery(changed = false): void {
-  if (changed) stopHandoffRecovery();
-  if (handoffRecoveryTimer !== null || !hasPendingHandoffRecovery()) return;
+  if (!changed && handoffRecoveryTimer !== null) return;
+  const delay = Math.min(
+    15 * 60_000,
+    boundedFallbackDelay() * 2 ** (changed ? 0 : idleHandoffPasses),
+  );
+  const due = performance.now() + delay;
+  // Hints can wake a backed-off transfer, but a busy account must never keep
+  // moving the first pending check later.
+  if (changed) {
+    idleHandoffPasses = 0;
+    if (handoffRecoveryTimer !== null && handoffRecoveryDue <= due) return;
+    stopHandoffRecovery();
+  }
+  if (!hasPendingHandoffRecovery()) return;
   const generation = handoffRecoveryGeneration;
-  const delay = Math.min(15 * 60_000, boundedFallbackDelay() * 2 ** idleHandoffPasses);
+  handoffRecoveryDue = due;
   handoffRecoveryTimer = setTimeout(() => {
     handoffRecoveryTimer = null;
     void reconcileHandoffsWhenReady('timer')

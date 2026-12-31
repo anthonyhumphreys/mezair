@@ -1166,6 +1166,16 @@ describe('remote approval wait (SESSION-02)', () => {
     configureMeshWorkerContext(() => LIVE_CTX);
   });
 
+  function workerSnapshot() {
+    return {
+      enrollmentId: LIVE_CTX.enrollmentId,
+      workerIncarnation: 'inc-1',
+      available: true,
+      policy: { worker: { allowJobs: true } },
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+  }
+
   function approvalSnapshot(state = 'running') {
     return {
       job: { id: 'job-approval', state },
@@ -1180,18 +1190,34 @@ describe('remote approval wait (SESSION-02)', () => {
     'replaced',
     'legacy-cancelled',
     'legacy-replaced',
+    'worker-expired',
+    'legacy-worker-expired',
+    'legacy-worker-unavailable',
+    'legacy-worker-denied',
+    'legacy-worker-replaced',
+    'legacy-worker-foreign',
   ])('rejects an approved row once the attempt is %s', async (reason) => {
     insertAttempt();
     const state = reason.replace('legacy-', '');
     const snapshot = approvalSnapshot(state.startsWith('cancel') ? state : 'running');
     const attempt = snapshot.attempts[0]!;
-    if (reason.endsWith('replaced')) attempt.workerIncarnation = 'other-worker';
+    if (state === 'replaced') attempt.workerIncarnation = 'other-worker';
+    const worker = workerSnapshot();
+    if (state === 'worker-expired') worker.leaseExpiresAt = new Date(0).toISOString();
+    if (state === 'worker-denied') worker.policy.worker.allowJobs = false;
+    if (state === 'worker-unavailable') worker.available = false;
+    if (state === 'worker-replaced') worker.workerIncarnation = 'later-incarnation';
+    if (state === 'worker-foreign') worker.enrollmentId = 'other';
     if (reason === 'expired') attempt.leaseExpiresAt = new Date(0).toISOString();
     const legacy = reason.startsWith('legacy-');
     rpcHandler = (op) =>
       op === 'approval.get'
         ? {
-            ...(!legacy && { jobState: snapshot.job.state, activeAttempt: attempt }),
+            ...(!legacy && {
+              jobState: snapshot.job.state,
+              activeAttempt: attempt,
+              workerLeaseExpiresAt: worker.leaseExpiresAt,
+            }),
             approvals: [
               {
                 id: 'ap-late',
@@ -1203,7 +1229,9 @@ describe('remote approval wait (SESSION-02)', () => {
               },
             ],
           }
-        : snapshot;
+        : op === 'worker.describe'
+          ? worker
+          : snapshot;
     await expect(
       requestApprovalForTests(
         makeJob('job-approval'),
@@ -1236,6 +1264,7 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
+      if (op === 'worker.describe') return workerSnapshot();
       if (op === 'job.get') return approvalSnapshot();
       return {};
     };
@@ -1247,6 +1276,7 @@ describe('remote approval wait (SESSION-02)', () => {
       500,
     );
     expect(decision).toBe('approved');
+    expect(rpcCalls.filter((call) => call.operation === 'worker.describe')).toHaveLength(1);
     const control = sentFrames.find((f) => (f as { streamId: string }).streamId === 'control') as {
       type: string;
       streamId: string;
@@ -1287,6 +1317,7 @@ describe('remote approval wait (SESSION-02)', () => {
         ],
         jobState: 'running',
         activeAttempt: approvalSnapshot().attempts[0],
+        workerLeaseExpiresAt: workerSnapshot().leaseExpiresAt,
       };
     };
     await expect(
@@ -1302,7 +1333,11 @@ describe('remote approval wait (SESSION-02)', () => {
       sentFrames.filter((frame) => (frame as { streamId: string }).streamId === 'control'),
     ).toHaveLength(1);
     expect(reads).toBe(2);
-    expect(rpcCalls.filter((call) => call.operation === 'job.get')).toHaveLength(0);
+    expect(
+      rpcCalls.filter(
+        (call) => call.operation === 'job.get' || call.operation === 'worker.describe',
+      ),
+    ).toHaveLength(0);
   });
 
   it('does not accept an old generation or an approval for a different attempt', async () => {
@@ -1363,6 +1398,7 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
+      if (op === 'worker.describe') return workerSnapshot();
       return approvalSnapshot(state === 'pending' ? 'awaiting-approval' : 'running');
     };
     const decisionPromise = requestApprovalForTests(
@@ -1492,6 +1528,7 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
+      if (op === 'worker.describe') return workerSnapshot();
       return approvalSnapshot(approvalReads < 3 ? 'awaiting-approval' : 'running');
     };
     const decision = await requestApprovalForTests(
@@ -3385,6 +3422,7 @@ describe('code-task executor (FLOW-01)', () => {
             ? {
                 jobState: 'running',
                 activeAttempt: makeAttempt(job.id),
+                workerLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
                 approvals: [
                   {
                     id: 'approved-bootstrap',

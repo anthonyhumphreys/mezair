@@ -63,14 +63,14 @@ export class MeshViews {
     this.invalidate([]);
   }
 
-  reset(): void {
+  reset(reason?: 'session-expired'): void {
     clearTimeout(this.rotation);
     this.rotation = undefined;
     this.cursor = undefined;
-    this.clearPresentation();
+    this.clearPresentation(reason);
   }
 
-  clearPresentation(): void {
+  clearPresentation(reason?: 'session-expired'): void {
     clearTimeout(this.rotation);
     this.rotation = undefined;
     clearTimeout(this.leaseRecheck);
@@ -78,7 +78,12 @@ export class MeshViews {
     this.entries.clear();
     this.retryAt.clear();
     for (const listener of this.listeners)
-      listener({ areas: MESH_VIEW_AREAS, live: this.live, reset: true });
+      listener({
+        areas: MESH_VIEW_AREAS,
+        live: this.live,
+        reset: true,
+        ...(reason === 'session-expired' && { sessionExpired: true }),
+      });
   }
 
   changed(frame: MeshViewsChangedFrame): void {

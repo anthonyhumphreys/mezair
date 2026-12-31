@@ -4,6 +4,7 @@ import {
   installMeshPreviewBridge,
   MeshPreview,
 } from '../../src/renderer/components/chat/replay/MeshPreview';
+import { SyncConnectionSetup } from '../../src/renderer/components/onboard/SyncConnectionSetup';
 import { useSyncMeshSetup } from '../../src/renderer/hooks/useSyncMeshSetup';
 import type { MeshViewChange } from '../../src/shared/sync-runtime';
 import type { MezairAPI } from '../../src/shared/ipc-api';
@@ -51,6 +52,11 @@ function AccountProbe() {
   );
 }
 
+function RecoveryProbe() {
+  const setup = useSyncMeshSetup();
+  return <SyncConnectionSetup setup={setup} securityCompact={false} />;
+}
+
 async function checkAccountSwitch() {
   installMeshPreviewBridge('devices');
   const api = window.mezair.syncRuntime;
@@ -87,6 +93,51 @@ async function checkAccountSwitch() {
   await new Promise(requestAnimationFrame);
   await new Promise(requestAnimationFrame);
   if (!matches()) throw new Error('A late account response replaced the new account');
+
+  let expired = false;
+  api.status = async () => ({
+    ...runtime,
+    sessionExpired: expired,
+    auth: { ...runtime.auth, accountId },
+  });
+  api.getDeviceSecurityStatus = async () => ({
+    ...security,
+    accountId,
+    configured: false,
+    canConfigure: true,
+  });
+  const sample = 'synthetic-unsaved-code';
+  api.setupDeviceRecovery = async () => ({ recoveryCode: sample });
+  root.render(
+    <MemoryRouter>
+      <RecoveryProbe />
+    </MemoryRouter>,
+  );
+  await click('Continue and create recovery code');
+  const visible = () => document.body.textContent?.includes(sample);
+  await until(visible, 'Missing unsaved recovery code');
+  expired = true;
+  for (const listener of listeners)
+    listener({
+      live: false,
+      areas: ['devices', 'jobs', 'handoffs'],
+      reset: true,
+      sessionExpired: true,
+    });
+  await until(() => button('Sign in again'), 'Expected an expired session');
+  if (!visible() || !button('Sign in again')?.disabled)
+    throw new Error('Session expiry lost an unsaved code or allowed sign-in too early');
+  accountId = 'different';
+  expired = false;
+  for (const listener of listeners)
+    listener({ live: false, areas: ['devices', 'jobs', 'handoffs'], reset: true });
+  await until(
+    () =>
+      document.body.textContent?.includes('Account different') &&
+      button('Continue and create recovery code'),
+    'Expected the next account',
+  );
+  if (visible()) throw new Error('A recovery code crossed accounts');
 }
 
 Object.assign(window, {
@@ -156,6 +207,6 @@ Object.assign(window, {
     await click('Done');
     await until(() => button('Manage checkouts for Storefront'), 'Missing saved checkouts');
     await checkAccountSwitch();
-    return { themes: themes.length, checkouts: 2, accountSwitch: true };
+    return { themes: themes.length, checkouts: 2, accountSwitch: true, recoveryExpiry: true };
   },
 });

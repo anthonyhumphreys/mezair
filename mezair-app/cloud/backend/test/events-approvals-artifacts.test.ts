@@ -718,6 +718,7 @@ describe('approvals', () => {
     );
     expect(latest.jobState).toBe('running');
     expect(latest.activeAttempt).toMatchObject({ id: job.attemptId, fence: job.fence });
+    expect(Date.parse(latest.workerLeaseExpiresAt!)).toBeGreaterThan(Date.now());
     expect(latest.approvals).toHaveLength(1);
 
     const events = await pullEvents(f.sourceAuth, job.jobId);
@@ -744,6 +745,7 @@ describe('approvals', () => {
     expect(afterCancel.approvals[0]?.state).toBe('approved');
     expect(afterCancel.jobState).toBe('cancel-requested');
     expect(afterCancel.activeAttempt).toBeNull();
+    expect(afterCancel.workerLeaseExpiresAt).toBeUndefined();
     workerSocket.close(1000, 'done');
   });
 

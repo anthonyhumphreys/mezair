@@ -130,6 +130,7 @@ import {
   evaluateHandoffReadiness,
   initiateHandoff,
   hasAutomaticHandoffRecovery,
+  handoffSignInAttempt,
   handoffActivationOutcome,
   reconcileHandoffsOnBoot,
   resetMeshHandoffForTests,
@@ -374,10 +375,11 @@ describe('evaluateHandoffReadiness', () => {
 });
 
 describe('initiateHandoff', () => {
-  function useCloudHandoffScope() {
+  function useCloudHandoffScope(onPreparationChanged?: () => void) {
     sessionMode = 'on-request';
     configureMeshHandoffContext(() => ({
       ...CTX,
+      onPreparationChanged,
       scope: { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' },
     }));
   }
@@ -546,10 +548,22 @@ describe('initiateHandoff', () => {
     try {
       const { sessionId } = seedSession('cloud-auth', repoDir);
       installHandoffFake();
-      useCloudHandoffScope();
+      const updates: Array<string | undefined> = [];
+      useCloudHandoffScope(() => {
+        expect(stopSessionMock).not.toHaveBeenCalled();
+        updates.push(handoffSignInAttempt(sessionId));
+      });
       const handler = rpcHandler;
-      rpcHandler = (operation, params) =>
-        operation === 'device.list'
+      let pending = true;
+      rpcHandler = (operation, params) => {
+        if (operation === 'job.get' && pending) {
+          pending = false;
+          return {
+            job: { state: 'running', targetEnrollmentId: 'enr-2', sourceEnrollmentId: 'enr-1' },
+            attempts: [{ id: 'sign-in', state: 'running', jobId: 'prepare-workspace-job' }],
+          };
+        }
+        return operation === 'device.list'
           ? {
               devices: [
                 {
@@ -561,7 +575,16 @@ describe('initiateHandoff', () => {
               ],
             }
           : handler(operation, params);
-      await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+      };
+      // No socket or previous handoff. The sign-in prompt must appear while preparation waits.
+      const moving = initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+      await vi.waitFor(() => expect(handoffSignInAttempt(sessionId)).toBe('sign-in'), {
+        timeout: 1500,
+      });
+      const preparing = [...updates];
+      await moving;
+      expect(preparing).toEqual([undefined, 'sign-in']);
+      expect(updates).toEqual([undefined, 'sign-in', undefined]);
       expect(activationInputs[0]).toMatchObject({
         authMode: 'codex-account',
         authSessionId: sessionId,
@@ -964,6 +987,10 @@ describe('reconcileHandoffsOnBoot', () => {
       { unknownOutcome: true },
       {
         error:
+          'The worker finished, but this device could not open the encrypted reply. Check Sync and the remote workspace before repeating the task.',
+      },
+      {
+        error:
           'The worker stopped reporting. Check the remote workspace before repeating this task.',
       },
     ]) {
@@ -1016,7 +1043,53 @@ describe('reconcileHandoffsOnBoot', () => {
     await reconcileHandoffsOnBoot('timer');
     expect(rpcCalls).toHaveLength(4);
   });
+  it.each(['generation', 'participant', 'session', 'role', 'id', 'foreign', 'scoped'])(
+    'ignores stale %s evidence before binding or restoring a legacy handoff',
+    async (reason) => {
+      const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+      configureMeshHandoffContext(() => ({ ...CTX, scope }));
+      const enrollment = reason === 'foreign' ? 'previous-enrollment' : 'enr-1';
+      writeSessionOwnership('later-session', 5, enrollment, 'relinquished');
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal (handoff_id, session_id, role, state, created_at, updated_at)
+         VALUES ('earlier', 'later-session', ?, 'source-quiescing', '', '')`,
+      ).run(reason === 'role' ? 'target' : 'source');
+      if (reason === 'scoped')
+        db.prepare(`UPDATE mesh_handoff_journal SET backend_id=?,account_id=?,scope_epoch=?`).run(
+          scope.backendId,
+          scope.accountId,
+          scope.datasetEpoch,
+        );
+      rpcHandler = () => ({
+        handoff: {
+          id: reason === 'id' ? 'other' : 'earlier',
+          sessionId: reason === 'session' ? 'another' : 'later-session',
+          state: 'cancelled',
+          cancelledFrom: 'source-quiescing',
+          targetGeneration: null,
+          sourceGeneration: reason === 'generation' || reason === 'scoped' ? 4 : 5,
+          sourceEnrollmentId: reason === 'participant' ? 'different' : 'enr-1',
+          targetEnrollmentId: 'enr-2',
+        },
+      });
+      expect(await reconcileHandoffsOnBoot()).toBe(false);
+      expect(db.prepare('SELECT state, backend_id FROM mesh_handoff_journal').get()).toEqual({
+        state: 'source-quiescing',
+        backend_id: reason === 'scoped' ? scope.backendId : null,
+      });
+      expect(db.prepare('SELECT state,generation FROM mesh_session_ownership').get()).toEqual({
+        state: 'relinquished',
+        generation: 5,
+      });
+      if (reason === 'foreign') expect(rpcCalls).toHaveLength(0);
+    },
+  );
+
   it('restores ownership when the backend shows a pre-transfer cancel', async () => {
+    configureMeshHandoffContext(() => ({
+      ...CTX,
+      scope: { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' },
+    }));
     const { repoDir } = makeRepoWithRemote('reconcile');
     const { sessionId } = seedSession('reconcile', repoDir);
     writeSessionOwnership(sessionId, 1, 'enr-1', 'relinquished');
@@ -1051,6 +1124,9 @@ describe('reconcileHandoffsOnBoot', () => {
       .prepare('SELECT state FROM mesh_session_ownership WHERE session_id = ?')
       .get(sessionId) as { state: string };
     expect(ownership.state).toBe('owned');
+    expect(
+      db.prepare('SELECT backend_id,account_id,scope_epoch FROM mesh_handoff_journal').get(),
+    ).toEqual({ backend_id: 'backend-1', account_id: 'account-1', scope_epoch: '1' });
     rmSync(join(repoDir, '..'), { recursive: true, force: true });
   });
 

@@ -31,7 +31,16 @@ describe('Sync session recovery', () => {
   });
 
   it('offers sign-in again when a rejected session prevents loading device security', () => {
-    const runtime: Pick<SyncRuntimeStatus, 'sessionExpired' | 'syncEnabled' | 'meshWorker'> = {
+    const runtime: Pick<
+      SyncRuntimeStatus,
+      'auth' | 'sessionExpired' | 'syncEnabled' | 'meshWorker'
+    > = {
+      auth: {
+        state: 'signed-in',
+        accountId: 'test-account',
+        enrollmentId: 'test-device',
+        expiresAt: null,
+      },
       sessionExpired: true,
       syncEnabled: true,
       meshWorker: {

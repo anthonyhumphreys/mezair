@@ -266,6 +266,8 @@ export interface MeshViewChange {
   live: boolean;
   /** Clear any presentation state from an earlier authentication generation. */
   reset?: boolean;
+  /** Only an expired session keeps its existing account and unsaved recovery code. */
+  sessionExpired?: true;
 }
 
 export type HandoffActivationOutcome = 'retry' | 'uncertain' | 'cancelled' | 'completed';

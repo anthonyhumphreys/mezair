@@ -50,7 +50,8 @@ durable stream and revision cover device, job and handoff changes. A gap
 triggers fresh visible snapshots. A successful routine session replacement
 at the same revision leaves unchanged views alone. Old servers, disconnection
 and failed refreshes retain fallback reads. Respect server retry delays.
-Clear display state on lock or identity change. Dispatch, approvals, trust,
+Clear display state on lock or identity change. Session expiry alone must
+leave an unsaved recovery code visible. Dispatch, approvals, trust,
 ownership and lease fencing always use live checks.
 
 Opening the destination picker or switching back to a stale view rechecks
@@ -61,13 +62,17 @@ target all match. A user retry runs on the target. Unknown outcomes require
 checking the destination before repeating any work. Missing cards, cancelled
 activations and uncertain completions still get recovery reads. An unchanged
 pass backs off from 25–35 seconds to at most 15 minutes. A change hint or
-local retry brings the next check forward.
+local retry brings the next check forward. Repeated hints never postpone a
+pending check. Local preparation and sign-in events wake the move prompt
+even when the server has no hint support.
 
 After an actual worker disconnect, schedule one shared roster check when
-the lease can have expired. Routine socket rotation skips this check.
+the lease can have expired. A replacement socket within two seconds of a
+routine rotation skips this check. A failed rotation still triggers it.
 Active approvals retain their short fallback and expire on screen. On wake
 the worker verifies the exact pending request and live job, attempt, owner,
-incarnation, fence and leases. Older servers require a separate job read.
+incarnation, fence and both lease deadlines. For a grant on older servers,
+read the job and the worker in parallel. Neither read renews a lease.
 
 ## Release checks and rollback
 

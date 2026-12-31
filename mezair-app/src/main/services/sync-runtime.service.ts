@@ -246,6 +246,7 @@ import {
   hasAccountKey,
   syncKeysUseVault,
   invalidateRecoverySecret,
+  currentRecoveryId,
   provisionAccountKey,
   setAccountKeyBootstrapEligibility,
   setDeviceTrust,
@@ -5977,11 +5978,11 @@ export async function requestSync(): Promise<void> {
       // Rotation reports ride the same cadence — a finished rotation is
       // never left to a manual refresh.
       await flushRotationReports(scope).catch(() => undefined);
-      // Pairing/recovery may have delivered a newer key version. Refreshing
-      // the opaque bundle is harmless when unchanged and remains blocked by
-      // the local invalidation fence after a revocation.
-      await refreshDeviceRecovery().catch(() => undefined);
-      if (!oneShot) await serviceDashboardGrants(scope, guard).catch(() => undefined);
+      // Only a local recovery root can refresh the opaque bundle. Devices
+      // with a root still verify the live envelope after pairing or rotation.
+      if (guard() && currentRecoveryId(scope) !== null)
+        await refreshDeviceRecovery().catch(() => undefined);
+      if (!oneShot && guard()) await serviceDashboardGrants(scope, guard).catch(() => undefined);
     }
     if (automaticTrustChanged && guard()) {
       // Trust was recorded after this cycle's push phase. Kick one bounded

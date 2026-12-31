@@ -376,9 +376,11 @@ describe('device security runtime integration', () => {
       autoTrustPolicy?: 'auto-trust-authenticated' | 'require-approval';
       presence?: Record<string, unknown>;
       meshRead?: MeshRead;
+      remoteSync?: boolean;
     } = {},
   ) {
     const backend = fakeBackend({
+      remoteSync: options.remoteSync,
       autoTrustPolicy: options.autoTrustPolicy,
       presence: options.presence,
       meshRead: options.meshRead,
@@ -478,6 +480,15 @@ describe('device security runtime integration', () => {
     }
   });
 
+  it('keeps the additional live recovery check for a configured device', async () => {
+    const { backend } = await enrollEstablishedDevice({ remoteSync: true });
+    await setupDeviceRecovery('auto-trust-authenticated');
+    backend.calls.length = 0;
+    await requestSync();
+    expect(backend.calls.filter((call) => call.operation === 'security.get')).toHaveLength(2);
+    expect(backend.calls.some((call) => call.operation === 'security.updateRecovery')).toBe(false);
+  });
+
   it('keeps presentation subscriptions quiet through healthy credential rotations', async () => {
     const factory = fakeSocketFactory();
     vi.useFakeTimers();
@@ -485,6 +496,7 @@ describe('device security runtime integration', () => {
     const stop = onMeshViewsChanged((change) => observed.push(...change.areas));
     try {
       const { backend } = await enrollEstablishedDevice({
+        remoteSync: true,
         createSocket: (...args) => {
           const socket = factory.createSocket(...args);
           setTimeout(
@@ -511,6 +523,9 @@ describe('device security runtime integration', () => {
       expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(4);
       expect(backend.calls.filter((call) => call.path === '/v1/mesh/hosts')).toHaveLength(0);
       expect(backend.calls.filter((call) => call.operation === 'sync.pull')).toHaveLength(4);
+      expect(backend.calls.filter((call) => call.operation === 'sync.push')).toHaveLength(0);
+      expect(backend.calls.filter((call) => call.operation === 'device.list')).toHaveLength(4);
+      expect(backend.calls.filter((call) => call.operation === 'security.get')).toHaveLength(4);
       expect(factory.sockets.length).toBe(5);
       expect(getRuntimeStatus().connectionState).toBe('live');
       expect(observed).toEqual([]);

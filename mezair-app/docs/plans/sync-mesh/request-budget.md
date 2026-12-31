@@ -21,13 +21,22 @@ clients, alarms, retries, edits, active jobs and other account services.
   Managed presence adds 144 calls at four invocations each. This part falls
   from 5,328 to 3,744 object invocations per day, including for compatible
   older clients.
-* Allow 16 object calls per routine credential rotation for refresh, socket
-  replacement, session and security reads, Sync push and pull and a worker
-  catch-up. At 103 rotations per day that puts a fully enabled idle host at
-  about 5,392 invocations. A visible idle history panel with a populated page
-  adds about 576 over 24 hours, bringing the estimate to 5,968. Aim for
-  fewer than 6,000 per idle host. Measure against real rotations and account
-  traffic before sizing a fleet.
+* In a simulated day with stable push, a worker and an acknowledged
+  journal, Desktop rotated 102 times. Each rotation made one refresh,
+  socket upgrade, session description, device list, security read, job
+  catch-up, Sync pull and dashboard request check. That models 14 object
+  invocations, including nested epoch and account metadata lookups.
+  A configured recovery key needs another live security read. No local
+  recovery key means no second read. Twenty snapshot probes add 40
+  invocations. With the renewals above, that models 5,212 invocations
+  without a recovery key or 5,314 with one. The simulation observed no
+  idle uploads or host discovery after startup.
+* Allow 16 object calls per routine rotation including snapshot probes
+  and some variance. At 103 rotations per day that puts a fully enabled
+  idle host at about 5,392 invocations. A visible idle history panel with
+  a populated page adds about 576 over 24 hours, bringing the estimate to
+  5,968. Aim for fewer than 6,000 per idle host. Measure actual traffic
+  before sizing a fleet.
 * The old expanded panel refreshed five endpoints every 15 seconds. At
   eight invocations per refresh this cost up to 1,920 per hour before
   handoffs. Each past handoff added up to 480 per hour. With live hints,

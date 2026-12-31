@@ -119,8 +119,7 @@ const number: Check = (value) => typeof value === "number" && Number.isFinite(va
 const flag: Check = (value) => typeof value === "boolean";
 const oneOf = (...values: string[]): Check => (value) => values.includes(value as string);
 const searchTerm: Check = (value) => typeof value === "string" && safeSearchTerm(value) === value;
-const publicPath: Check = (value) =>
-  typeof value === "string" && publicAnalyticsUrl(`https://mezair.invalid${value}`) !== null;
+const publicPath: Check = (value) => PUBLIC_PAGES.has(value as string);
 
 const engagement: Record<string, Check> = {
   $prev_pageview_id: (value) => typeof value === "string" && value.length <= 64,

@@ -1,4 +1,4 @@
-import posthog from "posthog-js";
+import posthog, { type PostHog } from "posthog-js";
 import {
   attribution,
   publicAnalyticsUrl,
@@ -12,12 +12,13 @@ import {
 
 const CONSENT_KEY = "mezair:website-analytics";
 /** Set by app/waitlist/route.ts on the address people land on after signing in from the waitlist. */
-const WAITLIST_RETURN = "?from=waitlist";
+const WAITLIST_RETURN = "/account/billing?from=waitlist";
 export const ANALYTICS_CHANGED = "mezair:analytics-changed";
 export const ANALYTICS_PREFERENCES = "mezair:analytics-preferences";
 export type AnalyticsConsent = AnalyticsChoice | null;
-let initialized = false;
-let running = false;
+// A new one is made each time someone accepts, so nothing left from before they declined can be sent.
+let client: PostHog | null = null;
+let clients = 0;
 // True after a visit moves to a page we do not measure, until the next public page.
 let away = false;
 // Read once, before client navigation changes the address. Held in memory only; nothing is sent without consent.
@@ -62,12 +63,12 @@ function clearStoredAnalytics(): void {
 }
 
 function stopWebsiteAnalytics(): void {
-  if (running) {
-    running = false;
-    posthog.reset(true);
-    posthog.set_config({ disable_persistence: true, capture_pageleave: false });
+  if (client) {
+    client.reset(true);
+    client.set_config({ disable_persistence: true, capture_pageleave: false });
     // The SDK resends failed requests without asking before_send again. It checks this before every request.
-    posthog.__loaded = false;
+    client.__loaded = false;
+    client = null;
   }
   clearStoredAnalytics();
 }
@@ -80,15 +81,9 @@ export function syncWebsiteAnalytics(): void {
 }
 
 function startWebsiteAnalytics(): void {
-  if (running) return;
-  if (initialized) {
-    posthog.__loaded = true;
-    posthog.set_config({ disable_persistence: false, capture_pageleave: true });
-    running = true;
-    return;
-  }
+  if (client) return;
   try {
-    posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!, {
+    client = posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!, {
       api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST!,
       defaults: "2026-08-30",
       // A random ID in this browser only: no cookies, nothing shared across subdomains.
@@ -127,9 +122,7 @@ function startWebsiteAnalytics(): void {
         delete event.$set_once;
         return event;
       }
-    });
-    initialized = true;
-    running = true;
+    }, `website-${++clients}`);
   } catch {
     console.warn("[Analytics] Could not initialize website analytics.");
   }
@@ -154,8 +147,7 @@ export function captureWebsiteEvent(
   const url = publicAnalyticsUrl(page);
   if (!url) return;
   startWebsiteAnalytics();
-  if (!running) return;
-  posthog.capture(event, { ...properties, $current_url: url });
+  client?.capture(event, { ...properties, $current_url: url });
 }
 
 /** Closes the last public page when the visit moves to one we do not measure. */
@@ -180,7 +172,7 @@ export function searchProperties(query: string): { query?: string; query_withhel
  * account page itself, and who signed in, are never sent.
  */
 export function captureWaitlistReturn(): void {
-  if (window.location.search !== WAITLIST_RETURN) return;
+  if (window.location.pathname + window.location.search !== WAITLIST_RETURN) return;
   // Count it once, even if the page is reloaded.
   window.history.replaceState(window.history.state, "", window.location.pathname);
   captureWebsiteEvent("waitlist_completed", {}, window.location.origin);

@@ -8,10 +8,13 @@ import { isWebsiteEvent, linkEvent, publicAnalyticsUrl } from "@/lib/analytics-p
 import {
   ANALYTICS_CHANGED,
   ANALYTICS_PREFERENCES,
+  analyticsAllowed,
   analyticsConfigured,
   analyticsConsent,
+  captureDocsNotFound,
   captureWaitlistReturn,
   captureWebsiteEvent,
+  leavePublicPages,
   privacySignal,
   saveAnalyticsConsent,
   syncWebsiteAnalytics
@@ -48,16 +51,18 @@ export function AnalyticsPreferencesButton({
 }
 
 export function TrackDocsNotFound() {
-  useEffect(() => captureWebsiteEvent("docs_not_found"), []);
+  useEffect(() => captureDocsNotFound(), []);
   return null;
 }
 
 const VITALS = new Set(["LCP", "INP", "CLS", "FCP"]);
 // Vitals describe the page that loaded, even if the visitor has since moved on.
 const loadedPage = typeof window === "undefined" ? "" : window.location.href;
+// Timings from before someone allowed analytics are not ours to send.
+const allowedAtLoad = typeof window !== "undefined" && analyticsAllowed();
 
 function reportVital(metric: { name: string; value: number; navigationType?: string }) {
-  if (!VITALS.has(metric.name) || metric.navigationType === "soft-navigation") return;
+  if (!allowedAtLoad || !VITALS.has(metric.name) || metric.navigationType === "soft-navigation") return;
   captureWebsiteEvent("$web_vitals", { [`$web_vitals_${metric.name}_value`]: metric.value }, loadedPage);
 }
 
@@ -111,6 +116,7 @@ export function PrivateAnalytics() {
     const url = publicAnalyticsUrl(window.location.href);
     if (url !== lastPage.current) {
       if (url) captureWebsiteEvent("$pageview");
+      else if (lastPage.current) leavePublicPages(lastPage.current);
       lastPage.current = url;
     }
   }, [pathname, consent]);
@@ -125,14 +131,11 @@ export function PrivateAnalytics() {
     };
   }, [consent]);
 
-  if (
-    consent === "pending" ||
-    !analyticsConfigured() ||
-    !publicAnalyticsUrl(`https://mezair.invalid${pathname}`)
-  )
-    return null;
+  if (consent === "pending" || !analyticsConfigured()) return null;
   const blocked = privacySignal();
-  if (!preferencesOpen && (consent !== null || blocked)) return null;
+  // Only public pages ask. The footer button opens this anywhere.
+  if (!preferencesOpen && (consent !== null || blocked || !publicAnalyticsUrl(`https://mezair.invalid${pathname}`)))
+    return null;
 
   const choose = (choice: "accepted" | "declined") => {
     saveAnalyticsConsent(choice);

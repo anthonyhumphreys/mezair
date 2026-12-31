@@ -112,7 +112,7 @@ export const dashboards = [
       ["Results people open", trend([node("docs_search_result_opened")], { by: "result" })],
       ["Agent prompts copied", trend([node("code_copied", { properties: [is("kind", "prompt")] })], { by: "$pathname" })],
       ["Commands and code copied", trend([node("code_copied", { properties: [is("kind", "code")] })], { by: "$pathname" })],
-      ["Missing pages", trend([node("docs_not_found")], { by: "$pathname", limit: 25 })],
+      ["Missing pages by referring site", trend([node("docs_not_found")], { by: "$referring_domain", limit: 25 })],
       ["Docs to download", funnel([node("$pageview", { properties: [{ type: "event", key: "$pathname", operator: "icontains", value: "/docs" }] }), node("download_clicked")])]
     ]
   },

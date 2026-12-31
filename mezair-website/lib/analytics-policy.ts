@@ -9,15 +9,15 @@ const PUBLIC_PAGES = new Set([
   "/products/compliance",
   "/what-does-mezair-mean",
   "/privacy",
-  "/docs"
+  "/docs",
+  ...(process.env.DOCS_SLUGS ?? "").split(" ").map((slug) => `/docs/${slug}`)
 ]);
 
-/** Account/auth/share URLs, query strings and fragment keys never enter analytics. */
+/** Unpublished paths, account/auth/share URLs, query strings and fragment keys never enter analytics. */
 export function publicAnalyticsUrl(value: string): string | null {
   try {
     const url = new URL(value);
-    if (!PUBLIC_PAGES.has(url.pathname) && !url.pathname.startsWith("/docs/")) return null;
-    if (url.pathname.startsWith("/docs/workspace-review-local")) return null;
+    if (!PUBLIC_PAGES.has(url.pathname)) return null;
     url.search = "";
     url.hash = "";
     return url.toString();
@@ -79,6 +79,7 @@ export function safeSearchTerm(value: string): string | null {
   if (term.length < 2 || term.length > 60) return null;
   if (!/^[\p{L}\p{N} .&+#'_-]+$/u.test(term)) return null;
   if (/\d{5,}/.test(term) || /\d[\d .-]{6,}\d/.test(term)) return null;
+  if (/\b(sk|pk|rk|ghp|github_pat|xox[a-z])[-_]/.test(term)) return null;
   if (/\b(sk|pk|rk|phc|phx|gh[opsu]|github_pat|xox[a-z]|akia|eyj)[-_a-z0-9]*\d/.test(term)) return null;
   return term.split(" ").some((word) => word.length > 30) ? null : term;
 }
@@ -118,12 +119,12 @@ const number: Check = (value) => typeof value === "number" && Number.isFinite(va
 const flag: Check = (value) => typeof value === "boolean";
 const oneOf = (...values: string[]): Check => (value) => values.includes(value as string);
 const searchTerm: Check = (value) => typeof value === "string" && safeSearchTerm(value) === value;
-const docsPath: Check = (value) => typeof value === "string" && /^\/docs\/[a-z0-9/-]{1,120}$/.test(value);
+const publicPath: Check = (value) =>
+  typeof value === "string" && publicAnalyticsUrl(`https://mezair.invalid${value}`) !== null;
 
 const engagement: Record<string, Check> = {
   $prev_pageview_id: (value) => typeof value === "string" && value.length <= 64,
-  $prev_pageview_pathname: (value) =>
-    typeof value === "string" && publicAnalyticsUrl(`https://mezair.invalid${value}`) !== null,
+  $prev_pageview_pathname: publicPath,
   $prev_pageview_duration: number,
   $prev_pageview_last_scroll_percentage: number,
   $prev_pageview_max_scroll_percentage: number,
@@ -153,7 +154,7 @@ const EVENTS = {
   plan_expanded: { item: slug, location: slug },
   faq_opened: { item: slug, location: slug },
   docs_search_performed: { query: searchTerm, query_withheld: flag, results: number },
-  docs_search_result_opened: { query: searchTerm, query_withheld: flag, rank: number, result: docsPath },
+  docs_search_result_opened: { query: searchTerm, query_withheld: flag, rank: number, result: publicPath },
   code_copied: { kind: oneOf("code", "prompt"), language: slug },
   docs_not_found: {}
 } satisfies Record<string, Record<string, Check>>;
@@ -182,6 +183,12 @@ const CONTEXT = [
   "$lib_version"
 ];
 
+/** Events recorded on a page whose own address must not be sent. */
+const REPORTED_AS: Partial<Record<WebsiteEvent, string>> = {
+  waitlist_completed: "/waitlist",
+  docs_not_found: "/docs/not-found"
+};
+
 /**
  * Rebuilds an event's properties from the allowlists above. Returns null when
  * the event or its page may not be sent, so SDK additions cannot leak through.
@@ -193,10 +200,10 @@ export function websiteEventProperties(
 ): Record<string, unknown> | null {
   if (!isWebsiteEvent(event)) return null;
   let url = publicAnalyticsUrl(String(properties.$current_url ?? ""));
-  if (event === "waitlist_completed") {
-    // Recorded on the account page people return to, so report the public entry point instead.
+  const standIn = REPORTED_AS[event];
+  if (standIn) {
     try {
-      url = new URL("/waitlist", String(properties.$current_url)).toString();
+      url = new URL(standIn, String(properties.$current_url)).toString();
     } catch {
       return null;
     }

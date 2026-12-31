@@ -59,22 +59,22 @@ Everything else, including what the SDK adds, is removed before transmission.
 | Event | Properties | Sent when |
 | --- | --- | --- |
 | `$pageview`, `$pageleave` | time on page, scroll depth | A public page opens or closes |
-| `$web_vitals` | LCP, INP, CLS, FCP | The browser reports them |
+| `$web_vitals` | LCP, INP, CLS, FCP | The browser reports them, if analytics was already allowed when the page loaded |
 | `download_clicked` | `platform`, `location` | A release link is clicked |
 | `waitlist_clicked` | `location` | A waitlist button is clicked |
-| `waitlist_completed` | none | Someone returns signed in from the waitlist in the same tab, including existing users |
+| `waitlist_completed` | none | Someone finishes signing in from the waitlist, including existing users |
 | `outbound_clicked` | `destination` (host only), `location` | Any other external link is clicked |
 | `feature_selected`, `mesh_chapter_selected`, `plan_expanded`, `faq_opened` | `item`, `location` | The control is opened |
 | `docs_search_performed` | `query` or `query_withheld`, `results` | A search settles |
 | `docs_search_result_opened` | the above, `rank`, `result` | A result is chosen |
 | `code_copied` | `kind`, `language` | A docs copy button is used |
-| `docs_not_found` | none | A docs address has no page |
+| `docs_not_found` | none | A docs address has no page. The address is not sent |
 
 Every event also carries the clean page URL, `content_group`, referring site, UTM
 labels, browser and OS names, device type, window size, language and time zone.
 Search terms that look like emails, URLs, keys or long numbers are withheld.
-Account, auth, artifact shares, Compliance and local review pages are excluded;
-`waitlist_completed` reports `/waitlist`, not the account page.
+Only marketing pages and published docs are measured. `waitlist_completed` reports
+`/waitlist` and `docs_not_found` reports `/docs/not-found`, not the real address.
 
 To track another control, add its event to the allowlist, then set
 `data-analytics-event` and a fixed `data-analytics-item` on it.

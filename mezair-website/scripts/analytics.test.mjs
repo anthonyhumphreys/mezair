@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
+
+process.env.DOCS_SLUGS = "desktop desktop/quickstart sync";
+const {
   attribution,
   contentGroup,
   downloadPlatform,
@@ -10,8 +12,8 @@ import {
   safeSearchTerm,
   serializeConsent,
   websiteEventProperties
-} from "../lib/analytics-policy.ts";
-import { dashboards } from "./posthog-dashboards.mjs";
+} = await import("../lib/analytics-policy.ts");
+const { dashboards } = await import("./posthog-dashboards.mjs");
 
 test("public page views discard query strings and fragment credentials", () => {
   assert.equal(publicAnalyticsUrl("https://mezair.dev/docs/desktop?email=private@example.com#k=secret"), "https://mezair.dev/docs/desktop");
@@ -19,7 +21,7 @@ test("public page views discard query strings and fragment credentials", () => {
 });
 
 test("account, auth, shared artifacts and local review pages never enter analytics", () => {
-  for (const path of ["/artifacts", "/artifacts/share_123#k=secret", "/artifacts/share_123/sign-in", "/account", "/account/security", "/auth/callback?code=secret", "/callback", "/invite", "/waitlist", "/compliance", "/compliance/projects/1", "/docs/workspace-review-local", "/unknown-private-route"]) {
+  for (const path of ["/artifacts", "/artifacts/share_123#k=secret", "/artifacts/share_123/sign-in", "/account", "/account/security", "/auth/callback?code=secret", "/callback", "/invite", "/waitlist", "/compliance", "/compliance/projects/1", "/docs/workspace-review-local", "/docs/me@example.com", "/docs/jane-doe", "/unknown-private-route"]) {
     assert.equal(publicAnalyticsUrl(`https://mezair.dev${path}`), null, path);
   }
   assert.equal(publicAnalyticsUrl("not a URL"), null);
@@ -81,6 +83,12 @@ test("returning from the waitlist never reports the account page", () => {
   assert.equal(sent.$current_url, "https://mezair.dev/waitlist");
 });
 
+test("a missing docs address is counted but never sent", () => {
+  const sent = websiteEventProperties("docs_not_found", { $current_url: "https://mezair.dev/docs/me@example.com" });
+  assert.equal(sent.$current_url, "https://mezair.dev/docs/not-found");
+  assert.ok(!JSON.stringify(sent).includes("example.com"));
+});
+
 test("link clicks record a destination, never the full address", () => {
   const origin = "https://mezair.dev";
   assert.deepEqual(linkEvent(`${origin}/waitlist`, origin), { event: "waitlist_clicked", properties: {} });
@@ -95,7 +103,7 @@ test("link clicks record a destination, never the full address", () => {
 test("search terms that could identify someone are withheld", () => {
   assert.equal(safeSearchTerm("  Mesh  Jobs "), "mesh jobs");
   assert.equal(safeSearchTerm("mezair-npm-ci-safe"), "mezair-npm-ci-safe");
-  for (const term of ["a", "me@example.com", "https://example.com/x", "/Users/me/code", "07700 900123", "4111111111111111", "sk-live-abc123", "ghp_a1b2c3", "x".repeat(61)]) {
+  for (const term of ["a", "me@example.com", "https://example.com/x", "/Users/me/code", "07700 900123", "4111111111111111", "sk-live-abc123", "sk-proj-abcdefgh", "ghp_a1b2c3", "x".repeat(61)]) {
     assert.equal(safeSearchTerm(term), null, term);
   }
 });

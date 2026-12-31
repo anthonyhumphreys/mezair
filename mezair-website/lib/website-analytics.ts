@@ -11,12 +11,15 @@ import {
 } from "./analytics-policy";
 
 const CONSENT_KEY = "mezair:website-analytics";
-const WAITLIST_KEY = "mezair:waitlist-started";
+/** Set by app/waitlist/route.ts on the address people land on after signing in from the waitlist. */
+const WAITLIST_RETURN = "?from=waitlist";
 export const ANALYTICS_CHANGED = "mezair:analytics-changed";
 export const ANALYTICS_PREFERENCES = "mezair:analytics-preferences";
 export type AnalyticsConsent = AnalyticsChoice | null;
 let initialized = false;
 let running = false;
+// True after a visit moves to a page we do not measure, until the next public page.
+let away = false;
 // Read once, before client navigation changes the address. Held in memory only; nothing is sent without consent.
 const source = typeof window === "undefined" ? {} : attribution(window.location.href, document.referrer);
 
@@ -53,7 +56,6 @@ function clearStoredAnalytics(): void {
     for (const storage of [window.localStorage, window.sessionStorage]) {
       for (const key of Object.keys(storage)) if (key.startsWith(prefix)) storage.removeItem(key);
     }
-    window.sessionStorage.removeItem(WAITLIST_KEY);
   } catch {
     // Storage is blocked, so there is nothing stored.
   }
@@ -64,6 +66,8 @@ function stopWebsiteAnalytics(): void {
     running = false;
     posthog.reset(true);
     posthog.set_config({ disable_persistence: true, capture_pageleave: false });
+    // The SDK resends failed requests without asking before_send again. It checks this before every request.
+    posthog.__loaded = false;
   }
   clearStoredAnalytics();
 }
@@ -78,6 +82,7 @@ export function syncWebsiteAnalytics(): void {
 function startWebsiteAnalytics(): void {
   if (running) return;
   if (initialized) {
+    posthog.__loaded = true;
     posthog.set_config({ disable_persistence: false, capture_pageleave: true });
     running = true;
     return;
@@ -106,11 +111,17 @@ function startWebsiteAnalytics(): void {
       respect_dnt: true,
       ip: false,
       request_batching: false,
-      get_current_url: () => publicAnalyticsUrl(window.location.href) ?? window.location.origin,
+      // "/account" stands in for every page we do not measure, so events there are dropped.
+      get_current_url: () => publicAnalyticsUrl(window.location.href) ?? `${window.location.origin}/account`,
       before_send: (event) => {
         if (!event || !analyticsAllowed()) return null;
         const properties = websiteEventProperties(event.event, event.properties, source);
         if (!properties) return null;
+        if (away && event.event === "$pageview") {
+          // The previous page is already closed. Time spent on private pages is not ours to count.
+          for (const key of Object.keys(properties)) if (key.startsWith("$prev_pageview")) delete properties[key];
+          away = false;
+        }
         event.properties = properties;
         delete event.$set;
         delete event.$set_once;
@@ -145,13 +156,17 @@ export function captureWebsiteEvent(
   startWebsiteAnalytics();
   if (!running) return;
   posthog.capture(event, { ...properties, $current_url: url });
-  if (event === "waitlist_clicked") {
-    try {
-      window.sessionStorage.setItem(WAITLIST_KEY, "1");
-    } catch {
-      // The click still counts; only the completed step is lost.
-    }
-  }
+}
+
+/** Closes the last public page when the visit moves to one we do not measure. */
+export function leavePublicPages(lastPage: string): void {
+  captureWebsiteEvent("$pageleave", {}, lastPage);
+  away = true;
+}
+
+/** A docs address that does not exist. The address itself could hold anything, so it is not sent. */
+export function captureDocsNotFound(): void {
+  captureWebsiteEvent("docs_not_found", {}, window.location.origin);
 }
 
 /** The query as it may be sent, plus whether we withheld it. */
@@ -161,17 +176,12 @@ export function searchProperties(query: string): { query?: string; query_withhel
 }
 
 /**
- * Closes the waitlist funnel when someone returns signed in. The account page
- * itself, and who signed in, are never sent.
+ * Closes the waitlist funnel when someone finishes signing in from it. The
+ * account page itself, and who signed in, are never sent.
  */
 export function captureWaitlistReturn(): void {
-  if (!analyticsAllowed()) return;
-  try {
-    if (!window.sessionStorage.getItem(WAITLIST_KEY)) return;
-    window.sessionStorage.removeItem(WAITLIST_KEY);
-  } catch {
-    return;
-  }
-  startWebsiteAnalytics();
-  if (running) posthog.capture("waitlist_completed", { $current_url: window.location.origin });
+  if (window.location.search !== WAITLIST_RETURN) return;
+  // Count it once, even if the page is reloaded.
+  window.history.replaceState(window.history.state, "", window.location.pathname);
+  captureWebsiteEvent("waitlist_completed", {}, window.location.origin);
 }

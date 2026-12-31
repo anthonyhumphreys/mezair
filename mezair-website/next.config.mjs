@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { configureWorkosEnvironment, validateDeploymentEnvironment } from "./lib/deployment-env.js";
@@ -9,10 +10,17 @@ const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 validateDeploymentEnvironment();
 configureWorkosEnvironment();
 
+// Website analytics may only name pages we publish, so a mistyped docs address is never sent.
+const docsSlugs = readdirSync(path.join(projectRoot, "content/docs"), { recursive: true })
+  .map(String)
+  .filter((file) => file.endsWith(".md"))
+  .map((file) => file.slice(0, -3).replaceAll(path.sep, "/"));
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   outputFileTracingRoot: path.resolve(projectRoot, ".."),
   turbopack: { root: path.resolve(projectRoot, "..") },
+  env: { DOCS_SLUGS: docsSlugs.join(" ") },
   reactStrictMode: true,
   // Dev only: lets local preview proxies on 127.0.0.1 load HMR and dev chunks, so pages hydrate.
   allowedDevOrigins: ["127.0.0.1"],

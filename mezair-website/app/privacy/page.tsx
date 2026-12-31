@@ -12,7 +12,7 @@ export const metadata = pageMetadata({
 
 const collected = [
   ["Pages", "The public pages you open, how long you stay and how far you scroll. We remove everything after the ? or # in the address."],
-  ["Clicks", "Downloads, waitlist buttons, links to other sites, and which features, plans and questions you open. Also whether you came back signed in after choosing the waitlist, but not who you are."],
+  ["Clicks", "Downloads, waitlist buttons, links to other sites, and which features, plans and questions you open. Also whether you finished signing in from the waitlist, but not who you are."],
   ["Docs", "Searches, the result you chose, missing pages and copied code blocks. We withhold searches that look like email addresses, keys or long numbers, but please don’t type personal details into search."],
   ["Your visit", "The site that linked to you, campaign labels in the link, browser and operating system names, device type, window size, language, time zone and page speed."]
 ];
@@ -54,7 +54,7 @@ export default function PrivacyPage() {
         <div className="wrap split">
           <h2>What we leave out.</h2>
           <div>
-            <p className="lead">No names, emails, screen recordings, keystrokes, advertising IDs or cookies.</p>
+            <p className="lead">No account names or emails, screen recordings, keystrokes, advertising IDs or cookies.</p>
             <p className="detail">
               Account, sign-in, workspace, Compliance and shared-item pages aren’t tracked. We don’t build a profile of
               you or connect your visit to a Mezair account, and we tell PostHog not to record your IP address or look

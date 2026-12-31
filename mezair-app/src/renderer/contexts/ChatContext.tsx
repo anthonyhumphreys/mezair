@@ -1326,6 +1326,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         enabledProviders,
         pickerPreferences: settings.modelPicker ?? DEFAULT_MODEL_PICKER_PREFERENCES,
       }));
+      // AGY can query the network. Let its choices arrive independently of the other CLIs.
+      if (enabledProviders.includes('agy')) {
+        void window.mezair.settings
+          .getAgyStatus()
+          .catch(() => null)
+          .then((agyStatus) => {
+            // A new default choice can invalidate the settings read while discovery is in flight.
+            // Only update the catalogue, and only while this provider is still enabled.
+            setModelDefaults((current) =>
+              current.enabledProviders.includes('agy') ? { ...current, agyStatus } : current,
+            );
+          });
+      }
       const [codexStatus, cursorStatus, devinStatus, llmGatewayStatus, claudeStatus, museStatus] =
         await Promise.all([
           enabledProviders.some((provider) => ['codex', 'openai', 'azure'].includes(provider))
@@ -1900,6 +1913,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         // The reply can arrive before React renders this session.
         sessionRef.current = companionSession;
         setSession(companionSession);
+        // A phone can confirm and dispatch the prompt before this window adopts the session.
+        setBusy(companionSession.status === 'busy' || companionSession.status === 'starting');
         setError(null);
         setEntries((entries) =>
           entries.some((entry) => entry.kind === 'user' && entry.id === message.id)

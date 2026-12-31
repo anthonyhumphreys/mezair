@@ -18,6 +18,7 @@ import {
   chatReasoning,
   chooseProvider,
   effectiveProvider,
+  missingAntigravityModel,
   requiresBuild,
   selectedModel,
   type ChatSettings,
@@ -71,7 +72,8 @@ export function ChatSettingsPicker({
   };
   const models = provider?.available ? provider.models : [];
   const explicit = selectedModel(value, provider);
-  const modelId = explicit ?? currentModel ?? provider?.defaultModel;
+  const missing = missingAntigravityModel(value, provider);
+  const modelId = explicit ?? missing ?? currentModel ?? provider?.defaultModel;
   const model = models.find((option) => option.id === modelId);
   const modelLabel = model?.label ?? (modelId || 'Computer default');
   const { efforts, selected } = chatReasoning(value, provider);
@@ -207,7 +209,7 @@ export function ChatSettingsPicker({
                             : option.id === 'muse'
                               ? 'One repository · Build with your Muse subscription'
                               : option.id === 'agy'
-                                ? 'Build with the model chosen by Antigravity'
+                                ? 'Build with the Antigravity CLI on your computer'
                                 : undefined
                         }
                         checked={checked}
@@ -226,14 +228,20 @@ export function ChatSettingsPicker({
               <Group
                 title="Model"
                 note={
-                  currentModel && !model
-                    ? 'This thread uses a model outside the current list. Choose a model to switch.'
-                    : undefined
+                  missing
+                    ? 'That Antigravity model is unavailable. Refresh or choose another model.'
+                    : currentModel && !model
+                      ? 'This thread uses a model outside the current list. Choose a model to switch.'
+                      : undefined
                 }
               >
                 <Selector
                   label={modelLabel}
-                  detail={!explicit && !currentModel && modelId ? 'Computer default' : undefined}
+                  detail={
+                    !explicit && !missing && !currentModel && modelId
+                      ? 'Computer default'
+                      : undefined
+                  }
                   expanded={expanded === 'model'}
                   onPress={() => toggle('model')}
                 />

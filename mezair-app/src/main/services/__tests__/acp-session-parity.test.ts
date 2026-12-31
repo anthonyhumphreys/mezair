@@ -210,6 +210,7 @@ import {
   startSession,
   getAgentToolSessionContext,
   getCodexSession,
+  getCodexSessionModel,
   getSessionStatus,
   hasPendingSessionStarts,
   resolveApproval,
@@ -1642,6 +1643,7 @@ describe('Muse Code managed sessions', () => {
 describe('Antigravity ACP', () => {
   beforeEach(() => {
     mocks.settings.llmProvider = 'agy';
+    mocks.settings.openaiModel = 'auto';
     mocks.settings.enabledLlmProviders = [
       ...(mocks.settings.enabledLlmProviders as string[]).filter((provider) => provider !== 'agy'),
       'agy',
@@ -1675,6 +1677,189 @@ describe('Antigravity ACP', () => {
       result: { protocolVersion: 1, agentCapabilities: capabilities },
     });
   }
+
+  const variant = 'gemini-4-hydrogen-medium';
+  const original = 'gemini-helium-high';
+  async function openWithModels(proc: FakeAcpProcess, resume = false) {
+    const started = launch(proc, {
+      providerThreadId: resume ? 'agy-local' : undefined,
+      model: variant,
+    });
+    await initialize(proc, { loadSession: true });
+    const request = writtenRequests(proc, resume ? 'session/load' : 'session/new')[0];
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: request.id,
+      result: {
+        ...(!resume ? { sessionId: 'agy-local' } : {}),
+        models: {
+          currentModelId: original,
+          availableModels: [original, variant].map((modelId) => ({ modelId })),
+        },
+      },
+    });
+    return started;
+  }
+
+  function configuration(family: string, level: string, mode = 'default') {
+    return {
+      configOptions: [
+        { id: 'model', currentValue: family },
+        { id: 'thought_level', currentValue: level },
+        { id: 'mode', currentValue: mode },
+      ],
+    };
+  }
+
+  it.each([false, true])(
+    'applies the exact model before a prompt and can return to the session default (resume=%s)',
+    async (resume) => {
+      const proc = createFakeAcpProcess();
+      const session = await openWithModels(proc, resume);
+      const sending = sendMessage(session.id, 'first');
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      const change = writtenRequests(proc, 'session/set_config_option')[0];
+      expect(change.params).toEqual({ sessionId: 'agy-local', configId: 'model', value: variant });
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: change.id,
+        result: configuration('gemini-4-hydrogen', 'medium'),
+      });
+      await sending;
+      expect(getCodexSessionModel(session.id)).toBe(variant);
+      const prompt = writtenRequests(proc, 'session/prompt')[0];
+      emit(proc, { jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } });
+
+      const reset = sendMessage(session.id, 'second', [], { model: 'auto' });
+      await vi.waitFor(() => expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(2));
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      const restore = writtenRequests(proc, 'session/set_config_option')[1];
+      expect(restore.params).toMatchObject({ configId: 'model', value: original });
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: restore.id,
+        result: configuration('gemini-helium', 'high'),
+      });
+      await reset;
+      expect(getCodexSessionModel(session.id)).toBe('auto');
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    { error: { code: -32602, message: 'private' } },
+    { result: {} },
+    { result: configuration('gemini-4-hydrogen', 'high') },
+    { result: configuration(variant, 'low') },
+    {
+      result: {
+        configOptions: [
+          ...configuration('gemini-4-hydrogen', 'medium').configOptions,
+          { id: 'mode', currentValue: 'auto' },
+        ],
+      },
+    },
+    { result: configuration('gemini-helium', 'medium') },
+    { result: configuration('gemini-4-hydrogen', 'medium', 'auto') },
+  ])('blocks the prompt on rejected or mismatched model confirmation (%j)', async (reply) => {
+    const proc = createFakeAcpProcess();
+    const session = await openWithModels(proc);
+    const sending = expect(sendMessage(session.id, 'sensitive')).rejects.toThrow(
+      /Antigravity.*model/,
+    );
+    await acknowledgeLastRequest(proc, 'session/set_mode');
+    const change = writtenRequests(proc, 'session/set_config_option')[0];
+    emit(proc, { jsonrpc: '2.0', id: change.id, ...reply });
+    await sending;
+    expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+  });
+
+  it('shares a deadline across both phone confirmations and ignores a late model reply', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await openWithModels(proc);
+    vi.useFakeTimers();
+    try {
+      const sending = expect(
+        sendMessage(session.id, 'phone', [], { companion: true }),
+      ).rejects.toThrow(/did not acknowledge|timed out/);
+      await vi.advanceTimersByTimeAsync(8_000);
+      const mode = writtenRequests(proc, 'session/set_mode')[0];
+      emit(proc, { jsonrpc: '2.0', id: mode.id, result: {} });
+      await vi.advanceTimersByTimeAsync(3_000);
+      const change = writtenRequests(proc, 'session/set_config_option')[0];
+      await sending;
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: change.id,
+        result: configuration('gemini-4-hydrogen', 'medium'),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])(
+    'only commits queued phone work on confirmed dispatch (accepted=%s)',
+    async (accepted) => {
+      const proc = createFakeAcpProcess();
+      const session = await openWithModels(proc);
+      const first = sendMessage(session.id, 'first', [], { model: 'auto' });
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      await first;
+      const onQueuedDispatch = vi.fn();
+      const request = {
+        sessionId: session.id,
+        requestId: 'phone-2',
+        intent: 'queue' as const,
+        message: 'second',
+      };
+      const queued = await followUpTurn(request, {
+        model: variant,
+        companion: true,
+        onQueuedDispatch,
+      });
+      expect(queued.status).toBe('queued');
+      const firstPrompt = writtenRequests(proc, 'session/prompt')[0];
+      emit(proc, { jsonrpc: '2.0', id: firstPrompt.id, result: { stopReason: 'end_turn' } });
+      await vi.waitFor(() => expect(writtenRequests(proc, 'session/set_mode')).toHaveLength(2));
+      await acknowledgeLastRequest(proc, 'session/set_mode');
+      const change = writtenRequests(proc, 'session/set_config_option')[0];
+      expect(onQueuedDispatch).not.toHaveBeenCalled();
+      emit(proc, {
+        jsonrpc: '2.0',
+        id: change.id,
+        result: configuration('gemini-4-hydrogen', accepted ? 'medium' : 'low'),
+      });
+      await vi.waitFor(async () =>
+        expect(await followUpTurn(request)).toMatchObject({
+          status: accepted ? 'delivered' : 'failed',
+        }),
+      );
+      expect(writtenRequests(proc, 'session/prompt')).toHaveLength(accepted ? 2 : 1);
+      expect(onQueuedDispatch).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    },
+  );
+
+  it('honours cancellation while the model confirmation is pending', async () => {
+    const proc = createFakeAcpProcess();
+    const session = await openWithModels(proc);
+    const sending = expect(sendMessage(session.id, 'sensitive')).rejects.toThrow(
+      /cancelled|stopped/,
+    );
+    await acknowledgeLastRequest(proc, 'session/set_mode');
+    const change = writtenRequests(proc, 'session/set_config_option')[0];
+    interruptTurn(session.id);
+    emit(proc, {
+      jsonrpc: '2.0',
+      id: change.id,
+      result: configuration('gemini-4-hydrogen', 'medium'),
+    });
+    await sending;
+    expect(writtenRequests(proc, 'session/prompt')).toHaveLength(0);
+  });
 
   it('runs the CLI default with one-time approval, streaming and cancellation', async () => {
     vi.stubEnv('OPENAI_API_KEY', 'another-provider-key');

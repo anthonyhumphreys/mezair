@@ -21,7 +21,7 @@ import {
 } from '../../shared/codex-models.js';
 import { hasDesktopReportedAccess } from './chat-persistence.service.js';
 import { isAutomationDaemonMode } from './automation-daemon.service.js';
-import { detectAgyCli } from './agy-bridge.service.js';
+import { getAgyCliStatus } from './agy-bridge.service.js';
 import { getMuseCliStatus } from './muse-bridge.service.js';
 import { getSettings } from './settings.service.js';
 import { detectCodexCli } from './codex-bridge.service.js';
@@ -87,7 +87,7 @@ async function discoverProviders(
     enabled.includes('devin') ? detectDevinCli(force).catch(() => null) : null,
     enabled.includes('llmgateway') ? getLlmGatewayStatus(force).catch(() => null) : null,
     enabled.includes('claude') ? getClaudeCliStatus(force).catch(() => null) : null,
-    enabled.includes('agy') ? detectAgyCli().catch(() => null) : null,
+    enabled.includes('agy') ? getAgyCliStatus(force).catch(() => null) : null,
     enabled.includes('muse') ? getMuseCliStatus(app.getVersion(), force).catch(() => null) : null,
   ]);
   return enabled.map((id) => {
@@ -114,7 +114,12 @@ async function discoverProviders(
       };
     }
     if (id === 'agy') {
-      return { id, defaultModel: 'auto', localAvailable: agy?.installed === true, models: [] };
+      return {
+        id,
+        defaultModel: 'auto',
+        localAvailable: agy?.installed === true,
+        models: (agy?.models ?? []).map(({ id, label }) => ({ id, label })),
+      };
     }
     const models: MobileProviderOption['models'] =
       id === 'claude'

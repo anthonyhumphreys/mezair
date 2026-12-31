@@ -72,6 +72,21 @@ describe('model picker choices', () => {
     expect(presets[2]).not.toHaveProperty('reasoningEffort');
   });
 
+  it('keeps Antigravity and Muse reachable together and searches by the CLI name', () => {
+    const agy = {
+      ...cursor,
+      provider: 'agy' as const,
+      id: 'gemini-helium-low',
+      label: 'Gemini Helium (Low)',
+    };
+    const muse = { ...cursor, provider: 'muse' as const, id: 'auto', label: 'Muse Code default' };
+    const models = [codex, { ...codex, id: 'second' }, { ...codex, id: 'third' }, muse, agy];
+    const presets = createModelPickerPresets(models, 'codex', codex.id, 'dropdown');
+    expect(presets.map((item) => item.provider)).toEqual(['codex', 'agy', 'muse']);
+    expect(filterModelOptions(models, 'AGY low')).toEqual([agy]);
+    expect(filterModelOptions(models, 'Antigravity')).toEqual([agy]);
+  });
+
   it('uses distinct actual models and their default reasoning for the simple list defaults', () => {
     const presets = createModelPickerPresets(options, 'codex', codex.id, 'dropdown');
     expect(presets.map((item) => [item.provider, item.model, item.label])).toEqual([

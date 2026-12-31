@@ -1,3 +1,4 @@
+import { isLocalChatOnlyProvider } from '../../shared/agent-providers';
 import type { ModelPickerPreferences, ModelPickerPreset } from '../../shared/model-picker';
 import type { AgentProvider, ReasoningEffort } from '../../shared/types';
 import type { ChatModelOption } from './chat-model-options';
@@ -25,7 +26,7 @@ export function filterModelOptions(options: ChatModelOption[], query: string): C
       option.label,
       option.id,
       MODEL_PROVIDER_LABELS[option.provider],
-      option.provider === 'cursor' ? 'Cursor' : '',
+      option.provider,
       option.description,
     ]
       .join(' ')
@@ -59,11 +60,20 @@ export function createModelPickerPresets(
       reasoningEffort: efforts.includes(effort) ? effort : efforts[0],
     }));
   }
-  // Preserve catalogue order. Only reserve a slot when the user enables Muse
-  // and the primary catalogue would otherwise hide it from the simple picker.
+  // Additional chat-only providers cannot be the main agent. Keep each enabled one
+  // reachable even when a long primary catalogue fills the three generated presets.
   const choices = [selected, ...options.filter((option) => option !== selected)].slice(0, 3);
-  const muse = options.find((option) => option.provider === 'muse');
-  if (muse && !choices.some((option) => option.provider === 'muse')) choices[2] = muse;
+  for (const local of ['muse', 'agy'] as const) {
+    const first = options.find((option) => option.provider === local);
+    if (!first || choices.some((option) => option.provider === local)) continue;
+    const slot = choices.findLastIndex(
+      (option, index) =>
+        index > 0 &&
+        (!isLocalChatOnlyProvider(option.provider) ||
+          choices.findIndex((item) => item.provider === option.provider) !== index),
+    );
+    if (slot > 0) choices[slot] = first;
+  }
   return choices.map((option, index) => ({
     id: `preset-${index + 1}`,
     label: option.label.slice(0, 32),

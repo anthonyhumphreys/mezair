@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { detectAgyCli } from '../agy-bridge.service.js';
+import { detectAgyCli, getAgyCliStatus, parseAgyModels } from '../agy-bridge.service.js';
 
 const { execVersion } = vi.hoisted(() => ({ execVersion: vi.fn() }));
 
@@ -11,6 +11,66 @@ vi.mock('node:child_process', async () => {
 afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllEnvs();
+});
+
+describe('Antigravity model discovery', () => {
+  it('keeps distinct CLI variants and ignores headers, diagnostics and duplicate rows', () => {
+    expect(
+      parseAgyModels(
+        [
+          'Fetching available models...',
+          'gemini-helium-high\tGemini Helium (High)\r',
+          'gemini-helium-high\tDuplicate',
+          'gemini-helium-xhigh\tGemini Helium (XHigh)',
+          'auto\tCLI default',
+          'invalid id\tBad',
+          '--flag\tBad',
+          'missing-name\t',
+          'private\tbad\u001b[31m',
+          'secret\textra\tcolumns',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      { id: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+      { id: 'gemini-helium-xhigh', label: 'Gemini Helium (XHigh)' },
+    ]);
+  });
+
+  it('shares a bounded, isolated CLI probe and refreshes without leaking errors', async () => {
+    vi.stubEnv('GEMINI_API_KEY', 'private');
+    execVersion
+      .mockResolvedValueOnce({ stdout: '1.5.25', stderr: '' })
+      .mockResolvedValueOnce({ stdout: 'model-a\tModel A\n', stderr: 'private' });
+    const [first, second] = await Promise.all([getAgyCliStatus(true), getAgyCliStatus()]);
+    expect(first).toEqual({
+      installed: true,
+      version: '1.5.25',
+      models: [{ id: 'model-a', label: 'Model A' }],
+    });
+    expect(second).toEqual(first);
+    expect(await getAgyCliStatus()).toEqual(first);
+    expect(execVersion).toHaveBeenCalledTimes(2);
+    expect(execVersion).toHaveBeenLastCalledWith(
+      'agy',
+      ['models'],
+      expect.objectContaining({
+        timeout: expect.any(Number),
+        maxBuffer: expect.any(Number),
+        cwd: expect.stringContaining('mezair-provider-'),
+      }),
+    );
+    expect(execVersion.mock.calls[1][2].env).not.toHaveProperty('GEMINI_API_KEY');
+    execVersion
+      .mockResolvedValueOnce({ stdout: '1.5.25', stderr: '' })
+      .mockRejectedValueOnce(new Error('private log'));
+    expect(await getAgyCliStatus(true)).toEqual({ installed: true, version: '1.5.25', models: [] });
+  });
+
+  it('skips model discovery when the CLI is missing', async () => {
+    execVersion.mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    expect(await getAgyCliStatus(true)).toEqual({ installed: false, models: [] });
+    expect(execVersion).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('detectAgyCli', () => {

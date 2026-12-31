@@ -541,6 +541,12 @@ export interface CodexCliStatus {
   models?: CodexDetectedModel[];
 }
 
+export interface AgyCliStatus {
+  installed: boolean;
+  version?: string;
+  models: Array<{ id: string; label: string }>;
+}
+
 export interface CursorDetectedModel {
   id: string;
   label: string;
@@ -1996,6 +2002,8 @@ export interface MobileCompanionFileMentionReference {
 }
 
 export interface MobileStartChatResult {
+  /** Pending until history confirms dispatch or reports a failed follow-up. */
+  queuedRequestId?: string;
   thread: MobileChatThreadSummary;
   session: CodexSession;
   queuedMessage: string;

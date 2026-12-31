@@ -7,9 +7,10 @@ import {
 } from '../../shared/codex-models';
 import type { MuseCliStatus } from '../../shared/muse';
 import { CLAUDE_MODEL_OPTIONS } from '../../shared/claude-models';
-import { isAcpAgentProvider } from '../../shared/agent-providers';
+import { isAcpAgentProvider, isLocalChatOnlyProvider } from '../../shared/agent-providers';
 import type {
   AgentProvider,
+  AgyCliStatus,
   CodexCliStatus,
   CursorCliStatus,
   DevinCliStatus,
@@ -41,6 +42,7 @@ export function buildProviderModelOptions(
   devinStatus?: DevinCliStatus | null,
   claudeStatus?: ClaudeCliStatus | null,
   museStatus?: MuseCliStatus | null,
+  agyStatus?: AgyCliStatus | null,
 ): ChatModelOption[] {
   if (provider === 'muse') {
     return [
@@ -71,11 +73,20 @@ export function buildProviderModelOptions(
         provider,
         id: 'auto',
         label: 'Auto (Antigravity default)',
-        description: 'Use the model selected by the Antigravity CLI.',
+        description: 'Use the model Antigravity chose when this session opened.',
         supportedReasoningEfforts: [],
         defaultReasoningEffort: 'medium',
         serviceTiers: [],
       },
+      ...(agyStatus?.models ?? []).map(({ id, label }): ChatModelOption => ({
+        provider,
+        id,
+        label,
+        description: 'Detected by the local Antigravity CLI.',
+        supportedReasoningEfforts: [],
+        defaultReasoningEffort: 'medium',
+        serviceTiers: [],
+      })),
     ];
   }
   if (provider === 'claude') {
@@ -121,12 +132,14 @@ export function buildProviderModelOptions(
       ...providerReasoning(provider, model),
       serviceTiers: model.serviceTiers,
     }));
-  const acpModels =
+  // The picker supplies its own Auto row even when the provider includes it.
+  const acpModels = (
     provider === 'cursor'
       ? cursorStatus?.models
       : provider === 'devin'
         ? devinStatus?.models
-        : undefined;
+        : undefined
+  )?.filter((model) => model.id !== 'auto');
   const cursorName = cursorCatalogName(cursorStatus?.runtime);
   const acpName = provider === 'devin' ? 'Devin' : cursorName;
   const options =
@@ -224,9 +237,10 @@ export function buildChatModelOptions(
   devinStatus?: DevinCliStatus | null,
   claudeStatus?: ClaudeCliStatus | null,
   museStatus?: MuseCliStatus | null,
+  agyStatus?: AgyCliStatus | null,
 ): ChatModelOption[] {
   const providers =
-    selectedProvider === 'muse' && !enabledProviders.includes('muse')
+    isLocalChatOnlyProvider(selectedProvider) && !enabledProviders.includes(selectedProvider)
       ? enabledProviders
       : [selectedProvider, ...enabledProviders];
   return [...new Set(providers)].flatMap((provider) =>
@@ -239,6 +253,7 @@ export function buildChatModelOptions(
       devinStatus,
       claudeStatus,
       museStatus,
+      agyStatus,
     ),
   );
 }

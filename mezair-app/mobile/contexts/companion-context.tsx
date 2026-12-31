@@ -117,7 +117,7 @@ interface CompanionContextValue {
     threadId: string,
     sessionId: string | undefined,
     input: string | Parameters<typeof sendThreadMessage>[3],
-  ) => Promise<void>;
+  ) => ReturnType<typeof sendThreadMessage>;
   searchFiles: (input: {
     repoIds: string[];
     query?: string;
@@ -816,14 +816,16 @@ export function CompanionProvider({ children }: { children: ReactNode }) {
     ) => {
       if (!connection) throw new Error('Connect to your computer first.');
       setError(null);
+      let queuedRequestId;
       try {
-        await sendThreadMessage(connection, threadId, sessionId, input);
+        queuedRequestId = await sendThreadMessage(connection, threadId, sessionId, input);
       } finally {
         // A stale steer can require a fresh continuation on the next deliberate retry.
         if (connectionIdRef.current === connection.id) void refresh();
       }
       if (connectionIdRef.current === connection.id && focusedThread.current === threadId)
         await selectThread(threadId);
+      return queuedRequestId;
     },
     [connection, refresh, selectThread],
   );

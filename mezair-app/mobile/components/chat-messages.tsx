@@ -71,7 +71,11 @@ export const OptimisticBubble = memo(function OptimisticBubble({
       <MarkdownBody content={message.content} />
       <View style={optimisticStatusStyle}>
         <Text accessibilityLiveRegion="polite" style={[messageTimeStyle, { flexShrink: 1 }]}>
-          {message.state === 'sending' ? 'Sending…' : (message.error ?? 'Not sent')}
+          {message.state === 'sending'
+            ? 'Sending…'
+            : message.state === 'queued'
+              ? 'Queued'
+              : (message.error ?? 'Not sent')}
         </Text>
         {message.state === 'failed' && (
           <TouchableOpacity accessibilityRole="button" onPress={() => onRetry(message)} hitSlop={8}>

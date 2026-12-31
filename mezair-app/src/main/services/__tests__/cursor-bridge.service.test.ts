@@ -28,6 +28,39 @@ cursor-grok-4.5-medium - Cursor Grok 4.5 Medium
     ]);
   });
 
+  it('reads grouped model config options when the ACP model list is absent', () => {
+    const result = {
+      configOptions: [
+        { id: 'mode', options: [{ value: 'agent' }] },
+        {
+          id: 'model',
+          category: 'model',
+          options: [
+            { group: 'local', name: 'Local', options: [{ value: 'v2', name: 'Model Two' }] },
+            { value: 'v2', name: 'Duplicate' },
+            { value: 'v3' },
+          ],
+        },
+      ],
+    };
+    expect(parseCursorAcpModels(JSON.stringify({ result }))).toEqual([
+      { id: 'v2', label: 'Model Two' },
+      { id: 'v3', label: 'v3' },
+    ]);
+  });
+
+  it('prefers concrete ACP model IDs over family names and respects legacy modelState', () => {
+    const result = {
+      _meta: {
+        modelState: { availableModels: [{ modelId: 'm[reasoning=low]', name: 'Model Low' }] },
+      },
+      configOptions: [{ id: 'model', options: [{ value: 'm' }] }],
+    };
+    expect(parseCursorAcpModels(JSON.stringify({ result }))).toEqual([
+      { id: 'm[reasoning=low]', label: 'Model Low' },
+    ]);
+  });
+
   it('parses the Cursor ACP session model catalog', () => {
     expect(
       parseCursorAcpModels(

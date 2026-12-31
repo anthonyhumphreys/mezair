@@ -1218,17 +1218,19 @@ remain scoped to the legacy CLI and are labelled as such. Unified print workers
 preserve explicit Accept edits approvals. Legacy workers reject that profile.
 Antigravity uses its locally authenticated ACP CLI for Desktop chat with
 on-request access and one-time approval grants. Request the CLI's default
-approval mode before each prompt. Keep the CLI-selected model and
-reject strict sandbox modes, Plan and unattended execution before provider work.
+approval mode before each prompt. Discover exact model variants with `agy models`
+outside any checkout. Keep Auto for the CLI session default. Check explicit picks
+against the active ACP session and require confirmation of the selected model
+and thinking level before sending a prompt. Reject strict sandbox modes, Plan
+and unattended execution before provider work.
 Offer same-device ACP resume and HTTP MCP only when the CLI advertises support.
 Use the bundled stdio shim for standard ACP transport when HTTP is absent.
 Send its per-session credential in the MCP server environment over ACP stdin.
 Keep Antigravity outside browser and Mesh worker execution, cloud credentials and
-factory workers. Desktop settings check only the CLI version and point to
-`agy acp --login` for local sign-in. Enable Antigravity as an additional
-provider. Chat offers Auto model selection and
-on-request approvals. Workflow selectors exclude Antigravity because workflow
-execution uses unattended workers.
+factory workers. Desktop settings show the local CLI version and models and
+point to `agy acp --login` for local sign-in. Enable Antigravity as an additional
+provider. Share the model list with Companion for interactive chats.
+Workflow selectors exclude Antigravity because workflows use unattended workers.
 
 Muse Code is an additional Desktop chat provider for a single trusted checkout.
 Use Meta's SDK with the local `muse serve` host, an account login and a confirmed
@@ -1250,6 +1252,14 @@ reroute an unavailable agent silently. Show bounded questions to controllers
 and reserve secret input for Desktop. Limit mobile grants to individual, current
 low-risk commands and verified calls to Mezair’s question tool. Keep both
 out of watch and driving approvals. Asking and answering are separate.
+
+Keep unavailable Antigravity choices visible until refreshed or replaced.
+Commit a phone's Antigravity message, provider binding and model only after
+confirmed dispatch, including queued sends. Keep queued drafts in memory per
+pairing and thread across host switches. Match the host's receipt by ID. Clear
+drafts when the pairing is removed or replaced, or its account signs out.
+A rejected model can be reselected for a deliberate retry. Never forward raw
+provider errors over Mesh.
 
 Ask on the initiating device before trusting a Muse checkout or opening a
 writable interactive Codex project with no recorded trust choice. Codex can

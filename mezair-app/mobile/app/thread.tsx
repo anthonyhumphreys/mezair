@@ -1,7 +1,7 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons';
 import * as Haptics from 'expo-haptics';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -27,6 +27,7 @@ import {
   screenStyle,
   subtleStyle,
 } from '@/components/companion-ui';
+import { ModelRejectedError } from '@/lib/mezair-api';
 import { WorkspaceTrustCancelled } from '@/lib/workspace-trust';
 import { useCompanion, useThreadHistory } from '@/contexts/companion-context';
 import {
@@ -45,6 +46,8 @@ import {
 import {
   buildTimelineMessages,
   outcomeLabel,
+  reconcileQueued,
+  threadOutbox,
   type OptimisticMessage,
   type OutgoingMessage,
   type TimelineMessage,
@@ -94,7 +97,12 @@ function ChatThread() {
     collaborationMode: mode === 'plan' ? 'plan' : 'default',
     reasoningEffort: isReasoningEffort(effort) ? effort : undefined,
   }));
-  const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
+  const box = useMemo(() => threadOutbox(connection, threadId), [connection, threadId]);
+  const optimistic = useSyncExternalStore(box.subscribe, box.getSnapshot);
+  const setOptimistic = box.update;
+  useEffect(() => {
+    if (history) setOptimistic((current) => reconcileQueued(current, history));
+  }, [history, optimistic, setOptimistic]);
 
   const thread = threads.find((candidate) => candidate.id === threadId);
   const savedSettings = thread && [thread.provider, thread.model, thread.reasoningEffort].join('|');
@@ -167,14 +175,17 @@ function ChatThread() {
         throw new Error('Choose an available agent before sending.');
       }
       if (options.model && !target?.models.some(({ id }) => id === options.model)) {
+        if (options.provider === 'agy') throw new ModelRejectedError();
         throw new Error('That model is no longer available. Choose another model and send again.');
       }
       if (options.provider === 'muse' && thread.repoIds.length !== 1)
         throw new Error('Muse Code requires a thread with one repository.');
+      let queuedRequestId: string | undefined;
       if (route === 'message') {
-        await sendMessage(thread.id, thread.activeSessionId, input);
+        queuedRequestId = await sendMessage(thread.id, thread.activeSessionId, input);
       } else if (route === 'continue') {
-        await startWorkflow({ ...input, threadId: thread.id });
+        const result = await startWorkflow({ ...input, threadId: thread.id });
+        queuedRequestId = result.queuedRequestId;
         // The thread now belongs to this provider, so follow it from here on.
         const usedProvider = options.provider;
         setChoices((current) =>
@@ -190,7 +201,13 @@ function ChatThread() {
         });
         if (result.thread.id !== thread.id) router.replace(threadHref(result.thread.id, settings));
       }
-      setOptimistic((current) => current.filter((item) => item.id !== message.id));
+      setOptimistic((current) =>
+        queuedRequestId
+          ? current.map((item) =>
+              item.id === message.id ? { ...item, state: 'queued', queuedRequestId } : item,
+            )
+          : current.filter((item) => item.id !== message.id),
+      );
     } catch (err) {
       if (err instanceof WorkspaceTrustCancelled && restoreCancelled?.()) {
         setOptimistic((current) => current.filter((item) => item.id !== message.id));
@@ -201,7 +218,12 @@ function ChatThread() {
       const reason = err instanceof Error ? err.message : 'Not sent. Check the connection.';
       setOptimistic((current) => [
         ...current.filter((item) => item.id !== message.id),
-        { ...message, options: attempted, state: 'failed', error: reason },
+        {
+          ...message,
+          options: err instanceof ModelRejectedError ? undefined : attempted,
+          state: 'failed',
+          error: reason,
+        },
       ]);
     } finally {
       setSending(false);

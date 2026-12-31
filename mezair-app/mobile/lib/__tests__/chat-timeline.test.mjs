@@ -5,6 +5,8 @@ import {
   outcomeLabel,
   failedAttempt,
   buildTimelineMessages,
+  reconcileQueued,
+  threadOutbox,
   sameMessages,
 } from '../chat-timeline.ts';
 
@@ -40,6 +42,46 @@ test('groups consecutive activity, shows failed outcomes and puts unsent message
       ['optimistic', 'o'],
     ],
   );
+});
+
+test('keeps the pending input when reopening a thread without exposing it to another host', () => {
+  const host = { id: 'first' };
+  const box = threadOutbox(host, 'one');
+  let changes = 0;
+  const unsubscribe = box.subscribe(() => changes++);
+  box.update(() => [{ id: 'waiting', state: 'queued' }]);
+  unsubscribe();
+  assert.equal(threadOutbox({ ...host }, 'one').getSnapshot()[0].id, 'waiting');
+  assert.deepEqual(threadOutbox(host, 'two').getSnapshot(), []);
+  assert.deepEqual(threadOutbox({ id: 'second' }, 'one').getSnapshot(), []);
+  box.update(() => []);
+  assert.equal(changes, 1);
+});
+
+test('matches queue receipts by id, offers retry with the picker and never duplicates sent text', () => {
+  const queued = (id) => ({
+    id, content: 'same', input: { message: 'same' }, state: 'queued', queuedRequestId: id,
+    options: { provider: 'agy', model: 'missing' },
+  });
+  const receipt = (id, status) =>
+    message('event-' + id, 'system', {
+      type: 'follow_up_delivery', followUpRequestId: id, followUpStatus: status,
+    });
+  const drafts = [queued('a'), queued('b'), queued('c'), queued('d')];
+  assert.equal(reconcileQueued(drafts, [receipt('a', 'queued')]), drafts);
+  const history = [
+    receipt('b', 'failed'), receipt('c', 'delivered'), message('d', 'user'), receipt('d', 'failed'),
+  ];
+  const pending = reconcileQueued(drafts, history);
+  assert.equal(pending.length, 2);
+  assert.equal(pending[0], drafts[0]);
+  assert.equal(pending[1].state, 'failed');
+  assert.equal(pending[1].input, drafts[1].input);
+  assert.equal(pending[1].options, undefined);
+  assert.equal(pending[1].queuedRequestId, undefined);
+  assert.deepEqual(buildTimelineMessages(history, pending).map((row) => row.kind), [
+    'persisted', 'optimistic', 'optimistic',
+  ]);
 });
 
 test('keeps commentary and delegated outcomes between tool groups', () => {

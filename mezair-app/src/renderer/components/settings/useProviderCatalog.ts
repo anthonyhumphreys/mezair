@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   AgentProvider,
+  AgyCliStatus,
   AppSettings,
   ClaudeCliStatus,
   CodexCliStatus,
@@ -20,6 +21,9 @@ export function useProviderCatalog(settings: Partial<AppSettings>) {
   const [cursorStatus, setCursorStatus] = useState<CursorCliStatus | null>(null);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeCliStatus | null>(null);
   const [devinStatus, setDevinStatus] = useState<DevinCliStatus | null>(null);
+  const [agyStatus, setAgyStatus] = useState<AgyCliStatus | null>(null);
+  const [agyChecking, setAgyChecking] = useState(false);
+  const [agyStatusError, setAgyStatusError] = useState(false);
   const [museStatus, setMuseStatus] = useState<MuseCliStatus | null>(null);
   const [museChecking, setMuseChecking] = useState(false);
   const [llmGatewayStatus, setLlmGatewayStatus] = useState<LlmGatewayStatus | null>(null);
@@ -43,6 +47,25 @@ export function useProviderCatalog(settings: Partial<AppSettings>) {
   const enabledProviders = [
     ...new Set<AgentProvider>([provider, ...(settings.enabledLlmProviders ?? [])]),
   ];
+  const agyEnabled = enabledProviders.includes('agy');
+  const refreshAgyStatus = useCallback(async (force = false) => {
+    setAgyChecking(true);
+    setAgyStatusError(false);
+    try {
+      setAgyStatus(await window.mezair.settings.getAgyStatus(force));
+      if (force) window.dispatchEvent(new Event(CODEX_SELECTION_CHANGED_EVENT));
+    } catch {
+      setAgyStatus(null);
+      setAgyStatusError(true);
+    } finally {
+      setAgyChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (agyEnabled) void refreshAgyStatus();
+  }, [agyEnabled, refreshAgyStatus]);
+
   const museEnabled = enabledProviders.includes('muse');
   const refreshMuse = useCallback(async (force = false) => {
     setMuseChecking(true);
@@ -77,6 +100,7 @@ export function useProviderCatalog(settings: Partial<AppSettings>) {
     devinStatus,
     claudeStatus,
     museStatus,
+    agyStatus,
   );
   const modelsFor = (agent: AgentProvider, model: string | null) =>
     buildProviderModelOptions(
@@ -88,6 +112,7 @@ export function useProviderCatalog(settings: Partial<AppSettings>) {
       devinStatus,
       claudeStatus,
       museStatus,
+      agyStatus,
     );
 
   return {
@@ -107,6 +132,11 @@ export function useProviderCatalog(settings: Partial<AppSettings>) {
     museChecking,
     museEnabled,
     refreshMuse,
+    agyEnabled,
+    agyStatus,
+    agyChecking,
+    agyStatusError,
+    refreshAgyStatus,
     llmGatewayStatus,
     setLlmGatewayStatus,
     localLlmCapabilities,

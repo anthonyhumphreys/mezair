@@ -128,6 +128,7 @@ import type {
   CodeReviewScopeRef,
   CodeReviewScopeType,
   CodexCliStatus,
+  AgyCliStatus,
   CursorCliStatus,
   DevinCliStatus,
   ClaudeCliStatus,
@@ -970,7 +971,7 @@ export interface MezairAPI {
     getClaudeStatus: (force?: boolean) => Promise<ClaudeCliStatus>;
     startClaudeLogin: () => Promise<{ ok: boolean; error?: string }>;
     getMuseStatus: (force?: boolean) => Promise<import('./muse.js').MuseCliStatus>;
-    getAgyStatus: () => Promise<{ installed: boolean; version?: string }>;
+    getAgyStatus: (force?: boolean) => Promise<AgyCliStatus>;
     getDevinStatus: () => Promise<DevinCliStatus>;
     startDevinLogin: () => Promise<{ ok: boolean; error?: string }>;
     getLlmGatewayStatus: (

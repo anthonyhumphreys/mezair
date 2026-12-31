@@ -6,7 +6,11 @@ import { build } from 'esbuild';
 
 const result = await build({
   stdin: {
-    contents: "export * from './account-dial'; export * from './mezair-api';",
+    contents: `
+      export * from './account-dial';
+      export * from './mezair-api';
+      export { threadOutbox, reconcileQueued } from './chat-timeline';
+    `,
     resolveDir: new URL('../', import.meta.url).pathname,
   },
   format: 'cjs',
@@ -172,6 +176,49 @@ test('a QR pairing and account host at the same address retain independent crede
   assert.equal((await f.loadConnection()).token, 'paired');
 });
 
+test('a queued draft follows its host across switches and is cleared on sign-out or unpairing', async () => {
+  const f = fixture();
+  await f.discover();
+  const mac = await f.loadConnection();
+  const paired = { id: 'direct', baseUrl: url, token: 'test', deviceName: 'Mac' };
+  const draft = { id: 'q', queuedRequestId: 'q', input: { message: 'send me' }, state: 'queued' };
+  f.threadOutbox(mac, 'thread').update(() => [draft]);
+
+  await f.saveConnection(paired);
+  const direct = f.threadOutbox(await f.loadConnection(), 'thread');
+  assert.deepEqual(direct.getSnapshot(), []);
+  direct.update(() => [{ id: 'other' }]);
+  const back = await f.activateConnection(mac.id);
+  assert.notEqual(back, mac);
+  const box = f.threadOutbox(back, 'thread');
+  box.update((messages) => f.reconcileQueued(messages, [{
+    role: 'system',
+    event: { type: 'follow_up_delivery', followUpRequestId: 'q', followUpStatus: 'failed' },
+  }]));
+  assert.equal(box.getSnapshot()[0]?.state, 'failed');
+  assert.equal(box.getSnapshot()[0].input, draft.input);
+
+  await f.removeAccountConnections();
+  assert.deepEqual(box.getSnapshot(), []);
+  await f.discover();
+  assert.deepEqual(f.threadOutbox(await f.activateConnection(mac.id), 'thread').getSnapshot(), []);
+  assert.equal(f.threadOutbox(await f.activateConnection('direct'), 'thread').getSnapshot()[0].id, 'other');
+  await f.removeConnection('direct');
+  assert.deepEqual(direct.getSnapshot(), []);
+  assert.deepEqual(f.threadOutbox(paired, 'thread').getSnapshot(), []);
+});
+
+test('pairing a different token at the same address drops drafts from the previous pairing', async () => {
+  const f = fixture();
+  const paired = { id: 'local', baseUrl: url, token: 'first', deviceName: 'Mac' };
+  await f.saveConnection(paired);
+  const box = f.threadOutbox(await f.loadConnection(), 'chat');
+  box.update(() => [{ id: 'private' }]);
+  await f.saveConnection({ ...paired, token: 'replacement' });
+  assert.deepEqual(box.getSnapshot(), []);
+  assert.deepEqual(f.threadOutbox(await f.loadConnection(), 'chat').getSnapshot(), []);
+});
+
 test('sign-out while a session is opening cannot save the late host', async () => {
   const f = fixture();
   f.scope.connect = async () => {
@@ -316,6 +363,25 @@ test('normalizes old and new desktop catalogues without leaking Codex levels int
   const [legacy] = (await f.fetchOverview(connection, 'workspace', true)).providers;
   assert.equal(legacy.available, false);
   assert.equal(legacy.existingThreadsOnly, true);
+});
+
+test('Mesh returns queue IDs and distinguishes rejected models from an ambiguous send', async () => {
+  const f = fixture();
+  await f.discover();
+  const connection = await f.loadConnection();
+  const input = { provider: 'agy', model: 'variant', message: 'continue' };
+  let reply = { accepted: false, sessionId: 'live', modelRejected: true };
+  f.scope.connect = async () => ({
+    host: { operations: ['command.steer', 'command.submit'] },
+    request: async () => reply,
+  });
+  const send = () => f.sendThreadMessage(connection, 'thread', 'live', input);
+  await assert.rejects(send(), (error) => error instanceof f.ModelRejectedError);
+  await assert.rejects(f.startWorkflow(connection, input), (error) => error instanceof f.ModelRejectedError);
+  reply = { accepted: true, sessionId: 'live', queuedRequestId: 'mobile:123' };
+  assert.equal(await send(), 'mobile:123');
+  reply = { accepted: false, sessionId: 'live' };
+  await assert.rejects(send(), /did not confirm/);
 });
 
 test('a stale steer keeps the upload for a deliberate retry through folder confirmation', async () => {

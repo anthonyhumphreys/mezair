@@ -160,6 +160,7 @@ export function installSettingsPreviewBridge(): void {
       getClaudeStatus: async () => ({ installed: true, authenticated: true, models: [] }),
       getCursorStatus: async () => ({ installed: true, runtime: 'unified', models: [] }),
       getDevinStatus: async () => ({ installed: true, authenticated: false, models: [] }),
+      getAgyStatus: async () => ({ installed: true, models: [] }),
       getMuseStatus: async () => ({ state: 'ready', models: [], version: '1.5.5' }),
       getCodexStatus: async () => ({ installed: true, version: '1.0.0', models: [] }),
       getCodexAgentsFile: async () => ({

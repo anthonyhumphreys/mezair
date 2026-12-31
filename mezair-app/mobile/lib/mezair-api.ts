@@ -16,6 +16,7 @@ import {
   MAX_ATTACHMENT_BYTES as MAX_CHAT_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_COUNT as MAX_CHAT_ATTACHMENTS,
 } from './pasted-image';
+import { clearThreadOutboxes } from './chat-timeline';
 import { createConditionalReads, type ConditionalParams } from './mesh-conditional-reads';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
@@ -202,6 +203,9 @@ export async function saveConnection(
     ...state.connections.filter((candidate) => candidate.id !== nextConnection.id),
   ];
   await saveConnectionState({ activeConnectionId: nextConnection.id, connections });
+  if (existingConnection && existingConnection.token !== nextConnection.token) {
+    clearThreadOutboxes(existingConnection.id);
+  }
 }
 
 /**
@@ -237,6 +241,9 @@ export async function saveAccountConnection(
 /** Drops every account-mode connection (used on account sign-out). */
 export async function removeAccountConnections(): Promise<void> {
   const state = await loadConnectionState();
+  for (const connection of state.connections) {
+    if (connection.authMode === 'account') clearThreadOutboxes(connection.id);
+  }
   const connections = state.connections.filter((connection) => connection.authMode !== 'account');
   const activeConnectionId =
     state.activeConnectionId !== null &&
@@ -284,6 +291,7 @@ export async function removeConnection(connectionId: string): Promise<CompanionC
       : state.activeConnectionId;
   const nextState = { activeConnectionId, connections };
   await saveConnectionState(nextState);
+  clearThreadOutboxes(connectionId);
   return nextState;
 }
 
@@ -511,12 +519,25 @@ export async function fetchChatAttachmentDataUrl(
   return `data:${safeMimeType};name=${encodeURIComponent(name)};base64,${encodeBase64Bytes(bytes)}`;
 }
 
+/** Only a confirmed pre-dispatch rejection permits changing the model on retry. */
+export class ModelRejectedError extends Error {
+  constructor() {
+    super('Antigravity could not use that model. Refresh or choose another model, then send again.');
+  }
+}
+
+function queuedId(result: unknown): string | undefined {
+  return isRecord(result) && typeof result.queuedRequestId === 'string'
+    ? result.queuedRequestId
+    : undefined;
+}
+
 export async function sendThreadMessage(
   connection: CompanionConnection,
   threadId: string,
   sessionId: string | undefined,
   input: string | MobileSendChatMessageInput,
-): Promise<void> {
+): Promise<string | undefined> {
   const body = typeof input === 'string' ? { sessionId, message: input } : { ...input, sessionId };
   if (connection.authMode === 'account') {
     const targetSessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
@@ -557,14 +578,23 @@ export async function sendThreadMessage(
     }
     if (attachmentBatch !== null) consumeAttachmentBatch(connection, attachmentBatch);
     if (!isRecord(result) || result.accepted !== true || result.sessionId !== targetSessionId) {
+      if (
+        isRecord(result) &&
+        result.sessionId === targetSessionId &&
+        result.accepted === false &&
+        result.modelRejected === true
+      )
+        throw new ModelRejectedError();
       throw new Error('The host did not confirm the Mesh steer request.');
     }
-    return;
+    return queuedId(result);
   }
-  await fetchJson(connection, `/api/chat/threads/${encodeURIComponent(threadId)}/messages`, {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
+  return queuedId(
+    await fetchJson(connection, `/api/chat/threads/${encodeURIComponent(threadId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  );
 }
 
 export async function prepareChatAttachments(
@@ -631,6 +661,8 @@ export async function startWorkflow(
       confirm,
     );
     if (attachmentBatch !== null) consumeAttachmentBatch(connection, attachmentBatch);
+    if (isRecord(result) && result.accepted === false && result.modelRejected === true)
+      throw new ModelRejectedError();
     return mapStartChatResult(result);
   }
   return (await startWithWorkspaceTrust(
@@ -1391,6 +1423,9 @@ function mapStartChatResult(value: unknown): MobileStartChatResult {
       ...(isAgentProvider(session.provider) ? { provider: session.provider } : {}),
     },
     queuedMessage: value.queuedMessage,
+    ...(typeof value.queuedRequestId === 'string'
+      ? { queuedRequestId: value.queuedRequestId }
+      : {}),
   };
 }
 
@@ -1469,6 +1504,7 @@ async function readBody(response: Response): Promise<unknown> {
   const text = await response.text();
   const body = text ? JSON.parse(text) : {};
   if (!response.ok) {
+    if (response.status === 409 && body?.modelRejected === true) throw new ModelRejectedError();
     const message =
       body && typeof body === 'object' && 'error' in body
         ? String((body as { error: unknown }).error)

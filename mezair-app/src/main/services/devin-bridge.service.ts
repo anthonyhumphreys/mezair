@@ -1,3 +1,4 @@
+import { parseAcpSessionCatalog, type AcpSessionCatalog } from './acp-models.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { DevinCliStatus, DevinDetectedModel } from '../../shared/types.js';
@@ -7,77 +8,10 @@ const STATUS_CACHE_MS = 30_000;
 const ACP_HANDSHAKE_TIMEOUT_MS = 15_000;
 let cachedStatus: { at: number; status: DevinCliStatus } | null = null;
 
-interface AcpSessionCatalog {
-  models: DevinDetectedModel[];
-  defaultModel?: string;
-}
+export { parseAcpSessionCatalog };
 
-/**
- * Parse the model catalog from an ACP `session/new` result. Devin exposes
- * models through `configOptions` (category "model"); the newer ACP `models`
- * field is also accepted so the parser stays provider-neutral.
- */
 export function parseDevinAcpModels(output: string): DevinDetectedModel[] {
   return parseAcpSessionCatalog(output).models;
-}
-
-export function parseAcpSessionCatalog(output: string): AcpSessionCatalog {
-  const models: DevinDetectedModel[] = [];
-  const seen = new Set<string>();
-  let defaultModel: string | undefined;
-
-  for (const line of output.split(/\r?\n/)) {
-    try {
-      const message = JSON.parse(line) as Record<string, unknown>;
-      const result = isRecord(message.result) ? message.result : undefined;
-
-      const modelCatalog = isRecord(result?.models) ? result.models : undefined;
-      if (typeof modelCatalog?.currentModelId === 'string' && modelCatalog.currentModelId) {
-        defaultModel ??= modelCatalog.currentModelId;
-      }
-      const availableModels = Array.isArray(modelCatalog?.availableModels)
-        ? modelCatalog.availableModels
-        : [];
-      for (const candidate of availableModels) {
-        if (!isRecord(candidate) || typeof candidate.modelId !== 'string') continue;
-        pushModel(models, seen, candidate.modelId, candidate.name);
-      }
-
-      const configOptions = Array.isArray(result?.configOptions) ? result.configOptions : [];
-      for (const option of configOptions) {
-        if (!isRecord(option)) continue;
-        const isModelOption = option.id === 'model' || option.category === 'model';
-        if (!isModelOption) continue;
-        if (typeof option.currentValue === 'string' && option.currentValue) {
-          defaultModel ??= option.currentValue;
-        }
-        const options = Array.isArray(option.options) ? option.options : [];
-        for (const candidate of options) {
-          if (!isRecord(candidate) || typeof candidate.value !== 'string') continue;
-          pushModel(models, seen, candidate.value, candidate.name);
-        }
-      }
-    } catch {
-      // ACP logs and partial lines are not catalog responses.
-    }
-  }
-
-  return { models, defaultModel };
-}
-
-function pushModel(
-  models: DevinDetectedModel[],
-  seen: Set<string>,
-  id: string,
-  name: unknown,
-): void {
-  const trimmed = id.trim();
-  if (!trimmed || seen.has(trimmed)) return;
-  seen.add(trimmed);
-  models.push({
-    id: trimmed,
-    label: typeof name === 'string' && name.trim() ? name.trim() : trimmed,
-  });
 }
 
 export function parseDevinAuthStatus(output: string): boolean | undefined {

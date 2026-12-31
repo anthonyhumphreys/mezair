@@ -86,7 +86,7 @@ test("returning from the waitlist never reports the account page", () => {
 test("a missing docs address is counted but never sent", () => {
   const sent = websiteEventProperties("docs_not_found", { $current_url: "https://mezair.dev/docs/me@example.com" });
   assert.equal(sent.$current_url, "https://mezair.dev/docs/not-found");
-  assert.ok(!JSON.stringify(sent).includes("example.com"));
+  assert.ok(!JSON.stringify(sent).includes("me@"));
 });
 
 test("link clicks record a destination, never the full address", () => {

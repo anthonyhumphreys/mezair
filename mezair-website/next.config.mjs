@@ -51,7 +51,6 @@ const nextConfig = {
       "quickstart",
       "registry-configuration",
       "registry-seeding",
-      "registry",
       "troubleshooting"
     ];
 

@@ -154,6 +154,10 @@ export class MeshManagedConnector {
     return { ...this.lastStatus };
   }
 
+  async binaryAvailable(): Promise<boolean> {
+    return (await resolveCloudflaredPath(this.options)) !== null;
+  }
+
   start(assignment: ManagedConnectorAssignment): Promise<ManagedConnectorStatus> {
     const revision = ++this.requestedRevision;
     this.requestedAssignment = { ...assignment, connectorToken: '' };
@@ -510,75 +514,41 @@ export function configureMeshManagedEndpointLifecycle(
   managedEndpointLifecycle = options;
 }
 
+async function unsupportedEndpoint(
+  input: { machineId: string; endpointGeneration: string },
+  reason: 'disabled' | 'binary-unavailable',
+): Promise<ManagedHostEndpointResult> {
+  const current = managedConnector.status();
+  // No allocation was attempted. Only a prior connector (including a crashed
+  // process) for this exact listener can have anything to release.
+  if (current.machineId === input.machineId && current.endpointGeneration === input.endpointGeneration) {
+    await stopManagedEndpointForHost(input);
+  }
+  return { status: { state: 'unsupported', reason }, managedOrigin: null, allocationGeneration: null };
+}
+
 export async function startManagedEndpointForHost(input: {
   machineId: string;
   endpointGeneration: string;
   localOrigin: string;
 }): Promise<ManagedHostEndpointResult> {
   const lifecycle = managedEndpointLifecycle;
-  if (
-    lifecycle === null ||
-    !(lifecycle.enabled ?? isMeshManagedEndpointEnabled)()
-  ) {
-    clearManagedPresenceHeartbeat();
-    const current = managedConnector.status();
-    if (
-      current.machineId !== input.machineId ||
-      current.endpointGeneration !== input.endpointGeneration
-    ) {
-      return {
-        status: { state: 'unsupported', reason: 'disabled' },
-        managedOrigin: null,
-        allocationGeneration: null,
-      };
-    }
-    const status = await stopManagedEndpointForHost({
-      machineId: input.machineId,
-      endpointGeneration: input.endpointGeneration,
-      ...(current.machineId === input.machineId &&
-      current.endpointGeneration === input.endpointGeneration &&
-      current.allocationGeneration !== undefined
-        ? { allocationGeneration: current.allocationGeneration }
-        : {}),
-    });
-    return { status: { ...status, state: 'unsupported', reason: 'disabled' }, managedOrigin: null, allocationGeneration: null };
+  if (lifecycle === null || !(lifecycle.enabled ?? isMeshManagedEndpointEnabled)()) {
+    return unsupportedEndpoint(input, 'disabled');
   }
   const invalidOrigin = validateLocalOrigin(input.localOrigin);
   if (invalidOrigin !== null || !SAFE_MACHINE_ID.test(input.machineId) || !SAFE_MACHINE_ID.test(input.endpointGeneration)) {
     return { status: { state: 'error', reason: 'spawn-failed' }, managedOrigin: null, allocationGeneration: null };
   }
-  const env = process.env;
-  const path = await resolveCloudflaredPath({
-    enabled: lifecycle.enabled ?? (() => isMeshManagedEndpointEnabled(env)),
-    env,
-    resourcesPath: process.resourcesPath,
-    platform: process.platform,
-    arch: process.arch,
-    pathExists: executablePathExists,
-    spawn: (command, args, spawnOptions) => nodeSpawn(command, args, spawnOptions),
-    makeTempDir: (prefix) => mkdtemp(join(tmpdir(), prefix)),
-    writeSecretFile: writePrivateSecretFile,
-    removeTempDir: (directory) => rm(directory, { recursive: true, force: true }),
-    startupTimeoutMs: DEFAULT_STARTUP_TIMEOUT_MS,
-    stopTimeoutMs: DEFAULT_STOP_TIMEOUT_MS,
-  });
-  if (path === null) {
-    const stoppedStatus = await stopManagedEndpointForHost(input);
-    const status: ManagedConnectorStatus = {
-      state: 'unsupported',
-      machineId: input.machineId,
-      endpointGeneration: input.endpointGeneration,
-      ...(stoppedStatus.allocationGeneration === undefined ? {} : { allocationGeneration: stoppedStatus.allocationGeneration }),
-      reason: 'binary-unavailable',
-    };
-    return { status, managedOrigin: null, allocationGeneration: status.allocationGeneration ?? null };
+  if (!(await managedConnector.binaryAvailable())) {
+    return unsupportedEndpoint(input, 'binary-unavailable');
   }
 
   const fetchImpl = lifecycle.fetch ?? fetch;
   let context: MeshManagedEndpointContext | null = null;
   let baseUrl = '';
   let acquiredAllocationGeneration: number | null = null;
-  let allocationAttempted = false;
+  let releaseOnFailure = false;
   try {
     context = lifecycle.context();
     if (context === null) throw new Error('broker unavailable');
@@ -602,6 +572,7 @@ export async function startManagedEndpointForHost(input: {
     const requestId = randomUUID();
     const endpointUrl = `${baseUrl}/mesh/hosts/${encodeURIComponent(input.machineId)}/endpoint`;
     type AllocationPayload = {
+      error?: { code?: unknown };
       allocation?: {
         state?: unknown;
         allocationGeneration?: unknown;
@@ -611,7 +582,7 @@ export async function startManagedEndpointForHost(input: {
     } | null;
     let allocationResult: { response: Response; payload: AllocationPayload } | null = null;
     for (let attempt = 0; attempt < 10; attempt += 1) {
-      allocationAttempted = true;
+      releaseOnFailure = true;
       const response = await fetchImpl(endpointUrl, {
         method: 'POST',
         headers: {
@@ -626,6 +597,15 @@ export async function startManagedEndpointForHost(input: {
         }),
       });
       const payload = await response.json().catch(() => null) as AllocationPayload;
+      // These denials precede a new reservation. After a 202 or an ambiguous
+      // failure we still need the generation-fenced release.
+      const code = payload?.error?.code;
+      if (
+        attempt === 0 && response.status === 429 &&
+        (code === 'rate-limited' || code === 'quota-exceeded' || code === 'capacity-exceeded')
+      ) {
+        releaseOnFailure = false;
+      }
       allocationResult = { response, payload };
       if (payload?.allocation?.state === 'ready' || response.status !== 202) break;
       if (attempt < 9) await new Promise((resolve) => setTimeout(resolve, Math.min(1_500, 250 + attempt * 250)));
@@ -634,8 +614,7 @@ export async function startManagedEndpointForHost(input: {
     const allocationPayload = allocationResult?.payload;
     const allocation = allocationPayload?.allocation;
     if (allocationResponse === undefined || !allocationResponse.ok || allocation?.state !== 'ready') {
-      await postManagedEndpointRelease(fetchImpl, baseUrl, context, input).catch(() => undefined);
-      return { status: { state: 'error', machineId: input.machineId, endpointGeneration: input.endpointGeneration, reason: 'broker-unavailable' }, managedOrigin: null, allocationGeneration: null };
+      throw new Error('managed endpoint unavailable');
     }
     if (
       !Number.isSafeInteger(allocation.allocationGeneration) ||
@@ -674,13 +653,13 @@ export async function startManagedEndpointForHost(input: {
       localOrigin: input.localOrigin,
     });
     if (status.state !== 'running') {
-      await postManagedEndpointRelease(fetchImpl, baseUrl, context, input, allocationGeneration);
+      await postManagedEndpointRelease(fetchImpl, baseUrl, context, input, allocationGeneration).catch(() => undefined);
       return { status, managedOrigin: null, allocationGeneration };
     }
     armManagedPresenceHeartbeat(fetchImpl, baseUrl, input, allocationGeneration);
     return { status, managedOrigin: `https://${allocation.hostname}`, allocationGeneration };
   } catch {
-    if (context !== null && baseUrl !== '' && (allocationAttempted || acquiredAllocationGeneration !== null)) {
+    if (context !== null && baseUrl !== '' && releaseOnFailure) {
       await postManagedEndpointRelease(fetchImpl, baseUrl, context, input, acquiredAllocationGeneration ?? undefined).catch(() => undefined);
     }
     return {
@@ -770,6 +749,8 @@ function armManagedPresenceHeartbeat(
   allocationGeneration: number,
 ): void {
   clearManagedPresenceHeartbeat();
+  // This only extends the seven-day allocation grace. Session authorization
+  // and live online status have independent, much shorter deadlines.
   managedPresenceHeartbeat = setInterval(() => {
     const current = managedConnector.status();
     if (
@@ -782,11 +763,12 @@ function armManagedPresenceHeartbeat(
     if (context === null) return;
     try {
       const normalizedBase = normalizeBrokerUrl(context.apiUrl);
+      if (normalizedBase !== baseUrl) return;
       void postManagedEndpointPresence(fetchImpl, normalizedBase, context, input, allocationGeneration).catch(() => undefined);
     } catch {
       // The broker's offline grace handles transient local network failures.
     }
-  }, 2 * 60_000);
+  }, 10 * 60_000);
   managedPresenceHeartbeat.unref?.();
 }
 

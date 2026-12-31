@@ -4499,7 +4499,9 @@ export class AccountCoordinator extends DurableObject<Env> {
         now,
       );
       this.bumpCounter('presence_advertises', 1);
-      return { advertised: true };
+      return params.machine === undefined
+        ? { advertised: true }
+        : { advertised: true, managedEndpointsEnabled: this.env.MEZAIR_MESH_MANAGED_ENDPOINTS === 'true' };
     });
     if (routesChanged) this.queueMachineRoutesChanged(auth.enrollmentId);
     return rpcSuccessResponse(requestId, result);

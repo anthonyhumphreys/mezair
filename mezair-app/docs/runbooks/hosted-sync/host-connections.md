@@ -117,11 +117,16 @@ and provider credentials. The backend needs:
 
 The runtime token needs account-scoped **Cloudflare One Connector: cloudflared
 Write** (or **Cloudflare Tunnel Write**) and **DNS Write** for the selected
-Cloudflare zone. Keep staging and production tokens separate. The zone must
-control the generated hostnames; the old `anvilstack.dev` zone ID is not a
-`mezair.dev` zone ID. On 13 November 2026, `mezair.dev` still delegated DNS to
-Vercel. Choose an accessible Cloudflare-managed domain or arrange a reviewed DNS
-cutover before enabling allocation.
+Cloudflare zone. Keep staging and production tokens separate. For hosted
+Mezair, verify that the dedicated Mezair account controls both the tunnels
+and the active `mezair.dev` zone. Never reuse a retired account or domain.
+
+The normal host advertisement carries the broker's managed endpoint setting.
+When disabled, the host keeps private routes and checks again on its next
+advertisement. Older brokers omit the setting. Failed starts retry after
+30 seconds, doubling up to ten minutes. A new listener generation starts
+fresh. A running connector renews its seven-day reservation every ten minutes.
+This does not change the 60-second session authorization limit.
 
 The provider creates proxied CNAMEs and repairs matching DNS-only records on
 reconciliation. Check certificate coverage for the generated hostname as well:

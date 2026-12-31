@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeviceSession, EnrollmentCodeIssueResult } from '../../contract/auth';
 import type { MeshMachineHostsResponse } from '../../contract/machine';
+import { handleMachineApiRequest, listMachineHostsForAccount } from '../src/hosted/machine-api';
 import {
   createProvider,
   machineEndpointStub,
@@ -132,6 +133,58 @@ afterEach(() => {
 });
 
 describe('managed machine endpoint broker', () => {
+  it('skips unused broker calls while preserving trust checks and cleanup', async () => {
+    const host = hostAdvertisement('host', machineId(), generation());
+    const device = { enrollmentId: 'host', self: true, lastSeenAt: new Date().toISOString(), ...host };
+    const devices = [
+      { enrollmentId: 'client' },
+      { enrollmentId: 'phone' },
+      device,
+    ];
+    const trust = vi.fn(async () => Response.json({ active: true }));
+    const endpointFetch = vi.fn(async () => Response.json({ allocations: [] }));
+    const namespace = (fetch: () => Promise<Response>) => ({
+      idFromName: () => 'test',
+      get: () => ({ fetch }),
+    });
+    const bindings = {
+      MEZAIR_MESH_MANAGED_ENDPOINTS: 'false',
+      ACCOUNT: namespace(async () => Response.json({ result: { devices } })),
+      SESSIONS: namespace(trust),
+      MACHINE_ENDPOINTS: namespace(endpointFetch),
+    } as unknown as Env;
+    const result = await listMachineHostsForAccount(bindings, 'account', 'client');
+    expect(result?.hosts).toMatchObject([{ enrollmentId: 'host', allocationState: 'disabled' }]);
+    expect(endpointFetch).not.toHaveBeenCalled();
+    expect(trust).toHaveBeenCalledTimes(1);
+    bindings.MEZAIR_MESH_MANAGED_ENDPOINTS = 'true';
+    expect((await listMachineHostsForAccount(bindings, 'account', 'client'))?.hosts)
+      .toMatchObject([{ enrollmentId: 'host', allocationState: 'unallocated' }]);
+    expect(endpointFetch).toHaveBeenCalledTimes(1);
+    devices.pop();
+    expect((await listMachineHostsForAccount(bindings, 'account', 'client'))?.hosts).toEqual([]);
+    expect(endpointFetch).toHaveBeenCalledTimes(1);
+    expect(trust).toHaveBeenCalledTimes(2);
+    // An older Desktop can still ask for allocation even if the hint was false.
+    devices.push(device);
+    bindings.MEZAIR_MESH_MANAGED_ENDPOINTS = 'false';
+    endpointFetch.mockClear();
+    const endpoint = (action: string) => handleMachineApiRequest(
+      new Request(`https://spike.test/v1/mesh/hosts/${host.machine.machineId}/endpoint`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action, endpointGeneration: host.machine.endpointGeneration,
+          localOrigin: 'http://127.0.0.1:43127', requestId: randomId('request'),
+        }),
+      }), bindings, { accountId: 'account', enrollmentId: 'host', enrollmentClass: 'device' },
+    );
+    expect((await endpoint('allocate')).status).toBe(503);
+    expect(endpointFetch).not.toHaveBeenCalled();
+    await endpoint('release');
+    expect(endpointFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves conservative network hints and omits loopback and unusable remote origins', async () => {
     const accountId = randomId('acct-routes');
     const source = await enroll(accountId, 'Mesh client');
@@ -184,7 +237,9 @@ describe('managed machine endpoint broker', () => {
     const hostAuth = `Bearer ${host.accessToken}`;
     const sourceAuth = `Bearer ${source.accessToken}`;
 
-    expectSuccess(await postRpc('device.advertise', hostAdvertisement(host.enrollmentId, hostMachineId, endpointGeneration), hostAuth));
+    const advertised = expectSuccess(await postRpc('device.advertise',
+      hostAdvertisement(host.enrollmentId, hostMachineId, endpointGeneration), hostAuth));
+    expect(advertised).toMatchObject({ advertised: true, managedEndpointsEnabled: false });
 
     const discovery = await SELF.fetch('https://spike.test/v1/mesh/hosts', {
       headers: { authorization: sourceAuth },

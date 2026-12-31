@@ -149,7 +149,8 @@ export async function handleMachineApiRequest(
       body['endpointGeneration'] !== host.machine.endpointGeneration
     ) return apiError(409, 'stale-generation');
     if (body['action'] === 'allocate') {
-      if (typeof body['requestId'] !== 'string' || typeof body['localOrigin'] !== 'string') {
+      if (typeof body['requestId'] !== 'string' || !MACHINE_ID.test(body['requestId']) ||
+          typeof body['localOrigin'] !== 'string') {
         return apiError(400, 'malformed-request');
       }
       let localOrigin: string;
@@ -158,6 +159,9 @@ export async function handleMachineApiRequest(
       } catch {
         return apiError(400, 'malformed-request');
       }
+      // Older clients still attempt allocation. Avoid waking the coordinator
+      // solely to reject it, but always forward releases for prior allocations.
+      if (env.MEZAIR_MESH_MANAGED_ENDPOINTS !== 'true') return apiError(503, 'provider-unavailable');
       return callMachineEndpoints(env, '/internal/allocate', {
         accountId: auth.accountId,
         machineId,
@@ -230,30 +234,33 @@ export async function listMachineHostsForAccount(
 ): Promise<MeshMachineHostsResponse | null> {
   const presence = await readPresence(env, { accountId, enrollmentId, enrollmentClass: 'device' });
   if (presence === null) return null;
-  const allocationResponse = await machineEndpointStub(env).fetch('https://internal.mezair/internal/list', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ accountId }),
-  });
-  const allocationPayload = (await allocationResponse.json().catch(() => null)) as {
-    allocations?: unknown;
-  } | null;
-  if (!allocationResponse.ok || !Array.isArray(allocationPayload?.allocations)) return null;
-  const allocations = allocationPayload.allocations.filter(isAllocationView);
-  const allocationsByMachine = new Map(allocations.map((allocation) => [allocation.machineId, allocation]));
-  const now = Date.now();
-  const hosts: MeshMachineHost[] = [];
   const machineIdCounts = new Map<string, number>();
   for (const device of presence.devices) {
     if (isMachine(device.machine)) {
       machineIdCounts.set(device.machine.machineId, (machineIdCounts.get(device.machine.machineId) ?? 0) + 1);
     }
   }
+  const managedEnabled = env.MEZAIR_MESH_MANAGED_ENDPOINTS === 'true';
+  const allocationsByMachine = new Map<string, MachineEndpointAllocationView>();
+  if (managedEnabled && machineIdCounts.size > 0) {
+    const response = await machineEndpointStub(env).fetch('https://internal.mezair/internal/list', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accountId }),
+    });
+    const payload = (await response.json().catch(() => null)) as { allocations?: unknown } | null;
+    if (!response.ok || !Array.isArray(payload?.allocations)) return null;
+    for (const allocation of payload.allocations) {
+      if (isAllocationView(allocation)) allocationsByMachine.set(allocation.machineId, allocation);
+    }
+  }
+  const now = Date.now();
+  const hosts: MeshMachineHost[] = [];
   for (const device of presence.devices) {
-    if (!(await isTrustedEnrollment(env, accountId, device.enrollmentId))) continue;
     const machine = device.machine;
     if (!isMachine(machine)) continue;
     if (machineIdCounts.get(machine.machineId) !== 1) continue;
+    if (!(await isTrustedEnrollment(env, accountId, device.enrollmentId))) continue;
     const adExpiry = Date.parse(device.lastSeenAt) + COMPANION_ADVERTISEMENT_TTL_MS;
     const allocation = allocationsByMachine.get(machine.machineId);
     const allocationGeneration = allocation?.allocationGeneration ?? 0;
@@ -270,7 +277,6 @@ export async function listMachineHostsForAccount(
     }
     const allocationMatches =
       allocation !== undefined && allocation.endpointGeneration === machine.endpointGeneration;
-    const managedEnabled = env.MEZAIR_MESH_MANAGED_ENDPOINTS === 'true';
     if (
       managedEnabled &&
       allocationMatches &&

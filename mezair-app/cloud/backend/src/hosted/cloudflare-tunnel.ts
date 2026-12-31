@@ -10,7 +10,6 @@ export interface CloudflareTunnelConfig {
 
 export interface CloudflareTunnelAllocation {
   tunnelId: string;
-  connectorToken: string;
   dnsRecordId: string;
   hostname: string;
 }
@@ -112,8 +111,9 @@ export class CloudflareTunnelProvider {
     const tunnelId = await this.findOrCreateTunnel(input.stableName, input.operationId);
     await this.putConfiguration(tunnelId, hostname, localService);
     const dnsRecordId = await this.ensureDnsRecord(hostname, `${tunnelId}.cfargotunnel.com`);
-    const connectorToken = await this.readTunnelToken(tunnelId);
-    return { tunnelId, connectorToken, dnsRecordId, hostname };
+    // Only the authenticated, generation-checked connector-token request
+    // needs a credential. Reconciliation can also run without a live host.
+    return { tunnelId, dnsRecordId, hostname };
   }
 
   async remove(input: { tunnelId: string; dnsRecordId: string }): Promise<void> {

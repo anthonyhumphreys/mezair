@@ -391,7 +391,9 @@ export class MeshHostRuntimePool {
 
   private async ensureConnected(id: string): Promise<MeshMachineSessionConnection | null> {
     if (this.context() === null) return null;
-    if (!this.entries.has(id)) await this.refresh();
+    // Consumers can share a roster request. Only an actual change hint needs
+    // to queue another discovery after the current snapshot.
+    if (!this.entries.has(id)) await (this.refreshInFlight ?? this.refresh());
     const entry = this.entries.get(id);
     if (entry === undefined || !entry.host.online || entry.host.routes.length === 0) return null;
     if (entry.active?.connection != null) return entry.active.connection;

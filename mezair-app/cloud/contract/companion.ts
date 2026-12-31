@@ -66,7 +66,11 @@ export interface DeviceAdvertiseParams {
   machine?: MeshMachineAdvertisedEndpoint;
 }
 
-export type DeviceAdvertiseResult = { advertised: true };
+export type DeviceAdvertiseResult = {
+  advertised: true;
+  /** Machine advertisements only. Older brokers omit the allocation hint. */
+  managedEndpointsEnabled?: boolean;
+};
 
 /** Scheduling hints for a signed-in peer. No endpoints, credentials, repo
  * identities, policy details or arbitrary capability strings cross this view. */

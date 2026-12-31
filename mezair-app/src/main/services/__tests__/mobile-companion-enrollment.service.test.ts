@@ -22,9 +22,11 @@ const mocks = vi.hoisted(() => ({
   scope: null as { backendId: string; accountId: string; datasetEpoch: string } | null,
   attestDeviceAccessToken: vi.fn(),
   publishCompanionAdvertisement: vi.fn(async () => ({})),
-  startIngress: vi.fn(async (_identity: { machineId: string; endpointGeneration: string }) => ({
+  connectorStatus: vi.fn(() => ({ state: 'running' })),
+  stopIngress: vi.fn(async () => ({})),
+  startIngress: vi.fn(async (_identity: { machineId: string; endpointGeneration: string; localOrigin: string }) => ({
     status: { state: 'unsupported' },
-    managedOrigin: null,
+    managedOrigin: null as string | null,
   })),
   listDevices: vi.fn(
     async (): Promise<{ devices: { enrollmentId: string; displayName: string }[] }> => ({
@@ -34,8 +36,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../mesh-managed-connector.service.js', () => ({
+  getMeshManagedConnectorStatus: mocks.connectorStatus,
   startManagedEndpointForHost: mocks.startIngress,
-  stopManagedEndpointForHost: async () => ({}),
+  stopManagedEndpointForHost: mocks.stopIngress,
 }));
 
 vi.mock('electron', () => ({
@@ -111,6 +114,7 @@ import {
   clearCompanionAttestationCache,
   ensureMeshCompanionEnrollmentPolicy,
   listCompanionEnrollmentPolicies,
+  refreshMobileCompanionAdvertisement,
   removeCompanionEnrollmentPolicy,
   setCompanionDefaultPolicyTier,
   setCompanionEnrollmentPolicy,
@@ -182,6 +186,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   mocks.startIngress.mockClear();
+  mocks.stopIngress.mockClear();
   mocks.scope = null;
   setCompanionDefaultPolicyTier(null);
   inMemoryDb.exec('DELETE FROM companion_enrollment_policies');
@@ -196,6 +201,105 @@ beforeEach(() => {
 });
 
 describe('Mesh host re-enrollment', () => {
+  it('recovers a crashed connector on its existing port and withdraws only managed ingress on rollback', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    mocks.scope = { backendId: 'test', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
+    let enabled = true;
+    mocks.publishCompanionAdvertisement.mockImplementation(async () => ({
+      advertised: true, managedEndpointsEnabled: enabled,
+    }));
+    const managedOrigin = 'https://host.mesh.example.test';
+    mocks.startIngress.mockResolvedValue({ status: { state: 'running' }, managedOrigin });
+    try {
+      await startMobileCompanionServer();
+      await refreshMobileCompanionAdvertisement();
+      expect(getMeshMachineHostStatus().managedOrigin).toBe(managedOrigin);
+      vi.setSystemTime(Date.now() + 60_000);
+      await startMobileCompanionServer();
+      expect(mocks.startIngress).toHaveBeenCalledTimes(1);
+      mocks.connectorStatus.mockReturnValueOnce({ state: 'error' });
+      await startMobileCompanionServer();
+      expect(mocks.startIngress).toHaveBeenCalledTimes(2);
+      expect(mocks.startIngress.mock.calls[1]).toEqual(mocks.startIngress.mock.calls[0]);
+      expect(mocks.stopIngress).not.toHaveBeenCalled();
+      enabled = false;
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      await refreshMobileCompanionAdvertisement();
+      expect(mocks.stopIngress).toHaveBeenCalledTimes(1);
+      expect(getMeshMachineHostStatus()).toMatchObject({ running: true, managedOrigin: null });
+      await startMobileCompanionServer();
+      expect(mocks.startIngress).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      mocks.startIngress.mockResolvedValue({ status: { state: 'unsupported' }, managedOrigin: null });
+      mocks.publishCompanionAdvertisement.mockImplementation(async () => ({}));
+      mocks.scope = null;
+      await startMobileCompanionServer();
+    }
+  });
+
+  it('keeps private routes alive without probing disabled ingress, then starts on an enabled refresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    mocks.scope = { backendId: 'test', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
+    let enabled = false;
+    mocks.publishCompanionAdvertisement.mockImplementation(async () => ({
+      advertised: true, managedEndpointsEnabled: enabled,
+    }));
+    try {
+      await startMobileCompanionServer();
+      await refreshMobileCompanionAdvertisement();
+      const generation = getMeshMachineHostStatus().endpointGeneration;
+      expect(generation).toBeTruthy();
+      for (let tick = 0; tick < 39; tick++) {
+        vi.setSystemTime(Date.now() + 15_000);
+        await startMobileCompanionServer();
+      }
+      expect(mocks.startIngress).not.toHaveBeenCalled();
+      expect(getMeshMachineHostStatus()).toMatchObject({ running: true, endpointGeneration: generation });
+      expect((await api('/api/chat/threads', { token: PAIRED_TOKEN })).status).toBe(200);
+      enabled = true;
+      vi.setSystemTime(Date.now() + 16_000);
+      await refreshMobileCompanionAdvertisement();
+      expect(mocks.startIngress).toHaveBeenCalledTimes(1);
+      expect(mocks.startIngress).toHaveBeenCalledWith(expect.objectContaining({ endpointGeneration: generation }));
+    } finally {
+      vi.useRealTimers();
+      mocks.publishCompanionAdvertisement.mockImplementation(async () => ({}));
+      mocks.scope = null;
+      await startMobileCompanionServer();
+    }
+  });
+
+  it('backs off failed starts on older brokers without delaying a new host generation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    mocks.scope = { backendId: 'test', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
+    mocks.startIngress.mockResolvedValue({ status: { state: 'error' }, managedOrigin: null });
+    try {
+      await startMobileCompanionServer();
+      await refreshMobileCompanionAdvertisement();
+      expect(mocks.startIngress).toHaveBeenCalledTimes(1);
+      const generation = getMeshMachineHostStatus().endpointGeneration;
+      for (let tick = 1; tick <= 240; tick++) {
+        vi.setSystemTime(Date.now() + 15_000);
+        await startMobileCompanionServer();
+        if (tick === 1) expect(mocks.startIngress).toHaveBeenCalledTimes(1);
+      }
+      const starts = mocks.startIngress.mock.calls.length;
+      expect(starts).toBeGreaterThan(1);
+      expect(starts).toBeLessThanOrEqual(11);
+      mocks.scope.datasetEpoch = 'epoch-2';
+      await startMobileCompanionServer();
+      await refreshMobileCompanionAdvertisement();
+      expect(mocks.startIngress).toHaveBeenCalledTimes(starts + 1);
+      expect(getMeshMachineHostStatus().endpointGeneration).not.toBe(generation);
+    } finally {
+      vi.useRealTimers();
+      mocks.startIngress.mockResolvedValue({ status: { state: 'unsupported' }, managedOrigin: null });
+      mocks.scope = null;
+      await startMobileCompanionServer();
+    }
+  });
+
   it('does not change machine identity for unrelated broker failures', async () => {
     mocks.scope = { backendId: 'test', accountId: 'acct-1', datasetEpoch: 'epoch-1' };
     mocks.publishCompanionAdvertisement.mockRejectedValueOnce(

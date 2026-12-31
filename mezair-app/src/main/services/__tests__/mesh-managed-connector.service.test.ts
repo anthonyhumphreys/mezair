@@ -7,6 +7,7 @@ import {
   configureMeshManagedEndpointLifecycle,
   resetMeshManagedConnectorForTests,
   startManagedEndpointForHost,
+  stopManagedEndpointForHost,
   type ConnectorSpawn,
 } from '../mesh-managed-connector.service.js';
 
@@ -160,6 +161,65 @@ describe('managed endpoint availability', () => {
   afterEach(() => {
     resetMeshManagedConnectorForTests();
     vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  it('renews a running allocation six times an hour and stops renewing on shutdown', async () => {
+    vi.useFakeTimers();
+    const child = new FakeChild();
+    configureMeshManagedConnector({
+      enabled: () => true,
+      env: { MEZAIR_CLOUDFLARED_PATH: '/opt/cloudflared' },
+      pathExists: async () => true,
+      spawn: () => {
+        queueMicrotask(() => child.emit('spawn'));
+        return child as unknown as ReturnType<ConnectorSpawn>;
+      },
+      makeTempDir: async () => '/tmp/mezair-managed-connector-test',
+      writeSecretFile: async () => undefined,
+      removeTempDir: async () => undefined,
+    });
+    const calls: string[] = [];
+    configureMeshManagedEndpointLifecycle({
+      enabled: () => true,
+      context: () => ({ apiUrl: 'https://backend.example.test/v1', accessToken: 'test-token' }),
+      fetch: async (url, init) => {
+        const action = JSON.parse(init?.body as string).action ?? String(url).split('/').at(-1);
+        calls.push(action);
+        if (action === 'allocate') return Response.json({ allocation: {
+          state: 'ready', hostname: assignment.hostname, allocationGeneration: 4,
+        } });
+        if (action === 'connector-token') return Response.json({ connectorToken: assignment.connectorToken });
+        return Response.json({});
+      },
+    });
+    const running = await startManagedEndpointForHost(assignment);
+    expect(running.managedOrigin).toBe(`https://${assignment.hostname}`);
+    expect(calls).toEqual(['allocate', 'connector-token']);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await stopManagedEndpointForHost(assignment);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(calls).toEqual(['allocate', 'connector-token', ...Array(6).fill('presence'), 'release']);
+  });
+
+  it('skips a release only for a definitive first-attempt quota denial', async () => {
+    vi.useFakeTimers();
+    configureMeshManagedConnector({ env: { PATH: '/opt' }, pathExists: async () => true });
+    const denied = () => Response.json({ error: { code: 'rate-limited' } }, { status: 429 });
+    const fetchBroker = vi.fn<typeof fetch>(async () => denied());
+    configureMeshManagedEndpointLifecycle({
+      enabled: () => true,
+      context: () => ({ apiUrl: 'https://backend.example.test/v1', accessToken: 'test-token' }),
+      fetch: fetchBroker,
+    });
+    await startManagedEndpointForHost(assignment);
+    expect(fetchBroker).toHaveBeenCalledTimes(1);
+    fetchBroker.mockClear().mockResolvedValueOnce(Response.json({ allocation: { state: 'allocating' } }, { status: 202 }));
+    const pending = startManagedEndpointForHost(assignment);
+    await vi.advanceTimersByTimeAsync(500);
+    await pending;
+    expect(fetchBroker.mock.calls.map(([, init]) => JSON.parse(init?.body as string).action))
+      .toEqual(['allocate', 'allocate', 'release']);
   });
 
   it('uses the discovered API path once for allocation and cleanup', async () => {
@@ -180,6 +240,26 @@ describe('managed endpoint availability', () => {
       'https://backend.example.test/custom/v1/mesh/hosts/machine-host/endpoint',
       'https://backend.example.test/custom/v1/mesh/hosts/machine-host/endpoint',
     ]);
+  });
+
+  it('attempts cleanup once if the local connector cannot start and release fails', async () => {
+    configureMeshManagedConnector({ enabled: () => false, env: { PATH: '/opt' }, pathExists: async () => true });
+    const fetchBroker = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ allocation: {
+        state: 'ready', hostname: assignment.hostname, allocationGeneration: 4,
+      } }))
+      .mockResolvedValueOnce(Response.json({ connectorToken: assignment.connectorToken }))
+      .mockRejectedValue(new Error('offline'));
+    configureMeshManagedEndpointLifecycle({
+      enabled: () => true,
+      context: () => ({ apiUrl: 'https://backend.example.test/v1', accessToken: 'test-token' }),
+      fetch: fetchBroker,
+    });
+    await startManagedEndpointForHost(assignment);
+    expect(fetchBroker).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchBroker.mock.calls[2][1]!.body as string)).toMatchObject({
+      action: 'release', allocationGeneration: 4,
+    });
   });
 
   it('does not contact the broker or launch a connector when explicitly disabled', async () => {
@@ -210,6 +290,20 @@ describe('managed endpoint availability', () => {
     expect(fetchBroker).not.toHaveBeenCalled();
     expect(pathExists).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('does not release an unowned endpoint when cloudflared is absent', async () => {
+    const fetchBroker = vi.fn<typeof fetch>(async () => new Response('{}', { status: 503 }));
+    configureMeshManagedConnector({ pathExists: async () => false });
+    configureMeshManagedEndpointLifecycle({
+      enabled: () => true,
+      context: () => ({ apiUrl: 'https://backend.example.test/v1', accessToken: 'test-token' }),
+      fetch: fetchBroker,
+    });
+
+    const result = await startManagedEndpointForHost(assignment);
+    expect(result.status).toMatchObject({ state: 'unsupported', reason: 'binary-unavailable' });
+    expect(fetchBroker).not.toHaveBeenCalled();
   });
 
   it('attempts a connector without a client feature flag', async () => {

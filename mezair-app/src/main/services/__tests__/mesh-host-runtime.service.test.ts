@@ -390,6 +390,17 @@ describe('Mesh host route migration', () => {
     }
   });
 
+  it('shares in-flight discovery across simultaneous requests for unknown hosts', async () => {
+    const discover = vi.fn(async () => []);
+    const pool = new MeshHostRuntimePool(context, { discover, connect: vi.fn() });
+    try {
+      await Promise.all(['one', 'two', 'one'].map((id) => pool.request(id, 'read.job', {})));
+      expect(discover).toHaveBeenCalledTimes(1);
+    } finally {
+      pool.stop();
+    }
+  });
+
   it('coalesces a route hint received during discovery into a subsequent fetch', async () => {
     let finish!: (hosts: MeshMachineHost[]) => void;
     const discover = vi

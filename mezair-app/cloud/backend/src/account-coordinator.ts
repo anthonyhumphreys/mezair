@@ -995,8 +995,8 @@ const SUBSCRIBE_REPLAY_READ = 512;
 const SUBSCRIBE_REPLAY_SEND = 128;
 /** Coalescing window for replaceable stdout/stderr (spec §10: 100–250ms). */
 const ACTIVITY_COALESCE_MS = 150;
-/** Cap on one coalesced payload before it flushes early. */
-const MAX_COALESCED_TEXT_BYTES = 64 * 1024;
+/** Leave room for the envelope. trySend checks the final encoded frame. */
+const MAX_COALESCED_TEXT_BYTES = DEFAULT_LIMITS.liveFrameBytes - 512;
 /** Per-account socket-ingest burst ceilings (spec §10 byte/message caps). */
 const SOCKET_WINDOW_MS = 1_000;
 const SOCKET_MAX_MESSAGES = 64;
@@ -1828,9 +1828,24 @@ export class AccountCoordinator extends DurableObject<Env> {
     this.trySend(ws, frame);
   }
 
-  private trySend(ws: WebSocket, frame: SocketFrame): boolean {
+  private trySend(ws: WebSocket, frame: SocketFrame, firstSequence?: number): boolean {
     try {
-      ws.send(JSON.stringify(frame));
+      let encoded = JSON.stringify(frame);
+      if (frame.type === 'activity' && utf8ByteLength(encoded) > DEFAULT_LIMITS.liveFrameBytes) {
+        // The journal retains the full payload. Let observers pull it instead
+        // of closing their account socket on a large or heavily escaped row.
+        const gap: GapFrame = {
+          type: 'gap',
+          version: SOCKET_FRAME_VERSION,
+          id: frame.id,
+          attemptId: frame.attemptId,
+          streamId: frame.streamId,
+          fromSequence: firstSequence ?? frame.sequence,
+          toSequence: frame.sequence,
+        };
+        encoded = JSON.stringify(gap);
+      }
+      ws.send(encoded);
       return true;
     } catch {
       return false;
@@ -1871,14 +1886,18 @@ export class AccountCoordinator extends DurableObject<Env> {
     frame: Record<string, unknown>,
   ): void {
     const id = frame['id'];
-    const scope = frame['scope'];
+    const rawScope = frame['scope'];
     const afterRaw = frame['afterSequence'];
     if (!isBoundedId(id)) {
       throw new RpcFailure('malformed-request', { reason: 'id' });
     }
-    if (!isBoundedId(scope)) {
+    if (!isBoundedId(rawScope)) {
       throw new RpcFailure('malformed-request', { reason: 'scope' });
     }
+    // Older Desktop versions sent the local stream key. Resolve and store
+    // the bare attempt ID so renewals and live delivery share one entry.
+    const legacyAttempt = rawScope.startsWith('attempt:');
+    const scope = legacyAttempt ? rawScope.slice('attempt:'.length) : rawScope;
     let after = 0;
     if (afterRaw !== undefined && afterRaw !== null) {
       if (typeof afterRaw !== 'number' || !Number.isSafeInteger(afterRaw) || afterRaw < 0) {
@@ -1887,6 +1906,9 @@ export class AccountCoordinator extends DurableObject<Env> {
       after = afterRaw;
     }
     const resolved = this.resolveEventScope(scope, attachment.accountId);
+    if (legacyAttempt && !resolved.attemptId) {
+      throw new RpcFailure('not-found', { reason: 'scope' });
+    }
     const now = Date.now();
     let subs = attachmentSubscriptions(attachment).filter((s) => s.expiresAt > now);
     const existing = subs.findIndex((s) => s.scope === scope);
@@ -6946,10 +6968,9 @@ export class AccountCoordinator extends DurableObject<Env> {
     const key = `${frame.attemptId}|${frame.streamId}|${frame.payload.kind}`;
     const existing = state.coalesced.get(key);
     if (existing !== undefined) {
-      const mergedBytes = utf8ByteLength(existing.frame.payload.text);
-      if (mergedBytes + utf8ByteLength(frame.payload.text) > MAX_COALESCED_TEXT_BYTES) {
+      if (existing.frame.payload.byteLength + frame.payload.byteLength > MAX_COALESCED_TEXT_BYTES) {
         // Cap reached: flush the accumulated frame, start a fresh one.
-        if (this.trySend(ws, existing.frame)) {
+        if (this.trySend(ws, existing.frame, existing.firstSequence)) {
           state.coalesced.delete(key);
         } else {
           state.lagging = true;
@@ -7026,7 +7047,7 @@ export class AccountCoordinator extends DurableObject<Env> {
   /** Sends all pending coalesced frames for a socket; failures mark it lagging. */
   private flushCoalesced(ws: WebSocket, state: PendingDelivery): void {
     for (const [key, entry] of state.coalesced) {
-      if (this.trySend(ws, entry.frame)) {
+      if (this.trySend(ws, entry.frame, entry.firstSequence)) {
         state.coalesced.delete(key);
         continue;
       }

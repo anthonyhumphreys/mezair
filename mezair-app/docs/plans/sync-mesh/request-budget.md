@@ -45,6 +45,21 @@ clients, alarms, retries, edits, active jobs and other account services.
 
 ## Recovery and responsiveness
 
+Use the bare attempt ID for both live subscriptions and durable pulls.
+Desktop through 0.8.34 sent `attempt:<id>` when subscribing. Rejecting
+that key caused the client to close the account socket and repeat its
+startup reads on every reconnect. Accept that spelling for attempts only,
+check the account and store the canonical ID. A subscription refusal
+must not tear down other subscriptions. After repeated short connections,
+keep the existing jittered backoff until the socket stays live for 30 seconds.
+
+Limit the full encoded live frame to 16 KiB. Flush large batches early and
+report an explicit gap if an individual encoded frame still exceeds the limit.
+Recover the text from the durable journal. When many gaps arrive during
+one pull, share that read and check again from the updated cursor. In the
+50-gap fixture this takes two pulls instead of 51. The journal retention
+and per-job limits still apply.
+
 The existing hibernating socket negotiates `mesh.views-changed/1`. Its
 durable stream and revision cover device, job and handoff changes. A gap
 triggers fresh visible snapshots. A successful routine session replacement

@@ -836,7 +836,9 @@ provider exit before reopening a stopped source, including across restart.
 Allow routine credential rotation within a move. A decision should
 wake the waiting attempt immediately. Verify the exact sealed request and live
 authority before acting. Display state never authorizes an action. Keep lease
-and session deadlines intact when combining live renewal checks. See the
+and session deadlines intact when combining live renewal checks. Accept old
+Desktop attempt subscription keys within the same account, keep live output
+within the frame limit and recover gaps without reconnecting the account. See the
 [Mesh request budget](mezair-app/docs/plans/sync-mesh/request-budget.md).
 
 For managed HTTP and WebSocket ingress, verify the exact assigned Host and

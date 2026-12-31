@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
 import { isRpcError } from '../../contract/envelope';
+import { DEFAULT_LIMITS } from '../../contract/version';
 import type {
   ArtifactDeleteResult,
   ArtifactFinalizeResult,
@@ -1543,6 +1544,52 @@ describe('socket observation', () => {
     workerSocket.close(1000, 'done');
   });
 
+  it('keeps live and replayed output within the Desktop frame budget without losing the journal', async () => {
+    const f = fixture('obs-frame-size');
+    const job = await runningJob(f);
+    const observer = await openSocket(f.sourceAuth);
+    const worker = await openSocket(f.workerAuth);
+    const frames = collectFrames(observer);
+    try {
+      send(observer, subscribeFrame('sub-1', job.attemptId));
+      await waitForFrame(frames, (fr) => (fr.type === 'activity' ? fr : null));
+      const part = 'x'.repeat(9_000);
+      send(worker, activityFrame(job.attemptId, job.fence, 1, part));
+      send(worker, activityFrame(job.attemptId, job.fence, 2, part));
+      const output = (fr: Frame) => fr.type === 'activity' && fr['streamId'] === 'stdout';
+      await waitForFrame(frames, (fr) => (output(fr) && fr['sequence'] === 2 ? fr : null));
+      expect(frames.filter(output).map((fr) => fr['sequence'])).toEqual([1, 2]);
+
+      // A valid single payload can overflow the limit after JSON escaping.
+      const escaped = '"'.repeat(9_000);
+      send(worker, activityFrame(job.attemptId, job.fence, 3, escaped));
+      const third = (fr: Frame) =>
+        fr['streamId'] === 'stdout' && (fr['toSequence'] === 3 || fr['sequence'] === 3) ? fr : null;
+      expect(await waitForFrame(frames, third)).toMatchObject({
+        type: 'gap',
+        fromSequence: 3,
+        toSequence: 3,
+      });
+      const firstReplay = frames.length;
+      send(observer, subscribeFrame('sub-1', job.attemptId));
+      expect(
+        await waitForFrame(frames, (fr) => (frames.indexOf(fr) >= firstReplay ? third(fr) : null)),
+      ).toMatchObject({ type: 'gap', fromSequence: 3, toSequence: 3 });
+      for (const frame of frames) {
+        expect(utf8ByteLength(JSON.stringify(frame))).toBeLessThanOrEqual(
+          DEFAULT_LIMITS.liveFrameBytes,
+        );
+      }
+      const history = await pullEvents(f.sourceAuth, job.attemptId);
+      expect(
+        history.events.filter((e) => e.streamId === 'stdout').map((e) => e.payload),
+      ).toMatchObject([{ text: part }, { text: part }, { text: escaped }]);
+    } finally {
+      observer.close(1000, 'done');
+      worker.close(1000, 'done');
+    }
+  });
+
   it('delivers a live gap frame when activity is budget-dropped', async () => {
     const f = fixture('obs-gap');
     const job = await runningJob(f);
@@ -1676,6 +1723,48 @@ describe('socket observation', () => {
     sourceSocket.close(1000, 'done');
   });
 
+  it('accepts a legacy Desktop attempt subscription, replays and streams under one canonical scope', async () => {
+    const f = fixture('obs-legacy');
+    const job = await runningJob(f);
+    const observer = await openSocket(f.sourceAuth);
+    const frames = collectFrames(observer);
+    const worker = await openSocket(f.workerAuth);
+    try {
+      send(observer, subscribeFrame('old', `attempt:${job.attemptId}`));
+      const first = await waitForFrame(frames, (fr) =>
+        fr['type'] === 'activity' || fr['type'] === 'error' ? fr : null,
+      );
+      expect(first).toMatchObject({ type: 'activity', attemptId: job.attemptId });
+      send(worker, activityFrame(job.attemptId, job.fence, 1, 'legacy-live'));
+      const live = await waitForFrame(frames, (fr) =>
+        fr['type'] === 'activity' && fr['streamId'] === 'stdout' ? fr : null,
+      );
+      expect(live['attemptId']).toBe(job.attemptId);
+
+      // A bare renewal must replace the legacy entry, including its unsubscribe ID.
+      send(observer, subscribeFrame('new', job.attemptId));
+      const subs = await pollUntil(
+        () =>
+          runInDurableObject(accountStub(f.accountId), (_i: AccountCoordinator, state) =>
+            state.getWebSockets().flatMap((socket) => {
+              const a = socket.deserializeAttachment() as {
+                subscriptions?: { scope: string; subscriptionId: string }[];
+              } | null;
+              return a?.subscriptions ?? [];
+            }),
+          ),
+        (entries) => entries.some((s) => s.subscriptionId === 'new'),
+      );
+      expect(subs).toEqual([
+        expect.objectContaining({ scope: job.attemptId, subscriptionId: 'new' }),
+      ]);
+      expect(frames.some((fr) => fr.type === 'error')).toBe(false);
+    } finally {
+      observer.close(1000, 'done');
+      worker.close(1000, 'done');
+    }
+  });
+
   it('refuses foreign-account and unknown subscription scopes', async () => {
     const f = fixture('obs-iso');
     const job = await runningJob(f);
@@ -1688,12 +1777,20 @@ describe('socket observation', () => {
       fr['type'] === 'error' ? fr : null,
     );
     expect(crossAccount['code']).toBe('not-found');
+    send(alien, subscribeFrame('foreign-attempt', `attempt:${job.attemptId}`));
+    expect(
+      await waitForFrame(alienFrames, (fr) => (fr['id'] === 'foreign-attempt' ? fr : null)),
+    ).toMatchObject({ type: 'error', code: 'not-found' });
 
     const observer = await openSocket(f.sourceAuth);
     const frames = collectFrames(observer);
     send(observer, subscribeFrame('s-2', 'no-such-scope'));
     const missing = await waitForFrame(frames, (fr) => (fr['type'] === 'error' ? fr : null));
     expect(missing['code']).toBe('not-found');
+    send(observer, subscribeFrame('not-an-attempt', `attempt:${job.jobId}`));
+    expect(
+      await waitForFrame(frames, (fr) => (fr['id'] === 'not-an-attempt' ? fr : null)),
+    ).toMatchObject({ type: 'error', code: 'not-found' });
 
     alien.close(1000, 'done');
     observer.close(1000, 'done');

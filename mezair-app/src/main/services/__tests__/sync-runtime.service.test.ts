@@ -96,6 +96,7 @@ import {
   listMeshJobs,
   onMeshViewsChanged,
   onMeshCredentialStorageChanged,
+  observeAttemptActivity,
   getMeshJobDetail,
   getSessionMeshState,
   listCloudEnvironments,
@@ -3481,6 +3482,115 @@ describe('live channel', () => {
       expect(refresh).toHaveBeenCalledTimes(2);
     } finally {
       refresh.mockRestore();
+    }
+  });
+
+  it('keeps a rejected observation from redialing Sync and replaying every other chat', async () => {
+    vi.useFakeTimers();
+    const factory = fakeSocketFactory();
+    const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
+    vi.stubGlobal('fetch', liveControlFetch);
+    try {
+      initSyncRuntime(dir, {
+        devSpikeEnabled: true,
+        createSocket: factory.createSocket,
+        fetchFn: liveControlFetch,
+      });
+      pinTestBackend();
+      spikeEnroll({ accountId: 'account-1' });
+      enableSync();
+      const socket = factory.sockets[0]!;
+      const emit = (frame: Record<string, unknown>) =>
+        socket.emit('message', JSON.stringify({ version: 1, ...frame }));
+      emit({ type: 'hello', id: 'hello', enrollmentId: 'e' });
+      const offMissing = observeAttemptActivity('missing-attempt', () => undefined);
+      const activity = vi.fn();
+      const offActive = observeAttemptActivity('active-attempt', activity);
+      const sent = () => socket.sent.map((s) => JSON.parse(s));
+      const rejected = sent().find((f) => f.type === 'subscribe');
+      expect(rejected).toBeDefined();
+      emit({
+        type: 'error',
+        id: rejected.id,
+        code: 'not-found',
+        message: 'scope',
+        retryable: false,
+      });
+      expect(socket.closedWith).toBeNull();
+      expect(getRuntimeStatus().connectionState).toBe('live');
+      emit({
+        type: 'activity',
+        id: 'output',
+        attemptId: 'active-attempt',
+        generation: 1,
+        streamId: 'stdout',
+        sequence: 1,
+        payload: { kind: 'stdout', text: 'live', byteLength: 4, truncated: false },
+      });
+      expect(activity).toHaveBeenCalledWith(expect.objectContaining({ text: 'live' }));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(factory.sockets).toHaveLength(1);
+      expect(
+        sent()
+          .filter((f) => f.type === 'subscribe')
+          .map((f) => f.scope),
+      ).toEqual(['missing-attempt', 'active-attempt', 'active-attempt']);
+      offActive();
+      offMissing();
+      // Connection-wide failures still close the socket.
+      emit({
+        type: 'error',
+        id: 'session',
+        code: 'unauthenticated',
+        message: 'expired',
+        retryable: false,
+      });
+      expect(socket.closedWith?.code).toBe(1008);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off repeated hello and close cycles, then recovers quickly after a stable socket', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const factory = fakeSocketFactory();
+      const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
+      initSyncRuntime(dir, {
+        devSpikeEnabled: true,
+        createSocket: factory.createSocket,
+        fetchFn: liveControlFetch,
+      });
+      pinTestBackend();
+      spikeEnroll({ accountId: 'account-1' });
+      enableSync();
+      const hello = () =>
+        factory.sockets
+          .at(-1)!
+          .emit(
+            'message',
+            JSON.stringify({ type: 'hello', version: 1, id: 'h', enrollmentId: 'e' }),
+          );
+      for (const delay of [500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]) {
+        const before = factory.sockets.length;
+        hello();
+        factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(factory.sockets).toHaveLength(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(factory.sockets).toHaveLength(before + 1);
+      }
+      hello();
+      await vi.advanceTimersByTimeAsync(30_000);
+      const before = factory.sockets.length;
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(factory.sockets).toHaveLength(before + 1);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
     }
   });
 

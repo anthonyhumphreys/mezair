@@ -174,6 +174,7 @@ import { requiresDeviceProviderSignIn } from '../../shared/sync-backend.js';
 import {
   BackendRpcError,
   computeReconnectDelayMs,
+  RECONNECT_MAX_MS,
   openSocket,
   postAuthRoute,
   rpc as backendRpc,
@@ -204,6 +205,7 @@ import {
   configureMeshObserverContext,
   handleActivityFrame,
   handleGapFrame,
+  handleObserverError,
   meshObserverOnGone,
   meshObserverOnLive,
   observeAttempt,
@@ -6179,6 +6181,7 @@ function connectLiveChannel(): void {
   }
   liveSocket = socket;
   liveSocketGeneration = generation;
+  let liveSince: number | null = null;
   socket.onFrame((frame) => {
     if (generation !== runtimeGeneration || socket !== liveSocket) {
       return;
@@ -6186,8 +6189,8 @@ function connectLiveChannel(): void {
     switch (frame.type) {
       case 'hello': {
         liveState = 'live';
+        liveSince ??= Date.now();
         const unchanged = meshViews.connected(frame.meshViews);
-        reconnectAttempt = 0;
         armFallbackPoll();
         if (isExecutionWorker()) {
           meshWorkerOnSyncReady();
@@ -6244,6 +6247,7 @@ function connectLiveChannel(): void {
         void runSessionRefresh();
         break;
       case 'error':
+        if (handleObserverError(frame)) break;
         lastError = frame.message;
         if (frame.retryable) {
           socket.close();
@@ -6256,7 +6260,7 @@ function connectLiveChannel(): void {
     }
   });
   socket.onClose(() => {
-    onLiveClosed(generation, socket);
+    onLiveClosed(generation, socket, liveSince);
   });
   socket.onError(() => {
     // The close event that follows drives the reconnect path.
@@ -6266,7 +6270,7 @@ function connectLiveChannel(): void {
   });
 }
 
-function onLiveClosed(generation: number, socket: BackendSocket): void {
+function onLiveClosed(generation: number, socket: BackendSocket, liveSince: number | null): void {
   if (liveSocket !== socket) {
     return; // stale close event from a replaced socket
   }
@@ -6277,6 +6281,9 @@ function onLiveClosed(generation: number, socket: BackendSocket): void {
   if (generation !== runtimeGeneration) {
     return;
   }
+  // A hello immediately followed by a close can otherwise repeat the
+  // entire account catch-up every second. Reset only after a stable socket.
+  if (liveSince !== null && Date.now() - liveSince >= RECONNECT_MAX_MS) reconnectAttempt = 0;
   armFallbackPoll();
   scheduleLiveReconnect(generation);
 }

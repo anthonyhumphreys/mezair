@@ -20,7 +20,7 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
       params: unknown,
     ): Promise<{ result: unknown; serverTime: string }> => {
       rpcCalls.push({ operation, params });
-      return { result: rpcHandler(operation, params), serverTime: '' };
+      return { result: await rpcHandler(operation, params), serverTime: '' };
     },
   };
 });
@@ -146,9 +146,7 @@ describe('observeAttempt', () => {
   it('sends a subscribe frame and delivers activity to the listener', async () => {
     const received: AttemptActivity[] = [];
     const stop = observeAttempt('att-1', (a) => received.push(a));
-    expect(
-      sentFrames.some((f) => f['type'] === 'subscribe' && f['scope'] === 'attempt:att-1'),
-    ).toBe(true);
+    expect(sentFrames.some((f) => f['type'] === 'subscribe' && f['scope'] === 'att-1')).toBe(true);
     // Let the initial replayEvents promise settle before asserting.
     await new Promise((resolve) => setImmediate(resolve));
 
@@ -237,6 +235,7 @@ describe('observeAttempt', () => {
     meshObserverOnLive();
     const resub = sentFrames.find((f) => f['type'] === 'subscribe');
     expect(resub).toBeDefined();
+    expect(resub!['scope']).toBe('att-4');
     expect(resub!['afterSequence']).toBe(6);
   });
 
@@ -351,6 +350,48 @@ describe('observeAttempt', () => {
     const pulls = rpcCalls.filter((c) => c.operation === 'event.pull');
     expect(pulls).toHaveLength(3);
     expect((pulls[2].params as { afterSequence: number }).afterSequence).toBe(2);
+  });
+
+  it('shares a gap burst and catches up once from the latest durable cursor', async () => {
+    const held = Promise.withResolvers<unknown>();
+    rpcHandler = () =>
+      rpcCalls.length === 1
+        ? held.promise
+        : {
+            events: [durableEvent(2, 'a', 2, 'activity', { kind: 'stdout', text: 'second' })],
+            hasMore: false,
+          };
+    const items: AttemptActivity[] = [];
+    const stop = observeAttempt('a', (item) => items.push(item));
+    for (let i = 0; i < 50; i++) handleGapFrame(gapFrame('a', 1, 2));
+    expect(rpcCalls).toHaveLength(1);
+    held.resolve({
+      events: [durableEvent(1, 'a', 1, 'activity', { kind: 'stdout', text: 'first' })],
+      hasMore: false,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(rpcCalls).toHaveLength(2);
+    expect(rpcCalls[1]?.params).toMatchObject({ scope: 'a', afterSequence: 1 });
+    expect(items.map((item) => item.text)).toEqual(['first', 'second']);
+    stop();
+  });
+
+  it('routes activity and gaps by attempt even when a stream name matches another listener', async () => {
+    const other = vi.fn();
+    const active = vi.fn();
+    const stopA = observeAttempt('a', other);
+    const stopB = observeAttempt('b', active);
+    await new Promise((resolve) => setImmediate(resolve));
+    rpcCalls.length = 0;
+    handleGapFrame({ ...gapFrame('b', 1, 1), streamId: 'attempt:a' });
+    handleActivityFrame({ ...activityFrame('b', 2, 'for b'), streamId: 'attempt:a' });
+    expect(other).not.toHaveBeenCalled();
+    expect(active).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'for b', gapBefore: true }),
+    );
+    expect(rpcCalls[0]?.params).toMatchObject({ scope: 'b' });
+    stopA();
+    stopB();
   });
 
   it('stops renewing and sending once gone', async () => {

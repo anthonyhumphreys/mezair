@@ -17,6 +17,7 @@ import { rpc as backendRpc, BackendRpcError } from './sync-backend-client.servic
 import type {
   ActivityFrame,
   GapFrame,
+  SocketErrorFrame,
   SubscribeFrame,
   UnsubscribeFrame,
 } from '../../../cloud/contract/socket.js';
@@ -44,7 +45,7 @@ export type AttemptObserver = (activity: AttemptActivity) => void;
 
 interface Subscription {
   id: string;
-  /** Listener group. Only `attempt:<id>` goes to the socket. */
+  /** Local listener key. The wire protocol uses the bare attempt ID. */
   scope: string;
   attemptId: string;
   listeners: Set<AttemptObserver>;
@@ -56,6 +57,9 @@ interface Subscription {
   /** Highest stream-space sequence seen, for gap detection. */
   lastSequence: number;
   replayComplete?: boolean;
+  replaying?: boolean;
+  replayPending?: boolean;
+  missing?: boolean;
   renewTimer: ReturnType<typeof setInterval> | null;
   /** Bounded recent-activity buffer for late listeners. */
   buffer: AttemptActivity[];
@@ -158,7 +162,7 @@ export function observeAttempt(
     if (current.listeners.size === 0) {
       if (current.renewTimer !== null) clearInterval(current.renewTimer);
       subscriptions.delete(scope);
-      if (replayOnly) return;
+      if (replayOnly || current.missing) return;
       sendFrame({
         type: 'unsubscribe',
         version: 1,
@@ -174,14 +178,32 @@ function sendSubscribe(sub: Subscription): void {
     type: 'subscribe',
     version: 1,
     id: sub.id,
-    scope: sub.scope,
+    scope: sub.attemptId,
     afterSequence: sub.lastCursor > 0 ? sub.lastCursor : null,
   });
+}
+
+/** An error for one observation must not redial the account and replay every subscription. */
+export function handleObserverError(frame: SocketErrorFrame): boolean {
+  if (!['not-found', 'quota-exceeded', 'throttled', 'unavailable'].includes(frame.code))
+    return false;
+  for (const sub of subscriptions.values()) {
+    if (sub.id !== frame.id || sub.renewTimer === null) continue;
+    if (frame.code === 'not-found' && !frame.retryable) {
+      clearInterval(sub.renewTimer);
+      sub.renewTimer = null;
+      sub.missing = true;
+    }
+    // A temporary refusal will be retried by the existing subscription renewal.
+    return true;
+  }
+  return false;
 }
 
 /** Re-subscribe every active scope on socket (re)connect; replay the gap. */
 export function meshObserverOnLive(): void {
   for (const sub of subscriptions.values()) {
+    if (sub.missing) continue;
     if (sub.renewTimer !== null) sendSubscribe(sub);
     else if (sub.replayComplete) continue;
     void replayEvents(sub).catch(() => undefined);
@@ -233,7 +255,7 @@ function markSeen(sub: Subscription, streamId: string, sequence: number): boolea
 
 /** Runtime routes inbound `activity` frames here. */
 export function handleActivityFrame(frame: ActivityFrame): void {
-  const sub = subscriptions.get(frame.streamId) ?? subscriptions.get(`attempt:${frame.attemptId}`);
+  const sub = subscriptions.get(`attempt:${frame.attemptId}`);
   if (sub === undefined) return;
   if (frame.sequence > sub.lastSequence) sub.lastSequence = frame.sequence;
   sub.gapped.delete(frame.sequence);
@@ -252,7 +274,7 @@ export function handleActivityFrame(frame: ActivityFrame): void {
 
 /** Runtime routes inbound `gap` frames here: mark the skipped range. */
 export function handleGapFrame(frame: GapFrame): void {
-  const sub = subscriptions.get(frame.streamId) ?? subscriptions.get(`attempt:${frame.attemptId}`);
+  const sub = subscriptions.get(`attempt:${frame.attemptId}`);
   if (sub === undefined) return;
   for (let seq = frame.fromSequence; seq <= frame.toSequence; seq += 1) {
     sub.gapped.add(seq);
@@ -287,8 +309,14 @@ function eventToActivity(
  * hole rather than fabricating output.
  */
 async function replayEvents(sub: Subscription): Promise<void> {
-  const ctx = observerContext();
-  if (ctx === null) return;
+  if (sub.missing || observerContext() === null) return;
+  // A single socket replay can report many gaps. Share the active pull and
+  // recheck once from its latest cursor for anything that raced the response.
+  if (sub.replaying) {
+    sub.replayPending = true;
+    return;
+  }
+  sub.replaying = true;
   try {
     for (let page = 0; page < REPLAY_MAX_PAGES; page += 1) {
       const result = await observeRpc<EventPullResult>('event.pull', {
@@ -335,7 +363,13 @@ async function replayEvents(sub: Subscription): Promise<void> {
     }
   } catch (error) {
     if (!(error instanceof BackendRpcError)) throw error;
-    // RPC failures are transient — the next renewal retries the replay.
+    // A later gap or reconnect can recover the missed page.
+  } finally {
+    sub.replaying = false;
+    if (sub.replayPending && subscriptions.get(sub.scope) === sub) {
+      sub.replayPending = false;
+      void replayEvents(sub).catch(() => undefined);
+    }
   }
 }
 

@@ -624,7 +624,9 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
   // MESH-02: the worker reads its session/backend context through an
   // injected getter so it never imports this module.
   configureMeshWorkerContext(() => {
+    if (meshNetworkBlocked) return null;
     const backend = getActiveBackend();
+    if (backend?.identityReviewRequired) return null;
     const fields = auth?.getSessionScopeFields() ?? null;
     const token = runtimeAccessToken();
     const scope = currentScope();
@@ -636,6 +638,8 @@ export function initSyncRuntime(userDataDir: string, options: SyncRuntimeInitOpt
     )
       return null;
     return {
+      generation: runtimeGeneration,
+      storageGeneration: credentialStorageGeneration,
       backendFeatures: backend.descriptor.features ?? [],
       apiUrl: apiUrlFor(backend),
       backendUrl: backend.baseUrl,

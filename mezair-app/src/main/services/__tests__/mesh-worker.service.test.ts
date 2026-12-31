@@ -57,7 +57,7 @@ interface RpcCall {
 }
 
 const rpcCalls: RpcCall[] = [];
-let rpcHandler: (operation: string, params: unknown) => unknown = () => ({});
+let rpcHandler: (operation: string, params: unknown, token?: string) => unknown = () => ({});
 
 vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../sync-backend-client.service.js')>();
@@ -71,9 +71,10 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
       _connection: unknown,
       operation: string,
       params: unknown,
+      token: string,
     ): Promise<{ result: unknown; serverTime: string }> => {
       rpcCalls.push({ operation, params });
-      const result = await rpcHandler(operation, params);
+      const result = await rpcHandler(operation, params, token);
       // Scoped claims pull credential grants and task-key wraps — default
       // to empty collections unless the test's handler supplies its own.
       const normalized =
@@ -355,6 +356,32 @@ describe('source task-key delivery', () => {
           .map((wrap) => wrap.targetEnrollmentId)
           .sort(),
       ).toEqual(['late', 'reader']);
+    },
+  );
+
+  it.each(['rotation', 'session', 'storage'] as const)(
+    'delivers task keys with the current credential only within the submitting session (%s)',
+    async (change) => {
+      const { params, job } = request();
+      const original = { ...CTX, generation: 4, storageGeneration: 8 };
+      configureMeshWorkerContext(() => original);
+      const tokens: Array<string | undefined> = [];
+      rpcHandler = (op, _params, token) => {
+        if (op === 'job.create') {
+          configureMeshWorkerContext(() => ({
+            ...original,
+            accessToken: 'new-token',
+            generation: change === 'session' ? 5 : 4,
+            storageGeneration: change === 'storage' ? 9 : 8,
+          }));
+          return { job };
+        }
+        if (op === 'taskkey.deliver') tokens.push(token);
+        return {};
+      };
+      await submitPreparedJob(params);
+      expect(tokens).toEqual(change === 'rotation' ? ['new-token'] : []);
+      expect(delivered()).toHaveLength(change === 'rotation' ? 2 : 0);
     },
   );
 

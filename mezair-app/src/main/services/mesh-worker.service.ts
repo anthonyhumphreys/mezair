@@ -195,6 +195,9 @@ export type { MeshWorkerStatus } from '../../shared/sync-runtime.js';
 import type { MeshWorkerStatus } from '../../shared/sync-runtime.js';
 
 interface MeshWorkerContext {
+  /** These change on sign-out and storage lock, not routine credential rotation. */
+  generation?: number;
+  storageGeneration?: number;
   backendFeatures: readonly string[];
   apiUrl: string;
   backendUrl?: string;
@@ -3891,7 +3894,13 @@ async function deliverTaskKeys(
   submitted?: JobCreateParams,
 ): Promise<void> {
   const current = workerContext();
-  if (!current || workerRegistrationScope(current) !== workerRegistrationScope(ctx)) return;
+  if (
+    !current ||
+    current.generation !== ctx.generation ||
+    current.storageGeneration !== ctx.storageGeneration ||
+    workerRegistrationScope(current) !== workerRegistrationScope(ctx)
+  )
+    return;
   const delivery = authorizeTaskKeyDelivery(scope, ctx.enrollmentId, job, submitted);
   if (!delivery || !['queued', 'running', 'awaiting-approval'].includes(job.state)) return;
   const { recipients, taskKey } = delivery;
@@ -3911,7 +3920,8 @@ async function deliverTaskKeys(
     );
   }
   if (wraps.length === 0) return;
-  await meshRpcWithContext<TaskKeyDeliverResult>(ctx, 'taskkey.deliver', {
+  // job.create may have finished across a credential rotation.
+  await meshRpcWithContext<TaskKeyDeliverResult>(current, 'taskkey.deliver', {
     jobId: job.id,
     wraps,
   });

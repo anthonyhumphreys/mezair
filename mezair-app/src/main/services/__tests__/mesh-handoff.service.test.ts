@@ -654,7 +654,7 @@ describe('initiateHandoff', () => {
     }
   });
 
-  it.each(['source-quiescing', 'source-relinquished-and-checkpointed'] as const)(
+  it.each(['source-quiescing', 'source-relinquished-and-checkpointed', 'vault-lock'] as const)(
     'recovers a durably stopped source from its scoped private checkpoint at %s',
     async (initialState) => {
       installHandoffFake();
@@ -676,7 +676,7 @@ describe('initiateHandoff', () => {
       handoffRecordsForTests.set('handoff-recovery', {
         id: 'handoff-recovery',
         sessionId: checkpoint.sessionId,
-        state: initialState,
+        state: initialState === 'vault-lock' ? 'source-quiescing' : initialState,
         sourceEnrollmentId: 'enr-1',
         targetEnrollmentId: 'enr-2',
         sourceGeneration: 3,
@@ -727,6 +727,32 @@ describe('initiateHandoff', () => {
       expect(rpcCalls.some((call) => call.operation === 'handoff.get')).toBe(false);
 
       configureMeshHandoffContext(() => scoped);
+      if (initialState === 'vault-lock') {
+        const handler = rpcHandler;
+        rpcHandler = (operation, params) => {
+          const result = handler(operation, params);
+          if (
+            operation === 'handoff.advance' &&
+            (params as { to: string }).to === 'source-relinquished-and-checkpointed'
+          )
+            configureMeshHandoffContext(() => null);
+          return result;
+        };
+        await reconcileHandoffsOnBoot();
+        expect(() => assertSessionTurnAllowed(checkpoint.sessionId)).toThrow(
+          'session-relinquished',
+        );
+        rpcHandler = handler;
+        configureMeshHandoffContext(() => ({ ...scoped, storageGeneration: 1 }));
+        await reconcileHandoffsOnBoot('timer');
+        expect(rpcCalls.at(-1)?.params).toMatchObject({
+          from: 'source-relinquished-and-checkpointed',
+          to: 'failed',
+        });
+        expect(submitPreparedJobMock).not.toHaveBeenCalled();
+        expect(() => assertSessionTurnAllowed(checkpoint.sessionId)).not.toThrow();
+        return;
+      }
       await reconcileHandoffsOnBoot();
 
       expect(handoffRecordsForTests.get('handoff-recovery')?.state).toBe('ownership-transferred');
@@ -1069,12 +1095,25 @@ describe('initiateHandoff', () => {
         const { sessionId } = seedSession('stop-proof', repoDir);
         installHandoffFake();
         stopTargetMock.mockReturnValueOnce(target);
+        let savedAtInterrupt: unknown;
+        if (state === 'cancelled') {
+          interruptTurnMock.mockImplementationOnce(() => {
+            savedAtInterrupt = db
+              .prepare('SELECT source_stop_target FROM mesh_handoff_journal')
+              .get();
+            throw new Error('provider input pipe closed');
+          });
+        }
         stopSessionMock.mockRejectedValueOnce(new Error('provider-process-group-did-not-stop'));
         await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow(
           'provider-process-group-did-not-stop',
         );
+        expect(stopSessionMock).toHaveBeenCalledTimes(1);
         const record = [...handoffRecordsForTests.values()][0]!;
-        if (state === 'cancelled') rpcHandler('handoff.cancel', { handoffId: record.id });
+        if (state === 'cancelled') {
+          expect(savedAtInterrupt).toEqual({ source_stop_target: target });
+          rpcHandler('handoff.cancel', { handoffId: record.id });
+        }
         // The session registry no longer knows the process. Only the journal survives.
         resetMeshHandoffForTests();
         configureMeshHandoffContext(() => CTX);

@@ -241,7 +241,6 @@ function journalJobId(handoffId: string, phase: 'preparation' | 'activation', jo
 }
 
 async function stopHandoffSource(handoffId: string, sessionId: string): Promise<void> {
-  interruptTurn(sessionId);
   // stopSession removes the process from the active map before waiting for
   // exit. Preserve its identity across a failed stop and a Desktop restart.
   const target = sessionStopTarget(sessionId);
@@ -249,6 +248,12 @@ async function stopHandoffSource(handoffId: string, sessionId: string): Promise<
     getDb()
       .prepare('UPDATE mesh_handoff_journal SET source_stop_target = ? WHERE handoff_id = ?')
       .run(target, handoffId);
+  }
+  try {
+    interruptTurn(sessionId);
+  } catch {
+    // A closed input pipe can reject a graceful interrupt. Always proceed
+    // to process teardown and require proof of exit before continuing.
   }
   await stopSessionAndWait(sessionId);
 }
@@ -1133,7 +1138,12 @@ async function initiateHandoffWithId(input: {
       'source-relinquished-and-checkpointed',
       checkpoint,
     );
-    assertHandoffContext(ctx);
+    if (
+      !matchesSource(relinquished.handoff) ||
+      relinquished.handoff.state !== 'source-relinquished-and-checkpointed' ||
+      relinquished.handoff.targetGeneration !== null
+    )
+      throw new Error('The source checkpoint was not acknowledged.');
     journalHandoffState(handoffId, relinquished.handoff.state);
   } catch (error) {
     // Persist rollback intent before attempting cleanup. A lost checkpoint
@@ -1550,6 +1560,9 @@ export async function reconcileHandoffsOnBoot(
           if (!current(remote)) continue;
           journalJobRequest(row.handoff_id, 'activation', activationRequestId, activationRequest);
           if (remote.state === 'source-quiescing') {
+            // Older journals may already hold the checkpoint but lack
+            // rollback intent. Apply the same fence as the original send.
+            journalHandoffState(row.handoff_id, CANCEL_PENDING);
             const checkpointed = await handoffRpc<HandoffAdvanceResult>(
               'handoff.advance',
               {
@@ -1571,7 +1584,13 @@ export async function reconcileHandoffsOnBoot(
               },
               ctx,
             );
-            if (!current(checkpointed.handoff)) continue;
+            if (
+              !current(checkpointed.handoff) ||
+              checkpointed.handoff.targetEnrollmentId !== remote.targetEnrollmentId ||
+              checkpointed.handoff.state !== 'source-relinquished-and-checkpointed' ||
+              checkpointed.handoff.targetGeneration !== null
+            )
+              continue;
             journalHandoffState(row.handoff_id, checkpointed.handoff.state);
             progressed = true;
           }

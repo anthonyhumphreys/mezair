@@ -120,6 +120,50 @@ describe('MeshHostRuntimePool demand connections', () => {
     pool.stop();
   });
 
+  it('keeps a retained host live while the broker credential is rotating', async () => {
+    const connection = {
+      routeKind: 'private',
+      request: vi.fn(),
+      close: vi.fn(),
+    } as unknown as MeshMachineSessionConnection;
+    const discover = vi.fn(async () => [host]);
+    const connect = vi.fn(async () => connection);
+    let current: MeshHostRuntimeContext | null = context();
+    const pool = new MeshHostRuntimePool(() => current, {
+      discover,
+      connect,
+    } as unknown as MeshHostRuntimeDependencies);
+    try {
+      await pool.refresh();
+      const release = pool.retain(host.enrollmentId);
+      await vi.waitFor(() => expect(pool.hasHealthyPush(host.enrollmentId)).toBe(true));
+
+      current = { ...context(), accessToken: null };
+      expect(pool.statuses()).toMatchObject([{ state: 'live' }]);
+      await pool.refresh();
+      expect(pool.hasActiveDemand()).toBe(true);
+      expect(pool.hasHealthyPush(host.enrollmentId)).toBe(true);
+      expect(connection.close).not.toHaveBeenCalled();
+      expect(discover).toHaveBeenCalledTimes(1);
+
+      current = { ...context(), accessToken: 'rotated' };
+      await pool.refresh();
+      expect(discover).toHaveBeenLastCalledWith(
+        expect.objectContaining({ accessToken: 'rotated' }),
+      );
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(pool.hasHealthyPush(host.enrollmentId)).toBe(true);
+
+      current = null;
+      expect(pool.statuses()).toEqual([]);
+      expect(pool.hasActiveDemand()).toBe(false);
+      expect(connection.close).toHaveBeenCalledTimes(1);
+      release();
+    } finally {
+      pool.stop();
+    }
+  });
+
   it('rejects oversized WebSocket messages before delivering them to the host client', async () => {
     const server = new WebSocketServer({
       port: 0,

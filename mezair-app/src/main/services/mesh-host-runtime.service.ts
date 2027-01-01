@@ -67,8 +67,12 @@ export function createDesktopMeshMachineSocket(
 
 export interface MeshHostRuntimeContext extends Omit<
   MeshMachineAdmissionContext,
-  'onEvent' | 'onResnapshotRequired' | 'onClosed'
+  'onEvent' | 'onResnapshotRequired' | 'onClosed' | 'accessToken'
 > {
+  // A rotation can pause broker I/O without changing the authenticated
+  // identity of existing connections or discarding their demand.
+  accessToken: string | null;
+  onCredentialNeeded?: () => void;
   backendId?: string;
   datasetEpoch?: string;
   onEvent?: MeshMachineAdmissionContext['onEvent'];
@@ -294,6 +298,10 @@ export class MeshHostRuntimePool {
         this.refreshAgain = false;
         const context = this.context();
         if (context === null || generation !== this.generation) return;
+        if (context.accessToken === null) {
+          context.onCredentialNeeded?.();
+          return;
+        }
         const scope = this.scope;
         let hosts: MeshMachineHost[];
         try {
@@ -453,6 +461,11 @@ export class MeshHostRuntimePool {
   ): Promise<MeshMachineSessionConnection | null> {
     const context = this.context();
     if (context === null || entry.candidate !== null) return null;
+    const accessToken = context.accessToken;
+    if (accessToken === null) {
+      context.onCredentialNeeded?.();
+      return null;
+    }
     const slot: ConnectionSlot = {
       connection: null,
       controller: new AbortController(),
@@ -503,6 +516,7 @@ export class MeshHostRuntimePool {
         (signal) =>
           this.dependencies.connect(host, {
             ...context,
+            accessToken,
             socketFactory: context.socketFactory ?? createDesktopMeshMachineSocket,
             signal,
             ...(entry.cursor === null ? {} : { resumeCursor: { ...entry.cursor } }),

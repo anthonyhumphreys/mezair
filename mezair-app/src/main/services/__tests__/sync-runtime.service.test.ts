@@ -106,6 +106,7 @@ import {
   resumeCloudEnvironment,
 } from '../sync-runtime.service';
 import { MeshHostRuntimePool } from '../mesh-host-runtime.service';
+import { SyncAuthService } from '../sync-auth.service';
 import { stopManagedEndpointForHost } from '../mesh-managed-connector.service';
 import {
   configureSecretVault,
@@ -538,7 +539,9 @@ describe('device security runtime integration', () => {
     vi.useFakeTimers();
     const reply = Promise.withResolvers<void>();
     const replay = Promise.withResolvers<void>();
-    const demand = vi.spyOn(MeshHostRuntimePool.prototype, 'hasActiveDemand');
+    const start = vi.spyOn(MeshHostRuntimePool.prototype, 'start');
+    const changed = vi.spyOn(MeshHostRuntimePool.prototype, 'networkChanged');
+    let release: (() => void) | undefined;
     try {
       const factory = fakeSocketFactory();
       const { backend, enrollmentId } = await enrollEstablishedDevice({
@@ -558,6 +561,8 @@ describe('device security runtime integration', () => {
         });
         enableSync();
       };
+      const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
+      if (event === 'wake with peer demand') release = pool.retain('peer');
       if (event !== 'same expiry') await vi.advanceTimersByTimeAsync(100);
       if (event === 'paused wake') vi.setSystemTime(Date.now() + 31_000);
       backend.expireAccessTokens();
@@ -583,7 +588,12 @@ describe('device security runtime integration', () => {
         disconnectBackend();
         onBackendDisconnected();
       }
-      if (event === 'wake with peer demand') demand.mockReturnValue(true);
+      if (event === 'wake with peer demand') {
+        getRuntimeStatus();
+        expect(pool.hasActiveDemand()).toBe(true);
+        await pool.refresh();
+      }
+      changed.mockClear();
       const roster =
         event === 'roster during retry' || event === 'disconnect during retry'
           ? listDevices(true).then(
@@ -621,6 +631,10 @@ describe('device security runtime integration', () => {
         ).toBe(true);
         return;
       }
+      if (event === 'storage during wait') {
+        expect(changed).toHaveBeenCalledTimes(1);
+        expect(after.filter((call) => call.path === '/v1/mesh/hosts')).toHaveLength(1);
+      }
       if (event === 'entitlement read')
         expect(
           after.filter(
@@ -654,7 +668,114 @@ describe('device security runtime integration', () => {
     } finally {
       reply.resolve();
       replay.resolve();
-      demand.mockRestore();
+      release?.();
+      changed.mockRestore();
+      start.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['settings', 'onboarding', 'disconnect'])(
+    'checks the current bearer between a held roster and its follow-up reads (%s)',
+    async (mode) => {
+      vi.useFakeTimers();
+      const rotation = Promise.withResolvers<void>();
+      const roster = Promise.withResolvers<void>();
+      let hold = false;
+      try {
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: fakeSocketFactory().createSocket,
+          refreshReply: rotation.promise,
+          presence: { workers: [] },
+          meshRead: (operation, _params, self) => {
+            if (!hold || operation !== 'device.list') return undefined;
+            hold = false;
+            return roster.promise.then(() => ({
+              devices: [
+                { self: true, enrollmentId: self, proofMethod: 'enrollment-code' },
+                { self: false, enrollmentId: 'other-device' },
+              ],
+            }));
+          },
+        });
+        const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+        await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+        backend.calls.length = 0;
+        hold = true;
+        if (mode === 'onboarding') {
+          disconnectBackend();
+          onBackendDisconnected();
+          onSystemResume();
+        }
+        const read =
+          mode === 'onboarding'
+            ? null
+            : listDevices(true).then(
+                () => 'ok',
+                (error: Error) => error.message,
+              );
+        await vi.advanceTimersByTimeAsync(5);
+        expect(hold).toBe(false);
+        await vi.advanceTimersByTimeAsync(50);
+        const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+        expect(newToken).not.toBe(oldToken);
+        backend.calls.length = 0;
+        roster.resolve();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(
+          backend.calls.filter((call) => call.authorization === 'Bearer ' + oldToken),
+        ).toHaveLength(0);
+        if (mode === 'disconnect') {
+          disconnectBackend();
+          onBackendDisconnected();
+        }
+        rotation.resolve();
+        await vi.advanceTimersByTimeAsync(5);
+        const followups = backend.calls.filter(
+          (call) => call.operation === 'security.get' || call.operation === 'device.presence',
+        );
+        if (mode === 'disconnect') {
+          expect(await read).toMatch(/session changed/);
+          expect(followups).toHaveLength(0);
+          return;
+        }
+        expect(followups.some((call) => call.operation === 'security.get')).toBe(true);
+        expect(followups.every((call) => call.authorization === 'Bearer ' + newToken)).toBe(true);
+        if (mode === 'settings') {
+          expect(await read).toBe('ok');
+          expect(followups.filter((call) => call.operation === 'device.presence')).toHaveLength(1);
+        } else {
+          expect(backend.calls.some((call) => call.operation === 'sync.pull')).toBe(true);
+          expect(getRuntimeStatus().syncEnabled).toBe(false);
+        }
+      } finally {
+        roster.resolve();
+        rotation.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('shares one catch-up between storage unlock and a queued wake', async () => {
+    vi.useFakeTimers();
+    const refresh = vi.spyOn(SyncAuthService.prototype, 'refreshSession');
+    try {
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: fakeSocketFactory().createSocket,
+      });
+      refresh.mockRejectedValueOnce(new Error('Saved sync credentials are locked or unavailable'));
+      await vi.advanceTimersByTimeAsync(14 * 60_000 + 5);
+      expect(getRuntimeStatus().lastError).toContain('locked');
+      backend.calls.length = 0;
+      onSystemResume();
+      await resumeSyncAfterCredentialStorageReady();
+      await vi.advanceTimersByTimeAsync(550);
+      expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(1);
+      expect(backend.calls.filter((call) => call.operation === 'device.list')).toHaveLength(1);
+      expect(backend.calls.filter((call) => call.operation === 'security.get')).toHaveLength(1);
+      expect(backend.calls.filter((call) => call.path === '/v1/mesh/hosts')).toHaveLength(1);
+    } finally {
+      refresh.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -1666,7 +1787,11 @@ function fakeBackend(
         session.enrollmentId,
       );
       if (display !== undefined)
-        return Response.json({ requestId, serverTime: new Date().toISOString(), result: display });
+        return Response.json({
+          requestId,
+          serverTime: new Date().toISOString(),
+          result: await display,
+        });
       if (operation === 'session.describe') {
         return Response.json({
           requestId,

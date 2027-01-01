@@ -448,7 +448,7 @@ let liveState: SyncConnectionState = 'offline';
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 // Only idempotent triggers can wait here. Runtime resets drop all old
 // work even when a credential rotation survives a pause and re-enable.
-type RefreshWork = 'dial' | 'resume' | 'wake' | 'focus' | 'network' | 'onboarding';
+type RefreshWork = 'dial' | 'resume' | 'wake' | 'focus' | 'network' | 'onboarding' | 'discovery';
 const afterRefresh = new Set<RefreshWork>();
 let storageRetry: { force: boolean } | null = null;
 let reconnectAttempt = 0;
@@ -1100,12 +1100,14 @@ function getMeshHostRuntimeContext(): MeshHostRuntimeContext | null {
   if (meshNetworkBlocked || isExecutionWorker()) return null;
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
-  const token = runtimeAccessToken();
+  const rotating = waitingForRefresh();
+  const token = rotating ? unexpiredAccessToken() : runtimeAccessToken();
   if (
     !isSyncEnabled() ||
     backend === null ||
     fields === null ||
     token === null ||
+    (rotating && syncCredentialIssue()) ||
     !sessionBoundToBackend(backend, fields)
   ) {
     return null;
@@ -1114,7 +1116,8 @@ function getMeshHostRuntimeContext(): MeshHostRuntimeContext | null {
     apiUrl: apiUrlFor(backend),
     backendId: backend.id,
     datasetEpoch: fields.datasetEpoch,
-    accessToken: token,
+    accessToken: rotating ? null : token,
+    onCredentialNeeded: () => deferForRefresh('discovery'),
     accountId: fields.accountId,
     enrollmentId: fields.enrollmentId,
     ...(fetchOverride === undefined ? {} : { fetchFn: fetchOverride }),
@@ -2430,12 +2433,16 @@ function resumeSyncAfterEnrollment(): void {
 }
 
 /** Resume an already-enabled account without touching enrollment or key state. */
-function resumeEnabledSyncRuntime(): Promise<void> {
+function resumeEnabledSyncRuntime(networkChanged = false): Promise<void> {
   if (isExecutionWorker()) return resumeExecutionWorker();
   meshViews.invalidate(['devices', 'jobs', 'handoffs']);
   stopKeyringOnboardingPoll();
+  // Take a fresh interface sample and clear stale routes once. The network
+  // change already starts discovery, so avoid a second pool start.
+  if (networkChanged) meshNetworkMonitor?.stop();
   startMeshNetworkMonitoring();
-  meshHostPool?.start();
+  if (networkChanged) refreshMeshNetwork();
+  else meshHostPool?.start();
   connectLiveChannel();
   armFallbackPoll();
   armDashboardCommandPump();
@@ -2496,13 +2503,14 @@ export async function resumeSyncAfterCredentialStorageReady(): Promise<void> {
     const retry = storageRetry;
     if (retry && refreshRetryScheduled()) {
       clearSessionRefresh();
+      afterRefresh.add('resume');
       await runSessionRefresh(retry.force);
-    } else {
-      if (deferForRefresh('resume')) return;
-      scheduleSessionRefresh();
-      if (snapshot.expiresAt && Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS) {
-        await runSessionRefresh();
-      }
+      return;
+    }
+    if (deferForRefresh('resume')) return;
+    scheduleSessionRefresh();
+    if (snapshot.expiresAt && Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS) {
+      await runSessionRefresh();
     }
     if (
       generation !== runtimeGeneration ||
@@ -3504,6 +3512,15 @@ export async function resumeCloudEnvironment(
  * the launch UX surfaces them in the Sync & Mesh settings.
  */
 async function accountRpc<R>(operation: string, params: unknown): Promise<R> {
+  // A roster, key delivery or approval can span a rotation. Check each
+  // outgoing call, including follow-ups after an earlier read completed.
+  if (sessionRefreshInFlight?.generation === refreshGeneration) {
+    const fence = securityScope();
+    await sessionRefreshInFlight.promise;
+    assertSessionFence(fence);
+  }
+  if (refreshRetryScheduled())
+    throw new Error('Sync is reconnecting. Check Sync & Mesh and try again.');
   const backend = getActiveBackend() ?? pinnedBackend();
   if (!backend) {
     throw new Error('Pin a backend first.');
@@ -3656,6 +3673,29 @@ function emptyDeviceSecurityStatus(): SyncDeviceSecurityStatus {
  * enrollment cannot mint a divergent key for a populated account. Paused
  * onboarding may opt into publishing its identity and scanning for keys.
  */
+/** A pull can page across a rotation. Only a still-current cycle may send
+ * another request. Already submitted operations are never replayed here. */
+function syncCycleTransport(current: () => boolean): SyncEngineRpc {
+  const fetchFn = fetchOverride;
+  const send: SyncEngineRpc =
+    rpcOverride ??
+    ((connection, operation, params, token) =>
+      backendRpc(connection, operation, params, token, { fetchFn }));
+  return async (connection, operation, params, original) => {
+    const pending = sessionRefreshInFlight;
+    if (pending?.generation === refreshGeneration) await pending.promise;
+    const token = runtimeAccessToken();
+    if ((pending || token !== original) && !current())
+      throw new SyncEngineError('Sync session changed before sending', {
+        retryable: false,
+        code: 'superseded',
+      });
+    if (refreshRetryScheduled() || token === null)
+      throw new SyncEngineError('Sync is reconnecting.', { retryable: true, code: 'unavailable' });
+    return send(connection, operation, params, token);
+  };
+}
+
 async function readOnlySyncPull(
   fence: {
     scope: SyncScope;
@@ -3679,13 +3719,6 @@ async function readOnlySyncPull(
   const paths = resolveBackendPaths(backend.baseUrl, backend.descriptor, {
     allowLoopbackHttp: shouldAllowLoopbackHttp(backend.baseUrl),
   });
-  const fetchFn = fetchOverride;
-  const cycleRpc: SyncEngineRpc | undefined =
-    rpcOverride ??
-    (fetchFn === undefined
-      ? undefined
-      : (connection, operation, params, accessToken) =>
-          backendRpc(connection, operation, params, accessToken, { fetchFn }));
   await runSyncCycle({
     scope: fence.scope,
     enrollmentId: fence.enrollmentId,
@@ -3698,10 +3731,8 @@ async function readOnlySyncPull(
         !isHostedWritePaused(getSyncEntitlement(fence.scope.backendId, fence.scope.accountId)),
     }),
     ...(options.identityOnlyWrite === true ? { writeMode: 'device-identity-only' as const } : {}),
-    rpc: cycleRpc,
-    guard: () => {
-      return sessionFenceIsCurrent(fence);
-    },
+    rpc: syncCycleTransport(() => sessionFenceIsCurrent(fence)),
+    guard: () => sessionFenceIsCurrent(fence),
   });
   assertSessionFence(fence);
 }
@@ -4595,7 +4626,16 @@ async function runKeyringOnboardingCycle(options: { scheduleRetry?: boolean } = 
     }
     shouldRetry = !hasAccountKey(scope) && (policyEnabled === true || policyEnabled === null);
   } catch {
-    shouldRetry = fence !== null && !isSyncEnabled() && !hasAccountKey(fence.scope);
+    if (
+      fence &&
+      sessionFenceIsCurrent(fence) &&
+      !isSyncEnabled() &&
+      deferForRefresh('onboarding')
+    ) {
+      shouldRetry = false;
+    } else {
+      shouldRetry = fence !== null && !isSyncEnabled() && !hasAccountKey(fence.scope);
+    }
   } finally {
     keyringOnboardingRunning = false;
     lastKeyringOnboardingAttemptAt = attemptAt;
@@ -5231,8 +5271,12 @@ function pauseForSignIn(confirmedExpiry = false): void {
 // Cached credentials are retained for rotation and sign-out. Never give a
 // background worker a token that has expired or whose refresh was rejected.
 function runtimeAccessToken(): string | null {
-  if (sessionExpired || !auth) return null;
   if (forcedRotation?.generation === refreshGeneration && forcedRotation.at === null) return null;
+  return unexpiredAccessToken();
+}
+
+function unexpiredAccessToken(): string | null {
+  if (sessionExpired || !auth) return null;
   const expiry = Date.parse(auth.getPublicSnapshot().expiresAt ?? '');
   if (!Number.isFinite(expiry) || expiry <= Date.now()) return null;
   return auth.getAccessToken();
@@ -5299,13 +5343,14 @@ function resumeAfterRefresh(): void {
   // Starting the runtime already dials, discovers hosts and runs catch-up.
   // A wake also subsumes a queued dial and network sample.
   if (work.has('resume')) {
-    if (isSyncEnabled()) void resumeEnabledSyncRuntime();
+    if (isSyncEnabled()) void resumeEnabledSyncRuntime(work.has('wake') || work.has('network'));
     else void prepareDeviceKeyBeforeConnect();
   } else if (work.has('wake')) {
     onSystemResume();
   } else {
     if (work.has('dial')) connectLiveChannel();
     if (work.has('network')) refreshMeshNetwork();
+    else if (work.has('discovery')) meshHostPool?.start();
     if (work.has('onboarding')) void runKeyringOnboardingCycle();
   }
   if (work.has('focus')) onAppFocus();
@@ -5973,13 +6018,6 @@ export async function requestSync(): Promise<void> {
     accountId: fields.accountId,
     datasetEpoch: fields.datasetEpoch,
   };
-  const fetchFn = fetchOverride;
-  const cycleRpc: SyncEngineRpc | undefined =
-    rpcOverride ??
-    (fetchFn === undefined
-      ? undefined
-      : (connection, operation, params, accessToken) =>
-          backendRpc(connection, operation, params, accessToken, { fetchFn }));
   const guard = (): boolean => {
     if (generation !== runtimeGeneration) return false;
     const active = getActiveBackend();
@@ -5997,6 +6035,7 @@ export async function requestSync(): Promise<void> {
       sessionFields.datasetEpoch === scope.datasetEpoch
     );
   };
+  const cycleRpc = syncCycleTransport(guard);
   try {
     if (fields.enrollmentClass === 'ephemeral') {
       // Never ask for the account roster, recovery key, or security settings

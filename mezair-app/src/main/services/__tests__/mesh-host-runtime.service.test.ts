@@ -144,6 +144,38 @@ describe('MeshHostRuntimePool demand connections', () => {
     }
   });
 
+  it.each(['rotated', 'unchanged', 'replaced'])(
+    'recovers discovery after an old request fails with a %s credential',
+    async (mode) => {
+      const held = Promise.withResolvers<MeshMachineHost[]>();
+      const discover = vi.fn(async () => [host]).mockReturnValueOnce(held.promise);
+      const needed = vi.fn();
+      let current = context();
+      const pool = new MeshHostRuntimePool(() => current, { discover, connect: vi.fn() });
+      try {
+        const initial = pool.refresh();
+        current = { ...context(), accessToken: null, onCredentialNeeded: needed };
+        await pool.refresh();
+        expect(needed).toHaveBeenCalledOnce();
+        current = mode === 'unchanged' ? context() : { ...context(), accessToken: 'replacement' };
+        const replay = pool.refresh();
+        const duplicate = pool.refresh();
+        if (mode === 'replaced') current = { ...current, accountId: 'other' };
+        held.reject(new Error('rejected old credential'));
+        await Promise.all([initial, replay, duplicate]);
+        expect(discover).toHaveBeenCalledTimes(mode === 'rotated' ? 2 : 1);
+        if (mode === 'rotated') {
+          expect(discover).toHaveBeenLastCalledWith(
+            expect.objectContaining({ accessToken: 'replacement' }),
+          );
+          expect(pool.statuses()).toHaveLength(1);
+        } else expect(pool.statuses()).toHaveLength(0);
+      } finally {
+        pool.stop();
+      }
+    },
+  );
+
   it('keeps a retained host live while the broker credential is rotating', async () => {
     const connection = {
       routeKind: 'private',

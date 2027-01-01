@@ -325,6 +325,18 @@ export class MeshHostRuntimePool {
             ...(context.fetchFn === undefined ? {} : { fetchFn: context.fetchFn }),
           });
         } catch {
+          // Only replay a queued discovery on failure when its credential
+          // changed. Coalesced reads on the failed token must not spin.
+          if (this.refreshAgain) {
+            const replacement = this.context();
+            if (
+              replacement &&
+              this.scope === scope &&
+              generation === this.generation &&
+              replacement.accessToken !== context.accessToken
+            )
+              continue;
+          }
           return;
         }
         if (!this.isCurrent(scope, generation)) return;

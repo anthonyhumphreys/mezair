@@ -215,33 +215,32 @@ function context(expected?: CreateRemoteChatInput['expectedScope']): RemoteChatC
   return current;
 }
 
-function assertScope(
-  expected: Pick<StoredChat, 'backendId' | 'accountId' | 'scopeEpoch'>,
-): RemoteChatContext {
+type ChatScope = Pick<StoredChat, 'backendId' | 'accountId' | 'scopeEpoch'>;
+
+function matchesChatScope(record: ChatScope, scope: SyncScope | undefined): boolean {
+  return (
+    scope !== undefined &&
+    scope.backendId === record.backendId &&
+    scope.accountId === record.accountId &&
+    scope.datasetEpoch === record.scopeEpoch
+  );
+}
+
+function assertScope(expected: ChatScope): RemoteChatContext {
   const current = context();
-  if (
-    current.scope!.backendId !== expected.backendId ||
-    current.scope!.accountId !== expected.accountId ||
-    current.scope!.datasetEpoch !== expected.scopeEpoch
-  )
+  if (!matchesChatScope(expected, current.scope))
     throw new Error('The sync account changed during this remote chat operation.');
   return current;
 }
 
 function readStored(id: string): StoredChat | null {
+  const scope = contextProvider?.()?.scope;
+  if (!scope) return null;
   const row = getDb().prepare('SELECT record_json FROM remote_chats WHERE id = ?').get(id) as
     { record_json: string } | undefined;
-  if (row === undefined) return null;
-  const current = contextProvider?.() ?? null;
-  if (current?.scope === undefined) return null;
+  if (!row) return null;
   const record = JSON.parse(row.record_json) as StoredChat;
-  if (
-    record.backendId !== current.scope.backendId ||
-    record.accountId !== current.scope.accountId ||
-    record.scopeEpoch !== current.scope.datasetEpoch
-  )
-    return null;
-  return record;
+  return matchesChatScope(record, scope) ? record : null;
 }
 
 const checkoutTransfers = new Map<string, { attempt: string; close: () => void }>();
@@ -365,6 +364,9 @@ function save(record: StoredChat): void {
       if (!['completed', 'failed', 'cancelled'].includes(record.state))
         record.state = 'cancel-requested';
     }
+    // Never let an older snapshot shorten a delay accepted for this request.
+    if (prior.submissionRetry && (submissionRetryAt(prior) ?? 0) > (submissionRetryAt(record) ?? 0))
+      record.submissionRetry = prior.submissionRetry;
     if (record.submissionRetry && submissionRetryAt(record) === undefined)
       record.submissionRetry = undefined;
     // Reserve the first confirmation at acknowledgement. Another chat may
@@ -756,20 +758,79 @@ function submissionRetryAt(
     return retry.at;
 }
 
+function pendingSubmission(
+  current: StoredChat | null,
+  expected: StoredChat,
+  json: string,
+): StoredTurn | undefined {
+  if (
+    !current ||
+    current.backendId !== expected.backendId ||
+    current.accountId !== expected.accountId ||
+    current.scopeEpoch !== expected.scopeEpoch ||
+    current.activeTurnId !== expected.activeTurnId ||
+    turnFinished(current) ||
+    ['ending', 'ended', 'paused', 'checkpointing'].includes(current.state)
+  )
+    return;
+  const active = current.turns.find((turn) => turn.id === current.activeTurnId);
+  const pending =
+    active?.requestJson ??
+    (current.prepareJobId === undefined ? current.prepareRequestJson : undefined);
+  return active && active.jobId === undefined && pending === json ? active : undefined;
+}
+
+function deferSubmission(
+  expected: StoredChat,
+  json: string,
+  requestId: string,
+  delay: number,
+  message: string,
+) {
+  const db = getDb();
+  const row = db
+    .prepare(
+      'SELECT record_json FROM remote_chats WHERE id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?',
+    )
+    .get(expected.id, expected.backendId, expected.accountId, expected.scopeEpoch) as
+    { record_json: string } | undefined;
+  if (!row) return;
+  const current = JSON.parse(row.record_json) as StoredChat;
+  const active = pendingSubmission(current, expected, json);
+  if (!active) return;
+  const retry = {
+    turnId: active.id,
+    requestId,
+    at: Math.max(
+      submissionRetryAt(current, active) ?? 0,
+      Date.now() + Math.min(delay, 2_147_483_647),
+    ),
+  };
+  if (matchesChatScope(current, contextProvider?.()?.scope)) {
+    current.submissionRetry = retry;
+    current.error = message;
+    save(current);
+    return;
+  }
+  // A rotation can hide the bearer before the refusal arrives. Only attach
+  // the deadline to the unchanged request. Don't publish or resume this chat.
+  db.prepare(
+    `UPDATE remote_chats SET record_json = json_set(record_json, '$.submissionRetry', json(?))
+     WHERE id = ? AND record_json = ?`,
+  ).run(JSON.stringify(retry), expected.id, row.record_json);
+}
+
 async function submitExactRequest(json: string, expected: StoredChat): Promise<JobSummary | null> {
   assertScope(expected);
-  if (expected.target === 'mezair-hosted-cloud' && expected.cancelRequested !== true) {
+  // An environment lookup may have waited behind another submitter. Use
+  // the latest request and deadline immediately before dispatch.
+  const latest = readStored(expected.id);
+  const active = pendingSubmission(latest, expected, json);
+  if (!latest || !active || (submissionRetryAt(latest, active) ?? 0) > Date.now()) return null;
+  if (latest.target === 'mezair-hosted-cloud' && latest.cancelRequested !== true) {
     assertMezairCloudAgentsEnabled();
   }
   const params = JSON.parse(json) as JobCreateParams;
-  const retry = expected.submissionRetry;
-  if (
-    retry &&
-    retry.turnId === expected.activeTurnId &&
-    retry.requestId === params.requestId &&
-    retry.at > Date.now()
-  )
-    return null;
   try {
     return await submitPreparedJob(params);
   } catch (error) {
@@ -777,39 +838,18 @@ async function submitExactRequest(json: string, expected: StoredChat): Promise<J
     // require exact replay, and a refused job.get or job.cancel may leave work running.
     if (!(error instanceof BackendRpcError)) throw error;
     const delay = error.retryable ? (error.retryAfterMs ?? 0) : 0;
+    if (delay > 0) {
+      deferSubmission(expected, json, params.requestId, delay, error.message);
+      return null;
+    }
     const refused =
       !error.retryable &&
       (error.code === 'forbidden' ||
         (error.code === 'conflict' && error.details?.reason === 'target-not-live'));
-    if (!(delay > 0) && !refused) throw error;
+    if (!refused) throw error;
     const current = readStored(expected.id);
-    if (
-      !current ||
-      current.activeTurnId !== expected.activeTurnId ||
-      turnFinished(current) ||
-      current.state === 'ended' ||
-      current.state === 'paused'
-    )
-      return null;
-    const active = current.turns.find((turn) => turn.id === current.activeTurnId);
-    const pending =
-      active?.requestJson ??
-      (current.prepareJobId === undefined ? current.prepareRequestJson : undefined);
-    if (!active || active.jobId !== undefined || pending !== json) return null;
-    if (delay > 0) {
-      current.submissionRetry = {
-        turnId: active.id,
-        requestId: params.requestId,
-        at: Math.max(
-          submissionRetryAt(current, active) ?? 0,
-          Date.now() + Math.min(delay, 2_147_483_647),
-        ),
-      };
-      current.error = error.message;
-      save(current);
-      return null;
-    }
-    failActiveTurn(current, describeMeshDispatchError(error));
+    if (current && pendingSubmission(current, expected, json))
+      failActiveTurn(current, describeMeshDispatchError(error));
     return null;
   }
 }
@@ -1506,6 +1546,7 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   )
     return publicRecord(chat);
   chat.cancelRequested = true;
+  if (submissionRetryAt(chat) !== undefined) chat.state = 'cancel-requested';
   save(chat);
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
   const jobId = currentJobId(chat, active);

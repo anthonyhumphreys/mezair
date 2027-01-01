@@ -1067,6 +1067,29 @@ describe('remote chat controller', () => {
     return created;
   }
 
+  it('lets the active drain cancel a deferred hosted replay exactly once', async () => {
+    const chat = await completedHostedChat();
+    submit = async () => {
+      throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+    };
+    await sendRemoteChat({ sessionId: chat.id, requestId: 'deferred', prompt: 'Next turn' });
+    const count = calls.length;
+    const held = Promise.withResolvers<{ id: string }>();
+    submit = async () => held.promise;
+    rpcHandler = () => ({ job: { id: 'acknowledged', state: 'cancelled' } });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toHaveLength(count + 1);
+    const stopped = cancelRemoteChat(chat.id);
+    const onStop = calls.length;
+    held.resolve({ id: 'acknowledged' });
+    await stopped;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStop).toBe(count + 1);
+    expect(calls[count]).toEqual(calls[count - 1]);
+    expect(rpcCalls.filter((c) => c.operation === 'job.cancel')).toHaveLength(1);
+    expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
+  });
+
   it('rechecks a hosted submission delay after a concurrent environment lookup', async () => {
     const chat = await completedHostedChat();
     const create = Promise.withResolvers<{ id: string }>();
@@ -2036,6 +2059,42 @@ describe('remote chat controller', () => {
       expect(calls).toHaveLength(2);
     },
   );
+
+  it('shows Stop during a pending submission before a server delay crosses rotation', async () => {
+    vi.useFakeTimers();
+    const chat = await createRemoteChat(input);
+    const sent = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<{ id: string }>();
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    submit = async () => {
+      sent.resolve();
+      return held.promise;
+    };
+    const tick = remoteChatTick();
+    await sent.promise;
+    const stop = cancelRemoteChat(chat.id);
+    const beforeRotation = getRemoteChat(chat.id)?.state;
+    const count = calls.length;
+    configureRemoteChatContext(() => null);
+    held.reject(
+      new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+    );
+    await Promise.all([tick, stop]);
+    configureRemoteChatContext(() => ({ ...context, accessToken: 'replacement' }));
+    submit = async () => ({ id: 'acknowledged' });
+    rpcHandler = () => ({ job: { id: 'acknowledged', state: 'cancelled' } });
+    remoteChatOnReady();
+    await remoteChatTick();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(calls).toHaveLength(count);
+    expect(beforeRotation).toBe('cancel-requested');
+    expect(getRemoteChat(chat.id)?.state).toBe('cancel-requested');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(count + 1);
+    expect(calls[count]).toEqual(calls[count - 1]);
+    expect(rpcCalls.filter((call) => call.operation === 'job.cancel')).toHaveLength(1);
+    expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
+  });
 
   it('keeps the server delay when a create reply arrives without a bearer', async () => {
     vi.useFakeTimers();

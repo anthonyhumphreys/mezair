@@ -169,6 +169,7 @@ const SOURCE_THREAD_CONTEXT_CHARS = 30_000;
 
 let contextProvider: (() => RemoteChatContext | null) | null = null;
 let watching = false;
+let resumeFallbackOnCredential = false;
 let tickDueAt = 0;
 let tickTimer: ReturnType<typeof setTimeout> | null = null;
 let tickInFlight: Promise<void> | null = null;
@@ -818,6 +819,7 @@ function deferSubmission(
     `UPDATE remote_chats SET record_json = json_set(record_json, '$.submissionRetry', json(?))
      WHERE id = ? AND record_json = ?`,
   ).run(JSON.stringify(retry), expected.id, row.record_json);
+  if (watching) resumeFallbackOnCredential = true;
 }
 
 async function submitExactRequest(json: string, expected: StoredChat): Promise<JobSummary | null> {
@@ -1546,8 +1548,11 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   )
     return publicRecord(chat);
   chat.cancelRequested = true;
-  if (submissionRetryAt(chat) !== undefined) chat.state = 'cancel-requested';
+  chat.state = 'cancel-requested';
   save(chat);
+  // The refresh drain owns a deferred replay, including the interval
+  // between sending it and receiving its ID. It will cancel on receipt.
+  if (submissionRetryAt(chat) !== undefined) return publicRecord(chat);
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
   const jobId = currentJobId(chat, active);
   if (jobId !== undefined) {
@@ -2052,6 +2057,18 @@ function queueRecoveredJobRead(chat: StoredChat, jobId: string): void {
     pendingRefresh.set(chat.id, { turnId: chat.activeTurnId, jobId });
 }
 
+async function submitSavedPreparation(chat: StoredChat, json: string): Promise<void> {
+  const job = await submitExactRequest(json, chat);
+  if (!job) return;
+  const latest = readStored(chat.id);
+  if (!latest || !pendingSubmission(latest, chat, json)) return;
+  latest.prepareJobId = job.id;
+  latest.error = undefined;
+  save(latest);
+  if (latest.cancelRequested) await cancelRemoteChat(latest.id);
+  else queueRecoveredJobRead(latest, job.id);
+}
+
 async function submitSavedStart(
   chat: StoredChat,
   turn: StoredTurn,
@@ -2108,7 +2125,7 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
   if (chat.cancelRequested) {
     const activeJobId = active.jobId ?? chat.prepareJobId;
     if (activeJobId === undefined && chat.prepareRequestJson && chat.submissionRetry) {
-      await cancelRemoteChat(chat.id);
+      await submitSavedPreparation(chat, chat.prepareRequestJson);
     } else if (activeJobId === undefined) {
       chat.state = 'cancelled';
       active.state = 'cancelled';
@@ -2200,15 +2217,7 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
       return;
     }
     if (chat.prepareRequestJson === undefined) return;
-    const job = await submitExactRequest(chat.prepareRequestJson, chat);
-    if (!job) return;
-    const latest = readStored(chat.id) ?? chat;
-    latest.prepareJobId = job.id;
-    latest.error = undefined;
-    save(latest);
-    if (latest.cancelRequested) await cancelRemoteChat(latest.id);
-    else queueRecoveredJobRead(latest, job.id);
-    return;
+    return submitSavedPreparation(chat, chat.prepareRequestJson);
   }
   if (active.jobId === undefined) {
     const preparation = await readChatJob(chat, chat.prepareJobId, chat.prepareRequestJson);
@@ -2309,8 +2318,14 @@ export function remoteChatOnReady(): void {
   if (tickTimer === null) void remoteChatTick();
 }
 
+/** HTTP recovery can precede the socket hello or never receive one. */
+export function remoteChatOnCredentialReady(): void {
+  if (resumeFallbackOnCredential) scheduleFallbackTick();
+}
+
 export function remoteChatOnGone(): void {
   watching = false;
+  resumeFallbackOnCredential = false;
   pendingRefresh = new Map();
   fallbackReads.clear();
   if (tickTimer !== null) clearTimeout(tickTimer);
@@ -2359,6 +2374,13 @@ function scheduleFallbackTick(): void {
   // The active drain reschedules once after its last batch.
   if (tickInFlight !== null) return;
   const current = watching ? contextProvider?.() : null;
+  if (watching && !current) {
+    // Preserve existing per-turn deadlines while the bearer is unavailable.
+    resumeFallbackOnCredential = true;
+    return;
+  }
+  const resuming = resumeFallbackOnCredential;
+  resumeFallbackOnCredential = false;
   const now = Date.now();
   const fallback = fallbackDelay();
   const next = new Map<string, FallbackRead>();
@@ -2373,9 +2395,10 @@ function scheduleFallbackTick(): void {
     const prior = fallbackReads.get(row.id);
     const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
     const submissionAt = submissionRetryAt(chat, active);
-    if (submissionAt !== undefined && submissionAt > now && !turnFinished(chat)) {
-      next.set(row.id, { turnId, at: submissionAt, failures: 0 });
-      earliest = Math.min(earliest, submissionAt);
+    if (submissionAt !== undefined && (resuming || submissionAt > now) && !turnFinished(chat)) {
+      const at = Math.max(now, submissionAt);
+      next.set(row.id, { turnId, at, failures: 0 });
+      earliest = Math.min(earliest, at);
       continue;
     }
     let delay: number;

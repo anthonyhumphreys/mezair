@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
-import { adoptHandoffRemoteChat } from '../remote-chat.service.js';
+import { adoptHandoffRemoteChat, remoteChatTick } from '../remote-chat.service.js';
 import * as providerBoot from '../provider-boot.js';
 import { DEFAULT_ORCHESTRATION } from '../../../shared/workflow-orchestration';
 import type { WorkflowNode } from '../../../shared/types';
@@ -1078,6 +1078,67 @@ describe('device security runtime integration', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['before', 'after', 'teardown'])(
+    'restores a hosted retry on HTTP rotation %s the deadline without hello',
+    async (order) => {
+      vi.useFakeTimers();
+      const reply = Promise.withResolvers<void>();
+      const factory = fakeSocketFactory();
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+        meshRead: (op) => (op === 'environment.list' ? { environments: [] } : undefined),
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      backend.expireAccessTokens();
+      const sync = requestSync().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(backend.calls.filter((c) => c.path === '/v1/session/refresh')).toHaveLength(1);
+      const now = new Date().toISOString();
+      const record = {
+        id: 'chat',
+        createRequestId: 'create',
+        workspaceId: 'workspace',
+        provider: 'codex',
+        model: 'codex',
+        permissionMode: 'on-request',
+        backendId: SCOPE.backendId,
+        accountId: SCOPE.accountId,
+        scopeEpoch: SCOPE.datasetEpoch,
+        target: 'mezair-hosted-cloud',
+        targetEnrollmentId: 'worker',
+        environmentId: 'environ',
+        state: 'starting',
+        activeTurnId: 'turn',
+        createdAt: now,
+        turns: [
+          { id: 'turn', requestJson: JSON.stringify({ requestId: 'sealed' }), createdAt: now },
+        ],
+        submissionRetry: { turnId: 'turn', requestId: 'sealed', at: Date.now() + 120_000 },
+      };
+      db.prepare(
+        `INSERT INTO remote_chats
+        (id, create_request_id, backend_id, account_id, scope_epoch, workspace_id, target_enrollment_id,
+         provider, model, permission_mode, state, record_json, created_at, updated_at)
+        VALUES ('chat','create',?,?,?,'workspace','worker','codex','codex','on-request','starting',?,?,?)`,
+      ).run(SCOPE.backendId, SCOPE.accountId, SCOPE.datasetEpoch, JSON.stringify(record), now, now);
+      // The prior drain finished with no usable bearer and no peer connection.
+      await remoteChatTick();
+      const lookups = () => backend.calls.filter((c) => c.operation === 'environment.list');
+      if (order === 'after') vi.setSystemTime(Date.now() + 120_500);
+      if (order === 'teardown') onBackendDisconnected();
+      expect(lookups()).toHaveLength(0);
+      reply.resolve();
+      await sync;
+      if (order !== 'after') {
+        await vi.advanceTimersByTimeAsync(119_999);
+        expect(lookups()).toHaveLength(0);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lookups()).toHaveLength(order === 'teardown' ? 0 : 1);
+    },
+  );
 
   it('restores expired chat demand on discovery before a pending reconnect without hello', async () => {
     vi.useFakeTimers();

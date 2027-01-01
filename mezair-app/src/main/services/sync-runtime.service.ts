@@ -10,6 +10,7 @@ import {
   remoteChatOnGone,
   remoteChatOnHostEvent,
   remoteChatOnHostConnectivityChanged,
+  remoteChatOnCredentialReady,
 } from './remote-chat.service.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -5483,6 +5484,7 @@ function runSessionRefresh(force = false): Promise<void> {
     if (sessionRefreshInFlight?.promise !== promise) return;
     sessionRefreshInFlight = null;
     if (generation !== refreshGeneration || refreshRetryScheduled()) return;
+    remoteChatOnCredentialReady();
     resumeAfterRefresh();
   });
   sessionRefreshInFlight = { generation, promise };

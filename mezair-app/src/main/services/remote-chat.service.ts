@@ -425,7 +425,7 @@ function save(record: StoredChat): void {
   if (watching && tickInFlight === null) scheduleFallbackTick();
 }
 
-function reconcileRemoteChatHostDemand(): void {
+export function reconcileRemoteChatHostDemand(): void {
   const current = contextProvider?.() ?? null;
   const wanted = new Set<string>();
   if (watching && current?.scope !== undefined && current.retainHost !== undefined) {

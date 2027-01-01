@@ -5,6 +5,7 @@ import type { RemoteCodexAccountAuthChoice } from '../../shared/remote-chat.js';
 import { assertMezairCloudAgentsEnabled } from './mezair-cloud-agents-availability.service.js';
 import {
   configureRemoteChatContext,
+  reconcileRemoteChatHostDemand,
   remoteChatOnReady,
   remoteChatOnGone,
   remoteChatOnHostEvent,
@@ -507,7 +508,11 @@ export function onMeshCredentialStorageChanged(): void {
     credentialStorageGeneration++;
     stopHandoffRecovery();
     meshViews.clearPresentation();
-  } else meshViews.invalidate(['devices', 'jobs', 'handoffs']);
+  } else if (!isSyncEnabled()) {
+    // Enabled sessions publish once from the credential-ready resume pass.
+    // A paused session has no replacement channel to wake its readers.
+    meshViews.invalidate(['devices', 'jobs', 'handoffs']);
+  }
 }
 
 function advanceRuntimeGeneration(reason?: 'session-expired' | 'sync-toggle'): number {
@@ -2553,7 +2558,7 @@ export async function resumeSyncAfterCredentialStorageReady(): Promise<void> {
     )
       return;
     if (isSyncEnabled()) {
-      await resumeEnabledSyncRuntime();
+      await resumeEnabledSyncRuntime(false, true);
     } else {
       stopKeyringOnboardingPoll();
       await prepareDeviceKeyBeforeConnect();
@@ -5376,8 +5381,10 @@ function resumeAfterRefresh(): void {
   // Starting the runtime already dials, discovers hosts and runs catch-up.
   // A wake also subsumes a queued dial and network sample.
   const networkChanged = work.has('wake') || work.has('network');
-  const replacement = work.has('dial') && (networkChanged || work.has('discovery'));
-  if (isSyncEnabled() && (work.has('resume') || replacement)) {
+  // A reconnect timer can still own the dial. A wake must share the
+  // replacement hello in either ordering, including a wake that caused the refresh.
+  const replacement = work.has('dial') && (work.has('network') || work.has('discovery'));
+  if (isSyncEnabled() && (work.has('resume') || work.has('wake') || replacement)) {
     void resumeEnabledSyncRuntime(networkChanged, true);
   } else if (work.has('resume')) {
     void prepareDeviceKeyBeforeConnect();
@@ -5387,6 +5394,9 @@ function resumeAfterRefresh(): void {
     if (work.has('dial')) connectLiveChannel();
     if (work.has('network')) refreshMeshNetwork();
     else if (work.has('discovery')) meshHostPool?.start();
+    // Restore expired leases against the in-flight discovery without
+    // changing reconnect backoff or rereading all active chats.
+    if (work.has('discovery') && isSyncEnabled()) reconcileRemoteChatHostDemand();
     if (work.has('onboarding')) void runKeyringOnboardingCycle();
   }
   if (work.has('focus')) onAppFocus();
@@ -6025,19 +6035,22 @@ export async function exportSyncDiagnostics(): Promise<SyncDiagnostics> {
   };
 }
 
+function sessionRefreshDue(): boolean {
+  const session = auth?.getPublicSnapshot();
+  return (
+    session?.state === 'signed-in' &&
+    session.expiresAt !== null &&
+    Date.parse(session.expiresAt) - Date.now() <= REFRESH_AHEAD_MS
+  );
+}
+
 export async function requestSync(): Promise<void> {
   if (sessionExpired) throw new Error('Sync session expired; sign in again.');
   if (!isSyncEnabled() || syncCredentialIssue()) return;
   const generation = runtimeGeneration;
   // A forced rotation may already have invalidated a bearer with plenty
   // of local lifetime left. Join its replay before reading any credential.
-  const snapshot = auth?.getPublicSnapshot();
-  if (
-    sessionRefreshInFlight?.generation === refreshGeneration ||
-    (snapshot?.state === 'signed-in' &&
-      snapshot.expiresAt !== null &&
-      Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS)
-  ) {
+  if (sessionRefreshInFlight?.generation === refreshGeneration || sessionRefreshDue()) {
     await runSessionRefresh();
     if (sessionExpired) throw new Error('Sync session expired; sign in again.');
     if (generation !== runtimeGeneration || !isSyncEnabled() || syncCredentialIssue()) return;
@@ -6200,6 +6213,14 @@ export function onSystemResume(): void {
     return;
   }
   if (isSyncEnabled()) {
+    if (syncCredentialIssue()) return;
+    if (sessionRefreshDue()) {
+      // After sleep the wake event may beat the refresh timer. Let the
+      // rotation own catch-up instead of also awaiting it in requestSync.
+      afterRefresh.add('wake');
+      void runSessionRefresh();
+      return;
+    }
     startMeshNetworkMonitoring();
     meshNetworkMonitor?.sampleNow(true);
     connectLiveChannel();

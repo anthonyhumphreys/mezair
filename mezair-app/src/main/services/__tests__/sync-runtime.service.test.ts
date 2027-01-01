@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
+import { adoptHandoffRemoteChat } from '../remote-chat.service.js';
 import * as providerBoot from '../provider-boot.js';
 import { DEFAULT_ORCHESTRATION } from '../../../shared/workflow-orchestration';
 import type { WorkflowNode } from '../../../shared/types';
@@ -830,6 +831,141 @@ describe('device security runtime integration', () => {
       }
     },
   );
+
+  it.each([
+    'wake first',
+    'wake first with unlock',
+    'pending reconnect',
+    'ready IPC',
+    'ready without hello',
+  ])('joins one replacement catch-up across the refresh boundary (%s)', async (event) => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.8);
+    const start = vi.spyOn(MeshHostRuntimePool.prototype, 'start');
+    const reply = Promise.withResolvers<void>();
+    const factory = fakeSocketFactory();
+    const errors: unknown[] = [];
+    let unsubscribe: (() => void) | undefined;
+    let release: (() => void) | undefined;
+    try {
+      const { backend, enrollmentId } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+        meshRead: (op) => (op === 'job.list' ? { jobs: [] } : undefined),
+      });
+      const hello = () =>
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'hello',
+            version: 1,
+            id: 'h',
+            enrollmentId,
+            meshViews: { streamId: 'steady', revision: 1 },
+          }),
+        );
+      hello();
+      await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+      const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
+      release = pool.retain('active-peer');
+      await vi.advanceTimersByTimeAsync(1);
+      const dials = factory.sockets.length;
+      backend.calls.length = 0;
+      const ready = event.startsWith('ready') || event.endsWith('unlock');
+      if (ready)
+        unsubscribe = onMeshViewsChanged(({ areas, reset }) => {
+          if (!reset && areas.includes('jobs'))
+            void listMeshJobs().catch((error) => errors.push(error));
+        });
+      if (event === 'pending reconnect') factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      if (event.startsWith('wake first')) {
+        // The OS clock advances in sleep before the scheduled rotation can run.
+        vi.setSystemTime(Date.now() + 51);
+        onSystemResume();
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(55);
+        if (event === 'pending reconnect') onSystemResume();
+      }
+      expect(backend.calls.filter((c) => c.path === '/v1/session/refresh')).toHaveLength(1);
+      if (ready) {
+        // In the same order as the credential-ready Settings IPC.
+        onMeshCredentialStorageChanged();
+        void resumeSyncAfterCredentialStorageReady();
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      reply.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      if (event !== 'ready without hello') hello();
+      await vi.advanceTimersByTimeAsync(950);
+      expect(errors).toEqual([]);
+      expect(factory.sockets).toHaveLength(dials + 1);
+      expect(backend.calls.filter((c) => c.operation === 'job.list')).toHaveLength(ready ? 1 : 0);
+      expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(1);
+      expect(backend.calls.filter((c) => c.operation === 'security.get')).toHaveLength(1);
+      expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(1);
+    } finally {
+      reply.resolve();
+      unsubscribe?.();
+      release?.();
+      random.mockRestore();
+      start.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores expired chat demand on discovery before a pending reconnect without hello', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.8);
+    const start = vi.spyOn(MeshHostRuntimePool.prototype, 'start');
+    const retain = vi.spyOn(MeshHostRuntimePool.prototype, 'retain');
+    const reply = Promise.withResolvers<void>();
+    const factory = fakeSocketFactory();
+    try {
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+      });
+      await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+      const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
+      adoptHandoffRemoteChat({
+        workspaceId: 'workspace',
+        targetEnrollmentId: 'active-peer',
+        handoffId: 'move',
+        sourceSessionId: 'source',
+        provider: 'cursor',
+        model: 'cursor-small',
+        permissionMode: 'on-request',
+        prepareJobId: 'prep',
+        activationJobId: 'job',
+        activationRequestJson: JSON.stringify({ requestId: 'activation' }),
+      });
+      expect(pool.hasActiveDemand()).toBe(true);
+      await vi.advanceTimersByTimeAsync(55);
+      vi.setSystemTime(Date.now() + 61_000);
+      getRuntimeStatus();
+      expect(pool.hasActiveDemand()).toBe(false);
+      const dials = factory.sockets.length;
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      backend.calls.length = 0;
+      reply.resolve();
+      await vi.advanceTimersByTimeAsync(401);
+      expect(factory.sockets).toHaveLength(dials);
+      expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(1);
+      expect(pool.hasActiveDemand()).toBe(true);
+      expect(retain).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(factory.sockets).toHaveLength(dials + 1);
+      expect(pool.hasActiveDemand()).toBe(true);
+      expect(retain).toHaveBeenCalledTimes(2);
+    } finally {
+      reply.resolve();
+      start.mockRestore();
+      retain.mockRestore();
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['deadline', 'early resume', 'resume', 'lost reply', 'teardown'])(
     'reserves a single reconnect while a committed refresh reply is delayed (%s)',

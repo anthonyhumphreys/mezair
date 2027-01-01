@@ -116,8 +116,16 @@ A new session, storage lock or worker opt-out cancels that attempt. The
 hello also carries a pending disconnect hint so the joining viewer can
 check worker availability after the lease expires. Only a later reported
 lease deadline can extend the check. The deadline orders display hints
-and has no bearing on worker authority. A delayed queue read checks the
-session and storage again before claiming work.
+and has no bearing on worker authority. The coordinator stores the deadline
+with the revision so hibernation preserves outstanding rechecks. A delayed
+queue read checks the session and storage again before claiming work and
+before recording or running the returned attempt.
+
+A sealed preparation or start can receive a retry delay before the caller
+knows its job ID. Keep that deadline with the saved turn and request ID.
+A reconnect or early cancellation must use the same submission and honor
+the server delay. Once the ID arrives, a pending cancellation goes directly
+to that job. A new turn inherits no delay.
 
 The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free
@@ -234,5 +242,11 @@ read the job and the worker in parallel. Neither read renews a lease.
    connected clients to fallback reads. Set `MEZAIR_MESH_INLINE_RENEWALS=false`
    to restore separate device checks. Verify the next hello and sampled
    renewal path. These switches are independent of managed endpoint enablement.
-   Revert the Worker version if required. Keep the previous signed Desktop
-   build for rollback. No change to the billing plan is required.
+   Revert the Worker version if required. No change to the billing plan is required.
+5. Before opening a profile in a previous signed Desktop build, reconcile all
+   pending source transfers on the current build. Check that the original
+   provider and its process group have exited and that source ownership agrees
+   with the server. A remote cancellation alone cannot prove exit. If a source
+   remains relinquished or in `cancel-pending` with an unconfirmed stop, leave
+   the profile on the current build until recovery completes. Older builds may
+   reopen that source while its provider is still running.

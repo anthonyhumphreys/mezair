@@ -234,6 +234,28 @@ describe('Mesh presentation reads', () => {
             disconnectedLeaseUntil: hint.disconnectedLeaseUntil,
           },
         });
+        // Simulate hibernation after the batch was flushed. The next hello
+        // must reconstruct the deadline using only durable state.
+        await runInDurableObject(accountStub(f.accountId), (instance) => {
+          const memory = instance as unknown as {
+            viewCursor?: unknown;
+            disconnectedLeaseUntil: number;
+          };
+          memory.viewCursor = undefined;
+          memory.disconnectedLeaseUntil = 0;
+        });
+        const later = await open(spikeBearer(f.accountId, f.workerEnrollmentId + '-later'));
+        try {
+          expect(later.hello).toMatchObject({
+            meshViews: {
+              revision: 1,
+              workerDisconnected: true,
+              disconnectedLeaseUntil: hint.disconnectedLeaseUntil,
+            },
+          });
+        } finally {
+          later.socket.close();
+        }
       } finally {
         replacement.socket.close();
       }

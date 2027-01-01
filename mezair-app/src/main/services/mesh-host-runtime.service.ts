@@ -293,7 +293,15 @@ export class MeshHostRuntimePool {
   }
 
   async refresh(): Promise<void> {
-    if (this.context() === null) return;
+    const initial = this.context();
+    if (initial === null) return;
+    // No request to share until a credential is available. A replay can
+    // arrive in the same turn, before a resolved promise would be cleared.
+    if (initial.accessToken === null) {
+      initial.onCredentialNeeded?.();
+      this.armPeriodic();
+      return;
+    }
     if (this.refreshInFlight !== null) {
       this.refreshAgain = true;
       return this.refreshInFlight;

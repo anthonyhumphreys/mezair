@@ -487,14 +487,7 @@ export function SyncConnectionSetup({
     (hostedOrLocal ||
       setup.authModes.includes('oidc-pkce') ||
       setup.authModes.includes('workos-device'));
-  // Batch updates can replace the account in a single render. An unsaved
-  // recovery code belongs only to its original account and enrollment.
-  const securityKey = JSON.stringify([
-    setup.status?.backendId,
-    runtime?.auth.accountId,
-    runtime?.auth.enrollmentId,
-    runtime?.datasetEpoch,
-  ]);
+  const securityKey = setup.recoveryCodeOwner;
   const showSecurity =
     setup.signedIn &&
     setup.credentialStorage.isReady &&

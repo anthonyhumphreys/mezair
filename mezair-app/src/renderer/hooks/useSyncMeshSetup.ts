@@ -69,6 +69,7 @@ export interface SyncMeshSetupController {
   statusLoading: boolean;
   runtime: SyncRuntimeStatus | null;
   security: SyncDeviceSecurityStatus | null;
+  recoveryCodeOwner: string;
   recoveryCodePending: boolean;
   setRecoveryCodePending: (pending: boolean) => void;
   adoptionPreview: SyncAdoptionPreviewItem[];
@@ -122,7 +123,26 @@ export function useSyncMeshSetup({
   const [nameDraft, setDeviceName] = useState<string>();
   const deviceName = nameDraft ?? runtime?.suggestedDeviceName ?? '';
   const [security, setSecurity] = useState<SyncDeviceSecurityStatus | null>(null);
-  const [recoveryCodePending, setRecoveryCodePending] = useState(false);
+  // Expiry keeps the issuing panel mounted. A different account, epoch or
+  // enrollment can replace it without a reset event from the main process.
+  const recoveryCodeOwner = JSON.stringify([
+    status?.backendId,
+    runtime?.auth.accountId,
+    runtime?.auth.enrollmentId,
+    runtime?.datasetEpoch,
+  ]);
+  const [recovery, setRecovery] = useState({ owner: recoveryCodeOwner, pending: false });
+  if (recovery.owner !== recoveryCodeOwner)
+    setRecovery({ owner: recoveryCodeOwner, pending: false });
+  const recoveryCodePending = recovery.owner === recoveryCodeOwner && recovery.pending;
+  const setRecoveryCodePending = useCallback(
+    (pending: boolean) => {
+      setRecovery((current) =>
+        current.owner === recoveryCodeOwner ? { ...current, pending } : current,
+      );
+    },
+    [recoveryCodeOwner],
+  );
   const [adoptionPreview, setAdoptionPreview] = useState<SyncAdoptionPreviewItem[]>([]);
   const [adoptionPreviewAvailable, setAdoptionPreviewAvailable] = useState(false);
   const [conflicts, setConflicts] = useState<SyncConflictView[]>([]);
@@ -264,7 +284,7 @@ export function useSyncMeshSetup({
       } else {
         setRuntime(null);
         setStatus(null);
-        setRecoveryCodePending(false);
+        setRecovery((current) => (current.pending ? { ...current, pending: false } : current));
       }
       setSecurity(null);
       setDevices([]);
@@ -568,6 +588,7 @@ export function useSyncMeshSetup({
     statusLoading,
     runtime,
     security,
+    recoveryCodeOwner,
     recoveryCodePending,
     setRecoveryCodePending,
     adoptionPreview,

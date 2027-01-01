@@ -852,6 +852,7 @@ describe('device security runtime integration', () => {
     'wake first late failure unlock',
     'pending reconnect',
     'pending reconnect repeated wake',
+    'pending reconnect interrupted cycle',
     'ready IPC',
     'ready without hello',
   ])('joins one replacement catch-up across the refresh boundary (%s)', async (event) => {
@@ -862,6 +863,9 @@ describe('device security runtime integration', () => {
     const factory = fakeSocketFactory();
     const errors: unknown[] = [];
     const pendingReconnect = event.startsWith('pending reconnect');
+    const interrupted = event.endsWith('interrupted cycle');
+    let interruptRoster = false;
+    const accessToken = vi.spyOn(SyncAuthService.prototype, 'getAccessToken');
     const worker = event.includes('worker');
     const delayed = event.includes('delayed');
     const claim = event.includes('claim');
@@ -893,6 +897,11 @@ describe('device security runtime integration', () => {
             op.startsWith('replica.')
           )
             return {};
+          if (interruptRoster && op === 'device.list') {
+            interruptRoster = false;
+            // The bearer changed before the engine could push pending work.
+            accessToken.mockReturnValue('retired-during-roster');
+          }
           if (op === 'job.claim') {
             failedAt = performance.now();
             return unavailable();
@@ -967,6 +976,7 @@ describe('device security runtime integration', () => {
         void resumeSyncAfterCredentialStorageReady();
       }
       await vi.advanceTimersByTimeAsync(1);
+      interruptRoster = interrupted;
       reply.resolve();
       const late = event.includes('late');
       const gap = event.includes('gap');
@@ -992,8 +1002,13 @@ describe('device security runtime integration', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(factory.sockets).toHaveLength(dials + 1);
       }
+      if (interrupted) {
+        expect(interruptRoster).toBe(false);
+        expect(backend.calls.filter((c) => c.operation === 'sync.pull')).toHaveLength(0);
+        accessToken.mockRestore();
+      }
       if (event !== 'ready without hello') hello(changed ? 2 : 1);
-      if ((late && !changed && !gap) || pendingReconnect)
+      if ((late && !changed && !gap) || (pendingReconnect && !interrupted))
         await vi.waitFor(() =>
           expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(1),
         );
@@ -1027,7 +1042,13 @@ describe('device security runtime integration', () => {
       expect(backend.calls.filter((c) => c.operation === 'job.list')).toHaveLength(
         ready ? (changed || gap ? 2 : 1) : sweeps,
       );
-      expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(passes);
+      if (interrupted) {
+        expect(backend.calls.filter((c) => c.operation === 'sync.pull')).toHaveLength(1);
+        expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(0);
+      }
+      expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(
+        interrupted ? 2 : passes,
+      );
       expect(backend.calls.filter((c) => c.operation === 'security.get')).toHaveLength(passes);
       expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(
         changed || gap ? 2 : 1,
@@ -1047,6 +1068,7 @@ describe('device security runtime integration', () => {
       reply.resolve();
       unsubscribe?.();
       release?.();
+      accessToken.mockRestore();
       if (worker) {
         await setMeshWorkerOptIn(false);
         vi.unstubAllGlobals();

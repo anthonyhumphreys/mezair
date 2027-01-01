@@ -1777,17 +1777,11 @@ export class AccountCoordinator extends DurableObject<Env> {
 
   private signalWorkerLoss(enrollmentId: string, worker = this.readWorker(enrollmentId)): void {
     if (!worker || worker.revoked_at !== null || !worker.incarnation) return;
-    this.viewsChanged('devices');
-    // Leave lease expiry to the worker protocol. A single client-side timer
-    // catches the later availability transition without a new object alarm.
-    if (this.changedViews.has('devices') && isLeaseLive(worker, Date.now())) {
-      this.workerDisconnected = true;
-      // A viewer joining during this batch also needs one expiry check.
-      this.disconnectedLeaseUntil = Math.max(
-        this.disconnectedLeaseUntil,
-        worker.lease_expires_at ?? 0,
-      );
-    }
+    // Only a display hint. The worker protocol remains the authority on expiry.
+    this.viewsChanged(
+      'devices',
+      isLeaseLive(worker, Date.now()) ? (worker.lease_expires_at ?? 0) : 0,
+    );
   }
 
   async webSocketClose(
@@ -4677,23 +4671,41 @@ export class AccountCoordinator extends DurableObject<Env> {
   private meshViewCursor(): MeshViewCursor {
     if (this.viewCursor) return this.viewCursor;
     const stored = this.readMetaOrNull('mesh_view_cursor');
-    if (stored !== null) return (this.viewCursor = JSON.parse(stored) as MeshViewCursor);
+    if (stored !== null) {
+      const { streamId, revision, disconnectedLeaseUntil } = JSON.parse(stored) as MeshViewCursor;
+      // Restore the one-shot recheck separately, so unrelated change frames
+      // and greetings after expiry never carry a stale disconnect flag.
+      this.disconnectedLeaseUntil = disconnectedLeaseUntil ?? 0;
+      return (this.viewCursor = { streamId, revision });
+    }
     this.viewCursor = { streamId: crypto.randomUUID(), revision: 0 };
     this.writeMeta('mesh_view_cursor', JSON.stringify(this.viewCursor));
     return this.viewCursor;
   }
 
   /** Coalesce after commit. Only acknowledged viewers receive replaceable, content-free hints. */
-  private viewsChanged(area: MeshViewArea): void {
+  private viewsChanged(area: MeshViewArea, lostLeaseUntil = 0): void {
     if (this.env.MEZAIR_MESH_VIEW_HINTS === 'false') return;
-    // Record progress once per batch inside the request, before scheduling delivery.
-    // Accounts with no negotiated viewers have no cursor to maintain.
-    if (this.changedViews.size === 0) {
-      if (!this.viewCursor && this.readMetaOrNull('mesh_view_cursor') === null) return;
-      const cursor = this.meshViewCursor();
+    // No negotiated viewer yet. Only a live worker loss can affect a future
+    // viewer before its first roster read.
+    if (!this.viewCursor && !lostLeaseUntil && this.readMetaOrNull('mesh_view_cursor') === null)
+      return;
+    const cursor = this.meshViewCursor();
+    const extendsDeadline = lostLeaseUntil > this.disconnectedLeaseUntil;
+    if (lostLeaseUntil > 0) this.workerDisconnected = true;
+    if (extendsDeadline) this.disconnectedLeaseUntil = lostLeaseUntil;
+    // Persist the latest outstanding expiry with this batch's revision.
+    // A later loss in the same batch updates the deadline, not the revision.
+    if (this.changedViews.size === 0 || extendsDeadline) {
       this.writeMeta(
         'mesh_view_cursor',
-        JSON.stringify({ ...cursor, revision: cursor.revision + 1 }),
+        JSON.stringify({
+          ...cursor,
+          revision: cursor.revision + 1,
+          ...(this.disconnectedLeaseUntil > Date.now() && {
+            disconnectedLeaseUntil: this.disconnectedLeaseUntil,
+          }),
+        }),
       );
     }
     this.changedViews.add(area);

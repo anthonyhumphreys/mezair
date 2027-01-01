@@ -2518,10 +2518,7 @@ function catchUpResumedRuntime() {
   void reconcileHandoffsWhenReady().catch((error: unknown) => {
     console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
   });
-  const completed = requestSync().then(
-    () => true,
-    () => false,
-  );
+  const completed = runRequestedSync().catch(() => false);
   return { completed, workerReady };
 }
 
@@ -6110,21 +6107,27 @@ function sessionRefreshDue(): boolean {
 }
 
 export async function requestSync(): Promise<void> {
+  await runRequestedSync();
+}
+
+/** Skipped or superseded work cannot cover a replacement socket's catch-up. */
+async function runRequestedSync(): Promise<boolean> {
   if (sessionExpired) throw new Error('Sync session expired; sign in again.');
-  if (!isSyncEnabled() || syncCredentialIssue()) return;
+  if (!isSyncEnabled() || syncCredentialIssue()) return false;
   const generation = runtimeGeneration;
   // A forced rotation may already have invalidated a bearer with plenty
   // of local lifetime left. Join its replay before reading any credential.
   if (sessionRefreshInFlight?.generation === refreshGeneration || sessionRefreshDue()) {
     await runSessionRefresh();
     if (sessionExpired) throw new Error('Sync session expired; sign in again.');
-    if (generation !== runtimeGeneration || !isSyncEnabled() || syncCredentialIssue()) return;
+    if (generation !== runtimeGeneration || !isSyncEnabled() || syncCredentialIssue()) return false;
   }
-  if (refreshRetryScheduled()) return;
+  if (refreshRetryScheduled()) return false;
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
   const token = runtimeAccessToken();
-  if (!backend || !fields || token === null || !sessionBoundToBackend(backend, fields)) return;
+  if (!backend || !fields || token === null || !sessionBoundToBackend(backend, fields))
+    return false;
   const allowLoopbackHttp = shouldAllowLoopbackHttp(backend.baseUrl);
   const paths = resolveBackendPaths(backend.baseUrl, backend.descriptor, { allowLoopbackHttp });
   const scope: SyncScope = {
@@ -6163,8 +6166,9 @@ export async function requestSync(): Promise<void> {
         guard,
         writeMode: 'ephemeral-identity',
       });
-      if (guard()) lastError = null;
-      return;
+      if (!guard()) return false;
+      lastError = null;
+      return true;
     }
     const fence = { scope, enrollmentId: fields.enrollmentId, generation };
     let identity: DeviceIdentityCheck | undefined;
@@ -6177,15 +6181,15 @@ export async function requestSync(): Promise<void> {
     // Reconcile the authoritative device roster before pushing anything. A
     // remote revoke must rotate the local account key first; a roster failure
     // therefore fails closed instead of allowing another encrypted write.
-    if (!guard()) return;
+    if (!guard()) return false;
     const trustSnapshot = await reconcileDeviceTrust(scope, guard, identity?.unboundRoster);
-    if (!guard()) return;
+    if (!guard()) return false;
     // A first device may choose to continue without setting up recovery yet.
     // Refresh the server-authorized bootstrap decision before the engine can
     // mint its first local account key; local absence of peers is insufficient.
     if (!hasAccountKey(scope)) {
       const security = await accountRpc<SecurityView>('security.get', {});
-      if (!guard()) return;
+      if (!guard()) return false;
       setAccountKeyBootstrapEligibility(
         scope,
         fields.enrollmentId,
@@ -6207,7 +6211,7 @@ export async function requestSync(): Promise<void> {
       rpc: cycleRpc,
       guard,
     });
-    if (!guard()) return;
+    if (!guard()) return false;
     const automaticTrustChanged = identity?.bound
       ? applyAutomaticAuthenticatedTrust(scope, fields.enrollmentId, trustSnapshot, guard)
       : false;
@@ -6232,8 +6236,9 @@ export async function requestSync(): Promise<void> {
         }
       }, 0).unref?.();
     }
+    return guard();
   } catch (error) {
-    if (!guard()) return;
+    if (!guard()) return false;
     lastError = error instanceof Error ? error.message : String(error);
     if (
       (error instanceof SyncEngineError || error instanceof BackendRpcError) &&
@@ -6244,7 +6249,7 @@ export async function requestSync(): Promise<void> {
       // Rotation reconnects the live channel, whose hello drives catch-up.
       await runSessionRefresh(true);
       const renewed = runtimeAccessToken();
-      if (generation === runtimeGeneration && renewed !== null && renewed !== token) return;
+      if (generation === runtimeGeneration && renewed !== null && renewed !== token) return false;
     }
     throw error;
   }

@@ -128,6 +128,8 @@ interface StoredChat extends RemoteChatRecord {
   turns: StoredTurn[];
   prepareRequestJson?: string;
   prepareJobId?: string;
+  /** The service can defer a sealed submission before returning a job ID. */
+  submissionRetry?: { turnId: string; requestId: string; at: number };
   activeTurnId?: string;
   cancelRequested?: boolean;
   /** Launch policy applies to managed cloud targets, separately from desktop auth choices. */
@@ -363,6 +365,8 @@ function save(record: StoredChat): void {
       if (!['completed', 'failed', 'cancelled'].includes(record.state))
         record.state = 'cancel-requested';
     }
+    if (record.submissionRetry && submissionRetryAt(record) === undefined)
+      record.submissionRetry = undefined;
     // Reserve the first confirmation at acknowledgement. Another chat may
     // hold the drain past the end of this turn's fast startup window.
     if (
@@ -740,23 +744,44 @@ async function jobRpc<T>(
   return (await rpc<T>({ apiUrl: ctx.apiUrl }, operation, params, ctx.accessToken)).result;
 }
 
+function submissionRetryAt(
+  chat: StoredChat,
+  active = chat.turns.find((turn) => turn.id === chat.activeTurnId),
+): number | undefined {
+  const retry = chat.submissionRetry;
+  if (!retry || !active || retry.turnId !== active.id || active.jobId !== undefined) return;
+  const pending =
+    active.requestJson ?? (chat.prepareJobId === undefined ? chat.prepareRequestJson : undefined);
+  if (pending && (JSON.parse(pending) as JobCreateParams).requestId === retry.requestId)
+    return retry.at;
+}
+
 async function submitExactRequest(json: string, expected: StoredChat): Promise<JobSummary | null> {
   assertScope(expected);
   if (expected.target === 'mezair-hosted-cloud' && expected.cancelRequested !== true) {
     assertMezairCloudAgentsEnabled();
   }
+  const params = JSON.parse(json) as JobCreateParams;
+  const retry = expected.submissionRetry;
+  if (
+    retry &&
+    retry.turnId === expected.activeTurnId &&
+    retry.requestId === params.requestId &&
+    retry.at > Date.now()
+  )
+    return null;
   try {
-    return await submitPreparedJob(JSON.parse(json) as JobCreateParams);
+    return await submitPreparedJob(params);
   } catch (error) {
     // Only a definitive job.create refusal ends submission. Lost replies still
     // require exact replay, and a refused job.get or job.cancel may leave work running.
-    if (
-      !(error instanceof BackendRpcError) ||
-      error.retryable ||
-      (error.code !== 'forbidden' &&
-        !(error.code === 'conflict' && error.details?.reason === 'target-not-live'))
-    )
-      throw error;
+    if (!(error instanceof BackendRpcError)) throw error;
+    const delay = error.retryable ? (error.retryAfterMs ?? 0) : 0;
+    const refused =
+      !error.retryable &&
+      (error.code === 'forbidden' ||
+        (error.code === 'conflict' && error.details?.reason === 'target-not-live'));
+    if (!(delay > 0) && !refused) throw error;
     const current = readStored(expected.id);
     if (
       !current ||
@@ -771,6 +796,19 @@ async function submitExactRequest(json: string, expected: StoredChat): Promise<J
       active?.requestJson ??
       (current.prepareJobId === undefined ? current.prepareRequestJson : undefined);
     if (!active || active.jobId !== undefined || pending !== json) return null;
+    if (delay > 0) {
+      current.submissionRetry = {
+        turnId: active.id,
+        requestId: params.requestId,
+        at: Math.max(
+          submissionRetryAt(current, active) ?? 0,
+          Date.now() + Math.min(delay, 2_147_483_647),
+        ),
+      };
+      current.error = error.message;
+      save(current);
+      return null;
+    }
     failActiveTurn(current, describeMeshDispatchError(error));
     return null;
   }
@@ -2011,6 +2049,8 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
   if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
   if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
     return;
+  // A full refresh or a reconnect must respect a deferred submission too.
+  if ((submissionRetryAt(chat) ?? 0) > Date.now()) return;
   // A queued report for the previous job cannot consume this job's confirmation.
   fallbackReads.delete(id);
   if (chat.target === 'mezair-hosted-cloud') {
@@ -2026,7 +2066,9 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
     return submitSavedStart(chat, active, 'replay');
   if (chat.cancelRequested) {
     const activeJobId = active.jobId ?? chat.prepareJobId;
-    if (activeJobId === undefined) {
+    if (activeJobId === undefined && chat.prepareRequestJson && chat.submissionRetry) {
+      await cancelRemoteChat(chat.id);
+    } else if (activeJobId === undefined) {
       chat.state = 'cancelled';
       active.state = 'cancelled';
       save(chat);
@@ -2289,6 +2331,12 @@ function scheduleFallbackTick(): void {
     const turnId = chat.activeTurnId;
     const prior = fallbackReads.get(row.id);
     const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
+    const submissionAt = submissionRetryAt(chat, active);
+    if (submissionAt !== undefined && submissionAt > now && !turnFinished(chat)) {
+      next.set(row.id, { turnId, at: submissionAt, failures: 0 });
+      earliest = Math.min(earliest, submissionAt);
+      continue;
+    }
     let delay: number;
     if (turnFinished(chat)) {
       if (!hosted) continue;

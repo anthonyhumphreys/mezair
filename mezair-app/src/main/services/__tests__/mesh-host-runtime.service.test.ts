@@ -120,6 +120,30 @@ describe('MeshHostRuntimePool demand connections', () => {
     pool.stop();
   });
 
+  it('discovers immediately if credential replay arrives before a tokenless refresh settles', async () => {
+    const discover = vi.fn(async () => [] as MeshMachineHost[]);
+    const needed = vi.fn();
+    let current: MeshHostRuntimeContext = {
+      ...context(),
+      accessToken: null,
+      onCredentialNeeded: needed,
+    };
+    const pool = new MeshHostRuntimePool(() => current, { discover, connect: vi.fn() });
+    try {
+      const blocked = pool.refresh();
+      expect(needed).toHaveBeenCalledOnce();
+      expect(discover).not.toHaveBeenCalled();
+      current = { ...context(), accessToken: 'replacement' };
+      await Promise.all([blocked, pool.refresh()]);
+      expect(discover).toHaveBeenCalledTimes(1);
+      expect(discover).toHaveBeenCalledWith(
+        expect.objectContaining({ accessToken: 'replacement' }),
+      );
+    } finally {
+      pool.stop();
+    }
+  });
+
   it('keeps a retained host live while the broker credential is rotating', async () => {
     const connection = {
       routeKind: 'private',

@@ -1068,14 +1068,17 @@ export async function publishReplicas(): Promise<void> {
  * active-attempt count before claiming.
  */
 export async function handleJobAvailable(jobId: string): Promise<void> {
-  if (!isMeshWorkerEnabled()) return;
-  const state = readWorkerState();
-  if (state.incarnation === null) return;
+  const registration = workerRegistration;
+  const ctx = workerContext();
+  if (!registration || !ctx || !isCurrentRegistration(registration, ctx)) return;
+  const incarnation = registration.incarnation;
+  if (incarnation === null || readWorkerState().incarnation !== incarnation) return;
   if (activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS) return;
+  const { generation, storageGeneration } = ctx;
 
   let claimed: JobClaimResult;
   try {
-    claimed = await meshRpc<JobClaimResult>('job.claim', { jobId });
+    claimed = await meshRpcWithContext<JobClaimResult>(ctx, 'job.claim', { jobId });
   } catch (error) {
     // A definitive refusal ends this claim. A transient failure leaves
     // the queue uncovered for the next ready pass to check again.
@@ -1084,6 +1087,16 @@ export async function handleJobAvailable(jobId: string): Promise<void> {
   }
   const job = claimed.job;
   const attempt = claimed.attempt;
+  // An accepted claim belongs to the original session. If that session
+  // was retired, leave reconciliation to the coordinator's attempt lease.
+  if (
+    !queueSessionCurrent(registration, generation, storageGeneration) ||
+    registration.incarnation !== incarnation ||
+    attempt.workerIncarnation !== incarnation ||
+    job.id !== jobId ||
+    attempt.jobId !== jobId
+  )
+    return;
 
   // Local attempt journal BEFORE any work starts (spec §9): a crash between
   // claim and execution is reconstructable from this row. The job's sealed
@@ -1098,7 +1111,7 @@ export async function handleJobAvailable(jobId: string): Promise<void> {
   ).run(
     attempt.id,
     job.id,
-    workerContext()?.enrollmentId ?? '',
+    ctx.enrollmentId,
     attempt.workerIncarnation,
     attempt.fence,
     job.kind,

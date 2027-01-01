@@ -1902,6 +1902,53 @@ describe('remote chat controller', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(['prepare', 'start', 'cancel prepare', 'cancel start'])(
+    'honors a server delay before a saved %s gets a job id',
+    async (stage) => {
+      const preparing = stage.endsWith('prepare');
+      const cancelling = stage.startsWith('cancel');
+      vi.useFakeTimers();
+      const blocked = async () => {
+        throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+      };
+      if (preparing) submit = blocked;
+      const chat = await createRemoteChat(input);
+      const seen = preparing ? 1 : 2;
+      configureRemoteChatContext(() => ({ ...context, hasHealthyHostPush: () => true }));
+      rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+      submit = blocked;
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(seen);
+      submit = async () => ({ id: 'acknowledged' });
+      rpcHandler = (op) =>
+        op === 'job.cancel'
+          ? { job: { id: 'acknowledged', state: 'cancelled' } }
+          : chatJob(input.targetEnrollmentId, 'acknowledged', 'running');
+      if (cancelling) await cancelRemoteChat(chat.id);
+      await vi.advanceTimersByTimeAsync(36_000);
+      expect(calls).toHaveLength(seen);
+      remoteChatOnGone();
+      remoteChatOnReady();
+      await remoteChatTick();
+      remoteChatOnHostConnectivityChanged();
+      await vi.advanceTimersByTimeAsync(83_999);
+      expect(calls).toHaveLength(seen);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(seen + 1);
+      expect(calls[seen]).toEqual(calls[seen - 1]);
+      if (cancelling) {
+        expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
+        expect(
+          rpcCalls.filter((call) => call.operation === 'job.cancel').map((call) => call.params),
+        ).toEqual([{ jobId: 'acknowledged' }]);
+      } else if (!preparing) expect(getRemoteChat(chat.id)?.jobId).toBe('acknowledged');
+      expect(rpcCalls.filter((call) => call.operation === 'job.get')).toHaveLength(
+        cancelling ? seen - 1 : seen,
+      );
+    },
+  );
+
   it('replays the saved start after a vault lock interrupts job confirmation', async () => {
     const chat = await createRemoteChat(input);
     rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });

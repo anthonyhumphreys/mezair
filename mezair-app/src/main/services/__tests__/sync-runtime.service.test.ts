@@ -521,87 +521,143 @@ describe('device security runtime integration', () => {
     }
   });
 
-  it.each(['wake', 're-enable before retry', 're-enable during retry', 'disconnect during retry'])(
-    'waits for an early rotation replay before using the bearer (%s)',
-    async (event) => {
-      vi.useFakeTimers();
-      const reply = Promise.withResolvers<void>();
-      const replay = Promise.withResolvers<void>();
-      try {
-        const factory = fakeSocketFactory();
-        const { backend, enrollmentId } = await enrollEstablishedDevice({
-          createSocket: factory.createSocket,
-          refreshReply: reply.promise,
-          replayReply: replay.promise,
+  it.each([
+    'wake',
+    're-enable before retry',
+    're-enable during retry',
+    'disconnect during retry',
+    'wake with peer demand',
+    'paused wake',
+    'roster during retry',
+    'roster during wait',
+    'storage during wait',
+    'wake and focus',
+    'entitlement read',
+    'same expiry',
+  ])('waits for an early rotation replay before using the bearer (%s)', async (event) => {
+    vi.useFakeTimers();
+    const reply = Promise.withResolvers<void>();
+    const replay = Promise.withResolvers<void>();
+    const demand = vi.spyOn(MeshHostRuntimePool.prototype, 'hasActiveDemand');
+    try {
+      const factory = fakeSocketFactory();
+      const { backend, enrollmentId } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+        replayReply: replay.promise,
+      });
+      const connections = factory.sockets.length;
+      const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+      const refreshes = () => backend.calls.filter((call) => call.path === '/v1/session/refresh');
+      const reconnect = () => {
+        disconnectBackend();
+        onBackendDisconnected();
+        pinBackend({
+          baseUrl: 'https://backend.example.test/',
+          descriptor: oidcDescriptorFixture(),
         });
-        const connections = factory.sockets.length;
-        const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
-        const refreshes = () => backend.calls.filter((call) => call.path === '/v1/session/refresh');
-        const reconnect = () => {
-          disconnectBackend();
-          onBackendDisconnected();
-          pinBackend({
-            baseUrl: 'https://backend.example.test/',
-            descriptor: oidcDescriptorFixture(),
-          });
-          enableSync();
-        };
-        await vi.advanceTimersByTimeAsync(100);
-        backend.expireAccessTokens();
-        const failed = expect(requestSync()).rejects.toThrow();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(refreshes()).toHaveLength(1);
-        const newToken = backend.sessions.get(enrollmentId)!.accessToken;
-        expect(newToken).not.toBe(oldToken);
-        reply.reject(new Error('reply dropped after early rotation'));
-        await failed;
-        const baseline = backend.calls.length;
-        await vi.advanceTimersByTimeAsync(1_500);
-        if (event === 're-enable before retry') reconnect();
-        await vi.advanceTimersByTimeAsync(3_499);
-        expect(refreshes()).toHaveLength(1);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(refreshes()).toHaveLength(2);
-        if (event === 're-enable during retry') reconnect();
-        onSystemResume();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(
-          backend.calls
-            .slice(baseline)
-            .filter((call) => call.authorization === 'Bearer ' + oldToken),
-        ).toEqual([]);
-        expect(factory.sockets).toHaveLength(connections);
-        if (event === 'disconnect during retry') {
-          disconnectBackend();
-          onBackendDisconnected();
-        }
-        replay.resolve();
-        await vi.advanceTimersByTimeAsync(100);
-        expect(refreshes()).toHaveLength(2);
-        if (event === 'disconnect during retry') {
-          expect(factory.sockets).toHaveLength(connections);
-          expect(
-            backend.calls.slice(baseline).filter((call) => call.operation === 'device.list'),
-          ).toHaveLength(0);
-          return;
-        }
-        expect(factory.sockets).toHaveLength(connections + 1);
-        expect(Object.values(factory.connections.at(-1)!.headers)).toContain('Bearer ' + newToken);
-        expect(
-          backend.calls
-            .slice(baseline)
-            .some(
-              (call) =>
-                call.operation === 'device.list' && call.authorization === 'Bearer ' + newToken,
-            ),
-        ).toBe(true);
-      } finally {
-        reply.resolve();
-        replay.resolve();
-        vi.useRealTimers();
+        enableSync();
+      };
+      if (event !== 'same expiry') await vi.advanceTimersByTimeAsync(100);
+      if (event === 'paused wake') vi.setSystemTime(Date.now() + 31_000);
+      backend.expireAccessTokens();
+      const failed = expect(requestSync()).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshes()).toHaveLength(1);
+      const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+      expect(newToken).not.toBe(oldToken);
+      reply.reject(new Error('reply dropped after early rotation'));
+      await failed;
+      const baseline = backend.calls.length;
+      await vi.advanceTimersByTimeAsync(1_500);
+      if (event === 're-enable before retry') reconnect();
+      if (event === 'roster during wait')
+        await expect(prepareMeshRequest()).rejects.toThrow('reconnecting');
+      if (event === 'storage during wait') await resumeSyncAfterCredentialStorageReady();
+      await vi.advanceTimersByTimeAsync(3_499);
+      expect(refreshes()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshes()).toHaveLength(2);
+      if (event === 're-enable during retry' || event === 'roster during retry') reconnect();
+      if (event === 'paused wake') {
+        disconnectBackend();
+        onBackendDisconnected();
       }
-    },
-  );
+      if (event === 'wake with peer demand') demand.mockReturnValue(true);
+      const roster =
+        event === 'roster during retry' || event === 'disconnect during retry'
+          ? listDevices(true).then(
+              () => 'ready',
+              (error: Error) => error.message,
+            )
+          : null;
+      onSystemResume();
+      onSystemResume();
+      if (event === 'wake and focus') onAppFocus();
+      if (event === 'entitlement read') void refreshHostedEntitlement();
+      await vi.advanceTimersByTimeAsync(501);
+      expect(
+        backend.calls.slice(baseline).filter((call) => call.authorization === 'Bearer ' + oldToken),
+      ).toEqual([]);
+      expect(factory.sockets).toHaveLength(connections);
+      if (event === 'disconnect during retry') {
+        disconnectBackend();
+        onBackendDisconnected();
+      }
+      replay.resolve();
+      await vi.advanceTimersByTimeAsync(550);
+      if (event === 'disconnect during retry') expect(await roster).toMatch(/session changed/);
+      else if (roster) expect(await roster).toBe('ready');
+      expect(refreshes()).toHaveLength(2);
+      const after = backend.calls.slice(baseline);
+      expect(after.some((call) => call.authorization === 'Bearer ' + oldToken)).toBe(false);
+      if (event === 'paused wake') {
+        expect(factory.sockets).toHaveLength(connections);
+        expect(
+          after.some(
+            (call) =>
+              call.operation === 'device.list' && call.authorization === 'Bearer ' + newToken,
+          ),
+        ).toBe(true);
+        return;
+      }
+      if (event === 'entitlement read')
+        expect(
+          after.filter(
+            (call) =>
+              call.operation === 'session.describe' && call.authorization === 'Bearer ' + newToken,
+          ),
+        ).toHaveLength(1);
+      if (event === 'wake with peer demand')
+        expect(
+          after.filter(
+            (call) => call.path === '/v1/mesh/hosts' && call.authorization === 'Bearer ' + newToken,
+          ),
+        ).toHaveLength(1);
+      if (event === 'disconnect during retry') {
+        expect(factory.sockets).toHaveLength(connections);
+        expect(
+          backend.calls.slice(baseline).filter((call) => call.operation === 'device.list'),
+        ).toHaveLength(0);
+        return;
+      }
+      expect(factory.sockets).toHaveLength(connections + 1);
+      expect(Object.values(factory.connections.at(-1)!.headers)).toContain('Bearer ' + newToken);
+      expect(
+        backend.calls
+          .slice(baseline)
+          .some(
+            (call) =>
+              call.operation === 'device.list' && call.authorization === 'Bearer ' + newToken,
+          ),
+      ).toBe(true);
+    } finally {
+      reply.resolve();
+      replay.resolve();
+      demand.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
   it.each(['deadline', 'early resume', 'resume', 'lost reply', 'teardown'])(
     'reserves a single reconnect while a committed refresh reply is delayed (%s)',
@@ -3004,7 +3060,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     }
   });
 
-  it.each(['waiting', 're-enabled'])(
+  it.each(['waiting', 're-enabled', 'storage ready'])(
     'keeps the refresh deadline under an explicit service delay (%s)',
     async (event) => {
       const backend = fakeBackend({ accessTtlMs: 0 });
@@ -3037,6 +3093,7 @@ describe('real auth transport (contract routes over injected fetch)', () => {
           enableSync();
           onSystemResume();
         }
+        if (event === 'storage ready') await resumeSyncAfterCredentialStorageReady();
         await vi.advanceTimersByTimeAsync(839_999);
         await Promise.all([requestSync(), requestSync()]);
         await expect(prepareMeshRequest()).rejects.toThrow('reconnecting');

@@ -212,11 +212,21 @@ describe('Mesh presentation reads', () => {
         queue.flushDueAt = Number.MAX_SAFE_INTEGER;
       });
       await createJob(f.sourceAuth, { requestedTarget: deviceTarget(f.workerEnrollmentId) });
+      await runInDurableObject(accountStub(f.accountId), (instance) => {
+        const coordinator = instance as unknown as { signalWorkerLoss(id: string): void };
+        coordinator.signalWorkerLoss(f.workerEnrollmentId);
+      });
       const changed = nextFrameOfType(viewer.socket, 'mesh.views-changed');
-      const replacement = await open(f.workerAuth);
+      const replacement = await open(spikeBearer(f.accountId, f.workerEnrollmentId + '-peer'));
       try {
-        expect(replacement.hello).toMatchObject({ meshViews: { revision: 1 } });
-        expect(await changed).toMatchObject({ revision: 1, areas: ['jobs'] });
+        expect(await changed).toMatchObject({
+          revision: 1,
+          areas: ['jobs', 'devices'],
+          workerDisconnected: true,
+        });
+        expect(replacement.hello).toMatchObject({
+          meshViews: { revision: 1, workerDisconnected: true },
+        });
       } finally {
         replacement.socket.close();
       }

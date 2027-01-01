@@ -842,6 +842,11 @@ describe('device security runtime integration', () => {
     'wake first late gap at 2100 unlock',
     'wake first late worker',
     'wake first late worker retry',
+    'wake first late worker delayed',
+    'wake first late worker delayed opt out',
+    'wake first late worker claim',
+    'wake first late worker claim delayed',
+    'wake first late gap at 2100 repeat unlock',
     'wake first late sync unlock',
     'wake first late alert unlock',
     'wake first late failure unlock',
@@ -858,14 +863,25 @@ describe('device security runtime integration', () => {
     const errors: unknown[] = [];
     const pendingReconnect = event.startsWith('pending reconnect');
     const worker = event.includes('worker');
+    const delayed = event.includes('delayed');
+    const claim = event.includes('claim');
+    const unavailable = () =>
+      Response.json(
+        { error: { code: 'unavailable', retryable: true } },
+        {
+          status: 503,
+          headers: delayed ? { 'Retry-After': '60' } : {},
+        },
+      );
     let sweeps = 0;
+    let failedAt = 0;
     let unsubscribe: (() => void) | undefined;
     let release: (() => void) | undefined;
     try {
       const { backend, enrollmentId } = await enrollEstablishedDevice({
         createSocket: factory.createSocket,
         refreshReply: reply.promise,
-        meshRead: (op, params) => {
+        meshRead: (op, params, self) => {
           if (op === 'worker.connect')
             return {
               workerIncarnation: 'steady',
@@ -877,9 +893,19 @@ describe('device security runtime integration', () => {
             op.startsWith('replica.')
           )
             return {};
+          if (op === 'job.claim') {
+            failedAt = performance.now();
+            return unavailable();
+          }
           if (op === 'job.list') {
-            if (params.state === 'queued' && ++sweeps === 1 && event.includes('retry'))
-              throw new Error('lost queued jobs');
+            if (params.state === 'queued' && ++sweeps === 1) {
+              if (claim) return { jobs: [{ id: 'queued', targetEnrollmentId: self }] };
+              if (delayed) {
+                failedAt = performance.now();
+                return unavailable();
+              }
+              if (event.includes('retry')) throw new Error('lost queued jobs');
+            }
             return { jobs: [] };
           }
           if (op === 'sync.snapshot.get' && event.includes('failure'))
@@ -945,9 +971,16 @@ describe('device security runtime integration', () => {
       const late = event.includes('late');
       const gap = event.includes('gap');
       const changed = event.includes('revision');
-      await vi.advanceTimersByTimeAsync(
-        event.includes('2100') ? 2_100 : gap ? 3_000 : late ? 600 : 100,
-      );
+      if (event.includes('repeat unlock')) {
+        await vi.advanceTimersByTimeAsync(1_500);
+        onMeshCredentialStorageChanged();
+        await resumeSyncAfterCredentialStorageReady();
+        await vi.advanceTimersByTimeAsync(600);
+      } else {
+        await vi.advanceTimersByTimeAsync(
+          event.includes('2100') ? 2_100 : gap ? 3_000 : late ? 600 : 100,
+        );
+      }
       if (worker) expect(sweeps).toBe(1);
       if (gap) expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(1);
       if (pendingReconnect) {
@@ -990,7 +1023,7 @@ describe('device security runtime integration', () => {
           : 1;
       if (gap)
         expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(0);
-      if (worker) expect(sweeps).toBe(event.includes('retry') ? 2 : 1);
+      if (worker) expect(sweeps).toBe(!delayed && (event.includes('retry') || claim) ? 2 : 1);
       expect(backend.calls.filter((c) => c.operation === 'job.list')).toHaveLength(
         ready ? (changed || gap ? 2 : 1) : sweeps,
       );
@@ -999,6 +1032,17 @@ describe('device security runtime integration', () => {
       expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(
         changed || gap ? 2 : 1,
       );
+      if (delayed) {
+        expect(failedAt).toBeGreaterThan(0);
+        if (event.includes('opt out')) await setMeshWorkerOptIn(false);
+        await vi.advanceTimersByTimeAsync(failedAt + 60_000 - performance.now() - 1);
+        expect(sweeps).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sweeps).toBe(event.includes('opt out') ? 1 : 2);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(sweeps).toBe(event.includes('opt out') ? 1 : 2);
+      }
+      if (claim) expect(backend.calls.filter((c) => c.operation === 'job.claim')).toHaveLength(1);
     } finally {
       reply.resolve();
       unsubscribe?.();
@@ -2072,6 +2116,7 @@ function fakeBackend(
         body['params'] as Record<string, unknown>,
         session.enrollmentId,
       );
+      if (display instanceof Response) return display;
       if (display !== undefined)
         return Response.json({
           requestId,

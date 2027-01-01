@@ -57,6 +57,7 @@ export class MeshViews {
     clearTimeout(this.rotation);
     this.rotation = undefined;
     this.cursor = cursor;
+    if (cursor?.workerDisconnected === true && !this.leaseRecheck) this.recheckAfterLease();
     if (!unchanged) this.invalidate(MESH_VIEW_AREAS);
     else if (!wasLive) this.invalidate([]);
     return unchanged;
@@ -83,6 +84,7 @@ export class MeshViews {
     clearTimeout(this.rotation);
     this.rotation = undefined;
     clearTimeout(this.leaseRecheck);
+    this.leaseRecheck = undefined;
     this.generation++;
     this.entries.clear();
     this.retryAt.clear();
@@ -95,17 +97,22 @@ export class MeshViews {
       });
   }
 
+  private recheckAfterLease(): void {
+    clearTimeout(this.leaseRecheck);
+    this.leaseRecheck = setTimeout(() => {
+      this.leaseRecheck = undefined;
+      this.invalidate(['devices']);
+    }, WORKER_LEASE_MS);
+    this.leaseRecheck.unref?.();
+  }
+
   changed(frame: MeshViewsChangedFrame): void {
     const previous = this.cursor;
     if (!previous) return;
     const sameStream = previous.streamId === frame.streamId;
     if (sameStream && previous.revision >= frame.revision) return;
     this.cursor = { streamId: frame.streamId, revision: frame.revision };
-    if (frame.workerDisconnected === true) {
-      clearTimeout(this.leaseRecheck);
-      this.leaseRecheck = setTimeout(() => this.invalidate(['devices']), WORKER_LEASE_MS);
-      this.leaseRecheck.unref?.();
-    }
+    if (frame.workerDisconnected === true) this.recheckAfterLease();
     this.invalidate(
       sameStream && previous.revision + 1 === frame.revision ? frame.areas : MESH_VIEW_AREAS,
     );

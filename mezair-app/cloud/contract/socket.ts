@@ -21,6 +21,8 @@ export interface MeshViewCursor {
   /** Opaque per-account stream. Discontinuity requires a fresh snapshot. */
   streamId: string;
   revision: number;
+  /** A worker lost its transport. Recheck once after its lease can expire. */
+  workerDisconnected?: true;
 }
 
 export interface MeshViewsChangedFrame extends MeshViewCursor {
@@ -28,8 +30,6 @@ export interface MeshViewsChangedFrame extends MeshViewCursor {
   version: typeof SOCKET_FRAME_VERSION;
   id: string;
   areas: MeshViewArea[];
-  /** A worker lost its transport. Recheck once after its lease can expire. */
-  workerDisconnected?: true;
 }
 
 export type SocketFrameType =

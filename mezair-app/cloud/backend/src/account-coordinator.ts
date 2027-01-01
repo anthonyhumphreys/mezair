@@ -1210,6 +1210,7 @@ export class AccountCoordinator extends DurableObject<Env> {
   private viewCursor?: MeshViewCursor;
   private readonly changedViews = new Set<MeshViewArea>();
   private workerDisconnected = false;
+  private disconnectedLeaseUntil = 0;
   private readonly workerRotations = new Map<string, ReturnType<typeof setTimeout>>();
   /** MESH-03: per-account socket-ingest rate window (in-memory burst cap). */
   private socketWindow = { start: 0, messages: 0, bytes: 0 };
@@ -1779,8 +1780,14 @@ export class AccountCoordinator extends DurableObject<Env> {
     this.viewsChanged('devices');
     // Leave lease expiry to the worker protocol. A single client-side timer
     // catches the later availability transition without a new object alarm.
-    if (this.changedViews.has('devices') && isLeaseLive(worker, Date.now()))
+    if (this.changedViews.has('devices') && isLeaseLive(worker, Date.now())) {
       this.workerDisconnected = true;
+      // A viewer joining during this batch also needs one expiry check.
+      this.disconnectedLeaseUntil = Math.max(
+        this.disconnectedLeaseUntil,
+        worker.lease_expires_at ?? 0,
+      );
+    }
   }
 
   async webSocketClose(
@@ -2248,7 +2255,16 @@ export class AccountCoordinator extends DurableObject<Env> {
       version: SOCKET_FRAME_VERSION,
       id: crypto.randomUUID(),
       enrollmentId: auth.enrollmentId,
-      ...(attachment.meshViews ? { meshViews: this.meshViewCursor() } : {}),
+      ...(attachment.meshViews
+        ? {
+            meshViews: {
+              ...this.meshViewCursor(),
+              ...(this.disconnectedLeaseUntil > Date.now() && {
+                workerDisconnected: true as const,
+              }),
+            },
+          }
+        : {}),
       ...(worker !== null && worker.incarnation !== null
         ? { workerIncarnation: worker.incarnation }
         : {}),

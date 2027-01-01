@@ -2472,6 +2472,13 @@ function resumeEnabledSyncRuntime(networkChanged = false, joinHello = false): Pr
   armDashboardCommandPump();
   if (resumeTimer !== null) return Promise.resolve();
   if (joinHello && (awaitingDial || liveState === 'connecting')) {
+    // Repeated credential-ready events for this same replacement must
+    // neither start a second catch-up nor extend the original deadline.
+    if (
+      offlineResume?.socket === liveSocket &&
+      offlineResume.storageGeneration === credentialStorageGeneration
+    )
+      return Promise.resolve();
     const startedAt = performance.now();
     resumeTimer = setTimeout(() => {
       resumeTimer = null;

@@ -278,6 +278,8 @@ interface WorkerRegistration {
   inFlight: Promise<void> | null;
   policyInFlight: Promise<unknown> | null;
   replicasInFlight: Promise<void> | null;
+  queueRetryAt?: number;
+  queueRetryTimer?: ReturnType<typeof setTimeout>;
 }
 let workerRegistration: WorkerRegistration | null = null;
 let disablingWorker: Promise<void> | null = null;
@@ -734,6 +736,7 @@ async function connectWorker(): Promise<WorkerRegistration | null> {
   if (!isMeshWorkerEnabled()) return null;
   const scope = workerRegistrationScope(context);
   if (workerRegistration?.scope !== scope) {
+    clearTimeout(workerRegistration?.queueRetryTimer);
     workerRegistration = {
       scope,
       policy: null,
@@ -871,11 +874,40 @@ async function sweepClaimableJobs(registration: WorkerRegistration): Promise<boo
   if (ctx === null || registration.incarnation === null || !isCurrentRegistration(registration)) {
     return false;
   }
-  const result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', {
-    state: 'queued',
-    limit: 20,
-  }).catch(() => null);
-  if (result === null) return false;
+  // If another ready event asks for a retry, honour the server's
+  // deadline. A delayed attempt is one shot, never a polling loop.
+  clearTimeout(registration.queueRetryTimer);
+  const wait = (registration.queueRetryAt ?? 0) - performance.now();
+  if (wait > 0) {
+    const { generation, storageGeneration } = ctx;
+    registration.queueRetryTimer = setTimeout(
+      () => {
+        const current = workerContext();
+        if (
+          current !== null &&
+          current.generation === generation &&
+          current.storageGeneration === storageGeneration &&
+          isCurrentRegistration(registration)
+        )
+          void sweepClaimableJobs(registration).catch(() => undefined);
+      },
+      Math.min(2_147_483_647, Math.ceil(wait)),
+    );
+    registration.queueRetryTimer.unref?.();
+    return true;
+  }
+  registration.queueRetryAt = undefined;
+  let result: JobListResult;
+  try {
+    result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', {
+      state: 'queued',
+      limit: 20,
+    });
+  } catch (error) {
+    if (error instanceof BackendRpcError && !error.retryable) return true;
+    rememberQueueDelay(registration, error);
+    return false;
+  }
   let covered = true;
   for (const job of result.jobs) {
     if (job.targetEnrollmentId !== ctx.enrollmentId) continue;
@@ -885,11 +917,24 @@ async function sweepClaimableJobs(registration: WorkerRegistration): Promise<boo
     ) {
       return false;
     }
-    await handleJobAvailable(job.id).catch(() => {
+    try {
+      await handleJobAvailable(job.id);
+    } catch (error) {
       covered = false;
-    });
+      rememberQueueDelay(registration, error);
+      if (registration.queueRetryAt !== undefined) break;
+    }
   }
   return covered;
+}
+
+function rememberQueueDelay(registration: WorkerRegistration, error: unknown): void {
+  if (error instanceof BackendRpcError && error.retryAfterMs && error.retryAfterMs > 0) {
+    registration.queueRetryAt = Math.max(
+      registration.queueRetryAt ?? 0,
+      performance.now() + error.retryAfterMs,
+    );
+  }
 }
 
 /** Called when sync is disabled, the session is lost, or the backend changes. */
@@ -917,6 +962,7 @@ function armHeartbeat(): void {
 }
 
 function stopHeartbeat(): void {
+  clearTimeout(workerRegistration?.queueRetryTimer);
   if (heartbeatTimer === null) return;
   clearInterval(heartbeatTimer);
   heartbeatTimer = null;
@@ -1016,8 +1062,9 @@ export async function handleJobAvailable(jobId: string): Promise<void> {
   try {
     claimed = await meshRpc<JobClaimResult>('job.claim', { jobId });
   } catch (error) {
-    // Raced out, expired, cancelled, or policy-changed — not claimable by us.
-    if (error instanceof BackendRpcError) return;
+    // A definitive refusal ends this claim. A transient failure leaves
+    // the queue uncovered for the next ready pass to check again.
+    if (error instanceof BackendRpcError && !error.retryable) return;
     throw error;
   }
   const job = claimed.job;
@@ -3837,10 +3884,10 @@ export async function reconcileMeshAttemptsOnBoot(): Promise<void> {
 }
 
 export function resetMeshWorkerForTests(): void {
+  stopHeartbeat();
   workerRegistration = null;
   disablingWorker = null;
   stopApprovalWaiters();
-  stopHeartbeat();
   contextProvider = null;
   activitySequences.clear();
   clearActivityAppendQueues();

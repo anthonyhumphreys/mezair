@@ -111,6 +111,10 @@ Before greeting a viewer the server publishes any queued view changes to
 existing viewers. This makes the new revision cover jobs committed during
 the batching window. If the worker could not check the queue offline, a
 matching hello retries that check without rereading unrelated views.
+A server delay on a queue read or claim defers the retry until it is due.
+A new session, storage lock or worker opt-out cancels that attempt. The
+hello also carries a pending disconnect hint so the joining viewer can
+check worker availability after the lease expires.
 
 The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free

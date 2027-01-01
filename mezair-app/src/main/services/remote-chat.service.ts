@@ -186,6 +186,8 @@ interface ChatRefresh {
 interface FallbackRead extends ChatRefresh {
   /** Unlike local backoff, a server deadline also applies to live reports. */
   readAfter?: number;
+  /** Wake the same drain for Stop without consuming a result read. */
+  stopAt?: number;
   confirmation?: boolean;
   at: number;
   failures: number;
@@ -1712,9 +1714,9 @@ async function cancelJob(
       persistChatDelay(chat, error.message, (current) => {
         const retry = pendingCancel(current);
         if (retry?.jobId !== jobId) return;
-        // An exhausted entry is already manual-only. A refusal must not
-        // grant this turn another automatic retry cycle.
-        return { cancelRetry: retry.failures >= MAX_STOP_ATTEMPTS ? retry : null };
+        // A definitive refusal ends automatic retries for this job. Leave
+        // the deadline and manual Stop available, even after another failure.
+        return { cancelRetry: { ...retry, failures: MAX_STOP_ATTEMPTS } };
       });
       throw error;
     }
@@ -2354,16 +2356,25 @@ async function tickChat(chat: StoredChat, target?: ChatRefresh): Promise<void> {
   // A failed Stop already has a job ID. Its deadline is independent of a
   // throttled result read for the same job.
   const stop = pendingCancel(chat);
-  if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
-    if (stop.at <= Date.now()) {
-      if (!deferredRead) fallbackReads.delete(id);
-      try {
-        await sendJobCancellation(chat, stop.jobId);
-      } catch (error) {
-        // cancelJob already recorded a definitive refusal. It is not a
-        // failed result read and must not replace that read's deadline.
-        if (!(error instanceof BackendRpcError) || error.retryable) throw error;
-      }
+  if (stop && stop.failures < MAX_STOP_ATTEMPTS && stop.at <= Date.now()) {
+    // Stop wins a tie. Keep the report or throttled read until a real read
+    // consumes it, or an acknowledgement settles the turn.
+    if (target?.reportedBy || readAfter !== undefined) {
+      fallbackReads.set(id, {
+        turnId: stop.turnId,
+        jobId: stop.jobId,
+        at: readAfter ?? Date.now(),
+        readAfter,
+        confirmation: true,
+        failures: previous?.failures ?? 0,
+      });
+    }
+    try {
+      await sendJobCancellation(chat, stop.jobId);
+    } catch (error) {
+      // cancelJob already recorded a definitive refusal. It is not a
+      // failed result read and must not replace that read's deadline.
+      if (!(error instanceof BackendRpcError) || error.retryable) throw error;
     }
     return;
   }
@@ -2684,16 +2695,15 @@ function scheduleFallbackTick(): void {
     const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
     const stop = pendingCancel(chat);
     if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
-      next.set(row.id, {
-        turnId,
-        jobId,
-        at: stop.at,
-        failures: stop.failures,
-        readAfter: previous?.readAfter,
-      });
-      earliest = Math.min(earliest, stop.at);
+      // Only the next wake is shared. A result can become available while
+      // Stop backs off, and either operation may have its own Retry-After.
+      const read = previous ?? { turnId, jobId, at: Infinity, failures: 0 };
+      read.stopAt = stop.at;
+      next.set(row.id, read);
+      earliest = Math.min(earliest, stop.at, read.at);
       continue;
     }
+    if (previous) previous.stopAt = undefined;
     const submissionAt = submissionRetryAt(chat, active);
     if (submissionAt !== undefined && (resuming || submissionAt > now) && !turnFinished(chat)) {
       const at = Math.max(now, submissionAt);
@@ -2761,7 +2771,8 @@ function scheduleFallbackTick(): void {
       if (pendingRefresh !== 'all') {
         const cutoff = Math.max(earliest, Date.now());
         for (const [id, target] of fallbackReads) {
-          if (target.at <= cutoff && !pendingRefresh.has(id)) pendingRefresh.set(id, target);
+          if (Math.min(target.at, target.stopAt ?? Infinity) <= cutoff && !pendingRefresh.has(id))
+            pendingRefresh.set(id, target);
         }
       }
       void drainRefreshes();

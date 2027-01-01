@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { handoffLabel } from '../chat/SessionHandoff';
-import { useApprovalDeadlines } from '../../hooks/useApprovalDeadlines';
+import { preserveApprovalDecisions, useApprovalDeadlines } from '../../hooks/useApprovalDeadlines';
 import {
   MESH_CONSISTENCY_MS,
   watchMeshView,
@@ -148,7 +148,7 @@ export function MeshExecutionsPanel({
       if (request !== detailRequest.current) return;
       detailState.current = detail.job.state;
       setAttemptsByJob({ [id]: detail.attempts });
-      setApprovalRows(detail.approvals);
+      setApprovalRows((rows) => preserveApprovalDecisions(rows, detail.approvals));
       setError(null);
     } catch (err) {
       if (request === detailRequest.current) setError(toErrorMessage(err));

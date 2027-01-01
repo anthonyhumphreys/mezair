@@ -6979,6 +6979,7 @@ export class AccountCoordinator extends DurableObject<Env> {
       const merged: ActivityFrame = {
         ...existing.frame,
         sequence: frame.sequence,
+        chunkEnds: [...(existing.frame.chunkEnds ?? []), existing.frame.payload.text.length],
         payload: {
           kind: frame.payload.kind,
           text: existing.frame.payload.text + frame.payload.text,
@@ -6987,10 +6988,13 @@ export class AccountCoordinator extends DurableObject<Env> {
         },
       };
       if (
+        frame.sequence !== existing.frame.sequence + 1 ||
+        frame.sequence - existing.firstSequence >= 128 ||
         merged.payload.byteLength > DEFAULT_LIMITS.liveFrameBytes ||
         utf8ByteLength(JSON.stringify(merged)) > DEFAULT_LIMITS.liveFrameBytes
       ) {
-        // Cap reached: flush the accumulated frame, start a fresh one.
+        // Only consecutive positions can share boundaries. Bound both
+        // the number of tiny chunks and the full encoded frame size.
         if (this.trySend(ws, existing.frame, existing.firstSequence)) {
           state.coalesced.delete(key);
         } else {
@@ -7466,7 +7470,9 @@ export class AccountCoordinator extends DurableObject<Env> {
         EVENT_ARCHIVE_READ_MAX_SEGMENTS + 1,
       )
       .toArray();
-    const archiveHasMore = archiveRefs.length > EVENT_ARCHIVE_READ_MAX_SEGMENTS;
+    // A later hot row must not carry the client past an unread segment,
+    // even when the first eight segments contain only other attempts.
+    const unreadStart = archiveRefs[EVENT_ARCHIVE_READ_MAX_SEGMENTS]?.first_event_seq;
     const archivedRows = await Promise.all(
       archiveRefs
         .slice(0, EVENT_ARCHIVE_READ_MAX_SEGMENTS)
@@ -7485,25 +7491,17 @@ export class AccountCoordinator extends DurableObject<Env> {
       }
     }
     const ordered = [...merged.values()]
-      .filter((row) => row.event_seq > pull.after)
+      .filter(
+        (row) =>
+          row.event_seq > pull.after && (unreadStart === undefined || row.event_seq < unreadStart),
+      )
       .sort((left, right) => left.event_seq - right.event_seq);
-    const hasMore = ordered.length > pull.limit || archiveHasMore;
-    const window = hasMore && ordered.length > pull.limit ? ordered.slice(0, pull.limit) : ordered;
+    const hasMore = ordered.length > pull.limit || unreadStart !== undefined;
+    const window = ordered.slice(0, pull.limit);
     const nextCursor =
-      ordered.length > pull.limit
-        ? (window[window.length - 1] as EventRow).event_seq
-        : archiveHasMore && archiveRefs.length > 0
-          ? Math.max(
-              window.length > 0 ? (window[window.length - 1] as EventRow).event_seq : pull.after,
-              Math.max(
-                ...archiveRefs
-                  .slice(0, EVENT_ARCHIVE_READ_MAX_SEGMENTS)
-                  .map((row) => row.last_event_seq),
-              ),
-            )
-          : window.length > 0
-            ? (window[window.length - 1] as EventRow).event_seq
-            : pull.after;
+      ordered.length <= pull.limit && unreadStart !== undefined
+        ? unreadStart - 1
+        : (window.at(-1)?.event_seq ?? pull.after);
     const archiveAvailable = archiveRefs.length > 0;
     const historyStatus: EventPullResult['historyStatus'] =
       pull.after < state.eventMeta.retained_floor

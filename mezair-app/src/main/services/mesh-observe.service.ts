@@ -264,6 +264,39 @@ function activityText(frame: ActivityFrame): string {
   return '[status]';
 }
 
+/** Live batches can overlap a pull by only part of their text. Keep one UI
+ * update, but deduplicate each stream position separately. */
+function unseenActivity(
+  sub: Subscription,
+  frame: ActivityFrame,
+): { text: string; sequence: number } | null {
+  const { sequence, streamId, payload, chunkEnds } = frame;
+  if (
+    payload.kind === 'status' ||
+    !Array.isArray(chunkEnds) ||
+    !chunkEnds.length ||
+    chunkEnds.length >= SEEN_LIMIT ||
+    !Number.isSafeInteger(sequence) ||
+    sequence <= chunkEnds.length ||
+    !chunkEnds.every(
+      (end, i) =>
+        Number.isSafeInteger(end) && end >= (chunkEnds[i - 1] ?? 0) && end <= payload.text.length,
+    )
+  ) {
+    return markSeen(sub, streamId, sequence) ? null : { text: activityText(frame), sequence };
+  }
+
+  let text = '';
+  let last: number | undefined;
+  for (let i = 0; i <= chunkEnds.length; i++) {
+    const position = sequence - chunkEnds.length + i;
+    if (markSeen(sub, streamId, position)) continue;
+    text += payload.text.slice(chunkEnds[i - 1] ?? 0, chunkEnds[i]);
+    last = position;
+  }
+  return last === undefined ? null : { text, sequence: last };
+}
+
 /** Runtime routes inbound `activity` frames here. */
 export function handleActivityFrame(frame: ActivityFrame): void {
   const sub = subscriptions.get(`attempt:${frame.attemptId}`);
@@ -276,13 +309,13 @@ export function handleActivityFrame(frame: ActivityFrame): void {
     Number.isSafeInteger(frame.cursor)
   )
     sub.lastCursor = frame.cursor;
-  if (markSeen(sub, frame.streamId, frame.sequence)) return;
+  const unseen = unseenActivity(sub, frame);
+  if (!unseen) return;
   const item: AttemptActivity = {
     at: new Date().toISOString(),
     kind: frame.payload.kind,
-    text: activityText(frame),
-    sequence: frame.sequence,
-    gapBefore: hasUnresolvedGap(sub, frame.sequence),
+    ...unseen,
+    gapBefore: hasUnresolvedGap(sub, unseen.sequence),
   };
   sub.buffer.push(item);
   if (sub.buffer.length > BUFFER_LIMIT) sub.buffer.shift();

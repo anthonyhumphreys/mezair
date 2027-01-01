@@ -3,7 +3,7 @@ import { canonicalCheckpointPath, hasCheckpointRestore } from './chat-checkpoint
 import { validateThreadCheckouts } from './thread-checkout.service.js';
 import { listDojoPrices, recordDojoExecutionEvent } from './dojo-analytics.service.js';
 import { spawn } from 'node:child_process';
-import type { AgentProcess } from './agent-process.js';
+import { providerTargetExited, type AgentProcess } from './agent-process.js';
 import { MuseAgentProcess, MUSE_QUOTA_ERROR_CODE } from './muse-agent-process.js';
 import { oneTimeReview } from './companion-approval.js';
 import { confirmMuseWorkspace } from './muse-workspace.js';
@@ -279,6 +279,10 @@ export interface CodexTurnSteerParams extends Record<string, unknown> {
 }
 
 const sessions = new Map<string, ManagedSession>();
+// Removing a session stops new messages immediately. A move racing teardown
+// must still join the stop or prove exit, even if only a descendant remains.
+const pendingStops = new Map<string, Promise<void>>();
+const stoppingTargets = new Map<string, number>();
 type PendingServerRequest =
   | {
       sessionId: string;
@@ -856,6 +860,10 @@ async function startManagedSession(
   proc.stderr?.on('data', () => undefined);
 
   proc.on('exit', (code, signal) => {
+    // On POSIX the group can outlive the provider's main process.
+    const group = session.processGroupId;
+    if (group !== undefined && !providerTargetExited(-group)) stoppingTargets.set(id, -group);
+    else stoppingTargets.delete(id);
     if (isLocalChatOnlyProvider(provider)) clearSessionServerRequests(id);
     cancelAgentQuestionsForSession(id);
     revokeAgentMcpToken(id);
@@ -2004,6 +2012,13 @@ export function stopSession(sessionId: string): void {
   const session = sessions.get(sessionId);
   if (!session) return;
   session.stopping = true;
+  // Reap groups whose last descendant went away after the parent's exit
+  // callback. No per-session polling or long-lived process handles.
+  for (const [id, retiring] of stoppingTargets) {
+    if (!pendingStops.has(id) && providerTargetExited(retiring)) stoppingTargets.delete(id);
+  }
+  const target = sessionStopTarget(sessionId);
+  if (target !== null) stoppingTargets.set(sessionId, target);
   session.companionReply?.finish(false);
   cancelAgentQuestionsForSession(sessionId);
   revokeAgentMcpToken(sessionId);
@@ -2059,10 +2074,20 @@ export async function invalidateThreadAccess(
   return ids;
 }
 
-/** Local liveness probe for a handoff. Capture before stopSession forgets the process. */
-export function sessionStopTarget(sessionId: string): number | null {
+/** A detached target is evidence for a liveness check only, never a signal recipient. */
+export function sessionStopTarget(
+  sessionId: string,
+  mode: 'any' | 'attached' = 'any',
+): number | null {
   const session = sessions.get(sessionId);
-  if (!session) return null;
+  if (!session) {
+    if (mode === 'attached') return null;
+    const target = stoppingTargets.get(sessionId);
+    if (target === undefined) return null;
+    if (!providerTargetExited(target)) return target;
+    stoppingTargets.delete(sessionId);
+    return null;
+  }
   if (process.platform === 'win32') return session.process.pid ?? null;
   const group = session.processGroupId ?? session.process.pid;
   return group === undefined ? null : -group;
@@ -2070,13 +2095,26 @@ export function sessionStopTarget(sessionId: string): number | null {
 
 /** Stop a provider session and wait until its isolated POSIX group is gone. */
 export async function stopSessionAndWait(sessionId: string): Promise<void> {
+  const pending = pendingStops.get(sessionId);
+  if (pending) return pending;
   const session = sessions.get(sessionId);
-  if (!session) return;
+  if (!session) {
+    if (sessionStopTarget(sessionId) !== null)
+      throw new Error('provider-process-group-did-not-stop');
+    return;
+  }
   const proc = session.process;
   const processGroupId =
     session.processGroupId ?? (process.platform !== 'win32' ? proc.pid : undefined);
   stopSession(sessionId);
-  await stopManagedProviderProcess(proc, processGroupId);
+  const done = stopManagedProviderProcess(proc, processGroupId);
+  pendingStops.set(sessionId, done);
+  try {
+    await done;
+    stoppingTargets.delete(sessionId);
+  } finally {
+    pendingStops.delete(sessionId);
+  }
 }
 
 /** Kill only a process group created for a provider session, never Mezair's group. */
@@ -2086,14 +2124,7 @@ export async function stopManagedProviderProcess(
   graceMs = 3_000,
 ): Promise<void> {
   if (processGroupId !== undefined) {
-    const groupExists = (): boolean => {
-      try {
-        process.kill(-processGroupId, 0);
-        return true;
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-      }
-    };
+    const groupExists = (): boolean => !providerTargetExited(-processGroupId);
     const signalGroup = (signal: NodeJS.Signals): void => {
       try {
         process.kill(-processGroupId, signal);

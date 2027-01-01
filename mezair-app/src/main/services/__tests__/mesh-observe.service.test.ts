@@ -384,6 +384,40 @@ describe('observeAttempt', () => {
     expect((pulls[2].params as { afterSequence: number }).afterSequence).toBe(2);
   });
 
+  it.each([false, true])(
+    'deduplicates a batched stream against replay and a later gap (prefix delivered=%s)',
+    async (prefix) => {
+      const items: AttemptActivity[] = [];
+      const row = (n: number, text: string) =>
+        durableEvent(n, 'output', n, 'activity', { kind: 'stdout', text });
+      const rows = [row(1, 'a🍵'), row(2, 'b'), row(3, 'c')];
+      rpcHandler = () => ({
+        events: rpcCalls.length === 1 ? rows.slice(0, Number(prefix)) : rows,
+        nextCursor: rpcCalls.length === 1 ? Number(prefix) : 3,
+        hasMore: false,
+      });
+      const stop = observeAttempt('output', (item) => items.push(item));
+      await new Promise((resolve) => setImmediate(resolve));
+      const batch: ActivityFrame = {
+        ...activityFrame('output', 3, ''),
+        payload: { kind: 'stdout', text: 'a🍵bc', byteLength: 7, truncated: false },
+        chunkEnds: [3, 4],
+      };
+      handleActivityFrame(batch);
+      handleActivityFrame(batch);
+      handleGapFrame(gapFrame('output', 1, 3));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(items.map((item) => item.text).join('')).toBe('a🍵bc');
+      expect(rpcCalls).toHaveLength(1);
+      meshObserverOnLive();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(items.map((item) => item.text).join('')).toBe('a🍵bc');
+      expect(items.every((item) => !item.gapBefore)).toBe(true);
+      expect(rpcCalls).toHaveLength(2);
+      stop();
+    },
+  );
+
   it('advances past empty archive pages and skips a follow-up if the active pull resolved the gap', async () => {
     const held = Promise.withResolvers<unknown>();
     rpcHandler = () =>

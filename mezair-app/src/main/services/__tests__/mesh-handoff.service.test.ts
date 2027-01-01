@@ -943,6 +943,28 @@ describe('initiateHandoff', () => {
     rmSync(join(repoDir, '..'), { recursive: true, force: true });
   });
 
+  it('stops reading a completed activation superseded by a later source generation', async () => {
+    const { repoDir } = makeRepoWithRemote('activation-superseded');
+    try {
+      const { sessionId } = seedSession('activation-superseded', repoDir);
+      installHandoffFake();
+      const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+      configureMeshHandoffContext(() => ({ ...CTX, scope }));
+      loseActivationResponse = true;
+      await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+      db.prepare("UPDATE mesh_handoff_journal SET state = 'completed'").run();
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
+      writeSessionOwnership(sessionId, 3, CTX.enrollmentId, 'relinquished');
+      const count = rpcCalls.length;
+      await reconcileHandoffsOnBoot();
+      await reconcileHandoffsOnBoot('timer');
+      expect(rpcCalls).toHaveLength(count);
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+    } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
+  });
+
   it('parks a definitively refused completed activation without losing replay evidence', async () => {
     const { repoDir } = makeRepoWithRemote('activation-refused');
     try {
@@ -1673,72 +1695,76 @@ describe('reconcileHandoffsOnBoot', () => {
     ).toEqual({ state: 'cancelled' });
   });
 
-  it('retries a legacy pre-transfer cancellation after startup and socket reads fail', async () => {
-    const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
-    configureMeshHandoffContext(() => ({ ...CTX, scope }));
-    const { repoDir } = makeRepoWithRemote('reconcile');
-    const { sessionId } = seedSession('reconcile', repoDir);
-    writeSessionOwnership(sessionId, 1, 'enr-1', 'relinquished');
-    const now = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO mesh_handoff_journal (handoff_id, session_id, role, state, created_at, updated_at)
+  it.each([null, process.pid])(
+    'retries a pre-transfer cancellation after reboot even with a reused PID (%s)',
+    async (savedTarget) => {
+      const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+      configureMeshHandoffContext(() => ({ ...CTX, scope }));
+      const { repoDir } = makeRepoWithRemote('reconcile');
+      const { sessionId } = seedSession('reconcile', repoDir);
+      writeSessionOwnership(sessionId, 1, 'enr-1', 'relinquished');
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal (handoff_id, session_id, role, state, created_at, updated_at)
        VALUES ('ho-1', ?, 'source', 'source-quiescing', ?, ?)`,
-    ).run(sessionId, now, now);
+      ).run(sessionId, now, now);
 
-    // A NULL from an older build is ambiguous, even with an empty session registry.
-    rpcHandler = () => {
-      throw new Error('must wait for process evidence');
-    };
-    await reconcileHandoffsOnBoot();
-    expect(rpcCalls).toHaveLength(0);
-    expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
-    const previousBoot = new Date(Date.now() - (uptime() + 120) * 1000).toISOString();
-    db.prepare('UPDATE mesh_session_ownership SET updated_at = ?').run(previousBoot);
-    db.prepare('UPDATE mesh_handoff_journal SET created_at = ?, updated_at = ?').run(
-      previousBoot,
-      previousBoot,
-    );
-    rpcHandler = () => {
-      throw new Error('unreachable');
-    };
-    await reconcileHandoffsOnBoot();
-    await reconcileHandoffsOnBoot();
-    expect(rpcCalls).toHaveLength(2);
-    expect(hasAutomaticHandoffRecovery(scope, 'foreign')).toBe(false);
-    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
-    expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+      // An older NULL and a still-live PID both require evidence of exit.
+      db.prepare('UPDATE mesh_handoff_journal SET source_stop_target = ?').run(savedTarget);
+      rpcHandler = () => {
+        throw new Error('must wait for process evidence');
+      };
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls).toHaveLength(0);
+      expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+      const previousBoot = new Date(Date.now() - (uptime() + 120) * 1000).toISOString();
+      db.prepare('UPDATE mesh_session_ownership SET updated_at = ?').run(previousBoot);
+      db.prepare('UPDATE mesh_handoff_journal SET created_at = ?, updated_at = ?').run(
+        previousBoot,
+        previousBoot,
+      );
+      rpcHandler = () => {
+        throw new Error('unreachable');
+      };
+      await reconcileHandoffsOnBoot();
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls).toHaveLength(2);
+      expect(hasAutomaticHandoffRecovery(scope, 'foreign')).toBe(false);
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
+      expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
 
-    rpcHandler = (op) =>
-      op === 'handoff.get'
-        ? {
-            handoff: {
-              id: 'ho-1',
-              sessionId,
-              state: 'cancelled',
-              cancelledFrom: 'source-quiescing',
-              targetGeneration: null,
-              sourceEnrollmentId: 'enr-1',
-              targetEnrollmentId: 'enr-2',
-              sourceGeneration: 1,
-              checkpoint: null,
-              cancelReason: null,
-              createdAt: '',
-              updatedAt: '',
-            },
-          }
-        : {};
-    expect(await reconcileHandoffsOnBoot('timer')).toBe(true);
-    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+      rpcHandler = (op) =>
+        op === 'handoff.get'
+          ? {
+              handoff: {
+                id: 'ho-1',
+                sessionId,
+                state: 'cancelled',
+                cancelledFrom: 'source-quiescing',
+                targetGeneration: null,
+                sourceEnrollmentId: 'enr-1',
+                targetEnrollmentId: 'enr-2',
+                sourceGeneration: 1,
+                checkpoint: null,
+                cancelReason: null,
+                createdAt: '',
+                updatedAt: '',
+              },
+            }
+          : {};
+      expect(await reconcileHandoffsOnBoot('timer')).toBe(true);
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
 
-    const ownership = db
-      .prepare('SELECT state FROM mesh_session_ownership WHERE session_id = ?')
-      .get(sessionId) as { state: string };
-    expect(ownership.state).toBe('owned');
-    expect(
-      db.prepare('SELECT backend_id,account_id,scope_epoch FROM mesh_handoff_journal').get(),
-    ).toEqual({ backend_id: 'backend-1', account_id: 'account-1', scope_epoch: '1' });
-    rmSync(join(repoDir, '..'), { recursive: true, force: true });
-  });
+      const ownership = db
+        .prepare('SELECT state FROM mesh_session_ownership WHERE session_id = ?')
+        .get(sessionId) as { state: string };
+      expect(ownership.state).toBe('owned');
+      expect(
+        db.prepare('SELECT backend_id,account_id,scope_epoch FROM mesh_handoff_journal').get(),
+      ).toEqual({ backend_id: 'backend-1', account_id: 'account-1', scope_epoch: '1' });
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    },
+  );
 
   it('keeps the relinquish when ownership already transferred', async () => {
     const sessionId = 'sess-transferred';

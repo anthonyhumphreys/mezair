@@ -478,6 +478,38 @@ describe('device security runtime integration', () => {
     expect((await peer(false))?.worker).toBeUndefined();
   });
 
+  it('uses the refreshed credential at the existing reconnect deadline without an extra dial', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const factory = fakeSocketFactory();
+      const { backend, enrollmentId } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+      });
+      const first = factory.sockets.at(-1)!;
+      first.emit('message', JSON.stringify({ type: 'hello', version: 1, id: 'h', enrollmentId }));
+      await vi.advanceTimersByTimeAsync(14 * 60_000 - 100);
+      const connections = factory.sockets.length;
+      const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+      first.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(499);
+      const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+      expect(newToken).not.toBe(oldToken);
+      expect(factory.sockets).toHaveLength(connections);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(factory.sockets).toHaveLength(connections + 1);
+      expect(Object.values(factory.connections.at(-1)!.headers)).toContain('Bearer ' + newToken);
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(999);
+      expect(factory.sockets).toHaveLength(connections + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(factory.sockets).toHaveLength(connections + 2);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('clears old reconnect backoff when a stable connection rotates credentials', async () => {
     vi.useFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
@@ -2764,6 +2796,44 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     const session = [...backend.sessions.values()].find((s) => s.enrollmentId === enrollmentId);
     expect(session?.generation).toBeGreaterThan(1);
     expect(backend.calls.filter((c) => c.path === '/v1/session/refresh').length).toBeGreaterThan(0);
+  });
+
+  it('retries a lost rotation reply within replay grace after repeated service delays', async () => {
+    const backend = fakeBackend({ accessTtlMs: 0 });
+    const fetchFn = backend.fetchFn;
+    const times: number[] = [];
+    let rotated: Response | undefined;
+    backend.fetchFn = async (input, init) => {
+      if (!String(input).endsWith('/session/refresh')) return fetchFn(input, init);
+      times.push(Date.now());
+      if (times.length <= 3)
+        return Response.json(
+          { error: { code: 'unavailable', retryable: true } },
+          { status: 503, headers: { 'Retry-After': '60' } },
+        );
+      if (rotated && Date.now() - times[3] < 30_000) return rotated;
+      rotated = await fetchFn(input, init);
+      if (times.length === 4) throw new Error('rotation committed but response lost');
+      return rotated;
+    };
+    await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+    const enrollmentId = getRuntimeStatus().auth.enrollmentId;
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      enableSync();
+      await requestSync();
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(times.map((t) => t - times[0])).toEqual([0, 60_000, 120_000, 180_000]);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(times).toHaveLength(5);
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+      expect(getRuntimeStatus().auth.enrollmentId).toBe(enrollmentId);
+      expect(Date.parse(getRuntimeStatus().auth.expiresAt!)).toBeGreaterThan(Date.now());
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('pauses session refresh under an explicit service delay and reconnects without signing out', async () => {

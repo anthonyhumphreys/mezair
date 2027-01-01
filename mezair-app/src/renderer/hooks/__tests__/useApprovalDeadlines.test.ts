@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApprovalRecord } from '../../../shared/sync-runtime';
-import { useApprovalDeadlines } from '../useApprovalDeadlines';
+import { preserveApprovalDecisions, useApprovalDeadlines } from '../useApprovalDeadlines';
 
 // Capture the effect and its cleanup so the timer can be driven without a DOM.
 const hooks = vi.hoisted(() => ({
@@ -17,6 +17,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
+
+it.each(['approved', 'denied'] as const)(
+  'does not reopen a %s decision when a shared read was already pending',
+  (state) => {
+    const pending = {
+      id: 'a',
+      jobId: 'job',
+      attemptId: 'attempt',
+      generation: 1,
+      actionDigest: 'digest',
+      state: 'pending',
+    } as ApprovalRecord;
+    const current = [{ ...pending, state }];
+    const another = { ...pending, id: 'another' };
+    expect(preserveApprovalDecisions(current, [pending, another])).toEqual([...current, another]);
+    expect(preserveApprovalDecisions([], [pending])).toEqual([pending]);
+    expect(preserveApprovalDecisions(current, [])).toEqual([]);
+    for (const changed of [
+      { jobId: 'other' },
+      { attemptId: 'other' },
+      { generation: 2 },
+      { actionDigest: 'other' },
+    ]) {
+      const fresh = { ...pending, ...changed };
+      expect(preserveApprovalDecisions(current, [fresh])).toEqual([fresh]);
+    }
+  },
+);
 
 it('replaces the next approval deadline, catches up on visibility and cleans up on unmount', () => {
   vi.useFakeTimers();

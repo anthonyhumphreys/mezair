@@ -119,6 +119,9 @@ export interface ActivityFrame {
   sequence: number;
   /** Server-assigned per-job journal position for an individual status row. */
   cursor?: number;
+  /** Server-only UTF-16 text offsets before each subsequent stdout/stderr chunk.
+   * An array of N offsets covers N+1 consecutive stream positions ending at sequence. */
+  chunkEnds?: number[];
   payload: ActivityPayload;
 }
 

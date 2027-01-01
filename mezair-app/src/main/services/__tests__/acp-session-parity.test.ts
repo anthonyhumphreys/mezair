@@ -173,6 +173,7 @@ vi.mock('../agent-ui-intent.service.js', async (importOriginal) => {
   return {
     ...actual,
     getAgentUIIntent: vi.fn(() => null),
+    expireAgentUIIntentsForSession: () => [],
     getAgentUIIntentRecord: (id: string) => mocks.questionRecords.get(id),
     upsertAgentUIIntent: (record: {
       intent: {
@@ -223,6 +224,8 @@ import {
   followUpTurn,
   interruptTurn,
   stopSession,
+  stopSessionAndWait,
+  sessionStopTarget,
   stopAllSessions,
   claimSessionForBrowser,
   subscribeToCodexEvents,
@@ -322,6 +325,63 @@ describe('ACP session parity (cursor/devin)', () => {
     vi.clearAllMocks();
     vi.useRealTimers();
   });
+
+  it.skipIf(process.platform === 'win32').each(['wait', 'stop', 'timeout'] as const)(
+    'retains the process group for a handoff during another stop (%s)',
+    async (mode) => {
+      const proc = Object.assign(createFakeAcpProcess(), { pid: 42734 });
+      const { id } = await startAcpSession(proc);
+      const target = -proc.pid;
+      let alive = true;
+      const original = process.kill;
+      const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid !== target) return original(pid, signal);
+        if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        return true;
+      });
+      vi.useFakeTimers();
+      try {
+        if (mode === 'stop') stopSession(id);
+        const stopping = mode === 'stop' ? null : stopSessionAndWait(id);
+        // Simulate the provider parent exiting with a descendant in its group.
+        proc.emit('exit', 0, null);
+        expect(sessionStopTarget(id)).toBe(target);
+        if (mode === 'wait') {
+          let finished = false;
+          const handoff = stopSessionAndWait(id).then(() => {
+            finished = true;
+          });
+          await vi.advanceTimersByTimeAsync(100);
+          expect(finished).toBe(false);
+          alive = false;
+          await vi.advanceTimersByTimeAsync(50);
+          await Promise.all([stopping, handoff]);
+        } else {
+          if (mode === 'timeout') {
+            const rejected = expect(stopping).rejects.toThrow(
+              'provider-process-group-did-not-stop',
+            );
+            await vi.advanceTimersByTimeAsync(6_050);
+            await rejected;
+          }
+          expect(sessionStopTarget(id)).toBe(target);
+          probe.mockClear();
+          await expect(stopSessionAndWait(id)).rejects.toThrow(
+            'provider-process-group-did-not-stop',
+          );
+          expect(probe.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+          alive = false;
+        }
+        expect(sessionStopTarget(id)).toBeNull();
+        await expect(stopSessionAndWait(id)).resolves.toBeUndefined();
+      } finally {
+        alive = false;
+        await vi.advanceTimersByTimeAsync(100);
+        probe.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('reports truthful capabilities: ACP mid-turn sends queue, goals are unsupported', async () => {
     const proc = createFakeAcpProcess();

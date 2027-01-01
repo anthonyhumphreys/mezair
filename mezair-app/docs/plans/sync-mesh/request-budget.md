@@ -81,8 +81,9 @@ When the platform specifically reports the Free request limit, return a
 retryable 503 and a delay until midnight UTC, capped at 15 minutes to allow
 an earlier recovery. Desktop staggers refreshes, retains the session and
 never submits expired credentials. Lost replies without an explicit delay
-keep the short retry inside the rotation grace period. Local delegation
-stays available without looking up a fleet or cloud destination. Account
+keep their own short retry inside the rotation grace period, even after
+a series of explicit delays. Local delegation stays available without
+looking up a fleet or cloud destination. Account
 changes and vault transitions still discard old discovery results.
 
 ## Recovery and responsiveness
@@ -94,6 +95,8 @@ startup reads on every reconnect. Accept that spelling for attempts only,
 check the account and store the canonical ID. A subscription refusal
 must not tear down other subscriptions. After repeated short connections,
 keep the existing jittered backoff until the socket stays live for 30 seconds.
+A token rotation during backoff leaves the scheduled dial in place. It uses
+the latest token.
 
 The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free
@@ -115,7 +118,10 @@ and per-job limits still apply. Ignore positions already delivered for that
 stream. A completed history read has no subscription to renew. A transient
 failure gets up to three retries at 2, 8 and 32 seconds, respecting a longer
 server delay. Detaching the last listener cancels them. Empty archive pages
-can advance the cursor when they cover another attempt.
+can advance the cursor when they cover another attempt. Stop before the
+first unread archive segment even when newer hot rows are available.
+Consecutive stdout or stderr chunks share one frame with text offsets.
+The receiver can drop individual chunks it has already displayed.
 
 The existing hibernating socket negotiates `mesh.views-changed/1`. Its
 durable stream and revision cover device, job and handoff changes. A gap
@@ -148,16 +154,19 @@ unknown the source continues to reject turns. Only a confirmed pre-transfer
 cancellation or failure for the same session, enrollment and generation
 allows it to resume. The normal transfer path makes no extra requests.
 A completed transfer with a lost activation reply stays eligible for
-recovery until its chat appears. A definitive source or payload mismatch
+recovery until its chat appears or its ownership generation is superseded.
+A definitive source or payload mismatch
 parks that exact request and preserves the journal for diagnosis.
 
 Use the current credential on every handoff request after verifying the
 original session. Save the process group or child ID in the same transaction
-that closes the local message gate. A zero records an observed absence.
+that closes the local message gate. A move joins any stop in progress.
+A zero records an observed absence.
 An older uncheckpointed move with no saved ID stays closed if the journal
 or ownership write could be from this boot. Probe a detached process
-locally before another recovery read. Never send a termination signal to
-a saved ID. Persist rollback intent
+locally before another recovery read. A reboot can explain a reused ID only
+when both durable writes predate boot and no provider is registered.
+Never send a termination signal to a saved ID. Persist rollback intent
 with the checkpoint and clear it only on a valid acknowledgement. If
 disconnected, retry the failed transition from the last verified state. A competing
 ownership change stops cleanup. If the server reports a conflicting move
@@ -168,9 +177,10 @@ fences in-flight recovery and stops the timer before remote revocation.
 After an actual worker disconnect, schedule one shared roster check when
 the lease can have expired. A replacement socket within two seconds of a
 routine rotation skips this check. A failed rotation still triggers it.
-Active approvals retain their short fallback and expire on screen. Display a
-confirmed decision immediately and let the next job notice refresh the
-view. Check once after 400 ms if a live notice never arrives. Clients
+Active approvals retain their short fallback and expire on screen.
+Display a confirmed decision immediately and let the next job notice
+refresh the view. A delayed snapshot cannot reopen an acknowledged action
+in the expanded view. Check once after 400 ms if a live notice never arrives. Clients
 without live notices refresh immediately. In a Chromium fixture with a
 local Worker, 30 approvals in expanded Settings required 60 job lists and
 60 detail reads after loading, down from 90 of each. Each decision still

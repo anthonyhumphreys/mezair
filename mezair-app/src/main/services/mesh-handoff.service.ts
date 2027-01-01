@@ -19,6 +19,7 @@ import { uptime } from 'node:os';
 import { promisify } from 'node:util';
 
 import { getDb } from '../db/database.js';
+import { providerTargetExited } from './agent-process.js';
 import { UNKNOWN_TURN_FAILURE, UNREADABLE_TURN_FAILURE } from './mesh-attempt-result.js';
 import type { HandoffActivationOutcome } from '../../shared/sync-runtime.js';
 import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
@@ -272,15 +273,17 @@ async function stopHandoffSource(
   sessionId: string,
   savedTarget = NO_SOURCE_PROCESS,
 ): Promise<void> {
-  // stopSession removes the process from the active map before waiting for
-  // exit. Preserve its identity across a failed stop and a Desktop restart.
+  // Capture a concurrent stop too. The durable identity must survive
+  // a failed teardown or a Desktop restart.
   const target = sessionStopTarget(sessionId);
   if (target !== null && target !== savedTarget && !sourceStopConfirmed(savedTarget))
     throw new Error('provider-process-group-did-not-stop');
   if (target !== null && target !== savedTarget) {
     getDb()
-      .prepare('UPDATE mesh_handoff_journal SET source_stop_target = ? WHERE handoff_id = ?')
-      .run(target, handoffId);
+      .prepare(
+        'UPDATE mesh_handoff_journal SET source_stop_target = ?, updated_at = ? WHERE handoff_id = ?',
+      )
+      .run(target, new Date().toISOString(), handoffId);
   }
   try {
     interruptTurn(sessionId);
@@ -295,35 +298,28 @@ async function stopHandoffSource(
 }
 
 function sourceStopConfirmed(target: number): boolean {
-  if (target === NO_SOURCE_PROCESS) return true;
-  // Only probe a saved PID/group. Never signal a numeric ID that may have
-  // been recycled. A permission failure cannot prove the process is gone.
-  if (!Number.isSafeInteger(target) || Math.abs(target) <= 1) return false;
-  try {
-    process.kill(target, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
-  }
+  return target === NO_SOURCE_PROCESS || providerTargetExited(target);
 }
 
 function pendingSourceStopped(row: HandoffJournalRow): boolean {
   if (row.role !== 'source' || row.checkpointed) return true;
-  if (row.source_stop_target !== null) return sourceStopConfirmed(row.source_stop_target);
-  if (
+  const beforeBoot = Date.now() - (uptime() + 60) * 1000;
+  if (row.source_stop_target !== null) {
+    if (sourceStopConfirmed(row.source_stop_target)) return true;
+    if (!(Date.parse(row.updated_at) < beforeBoot) || sessionStopTarget(row.session_id) !== null)
+      return false;
+  } else if (
     !['target-prepared-without-execution', 'source-quiescing', CANCEL_PENDING].includes(row.state)
   )
     return true;
-  // An old Desktop could crash after relinquishing, before saving a PID.
-  // An empty registry after relaunch proves nothing. Only consider an old
-  // release recovered once both durable writes precede this system boot.
+  // Only a previous boot can explain away a recycled ID or an old
+  // relinquishment with no saved PID. Require both durable writes.
   const owner = getDb()
     .prepare(
       "SELECT updated_at FROM mesh_session_ownership WHERE session_id = ? AND state = 'relinquished'",
     )
     .get(row.session_id) as { updated_at: string } | undefined;
-  if (!owner) return true;
-  const beforeBoot = Date.now() - (uptime() + 60) * 1000;
+  if (!owner) return row.source_stop_target === null;
   return Date.parse(row.updated_at) < beforeBoot && Date.parse(owner.updated_at) < beforeBoot;
 }
 
@@ -1275,6 +1271,12 @@ async function initiateHandoffWithId(input: {
   return { ok: true, handoff: record };
 }
 
+// Completed moves can outlive a later move of the same session.
+const CURRENT_SOURCE_CHECKPOINT = `CASE WHEN json_valid(j.source_checkpoint_json) THEN
+  json_extract(j.source_checkpoint_json, '$.sourceGeneration') = o.generation AND
+  json_extract(j.source_checkpoint_json, '$.sessionId') = j.session_id
+  ELSE 0 END`;
+
 // A failed first turn leaves the target in charge until the user retries from the
 // checkpoint. Missing, malformed, superseded or cross-scope cards still need recovery.
 const ACTIVATION_OUTCOME = `(SELECT CASE
@@ -1289,10 +1291,7 @@ const ACTIVATION_OUTCOME = `(SELECT CASE
     AND c.target_enrollment_id = j.activation_target_enrollment_id
     AND o.owner_enrollment_id = ? AND o.state = 'relinquished'
     AND c.state IN ('failed', 'cancelled', 'completed')
-    AND CASE WHEN json_valid(j.source_checkpoint_json) THEN
-      json_extract(j.source_checkpoint_json, '$.sourceGeneration') = o.generation AND
-      json_extract(j.source_checkpoint_json, '$.sessionId') = j.session_id
-    ELSE 0 END
+    AND ${CURRENT_SOURCE_CHECKPOINT}
     AND CASE WHEN json_valid(c.record_json) THEN
       json_extract(c.record_json,'$.turns[0].jobId') = j.activation_job_id AND
       (json_extract(c.record_json,'$.jobId') = j.activation_job_id OR
@@ -1335,6 +1334,7 @@ const NEEDS_HANDOFF_RECOVERY = `(j.state NOT IN ('completed', 'cancelled', 'fail
     AND j.activation_auth_mode IS NOT NULL AND EXISTS (
       SELECT 1 FROM mesh_session_ownership o WHERE o.session_id = j.session_id
         AND o.owner_enrollment_id = ? AND o.state = 'relinquished'
+        AND ${CURRENT_SOURCE_CHECKPOINT}
     ) AND NOT EXISTS (
       SELECT 1 FROM remote_chats c WHERE c.handoff_id = j.handoff_id
         AND c.backend_id = j.backend_id AND c.account_id = j.account_id AND c.scope_epoch = j.scope_epoch
@@ -1420,7 +1420,7 @@ export async function reconcileHandoffsOnBoot(
     const attached =
       !stopped &&
       row.source_stop_target !== null &&
-      row.source_stop_target === sessionStopTarget(row.session_id);
+      row.source_stop_target === sessionStopTarget(row.session_id, 'attached');
     if (!stopped && !attached) continue;
     let remote: HandoffRecord;
     const empty = row.unstarted === 1 && ctx.scope && row.backend_id === ctx.scope.backendId;
@@ -1520,7 +1520,7 @@ export async function reconcileHandoffsOnBoot(
         remote.targetGeneration !== null ||
         !isLatestSourceMove(remote, ctx) ||
         readSessionOwnership(row.session_id)?.state !== 'relinquished' ||
-        sessionStopTarget(row.session_id) !== row.source_stop_target
+        sessionStopTarget(row.session_id, 'attached') !== row.source_stop_target
       )
         continue;
       try {

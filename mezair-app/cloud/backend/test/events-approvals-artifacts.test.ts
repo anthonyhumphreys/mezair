@@ -615,6 +615,58 @@ describe('durable event journal', () => {
     workerSocket.close(1000, 'done');
   });
 
+  it('does not return later hot rows before the ninth archive segment is read', async () => {
+    const f = fixture('ev-archive-pages');
+    const job = await runningJob(f);
+    // Each UTC day creates a separate archive. Only the ninth segment and
+    // today's hot row contain data for the observed attempt.
+    await runInDurableObject(
+      accountStub(f.accountId),
+      async (instance: AccountCoordinator, state) => {
+        const sql = state.storage.sql;
+        const now = Date.now();
+        sql.exec('DELETE FROM events WHERE job_id = ?', job.jobId);
+        for (let i = 1; i <= 10; i++) {
+          sql.exec(
+            `INSERT INTO events (job_id, event_seq, attempt_id, stream_id, sequence, kind, durable,
+                generation, payload, covers_through, created_at)
+           VALUES (?, ?, ?, 'stdout', ?, 'activity', 0, ?, ?, ?, ?)`,
+            job.jobId,
+            i,
+            i <= 8 ? '' : job.attemptId,
+            i,
+            job.fence,
+            JSON.stringify({
+              kind: 'stdout',
+              text: String(i),
+              byteLength: String(i).length,
+              truncated: false,
+            }),
+            i,
+            i === 10 ? now : now - (17 - i) * 86_400_000,
+          );
+        }
+        sql.exec('UPDATE job_event_meta SET next_event_seq = 11 WHERE job_id = ?', job.jobId);
+        for (let i = 0; i < 3; i++) await instance.alarm();
+        expect(
+          sql.exec("SELECT COUNT(*) AS count FROM event_archives WHERE state = 'active'").one()
+            .count,
+        ).toBe(9);
+      },
+    );
+    const first = await pullEvents(f.sourceAuth, job.attemptId);
+    expect(first).toMatchObject({ events: [], nextCursor: 8, hasMore: true });
+    const next = await pullEvents(f.sourceAuth, job.attemptId, first.nextCursor, 1);
+    expect(next.events.map((event) => event.cursor)).toEqual([9]);
+    expect(next).toMatchObject({ nextCursor: 9, hasMore: true });
+    const last = await pullEvents(f.sourceAuth, job.attemptId, next.nextCursor);
+    expect(last.events.map((event) => event.cursor)).toEqual([10]);
+    expect(last).toMatchObject({ nextCursor: 10, hasMore: false });
+    const all = await pullEvents(f.sourceAuth, job.jobId);
+    expect(all.events.map((event) => event.cursor)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(all).toMatchObject({ nextCursor: 8, hasMore: true });
+  });
+
   it('archives terminal history only after verification and reads it through event.pull', async () => {
     const f = fixture('ev-archive');
     const job = await runningJob(f);
@@ -1604,6 +1656,38 @@ describe('socket observation', () => {
       }
     },
   );
+
+  it('identifies each consecutive output chunk without claiming skipped positions', async () => {
+    const f = fixture('obs-positions');
+    const job = await runningJob(f);
+    const observer = await openSocket(f.sourceAuth);
+    const worker = await openSocket(f.workerAuth);
+    const frames = collectFrames(observer);
+    try {
+      send(observer, subscribeFrame('sub-1', job.attemptId));
+      await waitForFrame(frames, (fr) => (fr.type === 'activity' ? fr : null));
+      for (const [n, text] of [
+        [1, 'a🍵'],
+        [2, 'b'],
+        [3, 'c'],
+        [5, 'd'],
+      ] as const) {
+        send(worker, { ...activityFrame(job.attemptId, job.fence, n, text), chunkEnds: [111] });
+      }
+      await waitForFrame(frames, (fr) =>
+        fr['streamId'] === 'stdout' && fr['sequence'] === 5 ? fr : null,
+      );
+      const outputs = frames.filter((fr) => fr['streamId'] === 'stdout');
+      expect(outputs).toMatchObject([
+        { sequence: 3, chunkEnds: [3, 4], payload: { text: 'a🍵bc' } },
+        { sequence: 5, payload: { text: 'd' } },
+      ]);
+      expect(outputs[1]).not.toHaveProperty('chunkEnds');
+    } finally {
+      observer.close(1000, 'done');
+      worker.close(1000, 'done');
+    }
+  });
 
   it('keeps live and replayed output within the Desktop frame budget without losing the journal', async () => {
     const f = fixture('obs-frame-size');

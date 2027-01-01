@@ -428,7 +428,9 @@ let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let sessionRefreshInFlight: { generation: number; promise: Promise<void> } | null = null;
 let lastError: string | null = null;
 let sessionExpired = false;
-let refreshRetryMs = 0;
+// null means a routine refresh. Zero reserves an explicit service delay
+// without charging the next lost rotation reply a transport retry.
+let refreshRetryMs: number | null = null;
 let forcedRotation: { generation: number; at: number } | null = null;
 const sessionExpiryListeners = new Set<(expired: boolean) => void>();
 
@@ -5173,7 +5175,7 @@ export function onSessionExpiryChanged(listener: (expired: boolean) => void): ()
 }
 
 function setSessionExpired(expired: boolean): void {
-  refreshRetryMs = 0;
+  refreshRetryMs = null;
   if (sessionExpired === expired) return;
   sessionExpired = expired;
   if (!expired) lastError = null;
@@ -5217,7 +5219,7 @@ function runtimeAccessToken(): string | null {
 function scheduleSessionRefresh(): void {
   if (oneShot) return;
   clearSessionRefresh();
-  refreshRetryMs = 0;
+  refreshRetryMs = null;
   if (sessionExpired) return;
   const snapshot = auth?.getPublicSnapshot() ?? null;
   if (snapshot?.state !== 'signed-in' || snapshot.expiresAt === null) {
@@ -5245,7 +5247,7 @@ function runSessionRefresh(force = false): Promise<void> {
   const generation = runtimeGeneration;
   if (sessionRefreshInFlight?.generation === generation) return sessionRefreshInFlight.promise;
   // Poll, focus and socket events must not bypass a scheduled retry.
-  if (refreshRetryMs > 0 && refreshTimer !== null) return Promise.resolve();
+  if (refreshRetryMs !== null && refreshTimer !== null) return Promise.resolve();
   // A newly rotated credential can also be rejected by a misconfigured
   // backend. Bound the 401 -> refresh -> socket hello -> sync loop.
   if (
@@ -5282,7 +5284,7 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
     }
     if (snapshot.state === 'signed-in') {
       if (force) forcedRotation = { generation, at: Date.now() };
-      if (force || refreshRetryMs > 0) lastError = null;
+      if (force || refreshRetryMs !== null) lastError = null;
       setSessionExpired(false);
       scheduleSessionRefresh();
       // The socket authenticates at connect time; rotate it onto the new token.
@@ -5315,14 +5317,19 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
     // The socket can stay live (no fallback poll). Retry even then, starting
     // inside the broker's 30s replay grace if a rotation response was lost.
     clearSessionRefresh();
-    refreshRetryMs = Math.min(refreshRetryMs * 2 || REFRESH_MIN_DELAY_MS, 60_000);
-    // Respect a service throttle without trusting an unbounded timer from
-    // a custom backend. Stagger clients after a shared quota reset.
+    // A throttle did not rotate the credential. Give the first ambiguous
+    // response after it the same short replay window as a new request.
     const delay = error instanceof BackendRpcError ? error.retryAfterMs : undefined;
-    const wait =
-      delay && delay > 0
-        ? Math.max(refreshRetryMs, Math.min(delay, 15 * 60_000)) + Math.floor(Math.random() * 5_000)
-        : refreshRetryMs;
+    let wait: number;
+    if (delay && delay > 0) {
+      refreshRetryMs = 0;
+      wait =
+        Math.max(REFRESH_MIN_DELAY_MS, Math.min(delay, 15 * 60_000)) +
+        Math.floor(Math.random() * 5_000);
+    } else {
+      refreshRetryMs = Math.min(refreshRetryMs ? refreshRetryMs * 2 : REFRESH_MIN_DELAY_MS, 60_000);
+      wait = refreshRetryMs;
+    }
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       if (generation === runtimeGeneration) void runSessionRefresh(force);
@@ -6124,7 +6131,7 @@ function armFallbackPoll(): void {
   pollTimer = setTimeout(() => {
     pollTimer = null;
     if (!isSyncEnabled()) return;
-    connectLiveChannel();
+    if (reconnectTimer === null) connectLiveChannel();
     void requestSync()
       .catch(() => {
         // lastError is recorded inside requestSync.
@@ -6207,6 +6214,8 @@ function connectLiveChannel(): void {
   const paths = resolveBackendPaths(backend.baseUrl, backend.descriptor, {
     allowLoopbackHttp: shouldAllowLoopbackHttp(backend.baseUrl),
   });
+  // An explicit resume or re-enable supersedes a pending reconnect.
+  clearLiveReconnect();
   const generation = runtimeGeneration;
   liveState = 'connecting';
   let socket: BackendSocket;
@@ -6351,17 +6360,24 @@ function scheduleLiveReconnect(generation: number): void {
 /** Re-auth the socket after a credential rotation. */
 function reconnectLiveChannel(): void {
   const socket = liveSocket;
+  // The pending dial reads the current token when it fires. There is no
+  // live session to rotate and no reason to bypass its backoff.
+  if (socket === null && reconnectTimer !== null) return;
   retireLiveSocket();
   meshViews.rotating();
   socket?.close(1000, 'credential rotation');
   connectLiveChannel();
 }
 
-function teardownLiveChannel(): void {
+function clearLiveReconnect(): void {
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
+}
+
+function teardownLiveChannel(): void {
+  clearLiveReconnect();
   reconnectAttempt = 0;
   const socket = liveSocket;
   retireLiveSocket();

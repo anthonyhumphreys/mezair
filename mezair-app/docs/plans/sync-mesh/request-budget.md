@@ -98,6 +98,15 @@ keep the existing jittered backoff until the socket stays live for 30 seconds.
 A token rotation during backoff leaves the scheduled dial in place. It uses
 the latest token.
 
+Wake and credential unlock share the replacement channel's catch-up.
+If the channel stays silent for 400 ms, begin offline recovery. During a
+brief replacement, a late hello with the same Mesh revision can reuse
+that work. Check the Sync cursor with one snapshot metadata request
+because a Mesh revision does not cover synced records. A changed cursor
+or failed check still runs the normal cycle. After two seconds, a scope
+change or a different revision, take a fresh snapshot. Ordinary rotations
+add no probe.
+
 The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free
 attempt page can also advance over job-only rows in its snapshot. Keep the

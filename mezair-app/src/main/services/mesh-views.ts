@@ -17,6 +17,7 @@ interface ViewEntry {
 /** Coordinates display reads only. Decisions, dispatch and leases always use live authority. */
 export class MeshViews {
   private cursor?: MeshViewCursor;
+  private disconnectedCursor?: MeshViewCursor;
   private rotation?: ReturnType<typeof setTimeout>;
   private generation = 0;
   private leaseRecheck?: ReturnType<typeof setTimeout>;
@@ -42,16 +43,22 @@ export class MeshViews {
     this.rotation.unref?.();
   }
 
-  connected(cursor?: MeshViewCursor): boolean {
+  connected(cursor?: MeshViewCursor, caughtUpOffline = false): boolean {
+    // A reconnect normally requires a fresh read. The exception is a
+    // replacement whose offline fallback already woke every display.
+    const previous = this.cursor ?? (caughtUpOffline ? this.disconnectedCursor : undefined);
+    const wasLive = this.live;
     const unchanged =
-      this.rotation !== undefined &&
+      (this.rotation !== undefined || caughtUpOffline) &&
       cursor !== undefined &&
-      cursor.streamId === this.cursor?.streamId &&
-      cursor.revision === this.cursor.revision;
+      cursor.streamId === previous?.streamId &&
+      cursor.revision === previous.revision;
+    this.disconnectedCursor = undefined;
     clearTimeout(this.rotation);
     this.rotation = undefined;
     this.cursor = cursor;
     if (!unchanged) this.invalidate(MESH_VIEW_AREAS);
+    else if (!wasLive) this.invalidate([]);
     return unchanged;
   }
 
@@ -59,6 +66,7 @@ export class MeshViews {
     clearTimeout(this.rotation);
     this.rotation = undefined;
     if (!this.cursor) return;
+    this.disconnectedCursor = this.cursor;
     this.cursor = undefined;
     this.invalidate([]);
   }
@@ -71,6 +79,7 @@ export class MeshViews {
   }
 
   clearPresentation(reason?: 'session-expired'): void {
+    this.disconnectedCursor = undefined;
     clearTimeout(this.rotation);
     this.rotation = undefined;
     clearTimeout(this.leaseRecheck);

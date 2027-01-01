@@ -57,6 +57,7 @@ import type {
   JobSummary,
 } from '../../../cloud/contract/jobs.js';
 import type { ActivityFrame } from '../../../cloud/contract/socket.js';
+import type { SyncSnapshotGetResult } from '../../../cloud/contract/sync.js';
 import {
   HANDOFF_PAGE_SIZE,
   HANDOFF_TRANSITIONS,
@@ -457,6 +458,15 @@ let liveSince: number | null = null;
 // A replacement channel normally takes the catch-up pass on hello. Bound
 // the wait for a slow or unavailable socket without another polling loop.
 let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+// Covers just this dial (or the already scheduled dial). A failed read,
+// lock, different view revision or replacement socket cannot inherit it.
+interface ResumePass {
+  socket: BackendSocket | null;
+  storageGeneration: number;
+  startedAt: number;
+  completed: Promise<boolean>;
+}
+let offlineResume: ResumePass | null = null;
 let createSocketOverride: WebSocketFactory | undefined;
 /**
  * Development fixture gate. `spikeEnroll` exists only for tests and
@@ -519,6 +529,7 @@ function advanceRuntimeGeneration(reason?: 'session-expired' | 'sync-toggle'): n
   expiredSessionGeneration = reason === 'session-expired' ? runtimeGeneration : null;
   runtimeGeneration += 1;
   clearResumeTimer();
+  offlineResume = null;
   afterRefresh.clear();
   if (reason !== 'sync-toggle') refreshGeneration = runtimeGeneration;
   stopHandoffRecovery();
@@ -2452,21 +2463,35 @@ function resumeEnabledSyncRuntime(networkChanged = false, joinHello = false): Pr
   if (networkChanged) meshNetworkMonitor?.stop();
   startMeshNetworkMonitoring();
   if (networkChanged) refreshMeshNetwork(false);
-  connectLiveChannel();
+  // A rotation never spends the next scheduled reconnect early.
+  const awaitingDial = joinHello && reconnectTimer !== null;
+  if (!awaitingDial) connectLiveChannel();
   armFallbackPoll();
   armDashboardCommandPump();
   if (resumeTimer !== null) return Promise.resolve();
-  if (joinHello && liveState === 'connecting') {
+  if (joinHello && (awaitingDial || liveState === 'connecting')) {
     resumeTimer = setTimeout(() => {
       resumeTimer = null;
       if (!isSyncEnabled() || sessionExpired || syncCredentialIssue() || deferForRefresh('resume'))
         return;
-      void catchUpResumedRuntime();
+      const generation = runtimeGeneration;
+      const storageGeneration = credentialStorageGeneration;
+      const socket = liveSocket;
+      const completed = catchUpResumedRuntime().then(
+        () => true,
+        () => false,
+      );
+      if (
+        generation === runtimeGeneration &&
+        socket === liveSocket &&
+        (socket !== null || reconnectTimer !== null)
+      )
+        offlineResume = { socket, storageGeneration, startedAt: performance.now(), completed };
     }, 400);
     resumeTimer.unref?.();
     return Promise.resolve();
   }
-  return catchUpResumedRuntime();
+  return catchUpResumedRuntime().catch(() => undefined);
 }
 
 function clearResumeTimer(): boolean {
@@ -2486,7 +2511,31 @@ function catchUpResumedRuntime(): Promise<void> {
   void reconcileHandoffsWhenReady().catch((error: unknown) => {
     console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
   });
-  return requestSync().catch(() => undefined);
+  return requestSync();
+}
+
+/** Mesh revisions do not cover synced data. Only for a late, matching hello,
+ * check the durable cursor instead of repeating every trust and job read.
+ * A different cursor or failed check still runs the ordinary fenced cycle. */
+async function reconcileLateHello(generation: number, pass: ResumePass): Promise<void> {
+  const current = () =>
+    liveSocket === pass.socket &&
+    runtimeGeneration === generation &&
+    credentialStorageGeneration === pass.storageGeneration &&
+    isSyncEnabled() &&
+    !syncCredentialIssue();
+  if ((await pass.completed) && current()) {
+    const scope = currentScope();
+    const state = scope && getSyncState(scope);
+    if (scope && state?.cursor != null && !state.resetRequired) {
+      const snapshot = await accountRpc<SyncSnapshotGetResult>('sync.snapshot.get', {}).catch(
+        () => null,
+      );
+      if (snapshot?.datasetEpoch === scope.datasetEpoch && snapshot.currentCursor === state.cursor)
+        return;
+    }
+  }
+  if (current()) await requestSync();
 }
 
 function syncCredentialIssue(): SyncRuntimeStatus['credentialIssue'] {
@@ -6400,6 +6449,7 @@ function connectLiveChannel(): void {
     return;
   }
   liveSocket = socket;
+  if (offlineResume?.socket === null) offlineResume.socket = socket;
   liveSocketGeneration = generation;
   liveSince = null;
   socket.onFrame((frame) => {
@@ -6410,7 +6460,16 @@ function connectLiveChannel(): void {
       case 'hello': {
         liveState = 'live';
         liveSince ??= Date.now();
-        const unchanged = meshViews.connected(frame.meshViews);
+        // Limit reuse to the brief reauthentication window. A long outage
+        // still deserves a complete read even if a server coalesced hints.
+        const fallback =
+          offlineResume?.socket === socket &&
+          offlineResume.storageGeneration === credentialStorageGeneration &&
+          performance.now() - offlineResume.startedAt < 2_000
+            ? offlineResume
+            : null;
+        offlineResume = null;
+        const unchanged = meshViews.connected(frame.meshViews, fallback !== null);
         armFallbackPoll();
         if (isExecutionWorker()) {
           meshWorkerOnSyncReady();
@@ -6418,6 +6477,14 @@ function connectLiveChannel(): void {
           break;
         }
         const resumed = clearResumeTimer();
+        if (unchanged && fallback !== null) {
+          // Observers still need the new socket, even when the views are current.
+          meshNetworkMonitor?.sampleNow();
+          meshObserverOnLive();
+          maybeRefreshHostedEntitlement();
+          void reconcileLateHello(generation, fallback).catch(() => undefined);
+          break;
+        }
         if (resumed && unchanged) meshViews.invalidate(['devices', 'jobs', 'handoffs']);
         if (resumed || !unchanged || meshHostPool?.hasActiveDemand()) meshHostPool?.start();
         startMeshNetworkMonitoring();
@@ -6493,6 +6560,7 @@ function connectLiveChannel(): void {
 }
 
 function retireLiveSocket(): void {
+  offlineResume = null;
   // A hello immediately followed by a close must not repeat the entire
   // account catch-up every second. Rotation retires a healthy socket too.
   if (liveSince !== null && Date.now() - liveSince >= RECONNECT_MAX_MS) reconnectAttempt = 0;

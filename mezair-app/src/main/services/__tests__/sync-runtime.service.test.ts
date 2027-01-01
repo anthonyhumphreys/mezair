@@ -210,6 +210,7 @@ beforeEach(() => {
      DELETE FROM sync_backends; DELETE FROM sync_entitlement;
      DELETE FROM sync_keyring; DELETE FROM sync_device_keys; DELETE FROM sync_pairing;
      DELETE FROM sync_keyring_deliveries; DELETE FROM sync_recovery_secrets;
+     DELETE FROM remote_chats;
      DELETE FROM sync_device_trust; DELETE FROM mesh_handoff_journal; DELETE FROM mesh_session_ownership;
      DELETE FROM sync_key_bootstrap_eligibility; DELETE FROM sync_keyring_rotations;
      DELETE FROM sync_revocation_rotations; DELETE FROM sync_keyring_pending_wraps;`,
@@ -835,6 +836,12 @@ describe('device security runtime integration', () => {
   it.each([
     'wake first',
     'wake first with unlock',
+    'wake first late hello unlock',
+    'wake first late revision unlock',
+    'wake first late gap unlock',
+    'wake first late sync unlock',
+    'wake first late alert unlock',
+    'wake first late failure unlock',
     'pending reconnect',
     'ready IPC',
     'ready without hello',
@@ -851,9 +858,23 @@ describe('device security runtime integration', () => {
       const { backend, enrollmentId } = await enrollEstablishedDevice({
         createSocket: factory.createSocket,
         refreshReply: reply.promise,
-        meshRead: (op) => (op === 'job.list' ? { jobs: [] } : undefined),
+        meshRead: (op) => {
+          if (op === 'job.list') return { jobs: [] };
+          if (op === 'sync.snapshot.get' && event.includes('failure'))
+            throw new Error('lost cursor response');
+          if (op === 'sync.snapshot.get' && event === 'wake first late sync unlock')
+            return {
+              currentCursor: '1',
+              datasetEpoch: SPIKE_DATASET_EPOCH,
+              keyVersion: 0,
+              recoveryFloor: 0,
+              manifest: null,
+              previousManifest: null,
+            };
+          return undefined;
+        },
       });
-      const hello = () =>
+      const hello = (revision = 1) =>
         factory.sockets.at(-1)!.emit(
           'message',
           JSON.stringify({
@@ -861,7 +882,7 @@ describe('device security runtime integration', () => {
             version: 1,
             id: 'h',
             enrollmentId,
-            meshViews: { streamId: 'steady', revision: 1 },
+            meshViews: { streamId: 'steady', revision },
           }),
         );
       hello();
@@ -895,15 +916,54 @@ describe('device security runtime integration', () => {
       }
       await vi.advanceTimersByTimeAsync(1);
       reply.resolve();
-      await vi.advanceTimersByTimeAsync(100);
-      if (event !== 'ready without hello') hello();
+      const late = event.includes('late');
+      const gap = event.includes('gap');
+      const changed = event.includes('revision');
+      await vi.advanceTimersByTimeAsync(gap ? 3_000 : late ? 600 : 100);
+      if (event === 'pending reconnect') {
+        expect(factory.sockets).toHaveLength(dials);
+        await vi.advanceTimersByTimeAsync(643);
+        expect(factory.sockets).toHaveLength(dials);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(factory.sockets).toHaveLength(dials + 1);
+      }
+      if (event !== 'ready without hello') hello(changed ? 2 : 1);
+      if ((late && !changed && !gap) || event === 'pending reconnect')
+        await vi.waitFor(() =>
+          expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(1),
+        );
+      if (event.includes('alert')) {
+        await vi.advanceTimersByTimeAsync(10);
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'sync.invalidate',
+            id: 'update',
+            version: 1,
+            epoch: SPIKE_DATASET_EPOCH,
+            watermark: 2,
+          }),
+        );
+      }
       await vi.advanceTimersByTimeAsync(950);
       expect(errors).toEqual([]);
       expect(factory.sockets).toHaveLength(dials + 1);
-      expect(backend.calls.filter((c) => c.operation === 'job.list')).toHaveLength(ready ? 1 : 0);
-      expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(1);
-      expect(backend.calls.filter((c) => c.operation === 'security.get')).toHaveLength(1);
-      expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(1);
+      const passes =
+        changed ||
+        gap ||
+        event.includes('sync') ||
+        event.includes('alert') ||
+        event.includes('failure')
+          ? 2
+          : 1;
+      expect(backend.calls.filter((c) => c.operation === 'job.list')).toHaveLength(
+        ready ? (changed || gap ? 2 : 1) : 0,
+      );
+      expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(passes);
+      expect(backend.calls.filter((c) => c.operation === 'security.get')).toHaveLength(passes);
+      expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(
+        changed || gap ? 2 : 1,
+      );
     } finally {
       reply.resolve();
       unsubscribe?.();

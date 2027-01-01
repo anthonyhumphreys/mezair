@@ -85,6 +85,25 @@ describe('Mesh view coordinator', () => {
     }
   });
 
+  it('reuses a matching disconnected revision only for the same offline catch-up', () => {
+    const views = new MeshViews();
+    const notify = vi.fn();
+    views.subscribe(notify);
+    const cursor = { streamId: 'same', revision: 4 };
+    views.connected(cursor);
+    views.disconnected();
+    expect(views.connected(cursor, true)).toBe(true);
+    expect(notify).toHaveBeenLastCalledWith({ live: true, areas: [] });
+    views.disconnected();
+    expect(views.connected({ ...cursor, revision: 5 }, true)).toBe(false);
+    views.disconnected();
+    views.reset();
+    expect(views.connected({ ...cursor, revision: 5 }, true)).toBe(false);
+    views.disconnected();
+    views.clearPresentation();
+    expect(views.connected({ ...cursor, revision: 5 }, true)).toBe(false);
+  });
+
   it('honors replacement gaps, timeouts, a legacy reply, and a subsequent real reconnect', () => {
     vi.useFakeTimers();
     try {

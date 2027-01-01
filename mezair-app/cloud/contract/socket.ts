@@ -23,6 +23,8 @@ export interface MeshViewCursor {
   revision: number;
   /** A worker lost its transport. Recheck once after its lease can expire. */
   workerDisconnected?: true;
+  /** Server lease deadline in ms. Orders coalesced hints and never grants authority. */
+  disconnectedLeaseUntil?: number;
 }
 
 export interface MeshViewsChangedFrame extends MeshViewCursor {

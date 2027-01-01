@@ -114,7 +114,10 @@ matching hello retries that check without rereading unrelated views.
 A server delay on a queue read or claim defers the retry until it is due.
 A new session, storage lock or worker opt-out cancels that attempt. The
 hello also carries a pending disconnect hint so the joining viewer can
-check worker availability after the lease expires.
+check worker availability after the lease expires. Only a later reported
+lease deadline can extend the check. The deadline orders display hints
+and has no bearing on worker authority. A delayed queue read checks the
+session and storage again before claiming work.
 
 The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free

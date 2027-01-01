@@ -219,13 +219,20 @@ describe('Mesh presentation reads', () => {
       const changed = nextFrameOfType(viewer.socket, 'mesh.views-changed');
       const replacement = await open(spikeBearer(f.accountId, f.workerEnrollmentId + '-peer'));
       try {
-        expect(await changed).toMatchObject({
+        const hint = await changed;
+        expect(hint).toMatchObject({
           revision: 1,
           areas: ['jobs', 'devices'],
           workerDisconnected: true,
+          disconnectedLeaseUntil: expect.any(Number),
         });
+        expect(hint.disconnectedLeaseUntil).toBeGreaterThan(Date.now());
         expect(replacement.hello).toMatchObject({
-          meshViews: { revision: 1, workerDisconnected: true },
+          meshViews: {
+            revision: 1,
+            workerDisconnected: true,
+            disconnectedLeaseUntil: hint.disconnectedLeaseUntil,
+          },
         });
       } finally {
         replacement.socket.close();

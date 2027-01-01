@@ -158,6 +158,38 @@ describe('Mesh view coordinator', () => {
     expect(load).toHaveBeenCalledTimes(3);
   });
 
+  it('covers a later worker expiry on hello without extending it for unrelated revisions', () => {
+    vi.useFakeTimers();
+    try {
+      const views = new MeshViews();
+      const seen = vi.fn();
+      views.subscribe(seen);
+      const first = {
+        streamId: 'account',
+        revision: 1,
+        workerDisconnected: true as const,
+        disconnectedLeaseUntil: Date.now() + WORKER_LEASE_MS,
+      };
+      views.connected(first);
+      vi.advanceTimersByTime(WORKER_LEASE_MS - 1);
+      const next = { ...first, revision: 2, disconnectedLeaseUntil: Date.now() + WORKER_LEASE_MS };
+      views.rotating();
+      views.connected(next);
+      seen.mockClear();
+      vi.advanceTimersByTime(WORKER_LEASE_MS - 1);
+      expect(seen).not.toHaveBeenCalled();
+      views.rotating();
+      const otherRevision = { ...next, revision: 3 };
+      views.connected(otherRevision);
+      seen.mockClear();
+      vi.advanceTimersByTime(1);
+      expect(seen).toHaveBeenCalledExactlyOnceWith({ areas: ['devices'], live: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rechecks a disconnect included in the replacement hello once without postponement', () => {
     vi.useFakeTimers();
     try {

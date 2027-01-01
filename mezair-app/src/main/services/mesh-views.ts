@@ -20,7 +20,7 @@ export class MeshViews {
   private disconnectedCursor?: MeshViewCursor;
   private rotation?: ReturnType<typeof setTimeout>;
   private generation = 0;
-  private leaseRecheck?: ReturnType<typeof setTimeout>;
+  private leaseRecheck?: { timer: ReturnType<typeof setTimeout>; hint: MeshViewCursor };
   private readonly entries = new Map<string, ViewEntry>();
   // Only a monotonic deadline survives a throttled read. No failure payload or credentials.
   private readonly retryAt = new Map<string, number>();
@@ -57,7 +57,7 @@ export class MeshViews {
     clearTimeout(this.rotation);
     this.rotation = undefined;
     this.cursor = cursor;
-    if (cursor?.workerDisconnected === true && !this.leaseRecheck) this.recheckAfterLease();
+    if (cursor?.workerDisconnected === true) this.recheckAfterLease(cursor);
     if (!unchanged) this.invalidate(MESH_VIEW_AREAS);
     else if (!wasLive) this.invalidate([]);
     return unchanged;
@@ -83,7 +83,7 @@ export class MeshViews {
     this.disconnectedCursor = undefined;
     clearTimeout(this.rotation);
     this.rotation = undefined;
-    clearTimeout(this.leaseRecheck);
+    clearTimeout(this.leaseRecheck?.timer);
     this.leaseRecheck = undefined;
     this.generation++;
     this.entries.clear();
@@ -97,13 +97,23 @@ export class MeshViews {
       });
   }
 
-  private recheckAfterLease(): void {
-    clearTimeout(this.leaseRecheck);
-    this.leaseRecheck = setTimeout(() => {
+  private recheckAfterLease(hint: MeshViewCursor): void {
+    const previous = this.leaseRecheck?.hint;
+    if (previous?.streamId === hint.streamId) {
+      // Compare server deadlines with each other, never with the desktop
+      // clock. A repeated hello or unrelated revision cannot postpone expiry.
+      const next = hint.disconnectedLeaseUntil;
+      const prior = previous.disconnectedLeaseUntil;
+      if (previous.revision >= hint.revision) return;
+      if (typeof next === 'number' && typeof prior === 'number' && next <= prior) return;
+    }
+    clearTimeout(this.leaseRecheck?.timer);
+    const timer = setTimeout(() => {
       this.leaseRecheck = undefined;
       this.invalidate(['devices']);
     }, WORKER_LEASE_MS);
-    this.leaseRecheck.unref?.();
+    timer.unref?.();
+    this.leaseRecheck = { timer, hint };
   }
 
   changed(frame: MeshViewsChangedFrame): void {
@@ -112,7 +122,7 @@ export class MeshViews {
     const sameStream = previous.streamId === frame.streamId;
     if (sameStream && previous.revision >= frame.revision) return;
     this.cursor = { streamId: frame.streamId, revision: frame.revision };
-    if (frame.workerDisconnected === true) this.recheckAfterLease();
+    if (frame.workerDisconnected === true) this.recheckAfterLease(frame);
     this.invalidate(
       sameStream && previous.revision + 1 === frame.revision ? frame.areas : MESH_VIEW_AREAS,
     );

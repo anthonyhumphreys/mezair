@@ -2261,6 +2261,7 @@ export class AccountCoordinator extends DurableObject<Env> {
               ...this.meshViewCursor(),
               ...(this.disconnectedLeaseUntil > Date.now() && {
                 workerDisconnected: true as const,
+                disconnectedLeaseUntil: this.disconnectedLeaseUntil,
               }),
             },
           }
@@ -4709,7 +4710,10 @@ export class AccountCoordinator extends DurableObject<Env> {
       id: crypto.randomUUID(),
       ...cursor,
       areas: [...this.changedViews],
-      ...(this.workerDisconnected ? { workerDisconnected: true } : {}),
+      ...(this.workerDisconnected && {
+        workerDisconnected: true,
+        disconnectedLeaseUntil: this.disconnectedLeaseUntil,
+      }),
     };
     this.workerDisconnected = false;
     this.changedViews.clear();

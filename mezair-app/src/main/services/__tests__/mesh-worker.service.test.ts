@@ -627,6 +627,102 @@ describe('mesh worker opt-in', () => {
     });
   });
 
+  it.each(['storage', 'session', 'failed list', 'between claims', 'failed claim'])(
+    'fences deferred worker queue results across %s changes',
+    async (change) => {
+      vi.useFakeTimers();
+      const original = { ...CTX, generation: 5, storageGeneration: 2 };
+      configureMeshWorkerContext(() => original);
+      const held = Promise.withResolvers<void>();
+      let reads = 0;
+      let claims = 0;
+      const blocked = () =>
+        new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 60_000 });
+      const holdClaim = change === 'between claims' || change === 'failed claim';
+      rpcHandler = async (op) => {
+        if (op === 'worker.connect')
+          return {
+            workerIncarnation: 'inc-1',
+            leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+          };
+        if (op === 'job.list') {
+          reads++;
+          if (reads === 1) throw blocked();
+          if (reads === 2 && !holdClaim) {
+            await held.promise;
+            if (change === 'failed list') throw blocked();
+          }
+          return { jobs: [makeJob('a'), makeJob('b')] };
+        }
+        if (op === 'job.claim') {
+          claims++;
+          if (holdClaim && claims === 1) {
+            await held.promise;
+            if (change === 'failed claim') throw blocked();
+          }
+          throw new BackendRpcError({ code: 'conflict', retryable: false });
+        }
+        return {};
+      };
+      try {
+        await setMeshWorkerEnabled(true);
+        await meshWorkerOnSyncReady();
+        await meshWorkerOnSyncReady();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(reads).toBe(2);
+        expect(claims).toBe(holdClaim ? 1 : 0);
+        configureMeshWorkerContext(() => null);
+        configureMeshWorkerContext(() => ({
+          ...original,
+          generation: change === 'session' ? 6 : 5,
+          storageGeneration: change === 'session' ? 2 : 3,
+        }));
+        held.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(claims).toBe(holdClaim ? 1 : 0);
+        // A stale throttle cannot hold the new session's own read.
+        await meshWorkerOnSyncReady();
+        expect(reads).toBe(3);
+        expect(claims).toBe(holdClaim ? 3 : 2);
+      } finally {
+        held.resolve();
+        resetMeshWorkerForTests();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('schedules one server delay first received on the replacement queue read', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    rpcHandler = (op) => {
+      if (op === 'worker.connect')
+        return {
+          workerIncarnation: 'inc-1',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
+      if (op === 'job.list') {
+        if (++reads === 1) throw new Error('offline');
+        throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 60_000 });
+      }
+      return {};
+    };
+    try {
+      await setMeshWorkerEnabled(true);
+      expect(await meshWorkerOnSyncReady()).toBe(false);
+      await meshWorkerOnSyncReady();
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(3);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(reads).toBe(3);
+    } finally {
+      resetMeshWorkerForTests();
+      vi.useRealTimers();
+    }
+  });
+
   it('catches up queued jobs on socket reconnect without repeating acknowledged metadata', async () => {
     const id = 'metadata-reconnect';
     db.prepare(

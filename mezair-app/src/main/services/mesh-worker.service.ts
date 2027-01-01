@@ -314,8 +314,10 @@ function workerRegistrationScope(context: MeshWorkerContext): string {
   ]);
 }
 
-function isCurrentRegistration(registration: WorkerRegistration): boolean {
-  const context = workerContext();
+function isCurrentRegistration(
+  registration: WorkerRegistration,
+  context = workerContext(),
+): boolean {
   return (
     registration === workerRegistration &&
     context !== null &&
@@ -848,55 +850,83 @@ async function refreshWorkerRegistration(
 export function meshWorkerOnSyncReady(): Promise<boolean> {
   if (!isMeshWorkerEnabled()) return Promise.resolve(true);
   for (const attemptId of activityAppendQueues.keys()) void flushActivityAppend(attemptId);
-  const swept = connectWorker()
+  armHeartbeat();
+  const initial = workerContext();
+  if (initial === null) return Promise.resolve(false);
+  const { generation, storageGeneration } = initial;
+  return connectWorker()
     .then(async (registration) => {
-      if (registration === null) return false;
+      if (!registration || !queueSessionCurrent(registration, generation, storageGeneration))
+        return false;
       void publishReplicas().catch(() => undefined);
       const covered = await sweepClaimableJobs(registration);
-      if (!isCurrentRegistration(registration)) return false;
+      if (!queueSessionCurrent(registration, generation, storageGeneration)) return false;
       // Reclaim expired environments independently of the queue read.
       const scope = provisionerScope();
       if (scope !== null) void reapExpiredEnvironments(scope).catch(() => undefined);
       return covered;
     })
     .catch(() => false);
-  armHeartbeat();
-  return swept;
 }
 
-/**
- * Durable catch-up for missed `job.available` frames: on connect, claim any
- * queued job already targeted at this enrollment. The socket accelerates;
- * this read is the recovery path.
- */
-async function sweepClaimableJobs(registration: WorkerRegistration): Promise<boolean> {
-  const ctx = workerContext();
-  if (ctx === null || registration.incarnation === null || !isCurrentRegistration(registration)) {
-    return false;
-  }
-  // If another ready event asks for a retry, honour the server's
-  // deadline. A delayed attempt is one shot, never a polling loop.
+function queueSessionCurrent(
+  registration: WorkerRegistration,
+  generation: number | undefined,
+  storageGeneration: number | undefined,
+): boolean {
+  const live = workerContext();
+  return (
+    live !== null &&
+    live.generation === generation &&
+    live.storageGeneration === storageGeneration &&
+    isCurrentRegistration(registration, live)
+  );
+}
+
+function deferQueueSweep(registration: WorkerRegistration, ctx: MeshWorkerContext): boolean {
   clearTimeout(registration.queueRetryTimer);
   const wait = (registration.queueRetryAt ?? 0) - performance.now();
-  if (wait > 0) {
-    const { generation, storageGeneration } = ctx;
-    registration.queueRetryTimer = setTimeout(
-      () => {
-        const current = workerContext();
-        if (
-          current !== null &&
-          current.generation === generation &&
-          current.storageGeneration === storageGeneration &&
-          isCurrentRegistration(registration)
-        )
-          void sweepClaimableJobs(registration).catch(() => undefined);
-      },
-      Math.min(2_147_483_647, Math.ceil(wait)),
-    );
-    registration.queueRetryTimer.unref?.();
-    return true;
-  }
+  if (wait <= 0) return false;
+  const { generation, storageGeneration } = ctx;
+  registration.queueRetryTimer = setTimeout(
+    () => {
+      if (queueSessionCurrent(registration, generation, storageGeneration))
+        void sweepClaimableJobs(registration, true).catch(() => undefined);
+    },
+    Math.min(2_147_483_647, Math.ceil(wait)),
+  );
+  registration.queueRetryTimer.unref?.();
+  return true;
+}
+
+/** A retry re-reads the queue. Only the coordinator can grant a claim. */
+async function sweepClaimableJobs(
+  registration: WorkerRegistration,
+  delayed = false,
+): Promise<boolean> {
+  const ctx = workerContext();
+  if (
+    ctx === null ||
+    registration.incarnation === null ||
+    !isCurrentRegistration(registration, ctx)
+  )
+    return false;
+  if (deferQueueSweep(registration, ctx)) return true;
   registration.queueRetryAt = undefined;
+  const current = () => queueSessionCurrent(registration, ctx.generation, ctx.storageGeneration);
+  const failed = (error: unknown) => {
+    if (!current()) return false;
+    if (!(error instanceof BackendRpcError)) return false;
+    if (!error.retryable) return true;
+    if (!error.retryAfterMs || error.retryAfterMs <= 0) return false;
+    registration.queueRetryAt = Math.max(
+      registration.queueRetryAt ?? 0,
+      performance.now() + error.retryAfterMs,
+    );
+    // Honour a delay on either ready pass. A delayed read can record a
+    // later deadline for the next event but cannot start a polling loop.
+    return !delayed && deferQueueSweep(registration, ctx);
+  };
   let result: JobListResult;
   try {
     result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', {
@@ -904,37 +934,22 @@ async function sweepClaimableJobs(registration: WorkerRegistration): Promise<boo
       limit: 20,
     });
   } catch (error) {
-    if (error instanceof BackendRpcError && !error.retryable) return true;
-    rememberQueueDelay(registration, error);
-    return false;
+    return failed(error);
   }
+  if (!current()) return false;
   let covered = true;
   for (const job of result.jobs) {
     if (job.targetEnrollmentId !== ctx.enrollmentId) continue;
-    if (
-      !isCurrentRegistration(registration) ||
-      activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS
-    ) {
-      return false;
-    }
+    if (!current() || activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS) return false;
     try {
       await handleJobAvailable(job.id);
     } catch (error) {
+      if (failed(error)) return true;
+      if (!current() || registration.queueRetryAt !== undefined) return false;
       covered = false;
-      rememberQueueDelay(registration, error);
-      if (registration.queueRetryAt !== undefined) break;
     }
   }
   return covered;
-}
-
-function rememberQueueDelay(registration: WorkerRegistration, error: unknown): void {
-  if (error instanceof BackendRpcError && error.retryAfterMs && error.retryAfterMs > 0) {
-    registration.queueRetryAt = Math.max(
-      registration.queueRetryAt ?? 0,
-      performance.now() + error.retryAfterMs,
-    );
-  }
 }
 
 /** Called when sync is disabled, the session is lost, or the backend changes. */

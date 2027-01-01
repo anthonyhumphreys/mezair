@@ -444,6 +444,7 @@ let liveSocket: BackendSocket | null = null;
 let liveSocketGeneration = -1;
 let liveState: SyncConnectionState = 'offline';
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let dialAfterRefresh: Promise<void> | null = null;
 let reconnectAttempt = 0;
 let liveSince: number | null = null;
 let createSocketOverride: WebSocketFactory | undefined;
@@ -6204,6 +6205,21 @@ function connectLiveChannel(): void {
     liveSocketGeneration = -1;
     stale.close(1000, 'superseded generation');
   }
+  // The old token may already be invalid. A timer, wake and rotation that
+  // overlap the same refresh share one dial, cancelled by teardown.
+  const refresh = sessionRefreshInFlight;
+  if (refresh?.generation === runtimeGeneration) {
+    if (dialAfterRefresh === refresh.promise) return;
+    clearLiveReconnect();
+    dialAfterRefresh = refresh.promise;
+    const resume = () => {
+      if (dialAfterRefresh !== refresh.promise) return;
+      dialAfterRefresh = null;
+      if (refresh.generation === runtimeGeneration) connectLiveChannel();
+    };
+    void refresh.promise.then(resume, resume);
+    return;
+  }
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
   const token = runtimeAccessToken();
@@ -6362,7 +6378,7 @@ function reconnectLiveChannel(): void {
   const socket = liveSocket;
   // The pending dial reads the current token when it fires. There is no
   // live session to rotate and no reason to bypass its backoff.
-  if (socket === null && reconnectTimer !== null) return;
+  if (socket === null && (reconnectTimer !== null || dialAfterRefresh !== null)) return;
   retireLiveSocket();
   meshViews.rotating();
   socket?.close(1000, 'credential rotation');
@@ -6370,6 +6386,7 @@ function reconnectLiveChannel(): void {
 }
 
 function clearLiveReconnect(): void {
+  dialAfterRefresh = null;
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;

@@ -377,10 +377,12 @@ describe('device security runtime integration', () => {
       presence?: Record<string, unknown>;
       meshRead?: MeshRead;
       remoteSync?: boolean;
+      refreshReply?: Promise<void>;
     } = {},
   ) {
     const backend = fakeBackend({
       remoteSync: options.remoteSync,
+      refreshReply: options.refreshReply,
       autoTrustPolicy: options.autoTrustPolicy,
       presence: options.presence,
       meshRead: options.meshRead,
@@ -509,6 +511,48 @@ describe('device security runtime integration', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['deadline', 'early resume', 'resume', 'teardown'])(
+    'reserves a single reconnect while a committed refresh reply is delayed (%s)',
+    async (event) => {
+      vi.useFakeTimers();
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      const reply = Promise.withResolvers<void>();
+      try {
+        const factory = fakeSocketFactory();
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: factory.createSocket,
+          refreshReply: reply.promise,
+        });
+        const first = factory.sockets.at(-1)!;
+        first.emit('message', JSON.stringify({ type: 'hello', version: 1, id: 'h', enrollmentId }));
+        await vi.advanceTimersByTimeAsync(14 * 60_000 - 100);
+        const connections = factory.sockets.length;
+        const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+        first.emit('close', 1006, 'lost');
+        await vi.advanceTimersByTimeAsync(200);
+        if (event === 'early resume') onSystemResume();
+        await vi.advanceTimersByTimeAsync(400);
+        const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+        expect(newToken).not.toBe(oldToken);
+        if (event === 'resume') onSystemResume();
+        if (event === 'teardown') stopSyncRuntimeForOneShot();
+        const beforeReply = factory.sockets.length;
+        reply.resolve();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(beforeReply).toBe(connections);
+        expect(factory.sockets).toHaveLength(event === 'teardown' ? connections : connections + 1);
+        if (event !== 'teardown')
+          expect(Object.values(factory.connections.at(-1)!.headers)).toContain(
+            'Bearer ' + newToken,
+          );
+      } finally {
+        reply.resolve();
+        random.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('clears old reconnect backoff when a stable connection rotates credentials', async () => {
     vi.useFakeTimers();
@@ -1181,6 +1225,7 @@ function fakeBackend(
     meshRead?: MeshRead;
     presence?: Record<string, unknown>;
     accessTtlMs?: number;
+    refreshReply?: Promise<void>;
     /** When set, `session.describe` reports this hosted entitlement (BILL-05). */
     entitlement?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
     fairUse?: SyncFairUseStatus;
@@ -1407,6 +1452,7 @@ function fakeBackend(
       session.accessExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
       refreshIndex.set(session.refreshToken, enrollmentId);
       accessIndex.set(session.accessToken, enrollmentId);
+      if (options.refreshReply) await options.refreshReply;
       return Response.json({
         accessToken: session.accessToken,
         accessExpiresAt: session.accessExpiresAt,

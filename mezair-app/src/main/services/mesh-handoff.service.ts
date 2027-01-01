@@ -54,7 +54,7 @@ import {
 import type { JobCreateParams, JobGetResult } from '../../../cloud/contract/jobs.js';
 import type { AgentProvider } from '../../shared/types.js';
 import { isAgentProvider } from '../../shared/agent-providers.js';
-import type { PermissionMode } from '../../../cloud/contract/permissions.js';
+import { PERMISSION_MODES, type PermissionMode } from '../../../cloud/contract/permissions.js';
 import type { DeviceListResult } from '../../../cloud/contract/auth.js';
 import { adoptHandoffRemoteChat } from './remote-chat.service.js';
 import { validateRemoteCredentialAvailability } from './remote-credentials.service.js';
@@ -303,11 +303,10 @@ function sourceStopConfirmed(target: number): boolean {
 
 function pendingSourceStopped(row: HandoffJournalRow): boolean {
   if (row.role !== 'source' || row.checkpointed) return true;
-  const beforeBoot = Date.now() - (uptime() + 60) * 1000;
+  const bootTime = Date.now() - uptime() * 1000;
   if (row.source_stop_target !== null) {
     if (sourceStopConfirmed(row.source_stop_target)) return true;
-    if (!(Date.parse(row.updated_at) < beforeBoot) || sessionStopTarget(row.session_id) !== null)
-      return false;
+    if (!(Date.parse(row.updated_at) < bootTime)) return false;
   } else if (
     !['target-prepared-without-execution', 'source-quiescing', CANCEL_PENDING].includes(row.state)
   )
@@ -320,7 +319,11 @@ function pendingSourceStopped(row: HandoffJournalRow): boolean {
     )
     .get(row.session_id) as { updated_at: string } | undefined;
   if (!owner) return row.source_stop_target === null;
-  return Date.parse(row.updated_at) < beforeBoot && Date.parse(owner.updated_at) < beforeBoot;
+  return (
+    Date.parse(row.updated_at) < bootTime &&
+    Date.parse(owner.updated_at) < bootTime &&
+    sessionStopTarget(row.session_id) === null
+  );
 }
 
 function journalSourceCheckpoint(handoffId: string, checkpoint: SessionCheckpoint): void {
@@ -1273,7 +1276,10 @@ async function initiateHandoffWithId(input: {
 
 // Completed moves can outlive a later move of the same session.
 const CURRENT_SOURCE_CHECKPOINT = `CASE WHEN json_valid(j.source_checkpoint_json) THEN
+  json_type(j.source_checkpoint_json, '$.sourceGeneration') = 'integer' AND
+  json_extract(j.source_checkpoint_json, '$.sourceGeneration') BETWEEN 1 AND 9007199254740991 AND
   json_extract(j.source_checkpoint_json, '$.sourceGeneration') = o.generation AND
+  json_type(j.source_checkpoint_json, '$.sessionId') = 'text' AND
   json_extract(j.source_checkpoint_json, '$.sessionId') = j.session_id
   ELSE 0 END`;
 
@@ -1323,10 +1329,53 @@ export function handoffActivationOutcome(
   return row?.outcome ?? undefined;
 }
 
+// Validate the original local checkpoint before scheduling a completed move.
+// Both recovery queries use this predicate, without fetching messages into JS.
+// SQLite extracts JSON booleans as 0/1, so compare field types explicitly.
+const VALID_COMPLETED_CHECKPOINT = `CASE WHEN json_valid(j.source_checkpoint_json) THEN
+  json_type(j.source_checkpoint_json, '$.schemaVersion') = 'integer'
+  AND json_extract(j.source_checkpoint_json, '$.schemaVersion') >= 1
+  AND length(j.session_id) BETWEEN 1 AND 128
+  AND json_type(j.source_checkpoint_json, '$.provider') = 'text'
+  AND length(json_extract(j.source_checkpoint_json, '$.provider')) BETWEEN 1 AND 128
+  AND json_type(j.source_checkpoint_json, '$.model') = 'text'
+  AND length(json_extract(j.source_checkpoint_json, '$.model')) BETWEEN 1 AND 128
+  AND (json_type(j.source_checkpoint_json, '$.permissionMode') IS NULL OR
+    json_extract(j.source_checkpoint_json, '$.permissionMode') IN (${PERMISSION_MODES.map((mode) => `'${mode}'`).join(', ')}))
+  AND coalesce(json_type(j.source_checkpoint_json, '$.messages'), 'array') = 'array'
+  AND coalesce(json_type(j.source_checkpoint_json, '$.summary'), 'text') = 'text'
+  AND coalesce(json_type(j.source_checkpoint_json, '$.planGoalState'), 'text') = 'text'
+  AND json_type(j.source_checkpoint_json, '$.repositories') = 'array'
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(j.source_checkpoint_json, '$.repositories') r
+    WHERE CASE WHEN r.type = 'object' THEN
+      json_type(r.value, '$.repositoryId') IS NOT 'text'
+      OR length(json_extract(r.value, '$.repositoryId')) NOT BETWEEN 1 AND 128
+      OR json_type(r.value, '$.commit') IS NOT 'text'
+      OR length(json_extract(r.value, '$.commit')) NOT BETWEEN 1 AND 128
+    ELSE 1 END
+  )
+  AND json_type(j.source_checkpoint_json, '$.artifactRefs') = 'array'
+  AND json_type(j.source_checkpoint_json, '$.unresolvedApprovals') = 'array'
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(j.source_checkpoint_json, '$.artifactRefs')
+      WHERE type != 'text' OR length(value) NOT BETWEEN 1 AND 128
+    UNION ALL
+    SELECT 1 FROM json_each(j.source_checkpoint_json, '$.unresolvedApprovals')
+      WHERE type != 'text' OR length(value) NOT BETWEEN 1 AND 128
+  )
+  ELSE 0 END`;
+
 // A completed transfer can still lack its local chat if the activation
 // reply was lost. Reuse the exact request only for its original owner.
+// Build the scoped set once, before parsing saved payloads. Ordinary chats
+// have a NULL handoff ID, which must never suppress unrelated recovery.
 const NEEDS_HANDOFF_RECOVERY = `(j.state NOT IN ('completed', 'cancelled', 'failed')
   OR (j.state = 'completed' AND j.role = 'source' AND j.activation_replay_blocked = 0
+    AND j.handoff_id NOT IN (
+      SELECT handoff_id FROM remote_chats
+      WHERE backend_id = ? AND account_id = ? AND scope_epoch = ? AND handoff_id IS NOT NULL
+    )
     AND j.activation_request_json IS NOT NULL AND json_valid(j.activation_request_json)
     AND j.preparation_job_id IS NOT NULL AND j.activation_workspace_id IS NOT NULL
     AND j.activation_target_enrollment_id IS NOT NULL AND j.activation_provider IS NOT NULL
@@ -1335,10 +1384,13 @@ const NEEDS_HANDOFF_RECOVERY = `(j.state NOT IN ('completed', 'cancelled', 'fail
       SELECT 1 FROM mesh_session_ownership o WHERE o.session_id = j.session_id
         AND o.owner_enrollment_id = ? AND o.state = 'relinquished'
         AND ${CURRENT_SOURCE_CHECKPOINT}
-    ) AND NOT EXISTS (
-      SELECT 1 FROM remote_chats c WHERE c.handoff_id = j.handoff_id
-        AND c.backend_id = j.backend_id AND c.account_id = j.account_id AND c.scope_epoch = j.scope_epoch
-    )))`;
+    ) AND ${VALID_COMPLETED_CHECKPOINT}))`;
+
+function recoveryBindings(scope: SyncScope, enrollmentId: string): string[] {
+  const participant = [scope.backendId, scope.accountId, scope.datasetEpoch, enrollmentId];
+  // VISIBLE_HANDOFF and NEEDS_HANDOFF_RECOVERY use the same participant.
+  return [...participant, ...participant];
+}
 
 export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: string): boolean {
   return (
@@ -1350,11 +1402,7 @@ export function hasAutomaticHandoffRecovery(scope: SyncScope, enrollmentId: stri
       AND ${ACTIVATION_OUTCOME} IS NOT 'retry' LIMIT 1`,
       )
       .get(
-        scope.backendId,
-        scope.accountId,
-        scope.datasetEpoch,
-        enrollmentId,
-        enrollmentId,
+        ...recoveryBindings(scope, enrollmentId),
         UNKNOWN_TURN_FAILURE,
         UNREADABLE_TURN_FAILURE,
         enrollmentId,
@@ -1387,15 +1435,7 @@ export async function reconcileHandoffsOnBoot(
              AND ${NEEDS_HANDOFF_RECOVERY}`,
     )
     .all(
-      ...(ctx.scope === undefined
-        ? []
-        : [
-            ctx.scope.backendId,
-            ctx.scope.accountId,
-            ctx.scope.datasetEpoch,
-            ctx.enrollmentId,
-            ctx.enrollmentId,
-          ]),
+      ...(ctx.scope ? recoveryBindings(ctx.scope, ctx.enrollmentId) : []),
     ) as HandoffJournalRow[];
   for (const row of rows) {
     if (handoffInProgress(row.handoff_id, row.session_id)) continue;

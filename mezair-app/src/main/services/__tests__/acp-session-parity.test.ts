@@ -346,7 +346,8 @@ describe('ACP session parity (cursor/devin)', () => {
         // Simulate the provider parent exiting with a descendant in its group.
         proc.emit('exit', 0, null);
         expect(sessionStopTarget(id)).toBe(target);
-        if (mode === 'wait') {
+        if (mode !== 'timeout') {
+          probe.mockClear();
           let finished = false;
           const handoff = stopSessionAndWait(id).then(() => {
             finished = true;
@@ -356,19 +357,18 @@ describe('ACP session parity (cursor/devin)', () => {
           alive = false;
           await vi.advanceTimersByTimeAsync(50);
           await Promise.all([stopping, handoff]);
+          expect(probe.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
         } else {
-          if (mode === 'timeout') {
-            const rejected = expect(stopping).rejects.toThrow(
-              'provider-process-group-did-not-stop',
-            );
-            await vi.advanceTimersByTimeAsync(6_050);
-            await rejected;
-          }
+          const rejected = expect(stopping).rejects.toThrow('provider-process-group-did-not-stop');
+          await vi.advanceTimersByTimeAsync(6_050);
+          await rejected;
           expect(sessionStopTarget(id)).toBe(target);
           probe.mockClear();
-          await expect(stopSessionAndWait(id)).rejects.toThrow(
+          const stillRunning = expect(stopSessionAndWait(id)).rejects.toThrow(
             'provider-process-group-did-not-stop',
           );
+          await vi.advanceTimersByTimeAsync(3_050);
+          await stillRunning;
           expect(probe.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
           alive = false;
         }

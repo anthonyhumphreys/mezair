@@ -937,6 +937,14 @@ describe('initiateHandoff', () => {
     ]);
     await reconcileHandoffsOnBoot();
     expect(listRemoteChats('w-activation-replay')).toHaveLength(1);
+    // Neither an unrelated chat nor a match from another dataset can hide
+    // the lost acknowledgement for this enrollment.
+    db.prepare('UPDATE remote_chats SET handoff_id = NULL').run();
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
+    db.prepare("UPDATE remote_chats SET handoff_id = ?, scope_epoch = '2'").run(handoffId);
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
+    db.prepare("UPDATE remote_chats SET scope_epoch = '1'").run();
+    expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
     expect(db.prepare('SELECT activation_job_id FROM mesh_handoff_journal').get()).toEqual({
       activation_job_id: 'start-session-job',
     });
@@ -960,6 +968,56 @@ describe('initiateHandoff', () => {
       await reconcileHandoffsOnBoot('timer');
       expect(rpcCalls).toHaveLength(count);
       expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+    } finally {
+      rmSync(join(repoDir, '..'), { recursive: true, force: true });
+    }
+  });
+
+  it('skips malformed completed source checkpoints before scheduling or reading a handoff', async () => {
+    const { repoDir } = makeRepoWithRemote('activation-malformed');
+    try {
+      const { sessionId } = seedSession('activation-malformed', repoDir);
+      installHandoffFake();
+      const scope = { backendId: 'backend-1', accountId: 'account-1', datasetEpoch: '1' };
+      configureMeshHandoffContext(() => ({ ...CTX, scope }));
+      loseActivationResponse = true;
+      await initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' });
+      const row = db.prepare('SELECT source_checkpoint_json FROM mesh_handoff_journal').get() as {
+        source_checkpoint_json: string;
+      };
+      const checkpoint = JSON.parse(row.source_checkpoint_json) as Record<string, unknown>;
+      const replace = db.prepare(
+        "UPDATE mesh_handoff_journal SET state = 'completed', source_checkpoint_json = ?",
+      );
+      const count = rpcCalls.length;
+      for (const invalid of [
+        '{',
+        JSON.stringify({ sessionId, sourceGeneration: true }),
+        JSON.stringify({ sessionId, sourceGeneration: 1 }),
+        ...[
+          { sourceGeneration: true },
+          { sourceGeneration: '1' },
+          { schemaVersion: false },
+          { messages: {} },
+          { summary: true },
+          { planGoalState: null },
+          { permissionMode: 'unsupported-mode' },
+          { repositories: ['invalid'] },
+          { repositories: [{ repositoryId: 'repo', commit: true }] },
+          { provider: null },
+          { model: '' },
+          { artifactRefs: {} },
+          { unresolvedApprovals: [1] },
+        ].map((change) => JSON.stringify({ ...checkpoint, ...change })),
+      ]) {
+        replace.run(invalid);
+        expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(false);
+        await reconcileHandoffsOnBoot();
+        await reconcileHandoffsOnBoot('timer');
+        expect(rpcCalls).toHaveLength(count);
+      }
+      replace.run(row.source_checkpoint_json);
+      expect(hasAutomaticHandoffRecovery(scope, CTX.enrollmentId)).toBe(true);
     } finally {
       rmSync(join(repoDir, '..'), { recursive: true, force: true });
     }
@@ -1717,12 +1775,16 @@ describe('reconcileHandoffsOnBoot', () => {
       await reconcileHandoffsOnBoot();
       expect(rpcCalls).toHaveLength(0);
       expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
-      const previousBoot = new Date(Date.now() - (uptime() + 120) * 1000).toISOString();
-      db.prepare('UPDATE mesh_session_ownership SET updated_at = ?').run(previousBoot);
+      // Even a reboot seconds after the move rules out the original process,
+      // but one old write alone is insufficient evidence.
+      const previousBoot = new Date(Date.now() - (uptime() + 5) * 1000).toISOString();
       db.prepare('UPDATE mesh_handoff_journal SET created_at = ?, updated_at = ?').run(
         previousBoot,
         previousBoot,
       );
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls).toHaveLength(0);
+      db.prepare('UPDATE mesh_session_ownership SET updated_at = ?').run(previousBoot);
       rpcHandler = () => {
         throw new Error('unreachable');
       };

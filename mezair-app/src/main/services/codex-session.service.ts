@@ -2093,21 +2093,44 @@ export function sessionStopTarget(
   return group === undefined ? null : -group;
 }
 
+const PROVIDER_STOP_GRACE_MS = 3_000;
+
+async function waitForProviderExit(target: number, graceMs: number): Promise<boolean> {
+  const deadline = Date.now() + graceMs;
+  while (!providerTargetExited(target)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return true;
+}
+
+// stopSession already sent the termination signal. A detached numeric ID
+// may be reused, so only probe for exit and never escalate this stop.
+async function joinDetachedStop(sessionId: string, target: number): Promise<void> {
+  if (
+    !(await waitForProviderExit(target, PROVIDER_STOP_GRACE_MS)) ||
+    sessionStopTarget(sessionId) !== null
+  )
+    throw new Error('provider-process-group-did-not-stop');
+}
+
 /** Stop a provider session and wait until its isolated POSIX group is gone. */
 export async function stopSessionAndWait(sessionId: string): Promise<void> {
   const pending = pendingStops.get(sessionId);
   if (pending) return pending;
   const session = sessions.get(sessionId);
+  let done: Promise<void>;
   if (!session) {
-    if (sessionStopTarget(sessionId) !== null)
-      throw new Error('provider-process-group-did-not-stop');
-    return;
+    const target = sessionStopTarget(sessionId);
+    if (target === null) return;
+    done = joinDetachedStop(sessionId, target);
+  } else {
+    const proc = session.process;
+    const processGroupId =
+      session.processGroupId ?? (process.platform !== 'win32' ? proc.pid : undefined);
+    stopSession(sessionId);
+    done = stopManagedProviderProcess(proc, processGroupId);
   }
-  const proc = session.process;
-  const processGroupId =
-    session.processGroupId ?? (process.platform !== 'win32' ? proc.pid : undefined);
-  stopSession(sessionId);
-  const done = stopManagedProviderProcess(proc, processGroupId);
   pendingStops.set(sessionId, done);
   try {
     await done;
@@ -2121,10 +2144,9 @@ export async function stopSessionAndWait(sessionId: string): Promise<void> {
 export async function stopManagedProviderProcess(
   proc: AgentProcess,
   processGroupId?: number,
-  graceMs = 3_000,
+  graceMs = PROVIDER_STOP_GRACE_MS,
 ): Promise<void> {
   if (processGroupId !== undefined) {
-    const groupExists = (): boolean => !providerTargetExited(-processGroupId);
     const signalGroup = (signal: NodeJS.Signals): void => {
       try {
         process.kill(-processGroupId, signal);
@@ -2132,19 +2154,12 @@ export async function stopManagedProviderProcess(
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
       }
     };
-    const waitForGroupExit = async (): Promise<boolean> => {
-      const deadline = Date.now() + graceMs;
-      while (groupExists()) {
-        if (Date.now() >= deadline) return false;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      return true;
-    };
-    if (!groupExists()) return;
+    if (providerTargetExited(-processGroupId)) return;
     signalGroup('SIGTERM');
-    if (await waitForGroupExit()) return;
+    if (await waitForProviderExit(-processGroupId, graceMs)) return;
     signalGroup('SIGKILL');
-    if (!(await waitForGroupExit())) throw new Error('provider-process-group-did-not-stop');
+    if (!(await waitForProviderExit(-processGroupId, graceMs)))
+      throw new Error('provider-process-group-did-not-stop');
     return;
   }
 

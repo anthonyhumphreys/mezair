@@ -60,6 +60,13 @@ vi.mock('../remote-credentials.service.js', () => ({
 }));
 const stopSessionMock = vi.fn();
 const stopTargetMock = vi.fn<() => number | null>(() => null);
+const firstBoot = 'ed1d2e83-cee6-4f62-ad05-43b0179466b1';
+const nextBoot = 'a471fec7-373c-4953-bae5-f927c369caa1';
+const bootMock = vi.fn<() => Promise<string | null>>();
+vi.mock('../provider-boot.js', async (original) => ({
+  ...(await original<typeof import('../provider-boot.js')>()),
+  providerBootId: () => bootMock(),
+}));
 const activationInputs: Array<Record<string, unknown>> = [];
 let loseActivationResponse = false;
 let targetTrustState: 'trusted' | 'pending' | 'revoked' | null = 'trusted';
@@ -305,6 +312,7 @@ beforeEach(() => {
   interruptTurnMock.mockReset();
   stopSessionMock.mockReset();
   stopTargetMock.mockReset();
+  bootMock.mockReset().mockResolvedValue(firstBoot);
   submitPreparedJobMock.mockClear();
   loseActivationResponse = false;
   targetTrustState = 'trusted';
@@ -998,6 +1006,7 @@ describe('initiateHandoff', () => {
           { sourceGeneration: true },
           { sourceGeneration: '1' },
           { schemaVersion: false },
+          { enc: 'aes-256-gcm' },
           { messages: {} },
           { summary: true },
           { planGoalState: null },
@@ -1221,7 +1230,7 @@ describe('initiateHandoff', () => {
         if (op === 'handoff.advance' && (params as { to: string }).to === 'source-quiescing') {
           saved = db
             .prepare(
-              `SELECT o.state, j.source_stop_target FROM mesh_handoff_journal j
+              `SELECT o.state, j.source_stop_target, j.source_stop_boot_id FROM mesh_handoff_journal j
             JOIN mesh_session_ownership o ON j.session_id = o.session_id`,
             )
             .get();
@@ -1230,7 +1239,11 @@ describe('initiateHandoff', () => {
         return result;
       };
       await expect(initiateHandoff({ sessionId, targetEnrollmentId: 'enr-2' })).rejects.toThrow();
-      expect(saved).toEqual({ state: 'relinquished', source_stop_target: target });
+      expect(saved).toEqual({
+        state: 'relinquished',
+        source_stop_target: target,
+        source_stop_boot_id: firstBoot,
+      });
       expect(stopSessionMock).not.toHaveBeenCalled();
       rpcHandler = handler;
       configureMeshHandoffContext(() => CTX);
@@ -1775,8 +1788,10 @@ describe('reconcileHandoffsOnBoot', () => {
       await reconcileHandoffsOnBoot();
       expect(rpcCalls).toHaveLength(0);
       expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
-      // Even a reboot seconds after the move rules out the original process,
-      // but one old write alone is insufficient evidence.
+      expect(db.prepare('SELECT source_stop_boot_id FROM mesh_handoff_journal').get()).toEqual({
+        source_stop_boot_id: firstBoot,
+      });
+      // A legacy journal captures the first observed boot without reopening.
       const previousBoot = new Date(Date.now() - (uptime() + 5) * 1000).toISOString();
       db.prepare('UPDATE mesh_handoff_journal SET created_at = ?, updated_at = ?').run(
         previousBoot,
@@ -1785,6 +1800,23 @@ describe('reconcileHandoffsOnBoot', () => {
       await reconcileHandoffsOnBoot();
       expect(rpcCalls).toHaveLength(0);
       db.prepare('UPDATE mesh_session_ownership SET updated_at = ?').run(previousBoot);
+      // A clock step makes both writes look old without restarting the kernel.
+      await reconcileHandoffsOnBoot('timer');
+      expect(rpcCalls).toHaveLength(0);
+      bootMock.mockResolvedValue(null);
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls).toHaveLength(0);
+
+      // Even a proven reboot cannot dismiss a currently registered provider.
+      bootMock.mockResolvedValue(nextBoot);
+      stopTargetMock.mockReturnValue(process.pid + 1);
+      await reconcileHandoffsOnBoot();
+      expect(rpcCalls).toHaveLength(0);
+      expect(() => assertSessionTurnAllowed(sessionId)).toThrow('session-relinquished');
+      stopTargetMock.mockReturnValue(null);
+      // Exit proof is independent of old and even future timestamps.
+      db.prepare('UPDATE mesh_session_ownership SET updated_at = ?').run(now);
+      db.prepare('UPDATE mesh_handoff_journal SET updated_at = ?').run(now);
       rpcHandler = () => {
         throw new Error('unreachable');
       };

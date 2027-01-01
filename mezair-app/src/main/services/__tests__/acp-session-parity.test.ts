@@ -367,6 +367,7 @@ describe('ACP session parity (cursor/devin)', () => {
           const stillRunning = expect(stopSessionAndWait(id)).rejects.toThrow(
             'provider-process-group-did-not-stop',
           );
+          vi.setSystemTime(Date.now() - 3600_000);
           await vi.advanceTimersByTimeAsync(3_050);
           await stillRunning;
           expect(probe.mock.calls.every(([, signal]) => signal === 0)).toBe(true);

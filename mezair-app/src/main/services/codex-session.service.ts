@@ -2096,9 +2096,9 @@ export function sessionStopTarget(
 const PROVIDER_STOP_GRACE_MS = 3_000;
 
 async function waitForProviderExit(target: number, graceMs: number): Promise<boolean> {
-  const deadline = Date.now() + graceMs;
+  const deadline = performance.now() + graceMs;
   while (!providerTargetExited(target)) {
-    if (Date.now() >= deadline) return false;
+    if (performance.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return true;

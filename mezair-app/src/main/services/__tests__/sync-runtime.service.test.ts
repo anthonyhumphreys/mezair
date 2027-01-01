@@ -2,11 +2,12 @@ import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import Database from 'better-sqlite3';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir, uptime } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
+import * as providerBoot from '../provider-boot.js';
 import { DEFAULT_ORCHESTRATION } from '../../../shared/workflow-orchestration';
 import type { WorkflowNode } from '../../../shared/types';
 import { SPIKE_DATASET_EPOCH, type SyncFairUseStatus } from '../../../shared/sync-runtime';
@@ -512,7 +513,7 @@ describe('device security runtime integration', () => {
     }
   });
 
-  it.each(['deadline', 'early resume', 'resume', 'teardown'])(
+  it.each(['deadline', 'early resume', 'resume', 'lost reply', 'teardown'])(
     'reserves a single reconnect while a committed refresh reply is delayed (%s)',
     async (event) => {
       vi.useFakeTimers();
@@ -538,8 +539,20 @@ describe('device security runtime integration', () => {
         if (event === 'resume') onSystemResume();
         if (event === 'teardown') stopSyncRuntimeForOneShot();
         const beforeReply = factory.sockets.length;
-        reply.resolve();
-        await vi.advanceTimersByTimeAsync(2_000);
+        if (event === 'lost reply') {
+          reply.reject(new Error('reply dropped after rotation'));
+          await vi.advanceTimersByTimeAsync(1);
+          onSystemResume();
+          await vi.advanceTimersByTimeAsync(4_998);
+          expect(factory.sockets).toHaveLength(connections);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(
+            2,
+          );
+        } else {
+          reply.resolve();
+          await vi.advanceTimersByTimeAsync(2_000);
+        }
         expect(beforeReply).toBe(connections);
         expect(factory.sockets).toHaveLength(event === 'teardown' ? connections : connections + 1);
         if (event !== 'teardown')
@@ -645,9 +658,12 @@ describe('device security runtime integration', () => {
   });
 
   it.each(['timer', 'ready'] as const)(
-    'repairs a pre-scope handoff on %s and wakes ownership views',
+    'repairs a pre-scope handoff on %s after a verified reboot and wakes ownership views',
     async (pass) => {
       vi.useFakeTimers();
+      const boot = vi
+        .spyOn(providerBoot, 'providerBootId')
+        .mockResolvedValue('1e17321a-40d5-4d05-aa22-d10d6f9aea3b');
       const factory = fakeSocketFactory();
       const observed: string[] = [];
       const stop = onMeshViewsChanged((change) => observed.push(...change.areas));
@@ -688,14 +704,14 @@ describe('device security runtime integration', () => {
           },
         });
         vi.stubGlobal('fetch', backend.fetchFn);
-        const beforeBoot = new Date(Date.now() - (uptime() + 120) * 1000).toISOString();
+        const beforeBoot = new Date().toISOString();
         db.prepare(
           `INSERT INTO mesh_session_ownership(session_id,generation,owner_enrollment_id,state,updated_at)
         VALUES ('session',1,?,'relinquished',?)`,
         ).run(enrollmentId, beforeBoot);
         db.prepare(
-          `INSERT INTO mesh_handoff_journal(handoff_id,session_id,role,state,created_at,updated_at)
-        VALUES ('legacy','session','source','source-quiescing',?,?)`,
+          `INSERT INTO mesh_handoff_journal(handoff_id,session_id,role,state,created_at,updated_at,source_stop_boot_id)
+        VALUES ('legacy','session','source','source-quiescing',?,?,'58b4370d-fb7e-4395-aaed-b4ab9924b204')`,
         ).run(beforeBoot, beforeBoot);
         available = pass === 'ready';
         observed.length = 0;
@@ -724,6 +740,7 @@ describe('device security runtime integration', () => {
         await vi.advanceTimersByTimeAsync(100_000);
         expect(reads).toBe(pass === 'timer' ? 2 : 1);
       } finally {
+        boot.mockRestore();
         stop();
         vi.unstubAllGlobals();
         vi.useRealTimers();
@@ -1253,6 +1270,7 @@ function fakeBackend(
   const codes = new Map<string, string>();
   const sessions = new Map<string, FakeSession>();
   const refreshIndex = new Map<string, string>();
+  const lostReplies = new Map<string, Response>();
   const accessIndex = new Map<string, string>();
   const identityBindings = new Map<string, string>();
   const identityBoundTimes = new Map<string, string>();
@@ -1439,6 +1457,8 @@ function fakeBackend(
     if (path === '/v1/session/refresh') {
       const enrollmentId = body['enrollmentId'] as string;
       const presented = body['refreshToken'] as string;
+      const replay = lostReplies.get(presented);
+      if (replay) return replay;
       const session = sessions.get(enrollmentId);
       if (session === undefined || refreshIndex.get(presented) !== enrollmentId) {
         return err('invalid-proof');
@@ -1452,8 +1472,7 @@ function fakeBackend(
       session.accessExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
       refreshIndex.set(session.refreshToken, enrollmentId);
       accessIndex.set(session.accessToken, enrollmentId);
-      if (options.refreshReply) await options.refreshReply;
-      return Response.json({
+      const reply = Response.json({
         accessToken: session.accessToken,
         accessExpiresAt: session.accessExpiresAt,
         refreshToken: session.refreshToken,
@@ -1462,6 +1481,15 @@ function fakeBackend(
         accountId: session.accountId,
         datasetEpoch: SPIKE_DATASET_EPOCH,
       } satisfies Record<string, unknown>);
+      if (options.refreshReply) {
+        try {
+          await options.refreshReply;
+        } catch (error) {
+          lostReplies.set(presented, reply);
+          throw error;
+        }
+      }
+      return reply;
     }
 
     if (path === '/v1/session/revoke') {

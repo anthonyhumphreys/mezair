@@ -15,11 +15,11 @@ import type { RemoteCodexAccountAuthChoice } from '../../shared/remote-chat.js';
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { uptime } from 'node:os';
 import { promisify } from 'node:util';
 
 import { getDb } from '../db/database.js';
 import { providerTargetExited } from './agent-process.js';
+import { confirmedReboot, providerBootId } from './provider-boot.js';
 import { UNKNOWN_TURN_FAILURE, UNREADABLE_TURN_FAILURE } from './mesh-attempt-result.js';
 import type { HandoffActivationOutcome } from '../../shared/sync-runtime.js';
 import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
@@ -160,7 +160,7 @@ interface HandoffJournalRow {
   unstarted?: number;
   checkpointed: number;
   source_stop_target: number | null;
-  updated_at: string;
+  source_stop_boot_id: string | null;
   handoff_id: string;
   session_id: string;
   role: 'source' | 'target';
@@ -252,16 +252,17 @@ function relinquishSource(
   sessionId: string,
   generation: number,
   enrollmentId: string,
+  bootId: string | null,
 ): number {
   const target = sessionStopTarget(sessionId) ?? NO_SOURCE_PROCESS;
   getDb().transaction(() => {
     const saved = getDb()
       .prepare(
-        `UPDATE mesh_handoff_journal SET source_stop_target = ?, updated_at = ?
+        `UPDATE mesh_handoff_journal SET source_stop_target = ?, source_stop_boot_id = ?, updated_at = ?
         WHERE handoff_id = ? AND session_id = ? AND role = 'source'
           AND state = 'target-prepared-without-execution'`,
       )
-      .run(target, new Date().toISOString(), handoffId, sessionId);
+      .run(target, bootId, new Date().toISOString(), handoffId, sessionId);
     if (saved.changes !== 1) throw new Error('The source handoff changed before quiescence.');
     writeSessionOwnership(sessionId, generation, enrollmentId, 'relinquished');
   })();
@@ -271,6 +272,7 @@ function relinquishSource(
 async function stopHandoffSource(
   handoffId: string,
   sessionId: string,
+  bootId: string | null,
   savedTarget = NO_SOURCE_PROCESS,
 ): Promise<void> {
   // Capture a concurrent stop too. The durable identity must survive
@@ -281,9 +283,9 @@ async function stopHandoffSource(
   if (target !== null && target !== savedTarget) {
     getDb()
       .prepare(
-        'UPDATE mesh_handoff_journal SET source_stop_target = ?, updated_at = ? WHERE handoff_id = ?',
+        'UPDATE mesh_handoff_journal SET source_stop_target = ?, source_stop_boot_id = ?, updated_at = ? WHERE handoff_id = ?',
       )
-      .run(target, new Date().toISOString(), handoffId);
+      .run(target, bootId, new Date().toISOString(), handoffId);
   }
   try {
     interruptTurn(sessionId);
@@ -301,28 +303,37 @@ function sourceStopConfirmed(target: number): boolean {
   return target === NO_SOURCE_PROCESS || providerTargetExited(target);
 }
 
-function pendingSourceStopped(row: HandoffJournalRow): boolean {
-  if (row.role !== 'source' || row.checkpointed) return true;
-  const bootTime = Date.now() - uptime() * 1000;
-  if (row.source_stop_target !== null) {
-    if (sourceStopConfirmed(row.source_stop_target)) return true;
-    if (!(Date.parse(row.updated_at) < bootTime)) return false;
-  } else if (
-    !['target-prepared-without-execution', 'source-quiescing', CANCEL_PENDING].includes(row.state)
-  )
-    return true;
-  // Only a previous boot can explain away a recycled ID or an old
-  // relinquishment with no saved PID. Require both durable writes.
-  const owner = getDb()
-    .prepare(
-      "SELECT updated_at FROM mesh_session_ownership WHERE session_id = ? AND state = 'relinquished'",
-    )
-    .get(row.session_id) as { updated_at: string } | undefined;
-  if (!owner) return row.source_stop_target === null;
+function needsSourceExitEvidence(row: HandoffJournalRow): boolean {
   return (
-    Date.parse(row.updated_at) < bootTime &&
-    Date.parse(owner.updated_at) < bootTime &&
-    sessionStopTarget(row.session_id) === null
+    row.role === 'source' &&
+    !row.checkpointed &&
+    row.source_stop_target !== NO_SOURCE_PROCESS &&
+    (row.source_stop_target !== null ||
+      ['target-prepared-without-execution', 'source-quiescing', CANCEL_PENDING].includes(row.state))
+  );
+}
+
+function pendingSourceStopped(row: HandoffJournalRow, bootId: string | null): boolean {
+  if (!needsSourceExitEvidence(row)) return true;
+  const target = row.source_stop_target;
+  if (target !== null && sourceStopConfirmed(target)) return true;
+  if (readSessionOwnership(row.session_id)?.state !== 'relinquished') return target === null;
+  if (!bootId) return false;
+
+  // Older profiles have no trusted boot marker. Record the first observation
+  // once, without treating it (or any wall-clock timestamp) as proof of exit.
+  if (row.source_stop_boot_id === null) {
+    getDb()
+      .prepare(
+        `UPDATE mesh_handoff_journal SET source_stop_boot_id = ?
+      WHERE handoff_id = ? AND session_id = ? AND role = 'source'
+        AND source_stop_boot_id IS NULL AND source_stop_target IS ? AND source_checkpoint_json IS NULL`,
+      )
+      .run(bootId, row.handoff_id, row.session_id, target);
+    return false;
+  }
+  return (
+    confirmedReboot(row.source_stop_boot_id, bootId) && sessionStopTarget(row.session_id) === null
   );
 }
 
@@ -331,7 +342,7 @@ function journalSourceCheckpoint(handoffId: string, checkpoint: SessionCheckpoin
     .prepare(
       // A stored checkpoint proves process exit, not permission to transfer.
       // Only a reply accepted in the original context clears rollback intent.
-      'UPDATE mesh_handoff_journal SET source_checkpoint_json = ?, source_stop_target = NULL, state = ?, updated_at = ? WHERE handoff_id = ?',
+      'UPDATE mesh_handoff_journal SET source_checkpoint_json = ?, source_stop_target = NULL, source_stop_boot_id = NULL, state = ?, updated_at = ? WHERE handoff_id = ?',
     )
     .run(JSON.stringify(checkpoint), CANCEL_PENDING, new Date().toISOString(), handoffId);
 }
@@ -905,7 +916,7 @@ function recordSourceTermination(record: HandoffRecord, ctx: MeshHandoffContext)
     }
     getDb()
       .prepare(
-        'UPDATE mesh_handoff_journal SET state = ?, source_stop_target = NULL, updated_at = ? WHERE handoff_id = ?',
+        'UPDATE mesh_handoff_journal SET state = ?, source_stop_target = NULL, source_stop_boot_id = NULL, updated_at = ? WHERE handoff_id = ?',
       )
       .run(record.state, new Date().toISOString(), record.id);
   })();
@@ -1009,6 +1020,7 @@ async function initiateHandoffWithId(input: {
   }
   validateRemoteCredentialAvailability(authMode, provider);
 
+  const bootId = await providerBootId();
   assertHandoffContext(ctx);
   journalHandoff(handoffId, input.sessionId, 'source', ctx);
   const create = () =>
@@ -1145,7 +1157,7 @@ async function initiateHandoffWithId(input: {
     }
     assertHandoffContext(ctx);
     // Durable reject-new-messages BEFORE interrupt/quiesce (spec ordering).
-    stopTarget = relinquishSource(handoffId, input.sessionId, generation, ctx.enrollmentId);
+    stopTarget = relinquishSource(handoffId, input.sessionId, generation, ctx.enrollmentId, bootId);
     const quiescing = await advance('target-prepared-without-execution', 'source-quiescing');
     rollbackFrom = { ...quiescing.handoff };
     journalHandoffState(handoffId, quiescing.handoff.state);
@@ -1154,7 +1166,7 @@ async function initiateHandoffWithId(input: {
     // tearing the session process down — nothing left running means proven
     // stopped.
     stopUnconfirmed = true;
-    await stopHandoffSource(handoffId, input.sessionId, stopTarget);
+    await stopHandoffSource(handoffId, input.sessionId, bootId, stopTarget);
     stopTarget = NO_SOURCE_PROCESS;
     stopUnconfirmed = false;
 
@@ -1211,7 +1223,7 @@ async function initiateHandoffWithId(input: {
     if (stopTarget !== NO_SOURCE_PROCESS) {
       // A lost quiescence reply can leave the original provider attached.
       // Confirm its exit even if the rollback reply is also lost.
-      await stopHandoffSource(handoffId, input.sessionId, stopTarget);
+      await stopHandoffSource(handoffId, input.sessionId, bootId, stopTarget);
     }
     if (matchesSource(rollbackFrom)) {
       const failed = await failInterruptedMove(ctx, rollbackFrom);
@@ -1333,7 +1345,8 @@ export function handoffActivationOutcome(
 // Both recovery queries use this predicate, without fetching messages into JS.
 // SQLite extracts JSON booleans as 0/1, so compare field types explicitly.
 const VALID_COMPLETED_CHECKPOINT = `CASE WHEN json_valid(j.source_checkpoint_json) THEN
-  json_type(j.source_checkpoint_json, '$.schemaVersion') = 'integer'
+  json_type(j.source_checkpoint_json, '$.enc') IS NULL
+  AND json_type(j.source_checkpoint_json, '$.schemaVersion') = 'integer'
   AND json_extract(j.source_checkpoint_json, '$.schemaVersion') >= 1
   AND length(j.session_id) BETWEEN 1 AND 128
   AND json_type(j.source_checkpoint_json, '$.provider') = 'text'
@@ -1425,11 +1438,11 @@ export async function reconcileHandoffsOnBoot(
   const rows = getDb()
     .prepare(
       ctx.scope === undefined
-        ? `SELECT handoff_id, session_id, role, state, updated_at, source_stop_target, source_checkpoint_json IS NOT NULL AS checkpointed FROM mesh_handoff_journal
+        ? `SELECT handoff_id, session_id, role, state, source_stop_boot_id, source_stop_target, source_checkpoint_json IS NOT NULL AS checkpointed FROM mesh_handoff_journal
            WHERE backend_id IS NULL AND account_id IS NULL AND scope_epoch IS NULL
              AND state NOT IN ('completed', 'cancelled', 'failed')`
         : `SELECT handoff_id, session_id, role, state, backend_id, account_id, scope_epoch,
-                   updated_at, source_stop_target, source_checkpoint_json IS NOT NULL AS checkpointed, (${UNSTARTED_SOURCE}) AS unstarted
+                   source_stop_boot_id, source_stop_target, source_checkpoint_json IS NOT NULL AS checkpointed, (${UNSTARTED_SOURCE}) AS unstarted
            FROM mesh_handoff_journal j
            WHERE ${VISIBLE_HANDOFF}
              AND ${NEEDS_HANDOFF_RECOVERY}`,
@@ -1437,7 +1450,9 @@ export async function reconcileHandoffsOnBoot(
     .all(
       ...(ctx.scope ? recoveryBindings(ctx.scope, ctx.enrollmentId) : []),
     ) as HandoffJournalRow[];
+  const bootId = rows.some(needsSourceExitEvidence) ? await providerBootId() : null;
   for (const row of rows) {
+    assertHandoffContext(ctx);
     if (handoffInProgress(row.handoff_id, row.session_id)) continue;
     if (
       ctx.scope !== undefined &&
@@ -1456,10 +1471,11 @@ export async function reconcileHandoffsOnBoot(
     )
       continue;
     // Even a remote cancellation cannot reopen a still-running source.
-    const stopped = pendingSourceStopped(row);
+    const stopped = pendingSourceStopped(row, bootId);
     const attached =
       !stopped &&
       row.source_stop_target !== null &&
+      !confirmedReboot(row.source_stop_boot_id, bootId) &&
       row.source_stop_target === sessionStopTarget(row.session_id, 'attached');
     if (!stopped && !attached) continue;
     let remote: HandoffRecord;
@@ -1564,7 +1580,7 @@ export async function reconcileHandoffsOnBoot(
       )
         continue;
       try {
-        await stopHandoffSource(row.handoff_id, row.session_id, row.source_stop_target!);
+        await stopHandoffSource(row.handoff_id, row.session_id, bootId, row.source_stop_target!);
       } catch {
         continue;
       }
@@ -1578,7 +1594,9 @@ export async function reconcileHandoffsOnBoot(
     ) {
       // Keep exit evidence if rollback itself is interrupted.
       getDb()
-        .prepare('UPDATE mesh_handoff_journal SET source_stop_target = 0 WHERE handoff_id = ?')
+        .prepare(
+          'UPDATE mesh_handoff_journal SET source_stop_target = 0, source_stop_boot_id = NULL WHERE handoff_id = ?',
+        )
         .run(row.handoff_id);
     }
     // A crashed preparation cannot resume without its initiating call.
@@ -1603,7 +1621,7 @@ export async function reconcileHandoffsOnBoot(
         )
           continue;
         try {
-          await stopHandoffSource(row.handoff_id, row.session_id);
+          await stopHandoffSource(row.handoff_id, row.session_id, bootId);
         } catch {
           continue;
         }

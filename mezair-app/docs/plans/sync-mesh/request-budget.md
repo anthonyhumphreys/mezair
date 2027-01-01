@@ -162,10 +162,13 @@ Use the current credential on every handoff request after verifying the
 original session. Save the process group or child ID in the same transaction
 that closes the local message gate. A move joins any stop in progress.
 A zero records an observed absence.
-An older uncheckpointed move with no saved ID stays closed if the journal
-or ownership write could be from this boot. Probe a detached process
-locally before another recovery read. A reboot can explain a reused ID only
-when both durable writes predate boot and no provider is registered.
+Record the kernel’s boot ID locally with the stop target when available.
+Probe a detached process locally before another recovery read. A reboot
+can explain a reused ID only if the boot ID changed and no provider is
+registered. A clock change proves nothing. Schema 134 leaves older boot IDs
+empty. If the process might still be running, record the first observation
+and wait for exit or a subsequent verified reboot. Without a reliable boot ID
+the provider must exit. No boot IDs leave the machine.
 Never send a termination signal to a saved ID. Persist rollback intent
 with the checkpoint and clear it only on a valid acknowledgement. If
 disconnected, retry the failed transition from the last verified state. A competing

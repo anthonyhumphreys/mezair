@@ -184,6 +184,8 @@ interface ChatRefresh {
   jobId?: string;
 }
 interface FallbackRead extends ChatRefresh {
+  /** Unlike local backoff, a server deadline also applies to live reports. */
+  readAfter?: number;
   confirmation?: boolean;
   at: number;
   failures: number;
@@ -901,7 +903,7 @@ function deferCancellation(chat: StoredChat, jobId: string, error: unknown) {
     )
       return;
     const prior = pendingCancel(current);
-    const failures = (prior?.failures ?? 0) + 1;
+    const failures = Math.min(MAX_STOP_ATTEMPTS, (prior?.failures ?? 0) + 1);
     const backoff = Math.min(REMOTE_CHAT_RETRY_MAX_MS, 2_000 * 2 ** (failures - 1));
     const serviceDelay = error instanceof BackendRpcError ? (error.retryAfterMs ?? 0) : 0;
     const delay = Math.max(backoff, Math.min(serviceDelay, 2_147_483_647));
@@ -1638,6 +1640,7 @@ interface StopReceipt extends ChatScope {
 }
 
 const stopReceipts = new Map<string, StopReceipt>();
+const stopsInFlight = new Map<string, Promise<RemoteChatRecord>>();
 
 // A reply can arrive while a bearer is hidden. Keep only the outcome
 // and its exact identity, never a credential, output or permission.
@@ -1672,9 +1675,32 @@ function flushStopReceipts(): void {
   }
 }
 
-async function sendJobCancellation(chat: StoredChat, jobId: string): Promise<RemoteChatRecord> {
-  const generation = chatGeneration;
+function sendJobCancellation(chat: StoredChat, jobId: string): Promise<RemoteChatRecord> {
   const { enrollmentId } = assertScope(chat);
+  const key = JSON.stringify([
+    chat.backendId,
+    chat.accountId,
+    chat.scopeEpoch,
+    enrollmentId,
+    chat.id,
+    chat.activeTurnId,
+    jobId,
+  ]);
+  const pending = stopsInFlight.get(key);
+  if (pending) return pending;
+  const request = cancelJob(chat, jobId, enrollmentId).finally(() => {
+    if (stopsInFlight.get(key) === request) stopsInFlight.delete(key);
+  });
+  stopsInFlight.set(key, request);
+  return request;
+}
+
+async function cancelJob(
+  chat: StoredChat,
+  jobId: string,
+  enrollmentId: string,
+): Promise<RemoteChatRecord> {
+  const generation = chatGeneration;
   let job: JobSummary;
   try {
     ({ job } = await jobRpc<{ job: JobSummary }>('job.cancel', { jobId }, chat));
@@ -1754,11 +1780,10 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   )
     return publicRecord(chat);
   const retry = pendingCancel(chat);
-  if (retry) {
-    if (retry.failures < MAX_STOP_ATTEMPTS || retry.at > Date.now()) return publicRecord(chat);
-    chat.cancelRetry = undefined;
-    chat.error = undefined;
-  }
+  // A manual attempt may extend the server delay but never renews the
+  // automatic retry budget for this job. Only an acknowledgement clears it.
+  if (retry && (retry.failures < MAX_STOP_ATTEMPTS || retry.at > Date.now()))
+    return publicRecord(chat);
   chat.cancelRequested = true;
   chat.state = 'cancel-requested';
   save(chat, 'stop');
@@ -2313,18 +2338,24 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
   if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
   if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
     return;
-  // A failed Stop already has a job ID. The coordinator makes repeat
-  // cancels idempotent, so never replay the creation or poll sibling jobs.
+  const previous = fallbackReads.get(id);
+  const deferredRead =
+    previous?.readAfter &&
+    previous.readAfter > Date.now() &&
+    previous.turnId === chat.activeTurnId &&
+    previous.jobId === currentJobId(chat);
+  // A failed Stop already has a job ID. Its deadline is independent of a
+  // throttled result read for the same job.
   const stop = pendingCancel(chat);
   if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
     if (stop.at <= Date.now()) {
-      fallbackReads.delete(id);
+      if (!deferredRead) fallbackReads.delete(id);
       await sendJobCancellation(chat, stop.jobId);
     }
     return;
   }
   // A full refresh or a reconnect must respect a deferred submission too.
-  if ((submissionRetryAt(chat) ?? 0) > Date.now()) return;
+  if (deferredRead || (submissionRetryAt(chat) ?? 0) > Date.now()) return;
   // A queued report for the previous job cannot consume this job's confirmation.
   fallbackReads.delete(id);
   if (chat.target === 'mezair-hosted-cloud') {
@@ -2547,6 +2578,7 @@ export function remoteChatOnGone(): void {
   watching = false;
   chatGeneration += 1;
   stopReceipts.clear();
+  stopsInFlight.clear();
   resumeFallbackOnCredential = false;
   hostReports = new Set();
   pendingRefresh = new Map();
@@ -2639,7 +2671,13 @@ function scheduleFallbackTick(): void {
     const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
     const stop = pendingCancel(chat);
     if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
-      next.set(row.id, { turnId, jobId, at: stop.at, failures: stop.failures });
+      next.set(row.id, {
+        turnId,
+        jobId,
+        at: stop.at,
+        failures: stop.failures,
+        readAfter: previous?.readAfter,
+      });
       earliest = Math.min(earliest, stop.at);
       continue;
     }
@@ -2658,9 +2696,12 @@ function scheduleFallbackTick(): void {
         ? 0
         : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
       delay = left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback;
-    } else if (previous && (previous.confirmation || (previous.failures && chat.error))) {
-      // Preserve pending confirmations and retries until this job is read.
-      // A live report still goes straight to the drain.
+    } else if (
+      previous &&
+      (previous.readAfter || previous.confirmation || (previous.failures && chat.error))
+    ) {
+      // Keep a server deadline even when a Stop acknowledgement cleared the error.
+      if (previous.readAfter) previous.at = Math.max(previous.at, previous.readAfter);
       next.set(row.id, previous);
       earliest = Math.min(earliest, previous.at);
       continue;
@@ -2766,12 +2807,19 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
       await tickChat(row.id, batch === 'all' ? undefined : batch.get(row.id));
     } catch (error) {
       if (generation !== chatGeneration) return;
-      const chat = readStored(row.id);
+      const live = readStored(row.id);
+      const snapshot = JSON.parse(row.record_json) as StoredChat;
+      // A refusal may arrive during rotation. Retain only its scheduling
+      // information for the original turn. Never save through a hidden scope.
+      const retryAfter =
+        error instanceof BackendRpcError ? Math.min(error.retryAfterMs ?? 0, 2_147_483_647) : 0;
+      const chat = live ?? (retryAfter > 0 && !contextProvider?.()?.scope ? snapshot : null);
       if (
         chat !== null &&
         chat.state !== 'ended' &&
         chat.state !== 'paused' &&
-        chat.activeTurnId === (JSON.parse(row.record_json) as StoredChat).activeTurnId
+        chat.activeTurnId === snapshot.activeTurnId &&
+        currentJobId(chat) === currentJobId(snapshot)
       ) {
         chat.error = error instanceof Error ? error.message : String(error);
         if (
@@ -2784,7 +2832,12 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
           continue;
         }
         const jobId = currentJobId(chat);
-        if (watching && jobId && !turnFinished(chat) && chat.target !== 'mezair-hosted-cloud') {
+        if (
+          watching &&
+          jobId &&
+          !turnFinished(chat) &&
+          (retryAfter > 0 || chat.target !== 'mezair-hosted-cloud')
+        ) {
           // A running host may have just sent its last report. Keep a retry
           // even if push stays healthy, and keep offline polling at its normal cadence.
           const backoff =
@@ -2795,22 +2848,27 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
               ? previous.failures + 1
               : 1;
           const delay = Math.min(REMOTE_CHAT_RETRY_MAX_MS, fallbackDelay() * 2 ** (failures - 1));
-          // Keep setTimeout within the supported range even for a malformed delay.
-          const retryAfter =
-            error instanceof BackendRpcError ? Math.min(error.retryAfterMs ?? 0, 2_147_483_647) : 0;
+          const now = Date.now();
           fallbackReads.set(row.id, {
             turnId: chat.activeTurnId,
             jobId,
             failures,
-            at: Date.now() + Math.max(delay, retryAfter),
+            at: now + Math.max(delay, retryAfter),
+            readAfter: retryAfter > 0 ? now + retryAfter : undefined,
           });
         }
-        save(chat);
+        if (live) save(chat);
       }
     } finally {
       // A second rotation can interrupt this or any later read in the batch.
       // Return unconsumed hints to the same bounded queue until a scoped read succeeds.
-      if (generation === chatGeneration && watching && !contextProvider?.()?.scope) {
+      if (
+        generation === chatGeneration &&
+        watching &&
+        !contextProvider?.()?.scope &&
+        !['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(row.state) &&
+        !fallbackReads.get(row.id)?.readAfter
+      ) {
         const jobId =
           batch === 'all'
             ? currentJobId(JSON.parse(row.record_json) as StoredChat)

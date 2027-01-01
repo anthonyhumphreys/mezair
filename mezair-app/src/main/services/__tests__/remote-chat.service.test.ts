@@ -2026,6 +2026,98 @@ describe('remote chat controller', () => {
     },
   );
 
+  it('skips terminal history when rotation interrupts a full refresh', async () => {
+    vi.useFakeTimers();
+    const [one, two] = runningChats(67);
+    db.prepare(
+      `UPDATE remote_chats SET state='completed',
+      record_json=json_set(record_json,'$.state','completed'),updated_at='2000-01-01'
+      WHERE handoff_id NOT IN ('handoff-0','handoff-1')`,
+    ).run();
+    let visible = true;
+    const reads: string[] = [];
+    configureRemoteChatContext(() =>
+      visible
+        ? {
+            ...context,
+            hasHealthyHostPush: () => true,
+            readHostJob: async (target, id) => {
+              reads.push(id);
+              if (reads.length === 2) visible = false;
+              return chatJob(target, id, reads.length === 1 ? 'running' : 'completed');
+            },
+          }
+        : null,
+    );
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.slice().sort()).toEqual([one, two].sort());
+    visible = true;
+    remoteChatOnCredentialReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.slice(2)).toEqual([reads[1]]);
+    expect(listRemoteChats().filter((chat) => chat.state === 'completed')).toHaveLength(66);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['late Stop', 'hidden bearer', 'late Stop during rotation'])(
+    'respects the read deadline across %s, a queued report and a full refresh',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [jobId] = runningChats(1);
+      const held = Promise.withResolvers<JobGetResult>();
+      const stopped = Promise.withResolvers<unknown>();
+      let reads = 0;
+      let visible = true;
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                reads += 1;
+                if (reads === 2) return held.promise;
+                return chatJob(target, id, reads === 1 ? 'running' : 'completed');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      rpcHandler = () => stopped.promise;
+      const chat = listRemoteChats()[0]!;
+      const stopping = mode === 'hidden bearer' ? undefined : cancelRemoteChat(chat.id);
+      const report = {
+        eventKind: 'attempt.reported',
+        enrollmentId: input.targetEnrollmentId,
+        jobId,
+      };
+      remoteChatOnHostEvent(report);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(2);
+      visible = mode === 'late Stop';
+      stopped.resolve({ job: { id: jobId, state: 'completed' } });
+      await stopping;
+      held.reject(
+        new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      visible = true;
+      remoteChatOnCredentialReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(2);
+      remoteChatOnHostEvent(report);
+      await remoteChatTick();
+      await vi.advanceTimersByTimeAsync(119_998);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(3);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(rpcCalls.map((r) => r.operation)).toEqual(stopping ? ['job.cancel'] : []);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
   it('catches a missed completion behind a delayed chat without rereading healthy peers', async () => {
     vi.useFakeTimers();
     const [jobId, other] = runningChats(2);
@@ -2359,6 +2451,21 @@ describe('remote chat controller', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('joins concurrent Stop clicks for the same job while waiting for the service', async () => {
+    const [jobId] = runningChats(1);
+    const chat = listRemoteChats()[0]!;
+    const held = Promise.withResolvers<unknown>();
+    rpcHandler = () => held.promise;
+    const first = cancelRemoteChat(chat.id);
+    const second = cancelRemoteChat(chat.id);
+    held.resolve({ job: { id: jobId, state: 'cancelled' } });
+    expect((await Promise.all([first, second])).map((c) => c.state)).toEqual([
+      'cancelled',
+      'cancelled',
+    ]);
+    expect(rpcCalls).toEqual([{ operation: 'job.cancel', params: { jobId } }]);
+  });
+
   it('bounds automatic Stop attempts and respects the final service deadline on manual retry', async () => {
     vi.useFakeTimers();
     const [jobId] = runningChats(1);
@@ -2385,9 +2492,17 @@ describe('remote chat controller', () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(rpcCalls).toHaveLength(4);
     expect(getRemoteChat(chat.id)?.error).toMatch(/confirm.*Stop/i);
+    // A failed manual attempt must not buy another round of automatic sends.
+    await cancelRemoteChat(chat.id);
+    await vi.advanceTimersByTimeAsync(119_999);
+    await cancelRemoteChat(chat.id);
+    expect(rpcCalls).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(rpcCalls).toHaveLength(5);
+    expect(getRemoteChat(chat.id)?.error).toMatch(/confirm.*Stop/i);
     rpcHandler = () => ({ job: { id: jobId, state: 'cancelled' } });
     expect((await cancelRemoteChat(chat.id)).state).toBe('cancelled');
-    expect(rpcCalls).toEqual(Array(5).fill({ operation: 'job.cancel', params: { jobId } }));
+    expect(rpcCalls).toEqual(Array(6).fill({ operation: 'job.cancel', params: { jobId } }));
     expect(vi.getTimerCount()).toBe(0);
   });
 

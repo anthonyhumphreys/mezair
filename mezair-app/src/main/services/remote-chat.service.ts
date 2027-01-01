@@ -193,6 +193,7 @@ let fallbackReads = new Map<string, FallbackRead>();
 let refreshingAll = false;
 const REMOTE_CHAT_STARTUP_MS = 60_000;
 const REMOTE_CHAT_FAST_MS = 3_000;
+const MAX_STOP_ATTEMPTS = 4;
 const REMOTE_CHAT_RETRY_MAX_MS = 15 * 60_000;
 const REMOTE_CHAT_FALLBACK_MIN_MS = 25_000;
 const REMOTE_CHAT_FALLBACK_MAX_MS = 35_000;
@@ -324,7 +325,7 @@ async function syncCheckout(chat: StoredChat, preparation: JobGetResult) {
   });
 }
 
-function save(record: StoredChat): void {
+function save(record: StoredChat, source: 'snapshot' | 'stop' = 'snapshot'): void {
   assertScope(record);
   let retryChanged = false;
   let firstRead: FallbackRead | undefined;
@@ -350,6 +351,14 @@ function save(record: StoredChat): void {
       prior.turns.some((turn) => turn.id === record.activeTurnId)
     )
       return;
+    // A status read can outlive Stop, including an acknowledgement received
+    // during credential rotation. It cannot reopen the settled turn.
+    if (
+      prior.state === 'cancelled' &&
+      prior.activeTurnId === record.activeTurnId &&
+      !['checkpointing', 'paused', 'ending', 'ended'].includes(record.state)
+    )
+      return;
     if (
       prior.cancelRequested &&
       prior.activeTurnId === record.activeTurnId &&
@@ -366,8 +375,13 @@ function save(record: StoredChat): void {
         active.jobId ??= priorActive.jobId;
         active.credentialMarker ??= priorActive.credentialMarker;
       }
-      if (!['completed', 'failed', 'cancelled'].includes(record.state))
-        record.state = 'cancel-requested';
+      record.state = 'cancel-requested';
+      // Only a Stop response or manual retry changes its deadline. Carry
+      // forward a cleared deadline too, so a stale poll cannot revive it.
+      if (source !== 'stop' && currentJobId(prior) === currentJobId(record)) {
+        record.cancelRetry = prior.cancelRetry;
+        if (prior.cancelRetry) record.error = prior.error;
+      }
     }
     // Never let an older snapshot shorten a delay accepted for this request.
     if (prior.submissionRetry && (submissionRetryAt(prior) ?? 0) > (submissionRetryAt(record) ?? 0))
@@ -472,6 +486,14 @@ export function reconcileRemoteChatHostDemand(): void {
 }
 
 function publicRecord(record: StoredChat): RemoteChatRecord {
+  const stop = pendingCancel(record);
+  const error =
+    stop && stop.failures >= MAX_STOP_ATTEMPTS
+      ? 'We couldn’t confirm Stop. The job may still be running. ' +
+        (stop.at > Date.now()
+          ? `Try Stop again after ${new Date(stop.at).toLocaleTimeString()}.`
+          : 'Try Stop again.')
+      : record.error;
   return {
     id: record.id,
     workspaceId: record.workspaceId,
@@ -514,7 +536,7 @@ function publicRecord(record: StoredChat): RemoteChatRecord {
     ),
     ...(record.prepareJobId === undefined ? {} : { prepareJobId: record.prepareJobId }),
     ...(record.jobId === undefined ? {} : { jobId: record.jobId }),
-    ...(record.error === undefined ? {} : { error: record.error }),
+    ...(error === undefined ? {} : { error }),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -738,15 +760,25 @@ async function jobRpc<T>(
   expected?: Pick<StoredChat, 'backendId' | 'accountId' | 'scopeEpoch'> &
     Partial<Pick<StoredChat, 'targetEnrollmentId'>>,
 ): Promise<T> {
-  const ctx = expected === undefined ? context() : assertScope(expected);
+  let ctx = expected === undefined ? context() : assertScope(expected);
   if (operation === 'job.get' && expected?.targetEnrollmentId !== undefined) {
     const jobId =
       typeof params === 'object' && params !== null && 'jobId' in params
         ? (params as { jobId?: unknown }).jobId
         : undefined;
     if (typeof jobId === 'string' && ctx.readHostJob !== undefined) {
+      const generation = chatGeneration;
       const direct = await ctx.readHostJob(expected.targetEnrollmentId, jobId);
       if (direct !== null) return direct as T;
+      // A route probe can span a rotation. Never reuse its captured bearer.
+      const live = assertScope(expected);
+      if (
+        generation !== chatGeneration ||
+        live.enrollmentId !== ctx.enrollmentId ||
+        live.apiUrl !== ctx.apiUrl
+      )
+        throw new Error('The Sync account or device changed during the job read.');
+      ctx = live;
     }
   }
   return (await rpc<T>({ apiUrl: ctx.apiUrl }, operation, params, ctx.accessToken)).result;
@@ -812,7 +844,7 @@ function persistChatDelay(
   if (matchesChatScope(current, contextProvider?.()?.scope)) {
     Object.assign(current, patch);
     current.error = message;
-    save(current);
+    save(current, 'cancelRetry' in patch ? 'stop' : 'snapshot');
     return;
   }
   // A rotation can hide the bearer before the refusal arrives. Only attach
@@ -1636,7 +1668,7 @@ function flushStopReceipts(): void {
       // only that job without resending Stop.
       rememberHostReport(current.targetEnrollmentId, receipt.jobId);
     }
-    save(current);
+    save(current, 'stop');
   }
 }
 
@@ -1693,11 +1725,20 @@ async function sendJobCancellation(chat: StoredChat, jobId: string): Promise<Rem
   } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
     // The stop is acknowledged. A later result read must not resend it.
     if (active?.jobId !== undefined) {
-      save(current);
+      save(current, 'stop');
+      if (watching) {
+        // Use the normal result drain, including its targeted read retry.
+        // A Stop from this drain must not wait on itself.
+        const idle = tickInFlight === null;
+        rememberHostReport(current.targetEnrollmentId, jobId);
+        flushHostReports();
+        if (idle) await tickInFlight;
+        return publicRecord(readStored(chat.id) ?? current);
+      }
       await observeJob(current, active, active.jobId);
     } else recordPreparationStop(current, active, { job, attempts: [] });
   }
-  save(current);
+  save(current, 'stop');
   return publicRecord(current);
 }
 
@@ -1712,10 +1753,15 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
     chat.state === 'paused'
   )
     return publicRecord(chat);
-  if (pendingCancel(chat)) return publicRecord(chat);
+  const retry = pendingCancel(chat);
+  if (retry) {
+    if (retry.failures < MAX_STOP_ATTEMPTS || retry.at > Date.now()) return publicRecord(chat);
+    chat.cancelRetry = undefined;
+    chat.error = undefined;
+  }
   chat.cancelRequested = true;
   chat.state = 'cancel-requested';
-  save(chat);
+  save(chat, 'stop');
   // The refresh drain owns a deferred replay, including the interval
   // between sending it and receiving its ID. It will cancel on receipt.
   if (submissionRetryAt(chat) !== undefined) return publicRecord(chat);
@@ -1847,8 +1893,13 @@ function recordPreparationStop(
   }
 }
 
-async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Promise<void> {
-  const result = await readChatJob(chat, jobId, turn.requestJson);
+async function observeJob(
+  chat: StoredChat,
+  turn: StoredTurn,
+  jobId: string,
+  knownResult?: JobGetResult,
+): Promise<void> {
+  const result = knownResult ?? (await readChatJob(chat, jobId, turn.requestJson));
   const { job } = result;
   if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
   if (
@@ -2205,7 +2256,11 @@ function queueRecoveredJobRead(chat: StoredChat, jobId: string): void {
   // Reconnecting can disarm a fallback timer before it fires. Keep this
   // one read independent of the current transport.
   if (watching && pendingRefresh !== 'all' && chat.target !== 'mezair-hosted-cloud')
-    pendingRefresh.set(chat.id, { turnId: chat.activeTurnId, jobId });
+    pendingRefresh.set(chat.id, {
+      turnId: chat.activeTurnId,
+      jobId,
+      reportedBy: chat.targetEnrollmentId,
+    });
 }
 
 async function submitSavedPreparation(chat: StoredChat, json: string): Promise<void> {
@@ -2261,7 +2316,7 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
   // A failed Stop already has a job ID. The coordinator makes repeat
   // cancels idempotent, so never replay the creation or poll sibling jobs.
   const stop = pendingCancel(chat);
-  if (stop) {
+  if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
     if (stop.at <= Date.now()) {
       fallbackReads.delete(id);
       await sendJobCancellation(chat, stop.jobId);
@@ -2285,7 +2340,7 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
     return submitSavedStart(chat, active, 'replay');
   if (chat.cancelRequested) {
     const activeJobId = active.jobId ?? chat.prepareJobId;
-    if (activeJobId === undefined && chat.prepareRequestJson && chat.submissionRetry) {
+    if (activeJobId === undefined && chat.prepareRequestJson) {
       await submitSavedPreparation(chat, chat.prepareRequestJson);
     } else if (activeJobId === undefined) {
       chat.state = 'cancelled';
@@ -2303,7 +2358,7 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
         active.state = 'cancelled';
       } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
         if (active.jobId === undefined) recordPreparationStop(chat, active, result);
-        else await observeJob(chat, active, activeJobId);
+        else await observeJob(chat, active, activeJobId, result);
       } else {
         chat.state = 'cancel-requested';
         if (active.state !== 'completed') active.state = 'running';
@@ -2583,7 +2638,7 @@ function scheduleFallbackTick(): void {
     const prior = fallbackReads.get(row.id);
     const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
     const stop = pendingCancel(chat);
-    if (stop) {
+    if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
       next.set(row.id, { turnId, jobId, at: stop.at, failures: stop.failures });
       earliest = Math.min(earliest, stop.at);
       continue;
@@ -2603,11 +2658,7 @@ function scheduleFallbackTick(): void {
         ? 0
         : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
       delay = left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback;
-    } else if (
-      previous &&
-      !chat.cancelRequested &&
-      (previous.confirmation || (previous.failures && chat.error))
-    ) {
+    } else if (previous && (previous.confirmation || (previous.failures && chat.error))) {
       // Preserve pending confirmations and retries until this job is read.
       // A live report still goes straight to the drain.
       next.set(row.id, previous);
@@ -2624,7 +2675,11 @@ function scheduleFallbackTick(): void {
         !hosted &&
         jobId !== undefined &&
         current?.hasHealthyHostPush?.(chat.targetEnrollmentId) === true;
-      const starting = ['provisioning', 'preparing', 'starting'].includes(chat.state);
+      // A sealed start without an ID may still be in flight. Fast reads
+      // confirm an acknowledged job, they must not replay the create.
+      const starting =
+        ['provisioning', 'preparing', 'starting'].includes(chat.state) &&
+        (jobId !== undefined || !active?.requestJson);
       const age = now - Date.parse(active?.createdAt ?? chat.createdAt);
       const fast =
         (starting || needsGrant) && age >= 0 && age < REMOTE_CHAT_STARTUP_MS && !chat.error;
@@ -2663,7 +2718,10 @@ function scheduleFallbackTick(): void {
 }
 
 export function remoteChatTick(): Promise<void> {
-  if (!refreshingAll) pendingRefresh = 'all';
+  // Do not manufacture a full catch-up for a tick requested while offline.
+  // A resnapshot that actually started before the credential disappeared
+  // still owns its reports until the drain can service them.
+  if (!refreshingAll && contextProvider?.()?.scope) pendingRefresh = 'all';
   return drainRefreshes();
 }
 
@@ -2693,7 +2751,8 @@ function drainRefreshes(): Promise<void> {
 async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<void> {
   const generation = chatGeneration;
   if (!contextProvider?.()?.scope) {
-    if (watching && batch !== 'all') {
+    if (watching && batch === 'all') hostReports = 'all';
+    else if (watching && batch !== 'all') {
       for (const target of batch.values())
         if (target.reportedBy && target.jobId) rememberHostReport(target.reportedBy, target.jobId);
     }
@@ -2706,6 +2765,7 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
     try {
       await tickChat(row.id, batch === 'all' ? undefined : batch.get(row.id));
     } catch (error) {
+      if (generation !== chatGeneration) return;
       const chat = readStored(row.id);
       if (
         chat !== null &&
@@ -2724,13 +2784,7 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
           continue;
         }
         const jobId = currentJobId(chat);
-        if (
-          watching &&
-          jobId &&
-          !chat.cancelRequested &&
-          !turnFinished(chat) &&
-          chat.target !== 'mezair-hosted-cloud'
-        ) {
+        if (watching && jobId && !turnFinished(chat) && chat.target !== 'mezair-hosted-cloud') {
           // A running host may have just sent its last report. Keep a retry
           // even if push stays healthy, and keep offline polling at its normal cadence.
           const backoff =
@@ -2756,15 +2810,13 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
     } finally {
       // A second rotation can interrupt this or any later read in the batch.
       // Return unconsumed hints to the same bounded queue until a scoped read succeeds.
-      const target = batch === 'all' ? undefined : batch.get(row.id);
-      if (
-        target?.reportedBy &&
-        target.jobId &&
-        generation === chatGeneration &&
-        watching &&
-        !contextProvider?.()?.scope
-      )
-        rememberHostReport(target.reportedBy, target.jobId);
+      if (generation === chatGeneration && watching && !contextProvider?.()?.scope) {
+        const jobId =
+          batch === 'all'
+            ? currentJobId(JSON.parse(row.record_json) as StoredChat)
+            : batch.get(row.id)?.jobId;
+        if (jobId) rememberHostReport(row.target_enrollment_id, jobId);
+      }
     }
   }
 }

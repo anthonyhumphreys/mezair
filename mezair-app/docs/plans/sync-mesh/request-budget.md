@@ -125,7 +125,10 @@ A sealed preparation or start can receive a retry delay before the caller
 knows its job ID. Keep that deadline with the saved turn and request ID.
 A reconnect or early cancellation must use the same submission and honor
 the server delay. Once the ID arrives, a pending cancellation goes directly
-to that job. A new turn inherits no delay.
+to that job. A new turn inherits no delay. Retry a failed Stop automatically
+at most three times for that job. After that, show the unconfirmed outcome
+and let the user retry when the service delay expires. A missed result after
+an acknowledged Stop only retries the result read.
 
 The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free
@@ -243,7 +246,10 @@ read the job and the worker in parallel. Neither read renews a lease.
    to restore separate device checks. Verify the next hello and sampled
    renewal path. These switches are independent of managed endpoint enablement.
    Revert the Worker version if required. No change to the billing plan is required.
-5. Before opening a profile in a previous signed Desktop build, reconcile all
+5. Let deferred preparations, starts and Stops settle on the current build
+   before rolling back a profile. Older builds can replay a saved request
+   before its server deadline or lose an unconfirmed Stop.
+6. Before opening a profile in a previous signed Desktop build, reconcile all
    pending source transfers on the current build. Check that the original
    provider and its process group have exited and that source ownership agrees
    with the server. A remote cancellation alone cannot prove exit. If a source

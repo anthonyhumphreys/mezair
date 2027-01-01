@@ -171,6 +171,7 @@ const SOURCE_THREAD_CONTEXT_CHARS = 30_000;
 let contextProvider: (() => RemoteChatContext | null) | null = null;
 let watching = false;
 let resumeFallbackOnCredential = false;
+let chatGeneration = 0;
 let hostReports: Set<string> | 'all' = new Set();
 let tickDueAt = 0;
 let tickTimer: ReturnType<typeof setTimeout> | null = null;
@@ -179,6 +180,7 @@ let tickInFlight: Promise<void> | null = null;
 // for the next pass, even when the current pass is already reading the same job.
 interface ChatRefresh {
   turnId: string | undefined;
+  reportedBy?: string;
   jobId?: string;
 }
 interface FallbackRead extends ChatRefresh {
@@ -1596,11 +1598,57 @@ function createPayloadHash(input: CreateRemoteChatInput): string {
     .digest('hex');
 }
 
+interface StopReceipt extends ChatScope {
+  enrollmentId: string;
+  turnId: string | undefined;
+  jobId: string;
+  cancelled: boolean;
+}
+
+const stopReceipts = new Map<string, StopReceipt>();
+
+// A reply can arrive while a bearer is hidden. Keep only the outcome
+// and its exact identity, never a credential, output or permission.
+function flushStopReceipts(): void {
+  if (!stopReceipts.size) return;
+  const ctx = contextProvider?.();
+  if (!ctx?.scope) return;
+  for (const [id, receipt] of stopReceipts) {
+    stopReceipts.delete(id);
+    if (ctx.enrollmentId !== receipt.enrollmentId || !matchesChatScope(receipt, ctx.scope))
+      continue;
+    const current = readStored(id);
+    if (
+      !current ||
+      current.state !== 'cancel-requested' ||
+      current.activeTurnId !== receipt.turnId ||
+      currentJobId(current) !== receipt.jobId
+    )
+      continue;
+    current.cancelRetry = undefined;
+    current.error = undefined;
+    if (receipt.cancelled) {
+      const turn = current.turns.find((t) => t.id === receipt.turnId);
+      if (turn) turn.state = 'cancelled';
+      current.state = 'cancelled';
+    } else {
+      // A completed job still needs its authenticated result. Recover
+      // only that job without resending Stop.
+      rememberHostReport(current.targetEnrollmentId, receipt.jobId);
+    }
+    save(current);
+  }
+}
+
 async function sendJobCancellation(chat: StoredChat, jobId: string): Promise<RemoteChatRecord> {
+  const generation = chatGeneration;
+  const { enrollmentId } = assertScope(chat);
   let job: JobSummary;
   try {
     ({ job } = await jobRpc<{ job: JobSummary }>('job.cancel', { jobId }, chat));
+    if (job.id !== jobId) throw new Error('Stop returned a different job.');
   } catch (error) {
+    if (generation !== chatGeneration) return publicRecord(chat);
     if (error instanceof BackendRpcError && !error.retryable) {
       // A definitive failure must retire the due timer, even across rotation.
       persistChatDelay(chat, error.message, (current) =>
@@ -1611,6 +1659,23 @@ async function sendJobCancellation(chat: StoredChat, jobId: string): Promise<Rem
     deferCancellation(chat, jobId, error);
     return publicRecord(readStored(chat.id) ?? chat);
   }
+  if (generation !== chatGeneration) return publicRecord(chat);
+  const ctx = contextProvider?.();
+  if (!ctx?.scope) {
+    if (watching)
+      stopReceipts.set(chat.id, {
+        backendId: chat.backendId,
+        accountId: chat.accountId,
+        scopeEpoch: chat.scopeEpoch,
+        enrollmentId,
+        turnId: chat.activeTurnId,
+        jobId,
+        cancelled: job.state === 'cancelled',
+      });
+    return publicRecord(chat);
+  }
+  if (ctx.enrollmentId !== enrollmentId || !matchesChatScope(chat, ctx.scope))
+    return publicRecord(chat);
   const current = readStored(chat.id);
   if (
     !current ||
@@ -2410,6 +2475,7 @@ async function checkpointHostedChat(chat: StoredChat): Promise<void> {
 
 export function remoteChatOnReady(): void {
   watching = true;
+  flushStopReceipts();
   reconcileRemoteChatHostDemand();
   if (tickTimer === null && !tickInFlight) void remoteChatTick();
   flushHostReports();
@@ -2417,12 +2483,15 @@ export function remoteChatOnReady(): void {
 
 /** HTTP recovery can precede the socket hello or never receive one. */
 export function remoteChatOnCredentialReady(): void {
+  flushStopReceipts();
   if (resumeFallbackOnCredential) scheduleFallbackTick();
   flushHostReports();
 }
 
 export function remoteChatOnGone(): void {
   watching = false;
+  chatGeneration += 1;
+  stopReceipts.clear();
   resumeFallbackOnCredential = false;
   hostReports = new Set();
   pendingRefresh = new Map();
@@ -2443,13 +2512,16 @@ export function remoteChatOnHostEvent(event?: {
   if (!watching || event?.eventKind === 'activity') return;
   if (event?.eventKind !== 'attempt.reported' || !event.jobId || !event.enrollmentId) {
     hostReports = 'all';
-  } else if (hostReports !== 'all') {
-    // A peer may continue to send reports while rotation hides the bearer.
-    // Keep only routing hints. On overflow use the existing resnapshot path.
-    hostReports.add(JSON.stringify([event.enrollmentId, event.jobId]));
-    if (hostReports.size > 64) hostReports = 'all';
-  }
+  } else rememberHostReport(event.enrollmentId, event.jobId);
   flushHostReports();
+}
+
+function rememberHostReport(enrollmentId: string, jobId: string): void {
+  if (hostReports === 'all') return;
+  // A peer may continue to send reports while rotation hides the bearer.
+  // Keep only routing hints. On overflow use the existing resnapshot path.
+  hostReports.add(JSON.stringify([enrollmentId, jobId]));
+  if (hostReports.size > 64) hostReports = 'all';
 }
 
 function flushHostReports(): void {
@@ -2464,7 +2536,11 @@ function flushHostReports(): void {
       const chat = JSON.parse(row.record_json) as StoredChat;
       const jobId = currentJobId(chat);
       if (jobId && reports.has(JSON.stringify([row.target_enrollment_id, jobId])))
-        pendingRefresh.set(row.id, { turnId: chat.activeTurnId, jobId });
+        pendingRefresh.set(row.id, {
+          turnId: chat.activeTurnId,
+          jobId,
+          reportedBy: row.target_enrollment_id,
+        });
     }
     if (!pendingRefresh.size) return;
   }
@@ -2615,8 +2691,16 @@ function drainRefreshes(): Promise<void> {
 }
 
 async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<void> {
-  if ((contextProvider?.() ?? null) === null) return;
+  const generation = chatGeneration;
+  if (!contextProvider?.()?.scope) {
+    if (watching && batch !== 'all') {
+      for (const target of batch.values())
+        if (target.reportedBy && target.jobId) rememberHostReport(target.reportedBy, target.jobId);
+    }
+    return;
+  }
   for (const row of rows()) {
+    if (generation !== chatGeneration) return;
     if (batch !== 'all' && !batch.has(row.id)) continue;
     const previous = fallbackReads.get(row.id);
     try {
@@ -2669,6 +2753,18 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
         }
         save(chat);
       }
+    } finally {
+      // A second rotation can interrupt this or any later read in the batch.
+      // Return unconsumed hints to the same bounded queue until a scoped read succeeds.
+      const target = batch === 'all' ? undefined : batch.get(row.id);
+      if (
+        target?.reportedBy &&
+        target.jobId &&
+        generation === chatGeneration &&
+        watching &&
+        !contextProvider?.()?.scope
+      )
+        rememberHostReport(target.reportedBy, target.jobId);
     }
   }
 }

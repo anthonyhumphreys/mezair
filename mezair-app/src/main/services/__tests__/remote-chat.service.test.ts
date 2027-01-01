@@ -2035,7 +2035,9 @@ describe('remote chat controller', () => {
       let visible = true;
       let active = false;
       let interrupt = mode !== 'visible';
-      let throttled = true;
+      // The live report gets one read at the service deadline. Refuse that
+      // retry too so a second report can interrupt genuine local backoff.
+      let refusals = 2;
       configureRemoteChatContext(() =>
         visible
           ? {
@@ -2044,8 +2046,7 @@ describe('remote chat controller', () => {
               readHostJob: async (target, id) => {
                 if (!active) return chatJob(target, id, 'running');
                 reads.push(id);
-                if (id === delayed && throttled) {
-                  throttled = false;
+                if (id === delayed && refusals-- > 0) {
                   throw new BackendRpcError({
                     code: 'unavailable',
                     retryable: true,
@@ -2071,8 +2072,9 @@ describe('remote chat controller', () => {
         });
       active = true;
       report(delayed!);
+      await vi.advanceTimersByTimeAsync(5_000);
       await vi.advanceTimersByTimeAsync(mode === 'expired' ? 6_000 : 3_000);
-      expect(reads).toEqual([delayed]);
+      expect(reads).toEqual([delayed, delayed]);
       if (mode !== 'visible') {
         // The other read is first in the same batch and loses its credential.
         db.prepare(
@@ -2089,10 +2091,10 @@ describe('remote chat controller', () => {
       }
       if (mode !== 'expired') {
         await vi.advanceTimersByTimeAsync(1_999);
-        expect(reads.filter((id) => id === delayed)).toHaveLength(1);
+        expect(reads.filter((id) => id === delayed)).toHaveLength(2);
       }
       await vi.advanceTimersByTimeAsync(1);
-      expect(reads.filter((id) => id === delayed)).toHaveLength(2);
+      expect(reads.filter((id) => id === delayed)).toHaveLength(3);
       expect(listRemoteChats().find((chat) => chat.jobId === delayed)?.state).toBe('completed');
       expect(vi.getTimerCount()).toBe(0);
     },
@@ -2146,14 +2148,15 @@ describe('remote chat controller', () => {
   });
 
   it.each([
-    [1_000, 2_000],
-    [2_000, 2_000],
-    [5_000, 5_000],
-    [5_000, 2_000],
-    [120_000, 2_000],
+    [1_000, 2_000, false],
+    [1_000, 2_000, true],
+    [2_000, 2_000, false],
+    [5_000, 5_000, false],
+    [5_000, 2_000, false],
+    [120_000, 2_000, false],
   ] as const)(
-    'keeps a hidden result deadline of %i ms through a definitive Stop retry refusal at %i ms',
-    async (delay, stopDelay) => {
+    'keeps a hidden result deadline of %i ms with Stop at %i ms (wake late %s)',
+    async (delay, stopDelay, late) => {
       vi.useFakeTimers();
       const [jobId] = runningChats(1);
       const held = Promise.withResolvers<JobGetResult>();
@@ -2194,18 +2197,20 @@ describe('remote chat controller', () => {
       held.reject(
         new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: delay }),
       );
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(late ? stopDelay + 1_000 : 0);
       visible = true;
       rpcHandler = () => {
         throw new BackendRpcError({ code: 'forbidden', retryable: false });
       };
       remoteChatOnCredentialReady();
       if (delay === 5_000 && stopDelay < delay) remoteChatOnHostEvent(report);
-      await vi.advanceTimersByTimeAsync(stopDelay - 1);
+      if (!late) await vi.advanceTimersByTimeAsync(Math.min(stopDelay, delay) - 1);
       expect(reads).toBe(2);
       expect(rpcCalls).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1);
-      expect(rpcCalls.map((r) => r.operation)).toEqual(['job.cancel', 'job.cancel']);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(
+        delay < stopDelay ? ['job.cancel'] : ['job.cancel', 'job.cancel'],
+      );
       if (delay === 120_000) remoteChatOnHostEvent(report);
       if (delay > stopDelay) {
         await vi.advanceTimersByTimeAsync(delay - stopDelay - 1);
@@ -2217,6 +2222,73 @@ describe('remote chat controller', () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
+
+  it.each([true, false])(
+    'keeps the result read on reconnect when overdue Stop fails (retryable %s)',
+    async (retryable) => {
+      vi.useFakeTimers();
+      runningChats(1);
+      let reads = 0;
+      configureRemoteChatContext(() => ({
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target, id) => {
+          reads++;
+          return chatJob(target, id, 'completed');
+        },
+      }));
+      const chat = listRemoteChats()[0]!;
+      rpcHandler = () => {
+        if (rpcCalls.length === 1) throw new Error('no reply');
+        throw new BackendRpcError(
+          retryable
+            ? { code: 'unavailable', retryable, retryAfterMs: 120_000 }
+            : { code: 'forbidden', retryable },
+        );
+      };
+      await cancelRemoteChat(chat.id);
+      remoteChatOnGone();
+      await vi.advanceTimersByTimeAsync(3_000);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(['job.cancel', 'job.cancel']);
+      expect(reads).toBe(1);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('backs off after the first report retry at the service deadline', async () => {
+    vi.useFakeTimers();
+    const [jobId] = runningChats(1);
+    let reads = 0;
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, id) => {
+        reads++;
+        if (reads === 2 || reads === 3)
+          throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 1_000 });
+        return chatJob(target, id, reads === 1 ? 'running' : 'completed');
+      },
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    remoteChatOnHostEvent({
+      eventKind: 'attempt.reported',
+      enrollmentId: input.targetEnrollmentId,
+      jobId,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(3);
+    await vi.advanceTimersByTimeAsync(49_999);
+    expect(reads).toBe(3);
+    await vi.advanceTimersByTimeAsync(20_001);
+    expect(reads).toBe(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it.each([0, 5_000])(
     'uses a completion report while Stop backs off and the read waits %i ms',

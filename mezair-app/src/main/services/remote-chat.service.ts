@@ -2344,26 +2344,34 @@ async function tickChat(chat: StoredChat, target?: ChatRefresh): Promise<void> {
   if (['paused', 'ended'].includes(chat.state)) return;
   if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
     return;
-  const previous = fallbackReads.get(id);
-  const readAfter =
-    previous && previous.turnId === chat.activeTurnId && previous.jobId === currentJobId(chat)
-      ? previous.readAfter
+  const prior = fallbackReads.get(id);
+  const previous =
+    prior && prior.turnId === chat.activeTurnId && prior.jobId === currentJobId(chat)
+      ? prior
       : undefined;
-  // A report supersedes local backoff. Keep its read due as soon as the
-  // service allows it, even if another operation currently owns the timer.
-  const deferredRead = readAfter !== undefined && readAfter > Date.now();
-  if (previous && deferredRead) previous.at = readAfter;
+  const readAfter = previous?.readAfter;
+  const now = Date.now();
+  // A full snapshot also covers any reports folded into it. Only an
+  // explicit refresh can supersede local backoff, never a Stop timer.
+  const refreshResult = !target || !!target.reportedBy;
+  const deferredRead = readAfter !== undefined && readAfter > now;
+  if (previous && deferredRead && refreshResult) previous.at = readAfter;
   // A failed Stop already has a job ID. Its deadline is independent of a
   // throttled result read for the same job.
   const stop = pendingCancel(chat);
-  if (stop && stop.failures < MAX_STOP_ATTEMPTS && stop.at <= Date.now()) {
-    // Stop wins a tie. Keep the report or throttled read until a real read
-    // consumes it, or an acknowledgement settles the turn.
-    if (target?.reportedBy || readAfter !== undefined) {
+  if (
+    stop &&
+    stop.failures < MAX_STOP_ATTEMPTS &&
+    stop.at <= now &&
+    stop.at <= (previous?.at ?? Infinity)
+  ) {
+    // After sleep both may be due. Read an earlier result first, since it
+    // can settle the job without another Stop. Stop wins only a tie.
+    if (refreshResult) {
       fallbackReads.set(id, {
         turnId: stop.turnId,
         jobId: stop.jobId,
-        at: readAfter ?? Date.now(),
+        at: readAfter ?? now,
         readAfter,
         confirmation: true,
         failures: previous?.failures ?? 0,
@@ -2832,9 +2840,10 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
     const turnId = dispatched?.activeTurnId;
     const jobId = dispatched ? currentJobId(dispatched) : undefined;
     const previous = fallbackReads.get(row.id);
+    const target = batch === 'all' ? undefined : batch.get(row.id);
     let delayed = false;
     try {
-      if (dispatched) await tickChat(dispatched, batch === 'all' ? undefined : batch.get(row.id));
+      if (dispatched) await tickChat(dispatched, target);
     } catch (error) {
       if (generation !== chatGeneration) return;
       const live = readStored(row.id);
@@ -2876,11 +2885,14 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
           const delay = Math.min(REMOTE_CHAT_RETRY_MAX_MS, fallbackDelay() * 2 ** (failures - 1));
           const now = Date.now();
           delayed = retryAfter > 0;
+          // Once per live report, retry as soon as allowed. Timer-driven
+          // failures thereafter use normal backoff even for a short delay.
+          const firstReportRetry = delayed && target?.reportedBy !== undefined;
           fallbackReads.set(row.id, {
             turnId,
             jobId,
             failures,
-            at: now + Math.max(delay, retryAfter),
+            at: now + (firstReportRetry ? retryAfter : Math.max(delay, retryAfter)),
             readAfter: delayed ? now + retryAfter : undefined,
           });
         }

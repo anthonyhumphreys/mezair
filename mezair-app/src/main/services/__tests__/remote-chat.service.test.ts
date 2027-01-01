@@ -2258,6 +2258,84 @@ describe('remote chat controller', () => {
     },
   );
 
+  it.each(['busy drain', 'hidden bearer'])(
+    'keeps one fast report retry when Stop is already due after a %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [sibling, jobId] = runningChats(2);
+      const held = Promise.withResolvers<void>();
+      let visible = true;
+      let ready = false;
+      let reads = 0;
+      let otherReads = 0;
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                if (!ready) return chatJob(target, id, 'running');
+                if (id === sibling) {
+                  otherReads++;
+                  await held.promise;
+                  return chatJob(target, id, 'completed');
+                }
+                reads++;
+                if (reads <= 2)
+                  throw new BackendRpcError({
+                    code: 'unavailable',
+                    retryable: true,
+                    retryAfterMs: 1_000,
+                  });
+                return chatJob(target, id, 'completed');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      ready = true;
+      const chat = listRemoteChats().find((c) => c.jobId === jobId)!;
+      const report = (id: string) =>
+        remoteChatOnHostEvent({
+          eventKind: 'attempt.reported',
+          enrollmentId: input.targetEnrollmentId,
+          jobId: id,
+        });
+      rpcHandler = () => {
+        if (rpcCalls.length === 1) throw new Error('Stop lost');
+        throw new BackendRpcError({ code: 'forbidden', retryable: false });
+      };
+      await cancelRemoteChat(chat.id);
+      if (mode === 'busy drain') {
+        report(sibling!);
+        await vi.advanceTimersByTimeAsync(0);
+      } else visible = false;
+      report(jobId!);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(reads).toBe(0);
+      if (mode === 'busy drain') held.resolve();
+      else {
+        visible = true;
+        remoteChatOnCredentialReady();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(['job.cancel', 'job.cancel']);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(49_999);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(reads).toBe(3);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(otherReads).toBe(mode === 'busy drain' ? 1 : 0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
   it('backs off after the first report retry at the service deadline', async () => {
     vi.useFakeTimers();
     const [jobId] = runningChats(1);

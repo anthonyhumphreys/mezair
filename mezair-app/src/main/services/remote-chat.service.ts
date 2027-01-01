@@ -2355,7 +2355,10 @@ async function tickChat(chat: StoredChat, target?: ChatRefresh): Promise<void> {
   // explicit refresh can supersede local backoff, never a Stop timer.
   const refreshResult = !target || !!target.reportedBy;
   const deferredRead = readAfter !== undefined && readAfter > now;
-  if (previous && deferredRead && refreshResult) previous.at = readAfter;
+  if (previous && deferredRead && refreshResult) {
+    previous.at = readAfter;
+    previous.reportedBy ??= target?.reportedBy;
+  }
   // A failed Stop already has a job ID. Its deadline is independent of a
   // throttled result read for the same job.
   const stop = pendingCancel(chat);
@@ -2371,6 +2374,8 @@ async function tickChat(chat: StoredChat, target?: ChatRefresh): Promise<void> {
       fallbackReads.set(id, {
         turnId: stop.turnId,
         jobId: stop.jobId,
+        // A Stop is not a read. Carry the live hint until the first read.
+        reportedBy: target?.reportedBy ?? previous?.reportedBy,
         at: readAfter ?? now,
         readAfter,
         confirmation: true,
@@ -2887,7 +2892,9 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
           delayed = retryAfter > 0;
           // Once per live report, retry as soon as allowed. Timer-driven
           // failures thereafter use normal backoff even for a short delay.
-          const firstReportRetry = delayed && target?.reportedBy !== undefined;
+          const firstReportRetry =
+            delayed &&
+            (target?.reportedBy !== undefined || (sameJob && previous.reportedBy !== undefined));
           fallbackReads.set(row.id, {
             turnId,
             jobId,

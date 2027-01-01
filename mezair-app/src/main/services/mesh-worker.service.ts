@@ -841,22 +841,24 @@ async function refreshWorkerRegistration(
   }
 }
 
-/** Called by the runtime when sync becomes enabled / the channel goes live. */
-export function meshWorkerOnSyncReady(): void {
-  if (!isMeshWorkerEnabled()) return;
+/** Returns whether the ready pass covered the worker queue, including when opted out. */
+export function meshWorkerOnSyncReady(): Promise<boolean> {
+  if (!isMeshWorkerEnabled()) return Promise.resolve(true);
   for (const attemptId of activityAppendQueues.keys()) void flushActivityAppend(attemptId);
-  void connectWorker()
+  const swept = connectWorker()
     .then(async (registration) => {
-      if (registration === null) return;
+      if (registration === null) return false;
       void publishReplicas().catch(() => undefined);
-      await sweepClaimableJobs(registration);
-      if (!isCurrentRegistration(registration)) return;
-      // Reclaim environments whose TTL lapsed while the provisioner was offline.
+      const covered = await sweepClaimableJobs(registration);
+      if (!isCurrentRegistration(registration)) return false;
+      // Reclaim expired environments independently of the queue read.
       const scope = provisionerScope();
-      if (scope !== null) await reapExpiredEnvironments(scope);
+      if (scope !== null) void reapExpiredEnvironments(scope).catch(() => undefined);
+      return covered;
     })
-    .catch(() => undefined);
+    .catch(() => false);
   armHeartbeat();
+  return swept;
 }
 
 /**
@@ -864,30 +866,30 @@ export function meshWorkerOnSyncReady(): void {
  * queued job already targeted at this enrollment. The socket accelerates;
  * this read is the recovery path.
  */
-async function sweepClaimableJobs(registration: WorkerRegistration): Promise<void> {
+async function sweepClaimableJobs(registration: WorkerRegistration): Promise<boolean> {
   const ctx = workerContext();
   if (ctx === null || registration.incarnation === null || !isCurrentRegistration(registration)) {
-    return;
+    return false;
   }
-  let result: JobListResult;
-  try {
-    result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', {
-      state: 'queued',
-      limit: 20,
-    });
-  } catch {
-    return;
-  }
+  const result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', {
+    state: 'queued',
+    limit: 20,
+  }).catch(() => null);
+  if (result === null) return false;
+  let covered = true;
   for (const job of result.jobs) {
     if (job.targetEnrollmentId !== ctx.enrollmentId) continue;
     if (
       !isCurrentRegistration(registration) ||
       activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS
     ) {
-      return;
+      return false;
     }
-    await handleJobAvailable(job.id).catch(() => undefined);
+    await handleJobAvailable(job.id).catch(() => {
+      covered = false;
+    });
   }
+  return covered;
 }
 
 /** Called when sync is disabled, the session is lost, or the backend changes. */

@@ -184,6 +184,47 @@ describe('Mesh presentation reads', () => {
     }
   });
 
+  it('includes a job committed during the hint batch in a replacement hello', async () => {
+    const f = fixture('view-reconnect');
+    await publishPolicy(f.workerAuth);
+    await connectWorker(f.workerAuth);
+    await publishCapabilities(f.workerAuth);
+    const open = async (authorization: string) => {
+      const upgrade = await SELF.fetch('https://spike.test/v1/connect', {
+        headers: {
+          Upgrade: 'websocket',
+          Authorization: authorization,
+          'X-Mezair-Socket-Features': 'mesh.views-changed/1',
+        },
+      });
+      const socket = upgrade.webSocket!;
+      const hello = nextFrameOfType(socket, 'hello');
+      socket.accept();
+      return { socket, hello: await hello };
+    };
+    const viewer = await open(f.sourceAuth);
+    try {
+      expect(viewer.hello).toMatchObject({ meshViews: { revision: 0 } });
+      // Keep the batch open deterministically, independent of test runner load.
+      await runInDurableObject(accountStub(f.accountId), (instance) => {
+        const queue = instance as unknown as { flushTimerPending: boolean; flushDueAt: number };
+        queue.flushTimerPending = true;
+        queue.flushDueAt = Number.MAX_SAFE_INTEGER;
+      });
+      await createJob(f.sourceAuth, { requestedTarget: deviceTarget(f.workerEnrollmentId) });
+      const changed = nextFrameOfType(viewer.socket, 'mesh.views-changed');
+      const replacement = await open(f.workerAuth);
+      try {
+        expect(replacement.hello).toMatchObject({ meshViews: { revision: 1 } });
+        expect(await changed).toMatchObject({ revision: 1, areas: ['jobs'] });
+      } finally {
+        replacement.socket.close();
+      }
+    } finally {
+      viewer.socket.close();
+    }
+  });
+
   it('coalesces lifecycle hints for opted-in viewers only and omits execution payloads', async () => {
     const f = fixture('view-jobs');
     const legacy = await openSocket(f.sourceAuth);

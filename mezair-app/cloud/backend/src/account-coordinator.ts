@@ -2219,8 +2219,6 @@ export class AccountCoordinator extends DurableObject<Env> {
     if (this.readMetaOrNull('deletion_state') !== null) {
       return rpcErrorResponse(undefined, 'forbidden', { reason: 'account-deleted' });
     }
-    const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
     const features = request.headers.get(SOCKET_FEATURES_HEADER) ?? '';
     const attachment: SocketAttachment = {
       accountId: auth.accountId,
@@ -2234,6 +2232,12 @@ export class AccountCoordinator extends DurableObject<Env> {
         features.length <= 512 &&
         features.split(',').some((value) => value.trim() === MACHINE_ROUTES_CHANGED_FEATURE),
     };
+    // A job may have committed after the worker's offline sweep but before
+    // this socket could receive job.available. Publish that batch to existing
+    // viewers first, then greet the replacement with the committed revision.
+    if (attachment.meshViews) this.flushViewChanges();
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment(attachment);
     // `hello` opens the session — the client stays 'connecting' until it
     // arrives, and control-channel sends (approval requests) refuse to run

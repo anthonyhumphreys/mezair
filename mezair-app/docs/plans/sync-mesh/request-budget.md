@@ -103,9 +103,14 @@ If the channel stays silent for 400 ms, begin offline recovery. During a
 brief replacement, a late hello with the same Mesh revision can reuse
 that work. Check the Sync cursor with one snapshot metadata request
 because a Mesh revision does not cover synced records. A changed cursor
-or failed check still runs the normal cycle. After two seconds, a scope
-change or a different revision, take a fresh snapshot. Ordinary rotations
-add no probe.
+or failed check still runs the normal cycle. After two seconds from the
+start of the replacement wait, a scope change or a different revision,
+run full catch-up. Ordinary rotations add no probe.
+
+Before greeting a viewer the server publishes any queued view changes to
+existing viewers. This makes the new revision cover jobs committed during
+the batching window. If the worker could not check the queue offline, a
+matching hello retries that check without rereading unrelated views.
 
 The server includes the journal cursor on individual status frames. Only
 consecutive positions advance the observer's cursor. A complete, gap-free

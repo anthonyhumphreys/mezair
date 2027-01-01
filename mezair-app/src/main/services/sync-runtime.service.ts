@@ -458,6 +458,7 @@ let liveSince: number | null = null;
 // A replacement channel normally takes the catch-up pass on hello. Bound
 // the wait for a slow or unavailable socket without another polling loop.
 let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+const RESUME_WINDOW_MS = 2_000;
 // Covers just this dial (or the already scheduled dial). A failed read,
 // lock, different view revision or replacement socket cannot inherit it.
 interface ResumePass {
@@ -465,6 +466,7 @@ interface ResumePass {
   storageGeneration: number;
   startedAt: number;
   completed: Promise<boolean>;
+  workerReady: Promise<boolean>;
 }
 let offlineResume: ResumePass | null = null;
 let createSocketOverride: WebSocketFactory | undefined;
@@ -2470,6 +2472,7 @@ function resumeEnabledSyncRuntime(networkChanged = false, joinHello = false): Pr
   armDashboardCommandPump();
   if (resumeTimer !== null) return Promise.resolve();
   if (joinHello && (awaitingDial || liveState === 'connecting')) {
+    const startedAt = performance.now();
     resumeTimer = setTimeout(() => {
       resumeTimer = null;
       if (!isSyncEnabled() || sessionExpired || syncCredentialIssue() || deferForRefresh('resume'))
@@ -2477,21 +2480,18 @@ function resumeEnabledSyncRuntime(networkChanged = false, joinHello = false): Pr
       const generation = runtimeGeneration;
       const storageGeneration = credentialStorageGeneration;
       const socket = liveSocket;
-      const completed = catchUpResumedRuntime().then(
-        () => true,
-        () => false,
-      );
+      const pass = catchUpResumedRuntime();
       if (
         generation === runtimeGeneration &&
         socket === liveSocket &&
         (socket !== null || reconnectTimer !== null)
       )
-        offlineResume = { socket, storageGeneration, startedAt: performance.now(), completed };
+        offlineResume = { socket, storageGeneration, startedAt, ...pass };
     }, 400);
     resumeTimer.unref?.();
     return Promise.resolve();
   }
-  return catchUpResumedRuntime().catch(() => undefined);
+  return catchUpResumedRuntime().completed.then(() => undefined);
 }
 
 function clearResumeTimer(): boolean {
@@ -2501,17 +2501,21 @@ function clearResumeTimer(): boolean {
   return true;
 }
 
-function catchUpResumedRuntime(): Promise<void> {
+function catchUpResumedRuntime() {
   meshViews.invalidate(['devices', 'jobs', 'handoffs']);
   meshHostPool?.start();
-  meshWorkerOnSyncReady();
+  const workerReady = meshWorkerOnSyncReady();
   remoteChatOnReady();
   syncLocalMeshHostListener();
   startHandoffRecovery();
   void reconcileHandoffsWhenReady().catch((error: unknown) => {
     console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
   });
-  return requestSync();
+  const completed = requestSync().then(
+    () => true,
+    () => false,
+  );
+  return { completed, workerReady };
 }
 
 /** Mesh revisions do not cover synced data. Only for a late, matching hello,
@@ -2524,6 +2528,11 @@ async function reconcileLateHello(generation: number, pass: ResumePass): Promise
     credentialStorageGeneration === pass.storageGeneration &&
     isSyncEnabled() &&
     !syncCredentialIssue();
+  // Even an unchanged revision cannot cover a failed queue read. Give
+  // just the worker a second chance on this socket, independent of Sync.
+  void pass.workerReady.then((covered) => {
+    if (!covered && current()) void meshWorkerOnSyncReady();
+  });
   if ((await pass.completed) && current()) {
     const scope = currentScope();
     const state = scope && getSyncState(scope);
@@ -6255,7 +6264,12 @@ export function onBackendDisconnected(): void {
  */
 export function onSystemResume(): void {
   if (sessionExpired || deferForRefresh('wake')) return;
-  if (resumeTimer !== null) {
+  if (
+    resumeTimer !== null ||
+    (offlineResume !== null &&
+      offlineResume.storageGeneration === credentialStorageGeneration &&
+      (reconnectTimer !== null || performance.now() - offlineResume.startedAt < RESUME_WINDOW_MS))
+  ) {
     // Unlock and wake can arrive again during the replacement handshake.
     // Check for a newly changed interface without repeating the same pass.
     meshNetworkMonitor?.sampleNow();
@@ -6465,7 +6479,7 @@ function connectLiveChannel(): void {
         const fallback =
           offlineResume?.socket === socket &&
           offlineResume.storageGeneration === credentialStorageGeneration &&
-          performance.now() - offlineResume.startedAt < 2_000
+          performance.now() - offlineResume.startedAt < RESUME_WINDOW_MS
             ? offlineResume
             : null;
         offlineResume = null;

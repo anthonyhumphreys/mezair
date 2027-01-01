@@ -839,10 +839,14 @@ describe('device security runtime integration', () => {
     'wake first late hello unlock',
     'wake first late revision unlock',
     'wake first late gap unlock',
+    'wake first late gap at 2100 unlock',
+    'wake first late worker',
+    'wake first late worker retry',
     'wake first late sync unlock',
     'wake first late alert unlock',
     'wake first late failure unlock',
     'pending reconnect',
+    'pending reconnect repeated wake',
     'ready IPC',
     'ready without hello',
   ])('joins one replacement catch-up across the refresh boundary (%s)', async (event) => {
@@ -852,14 +856,32 @@ describe('device security runtime integration', () => {
     const reply = Promise.withResolvers<void>();
     const factory = fakeSocketFactory();
     const errors: unknown[] = [];
+    const pendingReconnect = event.startsWith('pending reconnect');
+    const worker = event.includes('worker');
+    let sweeps = 0;
     let unsubscribe: (() => void) | undefined;
     let release: (() => void) | undefined;
     try {
       const { backend, enrollmentId } = await enrollEstablishedDevice({
         createSocket: factory.createSocket,
         refreshReply: reply.promise,
-        meshRead: (op) => {
-          if (op === 'job.list') return { jobs: [] };
+        meshRead: (op, params) => {
+          if (op === 'worker.connect')
+            return {
+              workerIncarnation: 'steady',
+              leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+            };
+          if (
+            op === 'device.policy.publish' ||
+            op.startsWith('worker.') ||
+            op.startsWith('replica.')
+          )
+            return {};
+          if (op === 'job.list') {
+            if (params.state === 'queued' && ++sweeps === 1 && event.includes('retry'))
+              throw new Error('lost queued jobs');
+            return { jobs: [] };
+          }
           if (op === 'sync.snapshot.get' && event.includes('failure'))
             throw new Error('lost cursor response');
           if (op === 'sync.snapshot.get' && event === 'wake first late sync unlock')
@@ -887,6 +909,10 @@ describe('device security runtime integration', () => {
         );
       hello();
       await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+      if (worker) {
+        vi.stubGlobal('fetch', backend.fetchFn);
+        await setMeshWorkerOptIn(true);
+      }
       const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
       release = pool.retain('active-peer');
       await vi.advanceTimersByTimeAsync(1);
@@ -898,7 +924,7 @@ describe('device security runtime integration', () => {
           if (!reset && areas.includes('jobs'))
             void listMeshJobs().catch((error) => errors.push(error));
         });
-      if (event === 'pending reconnect') factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      if (pendingReconnect) factory.sockets.at(-1)!.emit('close', 1006, 'lost');
       if (event.startsWith('wake first')) {
         // The OS clock advances in sleep before the scheduled rotation can run.
         vi.setSystemTime(Date.now() + 51);
@@ -906,7 +932,7 @@ describe('device security runtime integration', () => {
         await vi.advanceTimersByTimeAsync(1);
       } else {
         await vi.advanceTimersByTimeAsync(55);
-        if (event === 'pending reconnect') onSystemResume();
+        if (pendingReconnect) onSystemResume();
       }
       expect(backend.calls.filter((c) => c.path === '/v1/session/refresh')).toHaveLength(1);
       if (ready) {
@@ -919,16 +945,22 @@ describe('device security runtime integration', () => {
       const late = event.includes('late');
       const gap = event.includes('gap');
       const changed = event.includes('revision');
-      await vi.advanceTimersByTimeAsync(gap ? 3_000 : late ? 600 : 100);
-      if (event === 'pending reconnect') {
+      await vi.advanceTimersByTimeAsync(
+        event.includes('2100') ? 2_100 : gap ? 3_000 : late ? 600 : 100,
+      );
+      if (worker) expect(sweeps).toBe(1);
+      if (gap) expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(1);
+      if (pendingReconnect) {
         expect(factory.sockets).toHaveLength(dials);
-        await vi.advanceTimersByTimeAsync(643);
+        await vi.advanceTimersByTimeAsync(450);
+        if (event.includes('repeated')) onSystemResume();
+        await vi.advanceTimersByTimeAsync(193);
         expect(factory.sockets).toHaveLength(dials);
         await vi.advanceTimersByTimeAsync(1);
         expect(factory.sockets).toHaveLength(dials + 1);
       }
       if (event !== 'ready without hello') hello(changed ? 2 : 1);
-      if ((late && !changed && !gap) || event === 'pending reconnect')
+      if ((late && !changed && !gap) || pendingReconnect)
         await vi.waitFor(() =>
           expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(1),
         );
@@ -956,8 +988,11 @@ describe('device security runtime integration', () => {
         event.includes('failure')
           ? 2
           : 1;
+      if (gap)
+        expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(0);
+      if (worker) expect(sweeps).toBe(event.includes('retry') ? 2 : 1);
       expect(backend.calls.filter((c) => c.operation === 'job.list')).toHaveLength(
-        ready ? (changed || gap ? 2 : 1) : 0,
+        ready ? (changed || gap ? 2 : 1) : sweeps,
       );
       expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(passes);
       expect(backend.calls.filter((c) => c.operation === 'security.get')).toHaveLength(passes);
@@ -968,6 +1003,10 @@ describe('device security runtime integration', () => {
       reply.resolve();
       unsubscribe?.();
       release?.();
+      if (worker) {
+        await setMeshWorkerOptIn(false);
+        vi.unstubAllGlobals();
+      }
       random.mockRestore();
       start.mockRestore();
       vi.useRealTimers();

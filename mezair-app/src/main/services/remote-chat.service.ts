@@ -130,6 +130,7 @@ interface StoredChat extends RemoteChatRecord {
   prepareJobId?: string;
   /** The service can defer a sealed submission before returning a job ID. */
   submissionRetry?: { turnId: string; requestId: string; at: number };
+  cancelRetry?: { turnId: string; jobId: string; at: number; failures: number } | null;
   activeTurnId?: string;
   cancelRequested?: boolean;
   /** Launch policy applies to managed cloud targets, separately from desktop auth choices. */
@@ -170,6 +171,7 @@ const SOURCE_THREAD_CONTEXT_CHARS = 30_000;
 let contextProvider: (() => RemoteChatContext | null) | null = null;
 let watching = false;
 let resumeFallbackOnCredential = false;
+let hostReports: Set<string> | 'all' = new Set();
 let tickDueAt = 0;
 let tickTimer: ReturnType<typeof setTimeout> | null = null;
 let tickInFlight: Promise<void> | null = null;
@@ -370,6 +372,7 @@ function save(record: StoredChat): void {
       record.submissionRetry = prior.submissionRetry;
     if (record.submissionRetry && submissionRetryAt(record) === undefined)
       record.submissionRetry = undefined;
+    if (record.cancelRetry && !pendingCancel(record)) record.cancelRetry = undefined;
     // Reserve the first confirmation at acknowledgement. Another chat may
     // hold the drain past the end of this turn's fast startup window.
     if (
@@ -781,13 +784,11 @@ function pendingSubmission(
   return active && active.jobId === undefined && pending === json ? active : undefined;
 }
 
-function deferSubmission(
+function persistChatDelay(
   expected: StoredChat,
-  json: string,
-  requestId: string,
-  delay: number,
   message: string,
-) {
+  update: (chat: StoredChat) => Pick<StoredChat, 'submissionRetry' | 'cancelRetry'> | undefined,
+): void {
   const db = getDb();
   const row = db
     .prepare(
@@ -797,18 +798,17 @@ function deferSubmission(
     { record_json: string } | undefined;
   if (!row) return;
   const current = JSON.parse(row.record_json) as StoredChat;
-  const active = pendingSubmission(current, expected, json);
-  if (!active) return;
-  const retry = {
-    turnId: active.id,
-    requestId,
-    at: Math.max(
-      submissionRetryAt(current, active) ?? 0,
-      Date.now() + Math.min(delay, 2_147_483_647),
-    ),
-  };
+  if (
+    current.activeTurnId !== expected.activeTurnId ||
+    current.backendId !== expected.backendId ||
+    current.accountId !== expected.accountId ||
+    current.scopeEpoch !== expected.scopeEpoch
+  )
+    return;
+  const patch = update(current);
+  if (!patch) return;
   if (matchesChatScope(current, contextProvider?.()?.scope)) {
-    current.submissionRetry = retry;
+    Object.assign(current, patch);
     current.error = message;
     save(current);
     return;
@@ -816,10 +816,70 @@ function deferSubmission(
   // A rotation can hide the bearer before the refusal arrives. Only attach
   // the deadline to the unchanged request. Don't publish or resume this chat.
   db.prepare(
-    `UPDATE remote_chats SET record_json = json_set(record_json, '$.submissionRetry', json(?))
+    `UPDATE remote_chats SET record_json = json_patch(record_json, ?)
      WHERE id = ? AND record_json = ?`,
-  ).run(JSON.stringify(retry), expected.id, row.record_json);
+  ).run(JSON.stringify(patch), expected.id, row.record_json);
   if (watching) resumeFallbackOnCredential = true;
+}
+
+function deferSubmission(
+  expected: StoredChat,
+  json: string,
+  requestId: string,
+  delay: number,
+  message: string,
+) {
+  persistChatDelay(expected, message, (current) => {
+    const active = pendingSubmission(current, expected, json);
+    if (!active) return;
+    return {
+      submissionRetry: {
+        turnId: active.id,
+        requestId,
+        at: Math.max(
+          submissionRetryAt(current, active) ?? 0,
+          Date.now() + Math.min(delay, 2_147_483_647),
+        ),
+      },
+    };
+  });
+}
+
+function pendingCancel(chat: StoredChat) {
+  const retry = chat.cancelRetry;
+  return retry &&
+    chat.state === 'cancel-requested' &&
+    chat.cancelRequested &&
+    chat.activeTurnId === retry.turnId &&
+    currentJobId(chat) === retry.jobId
+    ? retry
+    : undefined;
+}
+
+function deferCancellation(chat: StoredChat, jobId: string, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  persistChatDelay(chat, message, (current) => {
+    if (
+      !current.activeTurnId ||
+      current.state !== 'cancel-requested' ||
+      !current.cancelRequested ||
+      currentJobId(current) !== jobId
+    )
+      return;
+    const prior = pendingCancel(current);
+    const failures = (prior?.failures ?? 0) + 1;
+    const backoff = Math.min(REMOTE_CHAT_RETRY_MAX_MS, 2_000 * 2 ** (failures - 1));
+    const serviceDelay = error instanceof BackendRpcError ? (error.retryAfterMs ?? 0) : 0;
+    const delay = Math.max(backoff, Math.min(serviceDelay, 2_147_483_647));
+    return {
+      cancelRetry: {
+        turnId: current.activeTurnId,
+        jobId,
+        failures,
+        at: Math.max(prior?.at ?? 0, Date.now() + delay),
+      },
+    };
+  });
 }
 
 async function submitExactRequest(json: string, expected: StoredChat): Promise<JobSummary | null> {
@@ -1536,6 +1596,46 @@ function createPayloadHash(input: CreateRemoteChatInput): string {
     .digest('hex');
 }
 
+async function sendJobCancellation(chat: StoredChat, jobId: string): Promise<RemoteChatRecord> {
+  let job: JobSummary;
+  try {
+    ({ job } = await jobRpc<{ job: JobSummary }>('job.cancel', { jobId }, chat));
+  } catch (error) {
+    if (error instanceof BackendRpcError && !error.retryable) {
+      // A definitive failure must retire the due timer, even across rotation.
+      persistChatDelay(chat, error.message, (current) =>
+        pendingCancel(current)?.jobId === jobId ? { cancelRetry: null } : undefined,
+      );
+      throw error;
+    }
+    deferCancellation(chat, jobId, error);
+    return publicRecord(readStored(chat.id) ?? chat);
+  }
+  const current = readStored(chat.id);
+  if (
+    !current ||
+    current.activeTurnId !== chat.activeTurnId ||
+    currentJobId(current) !== jobId ||
+    current.state !== 'cancel-requested'
+  )
+    return publicRecord(current ?? chat);
+  const active = current.turns.find((turn) => turn.id === current.activeTurnId);
+  current.cancelRetry = undefined;
+  current.error = undefined;
+  if (job.state === 'cancelled') {
+    if (active) active.state = 'cancelled';
+    current.state = 'cancelled';
+  } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
+    // The stop is acknowledged. A later result read must not resend it.
+    if (active?.jobId !== undefined) {
+      save(current);
+      await observeJob(current, active, active.jobId);
+    } else recordPreparationStop(current, active, { job, attempts: [] });
+  }
+  save(current);
+  return publicRecord(current);
+}
+
 export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   context();
   const chat = readStored(id);
@@ -1547,6 +1647,7 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
     chat.state === 'paused'
   )
     return publicRecord(chat);
+  if (pendingCancel(chat)) return publicRecord(chat);
   chat.cancelRequested = true;
   chat.state = 'cancel-requested';
   save(chat);
@@ -1555,43 +1656,28 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   if (submissionRetryAt(chat) !== undefined) return publicRecord(chat);
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
   const jobId = currentJobId(chat, active);
-  if (jobId !== undefined) {
-    const { job } = await jobRpc<{ job: JobSummary }>('job.cancel', { jobId }, chat);
-    if (job.state === 'cancelled') {
-      if (active !== undefined) active.state = 'cancelled';
-      chat.state = 'cancelled';
-      save(chat);
-    } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
-      if (active?.jobId !== undefined) await observeJob(chat, active, active.jobId);
-      else recordPreparationStop(chat, active, { job, attempts: [] });
-      save(chat);
+  if (jobId !== undefined) return sendJobCancellation(chat, jobId);
+  const exactRequest = active?.requestJson ?? chat.prepareRequestJson;
+  if (exactRequest !== undefined) {
+    // Submission may still be in flight, or the process may have stopped
+    // after persisting the sealed request and before recording its reply.
+    // Replay the same idempotent request, then cancel the resulting job.
+    const job = await submitExactRequest(exactRequest, chat);
+    const latest = readStored(chat.id) ?? chat;
+    if (!job) return publicRecord(latest);
+    if (active?.requestJson !== undefined) {
+      const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
+      if (latestActive !== undefined) latestActive.jobId = job.id;
+      latest.jobId = job.id;
     } else {
-      chat.state = 'cancel-requested';
-      save(chat);
+      latest.prepareJobId = job.id;
     }
-  } else {
-    const exactRequest = active?.requestJson ?? chat.prepareRequestJson;
-    if (exactRequest !== undefined) {
-      // Submission may still be in flight, or the process may have stopped
-      // after persisting the sealed request and before recording its reply.
-      // Replay the same idempotent request, then cancel the resulting job.
-      const job = await submitExactRequest(exactRequest, chat);
-      const latest = readStored(chat.id) ?? chat;
-      if (!job) return publicRecord(latest);
-      if (active?.requestJson !== undefined) {
-        const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
-        if (latestActive !== undefined) latestActive.jobId = job.id;
-        latest.jobId = job.id;
-      } else {
-        latest.prepareJobId = job.id;
-      }
-      save(latest);
-      return await cancelRemoteChat(latest.id);
-    }
-    chat.state = 'cancelled';
-    if (active !== undefined) active.state = 'cancelled';
-    save(chat);
+    save(latest);
+    return await cancelRemoteChat(latest.id);
   }
+  chat.state = 'cancelled';
+  if (active !== undefined) active.state = 'cancelled';
+  save(chat);
   return publicRecord(chat);
 }
 
@@ -2107,6 +2193,16 @@ async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
   if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
   if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
     return;
+  // A failed Stop already has a job ID. The coordinator makes repeat
+  // cancels idempotent, so never replay the creation or poll sibling jobs.
+  const stop = pendingCancel(chat);
+  if (stop) {
+    if (stop.at <= Date.now()) {
+      fallbackReads.delete(id);
+      await sendJobCancellation(chat, stop.jobId);
+    }
+    return;
+  }
   // A full refresh or a reconnect must respect a deferred submission too.
   if ((submissionRetryAt(chat) ?? 0) > Date.now()) return;
   // A queued report for the previous job cannot consume this job's confirmation.
@@ -2315,17 +2411,20 @@ async function checkpointHostedChat(chat: StoredChat): Promise<void> {
 export function remoteChatOnReady(): void {
   watching = true;
   reconcileRemoteChatHostDemand();
-  if (tickTimer === null) void remoteChatTick();
+  if (tickTimer === null && !tickInFlight) void remoteChatTick();
+  flushHostReports();
 }
 
 /** HTTP recovery can precede the socket hello or never receive one. */
 export function remoteChatOnCredentialReady(): void {
   if (resumeFallbackOnCredential) scheduleFallbackTick();
+  flushHostReports();
 }
 
 export function remoteChatOnGone(): void {
   watching = false;
   resumeFallbackOnCredential = false;
+  hostReports = new Set();
   pendingRefresh = new Map();
   fallbackReads.clear();
   if (tickTimer !== null) clearTimeout(tickTimer);
@@ -2343,16 +2442,29 @@ export function remoteChatOnHostEvent(event?: {
 }): void {
   if (!watching || event?.eventKind === 'activity') return;
   if (event?.eventKind !== 'attempt.reported' || !event.jobId || !event.enrollmentId) {
-    pendingRefresh = 'all';
-  } else if (pendingRefresh !== 'all') {
-    // Bound queued work by local chats, not the number of jobs advertised by a peer.
+    hostReports = 'all';
+  } else if (hostReports !== 'all') {
+    // A peer may continue to send reports while rotation hides the bearer.
+    // Keep only routing hints. On overflow use the existing resnapshot path.
+    hostReports.add(JSON.stringify([event.enrollmentId, event.jobId]));
+    if (hostReports.size > 64) hostReports = 'all';
+  }
+  flushHostReports();
+}
+
+function flushHostReports(): void {
+  if (hostReports !== 'all' && !hostReports.size) return;
+  if (!contextProvider?.()?.scope) return;
+  const reports = hostReports;
+  hostReports = new Set();
+  if (reports === 'all') pendingRefresh = 'all';
+  else if (pendingRefresh !== 'all') {
     for (const row of rows()) {
-      if (row.target_enrollment_id !== event.enrollmentId) continue;
       if (['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(row.state)) continue;
       const chat = JSON.parse(row.record_json) as StoredChat;
-      if (currentJobId(chat) === event.jobId) {
-        pendingRefresh.set(row.id, { turnId: chat.activeTurnId, jobId: event.jobId });
-      }
+      const jobId = currentJobId(chat);
+      if (jobId && reports.has(JSON.stringify([row.target_enrollment_id, jobId])))
+        pendingRefresh.set(row.id, { turnId: chat.activeTurnId, jobId });
     }
     if (!pendingRefresh.size) return;
   }
@@ -2394,6 +2506,12 @@ function scheduleFallbackTick(): void {
     const turnId = chat.activeTurnId;
     const prior = fallbackReads.get(row.id);
     const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
+    const stop = pendingCancel(chat);
+    if (stop) {
+      next.set(row.id, { turnId, jobId, at: stop.at, failures: stop.failures });
+      earliest = Math.min(earliest, stop.at);
+      continue;
+    }
     const submissionAt = submissionRetryAt(chat, active);
     if (submissionAt !== undefined && (resuming || submissionAt > now) && !turnFinished(chat)) {
       const at = Math.max(now, submissionAt);

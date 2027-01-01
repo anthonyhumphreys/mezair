@@ -20,6 +20,7 @@ import { REMOTE_REVIEW_CAPABILITY_REQUIREMENTS_FEATURE } from '../../../shared/r
 const db = new Database(':memory:');
 db.exec(SCHEMA_SQL);
 
+const workerTestStorage = vi.hoisted(() => ({ dir: '/tmp' }));
 const meshVerificationDialog = vi.hoisted(() => ({
   showMessageBox: vi.fn().mockResolvedValue({ response: 0 }),
 }));
@@ -34,7 +35,7 @@ const remoteReviewBackendState = vi.hoisted(() => ({
 
 vi.mock('../../db/database.js', () => ({ getDb: () => db }));
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp', getVersion: () => 'test', isReady: () => true },
+  app: { getPath: () => workerTestStorage.dir, getVersion: () => 'test', isReady: () => true },
   BrowserWindow: {
     getFocusedWindow: () => ({ isVisible: () => true, isMinimized: () => false }),
     getAllWindows: () => [{ isVisible: () => true, isMinimized: () => false }],
@@ -57,7 +58,7 @@ interface RpcCall {
 }
 
 const rpcCalls: RpcCall[] = [];
-let rpcHandler: (operation: string, params: unknown) => unknown = () => ({});
+let rpcHandler: (operation: string, params: unknown, token?: string) => unknown = () => ({});
 
 vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../sync-backend-client.service.js')>();
@@ -71,9 +72,10 @@ vi.mock('../sync-backend-client.service.js', async (importOriginal) => {
       _connection: unknown,
       operation: string,
       params: unknown,
+      token: string,
     ): Promise<{ result: unknown; serverTime: string }> => {
       rpcCalls.push({ operation, params });
-      const result = await rpcHandler(operation, params);
+      const result = await rpcHandler(operation, params, token);
       // Scoped claims pull credential grants and task-key wraps — default
       // to empty collections unless the test's handler supplies its own.
       const normalized =
@@ -358,6 +360,144 @@ describe('source task-key delivery', () => {
     },
   );
 
+  it.each(['rotation', 'session', 'storage', 'locked'] as const)(
+    'binds a confirmed job only in the submitting session and permits exact replay (%s)',
+    async (change) => {
+      const { params, job } = request();
+      const original = { ...CTX, generation: 4, storageGeneration: 8 };
+      configureMeshWorkerContext(() => original);
+      const tokens: Array<string | undefined> = [];
+      const refreshed = {
+        ...original,
+        accessToken: 'new-token',
+        generation: change === 'session' ? 5 : 4,
+        storageGeneration: change === 'storage' || change === 'locked' ? 9 : 8,
+      };
+      let first = true;
+      rpcHandler = (op, _params, token) => {
+        if (op === 'job.create') {
+          if (first) {
+            first = false;
+            configureMeshWorkerContext(() => (change === 'locked' ? null : refreshed));
+          }
+          return { job };
+        }
+        if (op === 'taskkey.deliver') tokens.push(token);
+        return {};
+      };
+      if (change !== 'rotation') {
+        await expect(submitPreparedJob(params)).rejects.toMatchObject({
+          code: 'unavailable',
+          retryable: true,
+        });
+        expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+        configureMeshWorkerContext(() => refreshed);
+        // An observation alone must never authorize a previously unbound job.
+        await ensureTaskKeyDelivery(job);
+        expect(tokens).toEqual([]);
+      }
+      await expect(submitPreparedJob(params)).resolves.toEqual(job);
+      expect(
+        rpcCalls.filter((call) => call.operation === 'job.create').map((call) => call.params),
+      ).toEqual(change === 'rotation' ? [params] : [params, params]);
+      expect(tokens).toEqual(['new-token']);
+      expect(delivered()).toHaveLength(2);
+      expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
+    },
+  );
+
+  it.each(['before', 'during'])(
+    'waits for a locked task key %s create even with a readable session',
+    async (when) => {
+      const storage = await import('../auth.service');
+      const dir = mkdtempSync(join(tmpdir(), 'mezair-worker-key-'));
+      workerTestStorage.dir = dir;
+      const passphrase = 'test vault passphrase';
+      try {
+        await storage.configureSecretVault({ mode: 'passphrase', passphrase });
+        storage.selectSecretStorageProvider('vault');
+        const { params, job } = request();
+        storage.selectSecretStorageProvider('keychain');
+        if (when === 'before') storage.lockSecretVault();
+        rpcHandler = (op) => {
+          if (op === 'job.create') {
+            storage.lockSecretVault();
+            return { job };
+          }
+          return {};
+        };
+        await expect(submitPreparedJob(params)).rejects.toMatchObject({
+          code: 'unavailable',
+          retryable: true,
+        });
+        await expect(submitPreparedJob(params)).rejects.toMatchObject({
+          code: 'unavailable',
+          retryable: true,
+        });
+        expect(rpcCalls.map((call) => call.operation)).toEqual(
+          when === 'before' ? [] : ['job.create'],
+        );
+        await storage.unlockSecretVault(passphrase);
+        rpcHandler = (op) => (op === 'job.create' ? { job } : {});
+        await expect(submitPreparedJob(params)).resolves.toEqual(job);
+        expect(delivered()).toHaveLength(2);
+        expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
+      } finally {
+        storage.resetSecretStorageForTests();
+        workerTestStorage.dir = '/tmp';
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses replay under a replacement enrollment without creating another job', async () => {
+    const { params, job } = request();
+    rpcHandler = () => {
+      configureMeshWorkerContext(() => ({ ...CTX, enrollmentId: 'replacement' }));
+      return { job };
+    };
+    await expect(submitPreparedJob(params)).rejects.toMatchObject({ retryable: true });
+    await expect(submitPreparedJob(params)).rejects.toMatchObject({
+      retryable: false,
+      details: { reason: 'job-source-changed' },
+    });
+    expect(rpcCalls.map((call) => call.operation)).toEqual(['job.create']);
+    expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+  });
+
+  it('keeps the exact request replayable when local key binding rolls back', async () => {
+    const { params, job } = request();
+    db.exec(`CREATE TEMP TRIGGER fail_binding BEFORE UPDATE OF delivery_json ON mesh_task_keys
+      BEGIN SELECT RAISE(ABORT, 'binding interrupted'); END`);
+    try {
+      await expect(submitPreparedJob(params)).rejects.toThrow('binding interrupted');
+    } finally {
+      db.exec('DROP TRIGGER fail_binding');
+    }
+    expect(taskKeyFor(SCOPE, job.id)).toBeNull();
+    expect(delivered()).toHaveLength(0);
+    await expect(submitPreparedJob(params)).resolves.toEqual(job);
+    expect(delivered()).toHaveLength(2);
+    expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
+  });
+
+  it('retries only delivery when the key was bound before a lost delivery reply', async () => {
+    const { params, job } = request();
+    rpcHandler = (op) => {
+      if (op === 'job.create') return { job };
+      throw new Error('delivery reply lost');
+    };
+    await expect(submitPreparedJob(params)).resolves.toEqual(job);
+    expect(taskKeyFor(SCOPE, job.id)).toEqual(taskKeyFor(SCOPE, 'req:' + job.requestId));
+    rpcHandler = () => ({});
+    await ensureTaskKeyDelivery(job);
+    expect(rpcCalls.map((call) => call.operation)).toEqual([
+      'job.create',
+      'taskkey.deliver',
+      'taskkey.deliver',
+    ]);
+  });
+
   it('rejects a changed create reply or an account switch before acknowledgement', async () => {
     const { params, job } = request();
     rpcHandler = () => ({ job: { ...job, resultRecipients: ['unexpected'] } });
@@ -367,7 +507,10 @@ describe('source task-key delivery', () => {
       configureMeshWorkerContext(() => ({ ...CTX, scope: { ...SCOPE, accountId: 'different' } }));
       return { job };
     };
-    await submitPreparedJob(params);
+    await expect(submitPreparedJob(params)).rejects.toMatchObject({
+      code: 'unavailable',
+      retryable: true,
+    });
     expect(delivered()).toHaveLength(0);
     expect(taskKeyFor(SCOPE, job.id)).toBeNull();
   });
@@ -484,6 +627,115 @@ describe('mesh worker opt-in', () => {
     });
   });
 
+  it.each([
+    'storage',
+    'session',
+    'failed list',
+    'between claims',
+    'failed claim',
+    'accepted claim',
+    'replaced session claim',
+  ])('fences deferred worker queue results across %s changes', async (change) => {
+    vi.useFakeTimers();
+    const original = { ...CTX, generation: 5, storageGeneration: 2 };
+    configureMeshWorkerContext(() => original);
+    const held = Promise.withResolvers<void>();
+    let reads = 0;
+    let claims = 0;
+    const blocked = () =>
+      new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 60_000 });
+    const holdClaim = change.includes('claim');
+    const replaceSession = change === 'session' || change === 'replaced session claim';
+    rpcHandler = async (op) => {
+      if (op === 'worker.connect')
+        return {
+          workerIncarnation: 'inc-1',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
+      if (op === 'job.list') {
+        reads++;
+        if (reads === 1) throw blocked();
+        if (reads === 2 && !holdClaim) {
+          await held.promise;
+          if (change === 'failed list') throw blocked();
+        }
+        return { jobs: [makeJob('a'), makeJob('b')] };
+      }
+      if (op === 'job.claim') {
+        claims++;
+        if (holdClaim && claims === 1) {
+          await held.promise;
+          if (change === 'failed claim') throw blocked();
+          if (change === 'accepted claim' || change === 'replaced session claim') {
+            const job = makeJob('a');
+            return { job, attempt: makeAttempt('a'), fence: 1, manifest: job.inputManifest };
+          }
+        }
+        throw new BackendRpcError({ code: 'conflict', retryable: false });
+      }
+      return {};
+    };
+    try {
+      await setMeshWorkerEnabled(true);
+      await meshWorkerOnSyncReady();
+      await meshWorkerOnSyncReady();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toBe(2);
+      expect(claims).toBe(holdClaim ? 1 : 0);
+      configureMeshWorkerContext(() => null);
+      configureMeshWorkerContext(() => ({
+        ...original,
+        generation: replaceSession ? 6 : 5,
+        storageGeneration: replaceSession ? 2 : 3,
+      }));
+      held.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claims).toBe(holdClaim ? 1 : 0);
+      // Even a successful claim is authority for the issuing session alone.
+      expect(db.prepare("SELECT id FROM mesh_attempts WHERE job_id = 'a'").get()).toBeUndefined();
+      expect(rpcCalls.some((call) => call.operation === 'attempt.report')).toBe(false);
+      // A stale throttle cannot hold the new session's own read.
+      await meshWorkerOnSyncReady();
+      expect(reads).toBe(3);
+      expect(claims).toBe(holdClaim ? 3 : 2);
+    } finally {
+      held.resolve();
+      resetMeshWorkerForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('schedules one server delay first received on the replacement queue read', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    rpcHandler = (op) => {
+      if (op === 'worker.connect')
+        return {
+          workerIncarnation: 'inc-1',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
+      if (op === 'job.list') {
+        if (++reads === 1) throw new Error('offline');
+        throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 60_000 });
+      }
+      return {};
+    };
+    try {
+      await setMeshWorkerEnabled(true);
+      expect(await meshWorkerOnSyncReady()).toBe(false);
+      await meshWorkerOnSyncReady();
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(3);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(reads).toBe(3);
+    } finally {
+      resetMeshWorkerForTests();
+      vi.useRealTimers();
+    }
+  });
+
   it('catches up queued jobs on socket reconnect without repeating acknowledged metadata', async () => {
     const id = 'metadata-reconnect';
     db.prepare(
@@ -540,6 +792,32 @@ describe('mesh worker opt-in', () => {
     } finally {
       db.prepare('DELETE FROM cloud_environments WHERE environment_id = ?').run(id);
       db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+    }
+  });
+
+  it('renews an idle worker every minute without metadata, job or environment reads over a day', async () => {
+    rpcHandler = (operation) => {
+      if (operation === 'worker.connect')
+        return {
+          workerIncarnation: 'idle',
+          leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+        };
+      if (operation === 'job.list') return { jobs: [] };
+      return {};
+    };
+    await setMeshWorkerEnabled(true);
+    expect(rpcCalls.some((call) => call.operation === 'worker.capabilities.publish')).toBe(true);
+    rpcCalls.length = 0;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      for (let i = 1; i <= 24 * 120; i++) {
+        vi.setSystemTime(start + i * 30_000);
+        await meshWorkerHeartbeatForTests();
+      }
+      expect(rpcCalls.map((call) => call.operation)).toEqual(Array(1440).fill('worker.connect'));
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -1140,6 +1418,84 @@ describe('remote approval wait (SESSION-02)', () => {
     configureMeshWorkerContext(() => LIVE_CTX);
   });
 
+  function workerSnapshot() {
+    return {
+      enrollmentId: LIVE_CTX.enrollmentId,
+      workerIncarnation: 'inc-1',
+      available: true,
+      policy: { worker: { allowJobs: true } },
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+  }
+
+  function approvalSnapshot(state = 'running') {
+    return {
+      job: { id: 'job-approval', state },
+      attempts: [{ ...makeAttempt('job-approval'), id: 'att-approval' }],
+    };
+  }
+
+  it.each([
+    'cancelled',
+    'cancel-requested',
+    'expired',
+    'replaced',
+    'legacy-cancelled',
+    'legacy-replaced',
+    'worker-expired',
+    'legacy-worker-expired',
+    'legacy-worker-unavailable',
+    'legacy-worker-denied',
+    'legacy-worker-replaced',
+    'legacy-worker-foreign',
+  ])('rejects an approved row once the attempt is %s', async (reason) => {
+    insertAttempt();
+    const state = reason.replace('legacy-', '');
+    const snapshot = approvalSnapshot(state.startsWith('cancel') ? state : 'running');
+    const attempt = snapshot.attempts[0]!;
+    if (state === 'replaced') attempt.workerIncarnation = 'other-worker';
+    const worker = workerSnapshot();
+    if (state === 'worker-expired') worker.leaseExpiresAt = new Date(0).toISOString();
+    if (state === 'worker-denied') worker.policy.worker.allowJobs = false;
+    if (state === 'worker-unavailable') worker.available = false;
+    if (state === 'worker-replaced') worker.workerIncarnation = 'later-incarnation';
+    if (state === 'worker-foreign') worker.enrollmentId = 'other';
+    if (reason === 'expired') attempt.leaseExpiresAt = new Date(0).toISOString();
+    const legacy = reason.startsWith('legacy-');
+    rpcHandler = (op) =>
+      op === 'approval.get'
+        ? {
+            ...(!legacy && {
+              jobState: snapshot.job.state,
+              activeAttempt: attempt,
+              workerLeaseExpiresAt: worker.leaseExpiresAt,
+            }),
+            approvals: [
+              {
+                id: 'ap-late',
+                jobId: 'job-approval',
+                attemptId: 'att-approval',
+                generation: 1,
+                actionDigest: 'digest-1',
+                state: 'approved',
+              },
+            ],
+          }
+        : op === 'worker.describe'
+          ? worker
+          : snapshot;
+    await expect(
+      requestApprovalForTests(
+        makeJob('job-approval'),
+        { ...makeAttempt('job-approval'), id: 'att-approval' },
+        'digest-1',
+        10,
+        150,
+      ),
+    ).resolves.toBe('denied');
+    expect(rpcCalls.filter((call) => call.operation === 'job.get')).toHaveLength(legacy ? 1 : 0);
+  });
+
   it('sends the request on the reserved control stream and approves on a decided row', async () => {
     insertAttempt();
     rpcHandler = (op, _params) => {
@@ -1160,7 +1516,8 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
-      if (op === 'job.get') return { job: { state: 'running' } };
+      if (op === 'worker.describe') return workerSnapshot();
+      if (op === 'job.get') return approvalSnapshot();
       return {};
     };
     const decision = await requestApprovalForTests(
@@ -1171,6 +1528,7 @@ describe('remote approval wait (SESSION-02)', () => {
       500,
     );
     expect(decision).toBe('approved');
+    expect(rpcCalls.filter((call) => call.operation === 'worker.describe')).toHaveLength(1);
     const control = sentFrames.find((f) => (f as { streamId: string }).streamId === 'control') as {
       type: string;
       streamId: string;
@@ -1187,6 +1545,86 @@ describe('remote approval wait (SESSION-02)', () => {
       .get('att-approval') as { journal_json: string };
     expect(row.journal_json).toContain('approval-requested');
     expect(row.journal_json).toContain('approval-approved');
+  });
+
+  it('keeps a wake during the first read, then checks for a decision before any resend', async () => {
+    insertAttempt();
+    let reads = 0;
+    rpcHandler = (op) => {
+      if (op !== 'approval.get') return { job: { state: 'running' } };
+      if (++reads === 1) {
+        notifyMeshWorkerAttemptEvent('att-approval');
+        return { approvals: [], jobState: 'running' };
+      }
+      return {
+        approvals: [
+          {
+            id: 'ap-late',
+            jobId: 'job-approval',
+            attemptId: 'att-approval',
+            generation: 1,
+            actionDigest: 'digest-1',
+            state: 'approved',
+          },
+        ],
+        jobState: 'running',
+        activeAttempt: approvalSnapshot().attempts[0],
+        workerLeaseExpiresAt: workerSnapshot().leaseExpiresAt,
+      };
+    };
+    await expect(
+      requestApprovalForTests(
+        makeJob('job-approval'),
+        { ...makeAttempt('job-approval'), id: 'att-approval' },
+        'digest-1',
+        500,
+        150,
+      ),
+    ).resolves.toBe('approved');
+    expect(
+      sentFrames.filter((frame) => (frame as { streamId: string }).streamId === 'control'),
+    ).toHaveLength(1);
+    expect(reads).toBe(2);
+    expect(
+      rpcCalls.filter(
+        (call) => call.operation === 'job.get' || call.operation === 'worker.describe',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('does not accept an old generation or an approval for a different attempt', async () => {
+    insertAttempt();
+    rpcHandler = (op) =>
+      op === 'approval.get'
+        ? {
+            jobState: 'failed',
+            approvals: [
+              {
+                jobId: 'job-approval',
+                attemptId: 'att-old',
+                generation: 1,
+                actionDigest: 'digest-1',
+                state: 'approved',
+              },
+              {
+                jobId: 'job-approval',
+                attemptId: 'att-approval',
+                generation: 2,
+                actionDigest: 'digest-1',
+                state: 'approved',
+              },
+            ],
+          }
+        : { job: { state: 'failed' } };
+    await expect(
+      requestApprovalForTests(
+        makeJob('job-approval'),
+        { ...makeAttempt('job-approval'), id: 'att-approval' },
+        'digest-1',
+        5,
+        100,
+      ),
+    ).resolves.toBe('denied');
   });
 
   it('uses a scoped push event to wake the durable approval read before its fallback', async () => {
@@ -1212,7 +1650,8 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
-      return { job: { state: 'awaiting-approval' } };
+      if (op === 'worker.describe') return workerSnapshot();
+      return approvalSnapshot(state === 'pending' ? 'awaiting-approval' : 'running');
     };
     const decisionPromise = requestApprovalForTests(
       makeJob('job-approval'),
@@ -1273,6 +1712,44 @@ describe('remote approval wait (SESSION-02)', () => {
     );
     expect(decision).toBe('denied');
   });
+
+  it.each(['approval.get', 'job.get'])(
+    'records expiry without another send when %s crosses the deadline',
+    async (delayed) => {
+      insertAttempt();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const start = Date.now();
+        const reads: string[] = [];
+        rpcHandler = (op) => {
+          reads.push(op);
+          if (op === delayed && (delayed === 'approval.get' || reads.length === 4)) {
+            vi.setSystemTime(start + 501);
+          }
+          return op === 'approval.get' ? { approvals: [] } : { job: { state: 'running' } };
+        };
+        expect(
+          await requestApprovalForTests(
+            makeJob('job-approval'),
+            { ...makeAttempt('job-approval'), id: 'att-approval' },
+            'digest-1',
+            5,
+            500,
+          ),
+        ).toBe('denied');
+        expect(reads).toHaveLength(delayed === 'approval.get' ? 1 : 4);
+        expect(
+          sentFrames.filter((frame) => (frame as { streamId: string }).streamId === 'control'),
+        ).toHaveLength(1);
+        const row = db
+          .prepare('SELECT journal_json FROM mesh_attempts WHERE id = ?')
+          .get('att-approval') as { journal_json: string };
+        expect(row.journal_json).toContain('approval-expired');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('fails closed when the request never lands (job still running, no approval row)', async () => {
     insertAttempt();
@@ -1341,7 +1818,8 @@ describe('remote approval wait (SESSION-02)', () => {
           ],
         };
       }
-      return { job: { state: 'awaiting-approval' } };
+      if (op === 'worker.describe') return workerSnapshot();
+      return approvalSnapshot(approvalReads < 3 ? 'awaiting-approval' : 'running');
     };
     const decision = await requestApprovalForTests(
       makeJob('job-approval'),
@@ -3232,9 +3710,16 @@ describe('code-task executor (FLOW-01)', () => {
         rpcHandler = (operation, params) =>
           operation === 'approval.get' && request !== undefined
             ? {
+                jobState: 'running',
+                activeAttempt: makeAttempt(job.id),
+                workerLeaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
                 approvals: [
                   {
                     id: 'approved-bootstrap',
+                    jobId: job.id,
+                    attemptId: 'att-job-bootstrap',
+                    generation: 1,
+                    sealedDetails: request.sealedDetails,
                     actionDigest: request.actionDigest,
                     state: 'approved',
                   },

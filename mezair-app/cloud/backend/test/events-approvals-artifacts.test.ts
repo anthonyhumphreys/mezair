@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
 import { isRpcError } from '../../contract/envelope';
+import { DEFAULT_LIMITS } from '../../contract/version';
 import type {
   ArtifactDeleteResult,
   ArtifactFinalizeResult,
@@ -356,6 +357,14 @@ describe('durable event journal', () => {
     expect(attemptScoped.jobId).toBe(job.jobId);
     expect(attemptScoped.events.map((e) => e.kind)).toEqual(['attempt.created', 'attempt.state']);
     expect(attemptScoped.events.every((e) => e.attemptId === job.attemptId)).toBe(true);
+    // A complete attempt read has also scanned past the trailing job-only row.
+    expect(attemptScoped.nextCursor).toBe(page.nextCursor);
+    const partial = await pullEvents(f.sourceAuth, job.attemptId, 0, 1);
+    expect(partial.hasMore).toBe(true);
+    expect(partial.nextCursor).toBe(attemptScoped.events[0]?.cursor);
+    const rest = await pullEvents(f.sourceAuth, job.attemptId, partial.nextCursor);
+    expect(rest.events).toEqual(attemptScoped.events.slice(1));
+    expect(rest.nextCursor).toBe(page.nextCursor);
   });
 
   it('enforces account ownership and existence of the pull scope', async () => {
@@ -606,6 +615,58 @@ describe('durable event journal', () => {
     workerSocket.close(1000, 'done');
   });
 
+  it('does not return later hot rows before the ninth archive segment is read', async () => {
+    const f = fixture('ev-archive-pages');
+    const job = await runningJob(f);
+    // Each UTC day creates a separate archive. Only the ninth segment and
+    // today's hot row contain data for the observed attempt.
+    await runInDurableObject(
+      accountStub(f.accountId),
+      async (instance: AccountCoordinator, state) => {
+        const sql = state.storage.sql;
+        const now = Date.now();
+        sql.exec('DELETE FROM events WHERE job_id = ?', job.jobId);
+        for (let i = 1; i <= 10; i++) {
+          sql.exec(
+            `INSERT INTO events (job_id, event_seq, attempt_id, stream_id, sequence, kind, durable,
+                generation, payload, covers_through, created_at)
+           VALUES (?, ?, ?, 'stdout', ?, 'activity', 0, ?, ?, ?, ?)`,
+            job.jobId,
+            i,
+            i <= 8 ? '' : job.attemptId,
+            i,
+            job.fence,
+            JSON.stringify({
+              kind: 'stdout',
+              text: String(i),
+              byteLength: String(i).length,
+              truncated: false,
+            }),
+            i,
+            i === 10 ? now : now - (17 - i) * 86_400_000,
+          );
+        }
+        sql.exec('UPDATE job_event_meta SET next_event_seq = 11 WHERE job_id = ?', job.jobId);
+        for (let i = 0; i < 3; i++) await instance.alarm();
+        expect(
+          sql.exec("SELECT COUNT(*) AS count FROM event_archives WHERE state = 'active'").one()
+            .count,
+        ).toBe(9);
+      },
+    );
+    const first = await pullEvents(f.sourceAuth, job.attemptId);
+    expect(first).toMatchObject({ events: [], nextCursor: 8, hasMore: true });
+    const next = await pullEvents(f.sourceAuth, job.attemptId, first.nextCursor, 1);
+    expect(next.events.map((event) => event.cursor)).toEqual([9]);
+    expect(next).toMatchObject({ nextCursor: 9, hasMore: true });
+    const last = await pullEvents(f.sourceAuth, job.attemptId, next.nextCursor);
+    expect(last.events.map((event) => event.cursor)).toEqual([10]);
+    expect(last).toMatchObject({ nextCursor: 10, hasMore: false });
+    const all = await pullEvents(f.sourceAuth, job.jobId);
+    expect(all.events.map((event) => event.cursor)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(all).toMatchObject({ nextCursor: 8, hasMore: true });
+  });
+
   it('archives terminal history only after verification and reads it through event.pull', async () => {
     const f = fixture('ev-archive');
     const job = await runningJob(f);
@@ -698,6 +759,28 @@ describe('approvals', () => {
     expect(decided.approval.state).toBe('approved');
     expect(decided.approval.decidedBy).toBe(f.sourceEnrollmentId);
     expect(decided.job.state).toBe('running');
+    // The worker did not subscribe to an activity stream. Its own socket still
+    // receives a content-free wake while only the stored decision can authorize work.
+    const wake = await waitForFrame(workerFrames, (frame) => {
+      if (frame['type'] !== 'activity' || frame['streamId'] !== 'control') return null;
+      const message = JSON.parse((frame['payload'] as { text: string }).text) as { type: string };
+      return message.type === 'approval.decided' ? message : null;
+    });
+    expect(wake).toEqual({ type: 'approval.decided' });
+    workerFrames.length = 0;
+    expect(
+      await requestApproval(workerSocket, workerFrames, job, {
+        actionDigest: 'sha256:danger-op',
+        sealedDetails,
+      }),
+    ).toBe(approvalId);
+    const latest = expectSuccess<ApprovalGetResult>(
+      await postRpc('approval.get', { attemptId: job.attemptId }, f.workerAuth),
+    );
+    expect(latest.jobState).toBe('running');
+    expect(latest.activeAttempt).toMatchObject({ id: job.attemptId, fence: job.fence });
+    expect(Date.parse(latest.workerLeaseExpiresAt!)).toBeGreaterThan(Date.now());
+    expect(latest.approvals).toHaveLength(1);
 
     const events = await pullEvents(f.sourceAuth, job.jobId);
     expect(events.events.map((e) => e.kind)).toEqual([
@@ -716,6 +799,14 @@ describe('approvals', () => {
     });
     expect(events.events[5]?.payload).toMatchObject({ approvalId, decision: 'approved' });
     expect(events.events[6]?.payload).toMatchObject({ to: 'running' });
+    expectSuccess(await postRpc('job.cancel', { jobId: job.jobId }, f.sourceAuth));
+    const afterCancel = expectSuccess<ApprovalGetResult>(
+      await postRpc('approval.get', { attemptId: job.attemptId }, f.workerAuth),
+    );
+    expect(afterCancel.approvals[0]?.state).toBe('approved');
+    expect(afterCancel.jobState).toBe('cancel-requested');
+    expect(afterCancel.activeAttempt).toBeNull();
+    expect(afterCancel.workerLeaseExpiresAt).toBeUndefined();
     workerSocket.close(1000, 'done');
   });
 
@@ -1513,6 +1604,137 @@ describe('socket observation', () => {
     workerSocket.close(1000, 'done');
   });
 
+  it.each(['status', 'escaped'])(
+    'preserves separate %s frames without a catch-up pull',
+    async (kind) => {
+      const f = fixture('obs-' + kind);
+      const job = await runningJob(f);
+      const observer = await openSocket(f.sourceAuth);
+      const worker = await openSocket(f.workerAuth);
+      const frames = collectFrames(observer);
+      try {
+        send(observer, subscribeFrame('sub-1', job.attemptId));
+        await waitForFrame(frames, (fr) => (fr.type === 'activity' ? fr : null));
+        const texts =
+          kind === 'status'
+            ? ['thread ready', 'turn started']
+            : ['"'.repeat(4500), '"'.repeat(4500)];
+        for (const [index, text] of texts.entries()) {
+          const frame = activityFrame(job.attemptId, job.fence, index + 1, text, 'events');
+          if (kind === 'status') {
+            (frame['payload'] as { kind: string }).kind = 'status';
+            frame['cursor'] = 100_000; // Only the coordinator assigns journal positions.
+          }
+          send(worker, frame);
+        }
+        const output = (fr: Frame) => fr['streamId'] === 'events';
+        await waitForFrame(frames, (fr) =>
+          output(fr) && (fr['sequence'] === 2 || fr.type === 'gap') ? fr : null,
+        );
+        expect(frames.filter(output).map((fr) => fr['sequence'])).toEqual([1, 2]);
+        expect(frames.filter(output).map((fr) => (fr['payload'] as { text: string }).text)).toEqual(
+          texts,
+        );
+        if (kind === 'status') {
+          const journal = await pullEvents(f.sourceAuth, job.attemptId);
+          const positions = journal.events.filter((event) => event.streamId === 'events');
+          expect(positions).toHaveLength(2);
+          expect(frames.filter(output).map((fr) => fr['cursor'])).toEqual(
+            positions.map((event) => event.cursor),
+          );
+          const received = frames.filter(output).at(-1)?.['cursor'];
+          expect(received).toBe(journal.nextCursor);
+          send(observer, subscribeFrame('sub-1', job.attemptId, received as number));
+          // A later refusal is an ordered marker for completion of the renewal.
+          send(observer, subscribeFrame('marker', 'missing-attempt'));
+          await waitForFrame(frames, (fr) => (fr['id'] === 'marker' ? fr : null));
+          expect(frames.filter(output)).toHaveLength(2);
+        }
+      } finally {
+        observer.close(1000, 'done');
+        worker.close(1000, 'done');
+      }
+    },
+  );
+
+  it('identifies each consecutive output chunk without claiming skipped positions', async () => {
+    const f = fixture('obs-positions');
+    const job = await runningJob(f);
+    const observer = await openSocket(f.sourceAuth);
+    const worker = await openSocket(f.workerAuth);
+    const frames = collectFrames(observer);
+    try {
+      send(observer, subscribeFrame('sub-1', job.attemptId));
+      await waitForFrame(frames, (fr) => (fr.type === 'activity' ? fr : null));
+      for (const [n, text] of [
+        [1, 'a🍵'],
+        [2, 'b'],
+        [3, 'c'],
+        [5, 'd'],
+      ] as const) {
+        send(worker, { ...activityFrame(job.attemptId, job.fence, n, text), chunkEnds: [111] });
+      }
+      await waitForFrame(frames, (fr) =>
+        fr['streamId'] === 'stdout' && fr['sequence'] === 5 ? fr : null,
+      );
+      const outputs = frames.filter((fr) => fr['streamId'] === 'stdout');
+      expect(outputs).toMatchObject([
+        { sequence: 3, chunkEnds: [3, 4], payload: { text: 'a🍵bc' } },
+        { sequence: 5, payload: { text: 'd' } },
+      ]);
+      expect(outputs[1]).not.toHaveProperty('chunkEnds');
+    } finally {
+      observer.close(1000, 'done');
+      worker.close(1000, 'done');
+    }
+  });
+
+  it('keeps live and replayed output within the Desktop frame budget without losing the journal', async () => {
+    const f = fixture('obs-frame-size');
+    const job = await runningJob(f);
+    const observer = await openSocket(f.sourceAuth);
+    const worker = await openSocket(f.workerAuth);
+    const frames = collectFrames(observer);
+    try {
+      send(observer, subscribeFrame('sub-1', job.attemptId));
+      await waitForFrame(frames, (fr) => (fr.type === 'activity' ? fr : null));
+      const part = 'x'.repeat(9_000);
+      send(worker, activityFrame(job.attemptId, job.fence, 1, part));
+      send(worker, activityFrame(job.attemptId, job.fence, 2, part));
+      const output = (fr: Frame) => fr.type === 'activity' && fr['streamId'] === 'stdout';
+      await waitForFrame(frames, (fr) => (output(fr) && fr['sequence'] === 2 ? fr : null));
+      expect(frames.filter(output).map((fr) => fr['sequence'])).toEqual([1, 2]);
+
+      // A valid single payload can overflow the limit after JSON escaping.
+      const escaped = '"'.repeat(9_000);
+      send(worker, activityFrame(job.attemptId, job.fence, 3, escaped));
+      const third = (fr: Frame) =>
+        fr['streamId'] === 'stdout' && (fr['toSequence'] === 3 || fr['sequence'] === 3) ? fr : null;
+      expect(await waitForFrame(frames, third)).toMatchObject({
+        type: 'gap',
+        fromSequence: 3,
+        toSequence: 3,
+      });
+      const firstReplay = frames.length;
+      send(observer, subscribeFrame('sub-1', job.attemptId));
+      expect(
+        await waitForFrame(frames, (fr) => (frames.indexOf(fr) >= firstReplay ? third(fr) : null)),
+      ).toMatchObject({ type: 'gap', fromSequence: 3, toSequence: 3 });
+      for (const frame of frames) {
+        expect(utf8ByteLength(JSON.stringify(frame))).toBeLessThanOrEqual(
+          DEFAULT_LIMITS.liveFrameBytes,
+        );
+      }
+      const history = await pullEvents(f.sourceAuth, job.attemptId);
+      expect(
+        history.events.filter((e) => e.streamId === 'stdout').map((e) => e.payload),
+      ).toMatchObject([{ text: part }, { text: part }, { text: escaped }]);
+    } finally {
+      observer.close(1000, 'done');
+      worker.close(1000, 'done');
+    }
+  });
+
   it('delivers a live gap frame when activity is budget-dropped', async () => {
     const f = fixture('obs-gap');
     const job = await runningJob(f);
@@ -1646,6 +1868,48 @@ describe('socket observation', () => {
     sourceSocket.close(1000, 'done');
   });
 
+  it('accepts a legacy Desktop attempt subscription, replays and streams under one canonical scope', async () => {
+    const f = fixture('obs-legacy');
+    const job = await runningJob(f);
+    const observer = await openSocket(f.sourceAuth);
+    const frames = collectFrames(observer);
+    const worker = await openSocket(f.workerAuth);
+    try {
+      send(observer, subscribeFrame('old', `attempt:${job.attemptId}`));
+      const first = await waitForFrame(frames, (fr) =>
+        fr['type'] === 'activity' || fr['type'] === 'error' ? fr : null,
+      );
+      expect(first).toMatchObject({ type: 'activity', attemptId: job.attemptId });
+      send(worker, activityFrame(job.attemptId, job.fence, 1, 'legacy-live'));
+      const live = await waitForFrame(frames, (fr) =>
+        fr['type'] === 'activity' && fr['streamId'] === 'stdout' ? fr : null,
+      );
+      expect(live['attemptId']).toBe(job.attemptId);
+
+      // A bare renewal must replace the legacy entry, including its unsubscribe ID.
+      send(observer, subscribeFrame('new', job.attemptId));
+      const subs = await pollUntil(
+        () =>
+          runInDurableObject(accountStub(f.accountId), (_i: AccountCoordinator, state) =>
+            state.getWebSockets().flatMap((socket) => {
+              const a = socket.deserializeAttachment() as {
+                subscriptions?: { scope: string; subscriptionId: string }[];
+              } | null;
+              return a?.subscriptions ?? [];
+            }),
+          ),
+        (entries) => entries.some((s) => s.subscriptionId === 'new'),
+      );
+      expect(subs).toEqual([
+        expect.objectContaining({ scope: job.attemptId, subscriptionId: 'new' }),
+      ]);
+      expect(frames.some((fr) => fr.type === 'error')).toBe(false);
+    } finally {
+      observer.close(1000, 'done');
+      worker.close(1000, 'done');
+    }
+  });
+
   it('refuses foreign-account and unknown subscription scopes', async () => {
     const f = fixture('obs-iso');
     const job = await runningJob(f);
@@ -1658,12 +1922,20 @@ describe('socket observation', () => {
       fr['type'] === 'error' ? fr : null,
     );
     expect(crossAccount['code']).toBe('not-found');
+    send(alien, subscribeFrame('foreign-attempt', `attempt:${job.attemptId}`));
+    expect(
+      await waitForFrame(alienFrames, (fr) => (fr['id'] === 'foreign-attempt' ? fr : null)),
+    ).toMatchObject({ type: 'error', code: 'not-found' });
 
     const observer = await openSocket(f.sourceAuth);
     const frames = collectFrames(observer);
     send(observer, subscribeFrame('s-2', 'no-such-scope'));
     const missing = await waitForFrame(frames, (fr) => (fr['type'] === 'error' ? fr : null));
     expect(missing['code']).toBe('not-found');
+    send(observer, subscribeFrame('not-an-attempt', `attempt:${job.jobId}`));
+    expect(
+      await waitForFrame(frames, (fr) => (fr['id'] === 'not-an-attempt' ? fr : null)),
+    ).toMatchObject({ type: 'error', code: 'not-found' });
 
     alien.close(1000, 'done');
     observer.close(1000, 'done');

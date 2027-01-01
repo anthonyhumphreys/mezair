@@ -9,6 +9,8 @@ import { getCloudAgentSettings } from './cloud-agent-settings.service.js';
 import { localIOSSimulatorAvailable } from './mesh-device-tools.js';
 import {
   getRuntimeStatus,
+  meshDiscoveryScopeKey,
+  prepareMeshRequest,
   listDevices,
   listCloudEnvironments,
   listCloudProviderConnections,
@@ -28,6 +30,7 @@ export interface DelegationCapabilities {
 /** Only returns public capability metadata, never configuration or credentials. */
 export async function discoverDelegationCapabilities(
   ctx: AgentToolSessionContext,
+  scope: 'local' | 'all' = 'all',
 ): Promise<DelegationCapabilities> {
   const [discovered, simulator] = await Promise.all([
     discoverLocalAgentProviders(),
@@ -56,6 +59,7 @@ export async function discoverDelegationCapabilities(
     },
   ];
   const notices: string[] = [];
+  if (scope === 'local') return { providers, destinations, notices };
   const runtime = getRuntimeStatus();
   if (
     runtime.credentialIssue ||
@@ -72,10 +76,25 @@ export async function discoverDelegationCapabilities(
     );
     return { providers, destinations, notices };
   }
+  // An enrolled account can have an expired access token while the refresh
+  // service is unavailable. Local providers remain usable throughout.
+  const reconnecting = () => ({
+    providers,
+    destinations,
+    notices: ['Sync is reconnecting. Local delegation is available.'],
+  });
+  try {
+    await prepareMeshRequest();
+  } catch {
+    return reconnecting();
+  }
+  const key = meshDiscoveryScopeKey();
+  if (!key) return reconnecting();
   const [devices, environments] = await Promise.allSettled([
     listDevices(true),
     listCloudEnvironments(false),
   ]);
+  if (key !== meshDiscoveryScopeKey()) return reconnecting();
   const remoteProviders = providers.map((p) => p.id).filter(supportsRemoteWorkflowProvider);
   if (devices.status === 'fulfilled') {
     for (const device of devices.value.devices) {
@@ -132,7 +151,13 @@ export async function discoverDelegationCapabilities(
       });
     }
   } else notices.push('Could not refresh cloud environments. Check your Mesh connection.');
-  for (const connection of listCloudProviderConnections()) {
+  let connections: ReturnType<typeof listCloudProviderConnections> = [];
+  try {
+    connections = listCloudProviderConnections();
+  } catch {
+    notices.push('Cloud provider connections are unavailable.');
+  }
+  for (const connection of connections) {
     destinations.push({
       id: `cloud:${connection.id}`,
       label: connection.displayName || connection.provider,

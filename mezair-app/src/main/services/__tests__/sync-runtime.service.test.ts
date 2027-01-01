@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCHEMA_SQL } from '../../db/schema';
+import { adoptHandoffRemoteChat, remoteChatTick } from '../remote-chat.service.js';
+import * as providerBoot from '../provider-boot.js';
 import { DEFAULT_ORCHESTRATION } from '../../../shared/workflow-orchestration';
 import type { WorkflowNode } from '../../../shared/types';
 import { SPIKE_DATASET_EPOCH, type SyncFairUseStatus } from '../../../shared/sync-runtime';
@@ -55,6 +57,7 @@ vi.mock('electron', () => ({
 import {
   bindLocalEntities,
   companionAdvertisementScopeKey,
+  meshDiscoveryScopeKey,
   publishCompanionAdvertisement,
   deviceVerificationCode,
   enableSync,
@@ -70,6 +73,7 @@ import {
   onAppFocus,
   onSessionExpiryChanged,
   onSystemResume,
+  onBackendDisconnected,
   openHostedAccountPage,
   resolveHostedAccountUrl,
   previewAdoption,
@@ -82,6 +86,7 @@ import {
   requestSync,
   resetEncryptedSyncAccount,
   setupDeviceRecovery,
+  replaceDeviceRecovery,
   setMeshWorkerOptIn,
   setSyncRuntimeRpcForTests,
   signInWithWorkOSDevice,
@@ -90,10 +95,19 @@ import {
   stopSyncRuntimeForOneShot,
   spikeEnroll,
   listDevices,
+  meshDeviceRoster,
+  listMeshHandoffs,
+  listMeshJobs,
+  onMeshViewsChanged,
+  onMeshCredentialStorageChanged,
+  observeAttemptActivity,
+  getMeshJobDetail,
+  getSessionMeshState,
   listCloudEnvironments,
   resumeCloudEnvironment,
 } from '../sync-runtime.service';
 import { MeshHostRuntimePool } from '../mesh-host-runtime.service';
+import { SyncAuthService } from '../sync-auth.service';
 import { stopManagedEndpointForHost } from '../mesh-managed-connector.service';
 import {
   configureSecretVault,
@@ -105,6 +119,7 @@ import {
 import {
   deriveSas,
   currentAccountKey,
+  currentRecoveryId,
   deviceTrustState,
   ensureDeviceIdentity,
   hasAccountKey,
@@ -122,7 +137,12 @@ import {
   upsertEnrollment,
   upsertSyncEntitlement,
 } from '../sync-persistence.service';
-import { activateBackend, pinBackend, resolveBackendIdentityReview } from '../sync-backend.service';
+import {
+  activateBackend,
+  disconnectBackend,
+  pinBackend,
+  resolveBackendIdentityReview,
+} from '../sync-backend.service';
 import { resetSyncEngineForTests } from '../sync-engine.service';
 import type { BackendWebSocketLike } from '../sync-backend-client.service';
 import { saveWorkflowTemplate } from '../workflow.service';
@@ -190,7 +210,8 @@ beforeEach(() => {
      DELETE FROM sync_backends; DELETE FROM sync_entitlement;
      DELETE FROM sync_keyring; DELETE FROM sync_device_keys; DELETE FROM sync_pairing;
      DELETE FROM sync_keyring_deliveries; DELETE FROM sync_recovery_secrets;
-     DELETE FROM sync_device_trust;
+     DELETE FROM remote_chats;
+     DELETE FROM sync_device_trust; DELETE FROM mesh_handoff_journal; DELETE FROM mesh_session_ownership;
      DELETE FROM sync_key_bootstrap_eligibility; DELETE FROM sync_keyring_rotations;
      DELETE FROM sync_revocation_rotations; DELETE FROM sync_keyring_pending_wraps;`,
   );
@@ -364,11 +385,19 @@ describe('device security runtime integration', () => {
       createSocket?: ReturnType<typeof fakeSocketFactory>['createSocket'];
       autoTrustPolicy?: 'auto-trust-authenticated' | 'require-approval';
       presence?: Record<string, unknown>;
+      meshRead?: MeshRead;
+      remoteSync?: boolean;
+      refreshReply?: Promise<void>;
+      replayReply?: Promise<void>;
     } = {},
   ) {
     const backend = fakeBackend({
+      remoteSync: options.remoteSync,
+      refreshReply: options.refreshReply,
+      replayReply: options.replayReply,
       autoTrustPolicy: options.autoTrustPolicy,
       presence: options.presence,
+      meshRead: options.meshRead,
     });
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     initSyncRuntime(dir, { fetchFn: backend.fetchFn, createSocket: options.createSocket });
@@ -386,6 +415,39 @@ describe('device security runtime integration', () => {
     await requestSync();
     return { backend, enrollmentId: snapshot.enrollmentId! };
   }
+
+  it('uses one live roster per code-enrolled sync without attempting provider identity binding', async () => {
+    const { backend, enrollmentId } = await enrollEstablishedDevice();
+    const bindings = () =>
+      backend.calls.filter(
+        (call) =>
+          call.operation === 'security.identityChallenge' ||
+          call.operation === 'security.bindIdentity',
+      );
+    expect(bindings()).toHaveLength(0);
+    backend.calls.length = 0;
+    await requestSync();
+    await requestSync();
+    expect(bindings()).toHaveLength(0);
+    expect(backend.identityBindings.has(enrollmentId)).toBe(false);
+    expect(backend.calls.filter((call) => call.operation === 'device.list')).toHaveLength(2);
+    expect(backend.calls.filter((call) => call.operation === 'security.get')).toHaveLength(2);
+    expect(getRuntimeStatus().lastError).toBeNull();
+    expect(hasAccountKey(SCOPE)).toBe(true);
+  });
+
+  it('still tries binding on an older roster that omits the proof method', async () => {
+    const { backend, enrollmentId } = await enrollEstablishedDevice();
+    const session = backend.sessions.get(enrollmentId)!;
+    delete session.proofMethod;
+    backend.calls.length = 0;
+    await requestSync();
+    expect(
+      backend.calls.filter((call) => call.operation === 'security.identityChallenge'),
+    ).toHaveLength(1);
+    expect(backend.identityBindings.has(enrollmentId)).toBe(true);
+    expect(getRuntimeStatus().lastError).toBeNull();
+  });
 
   it('provisions the first account key without requiring recovery setup', async () => {
     const { enrollmentId } = await enrollEstablishedDevice();
@@ -428,6 +490,1221 @@ describe('device security runtime integration', () => {
     });
     expect((await peer())?.trustState).not.toBe('trusted');
     expect((await peer(false))?.worker).toBeUndefined();
+  });
+
+  it('uses the refreshed credential at the existing reconnect deadline without an extra dial', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const factory = fakeSocketFactory();
+      const { backend, enrollmentId } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+      });
+      const first = factory.sockets.at(-1)!;
+      first.emit('message', JSON.stringify({ type: 'hello', version: 1, id: 'h', enrollmentId }));
+      await vi.advanceTimersByTimeAsync(14 * 60_000 - 100);
+      const connections = factory.sockets.length;
+      const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+      first.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(499);
+      const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+      expect(newToken).not.toBe(oldToken);
+      expect(factory.sockets).toHaveLength(connections);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(factory.sockets).toHaveLength(connections + 1);
+      expect(Object.values(factory.connections.at(-1)!.headers)).toContain('Bearer ' + newToken);
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(999);
+      expect(factory.sockets).toHaveLength(connections + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(factory.sockets).toHaveLength(connections + 2);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'wake',
+    're-enable before retry',
+    're-enable during retry',
+    'disconnect during retry',
+    'wake with peer demand',
+    'paused wake',
+    'roster during retry',
+    'roster during wait',
+    'storage during wait',
+    'wake and focus',
+    'entitlement read',
+    'same expiry',
+  ])('waits for an early rotation replay before using the bearer (%s)', async (event) => {
+    vi.useFakeTimers();
+    const reply = Promise.withResolvers<void>();
+    const replay = Promise.withResolvers<void>();
+    const start = vi.spyOn(MeshHostRuntimePool.prototype, 'start');
+    const changed = vi.spyOn(MeshHostRuntimePool.prototype, 'networkChanged');
+    let release: (() => void) | undefined;
+    try {
+      const factory = fakeSocketFactory();
+      const { backend, enrollmentId } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+        replayReply: replay.promise,
+      });
+      const connections = factory.sockets.length;
+      const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+      const refreshes = () => backend.calls.filter((call) => call.path === '/v1/session/refresh');
+      const reconnect = () => {
+        disconnectBackend();
+        onBackendDisconnected();
+        pinBackend({
+          baseUrl: 'https://backend.example.test/',
+          descriptor: oidcDescriptorFixture(),
+        });
+        enableSync();
+      };
+      const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
+      if (event === 'wake with peer demand') release = pool.retain('peer');
+      if (event !== 'same expiry') await vi.advanceTimersByTimeAsync(100);
+      if (event === 'paused wake') vi.setSystemTime(Date.now() + 31_000);
+      backend.expireAccessTokens();
+      const failed = expect(requestSync()).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshes()).toHaveLength(1);
+      const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+      expect(newToken).not.toBe(oldToken);
+      reply.reject(new Error('reply dropped after early rotation'));
+      await failed;
+      const baseline = backend.calls.length;
+      await vi.advanceTimersByTimeAsync(1_500);
+      if (event === 're-enable before retry') reconnect();
+      if (event === 'roster during wait')
+        await expect(prepareMeshRequest()).rejects.toThrow('reconnecting');
+      if (event === 'storage during wait') await resumeSyncAfterCredentialStorageReady();
+      await vi.advanceTimersByTimeAsync(3_499);
+      expect(refreshes()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshes()).toHaveLength(2);
+      if (event === 're-enable during retry' || event === 'roster during retry') reconnect();
+      if (event === 'paused wake') {
+        disconnectBackend();
+        onBackendDisconnected();
+      }
+      if (event === 'wake with peer demand') {
+        getRuntimeStatus();
+        expect(pool.hasActiveDemand()).toBe(true);
+        await pool.refresh();
+      }
+      changed.mockClear();
+      const roster =
+        event === 'roster during retry' || event === 'disconnect during retry'
+          ? listDevices(true).then(
+              () => 'ready',
+              (error: Error) => error.message,
+            )
+          : null;
+      onSystemResume();
+      onSystemResume();
+      if (event === 'wake and focus') onAppFocus();
+      if (event === 'entitlement read') void refreshHostedEntitlement();
+      await vi.advanceTimersByTimeAsync(501);
+      expect(
+        backend.calls.slice(baseline).filter((call) => call.authorization === 'Bearer ' + oldToken),
+      ).toEqual([]);
+      expect(factory.sockets).toHaveLength(connections);
+      if (event === 'disconnect during retry') {
+        disconnectBackend();
+        onBackendDisconnected();
+      }
+      replay.resolve();
+      await vi.advanceTimersByTimeAsync(550);
+      if (event === 'disconnect during retry') expect(await roster).toMatch(/session changed/);
+      else if (roster) expect(await roster).toBe('ready');
+      expect(refreshes()).toHaveLength(2);
+      const after = backend.calls.slice(baseline);
+      expect(after.some((call) => call.authorization === 'Bearer ' + oldToken)).toBe(false);
+      if (event === 'paused wake') {
+        expect(factory.sockets).toHaveLength(connections);
+        expect(
+          after.some(
+            (call) =>
+              call.operation === 'device.list' && call.authorization === 'Bearer ' + newToken,
+          ),
+        ).toBe(true);
+        return;
+      }
+      if (event === 'storage during wait') {
+        expect(changed).toHaveBeenCalledTimes(1);
+        expect(after.filter((call) => call.path === '/v1/mesh/hosts')).toHaveLength(1);
+      }
+      if (event === 'entitlement read')
+        expect(
+          after.filter(
+            (call) =>
+              call.operation === 'session.describe' && call.authorization === 'Bearer ' + newToken,
+          ),
+        ).toHaveLength(1);
+      if (event === 'wake with peer demand')
+        expect(
+          after.filter(
+            (call) => call.path === '/v1/mesh/hosts' && call.authorization === 'Bearer ' + newToken,
+          ),
+        ).toHaveLength(1);
+      if (event === 'disconnect during retry') {
+        expect(factory.sockets).toHaveLength(connections);
+        expect(
+          backend.calls.slice(baseline).filter((call) => call.operation === 'device.list'),
+        ).toHaveLength(0);
+        return;
+      }
+      expect(factory.sockets).toHaveLength(connections + 1);
+      expect(Object.values(factory.connections.at(-1)!.headers)).toContain('Bearer ' + newToken);
+      expect(
+        backend.calls
+          .slice(baseline)
+          .some(
+            (call) =>
+              call.operation === 'device.list' && call.authorization === 'Bearer ' + newToken,
+          ),
+      ).toBe(true);
+    } finally {
+      reply.resolve();
+      replay.resolve();
+      release?.();
+      changed.mockRestore();
+      start.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['settings', 'onboarding', 'disconnect', 'roster view', 'disconnect view'])(
+    'checks the current bearer between a held roster and its follow-up reads (%s)',
+    async (mode) => {
+      vi.useFakeTimers();
+      const rotation = Promise.withResolvers<void>();
+      const roster = Promise.withResolvers<void>();
+      let hold = false;
+      try {
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: fakeSocketFactory().createSocket,
+          refreshReply: rotation.promise,
+          presence: { workers: [] },
+          meshRead: (operation, _params, self) => {
+            if (!hold || operation !== 'device.list') return undefined;
+            hold = false;
+            return roster.promise.then(() => ({
+              devices: [
+                { self: true, enrollmentId: self, proofMethod: 'enrollment-code' },
+                { self: false, enrollmentId: 'other-device' },
+              ],
+            }));
+          },
+        });
+        const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+        await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+        backend.calls.length = 0;
+        hold = true;
+        if (mode === 'onboarding') {
+          disconnectBackend();
+          onBackendDisconnected();
+          onSystemResume();
+        }
+        const view = mode.endsWith('view');
+        const read =
+          mode === 'onboarding'
+            ? null
+            : (view ? meshDeviceRoster(true) : listDevices(true)).then(
+                () => 'ok',
+                (error: Error) => error.message,
+              );
+        await vi.advanceTimersByTimeAsync(5);
+        expect(hold).toBe(false);
+        await vi.advanceTimersByTimeAsync(50);
+        const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+        expect(newToken).not.toBe(oldToken);
+        backend.calls.length = 0;
+        roster.resolve();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(
+          backend.calls.filter((call) => call.authorization === 'Bearer ' + oldToken),
+        ).toHaveLength(0);
+        if (mode.startsWith('disconnect')) {
+          disconnectBackend();
+          onBackendDisconnected();
+        }
+        rotation.resolve();
+        await vi.advanceTimersByTimeAsync(5);
+        const followups = backend.calls.filter(
+          (call) => call.operation === 'security.get' || call.operation === 'device.presence',
+        );
+        if (mode.startsWith('disconnect')) {
+          expect(await read).toMatch(/session changed/);
+          expect(followups).toHaveLength(0);
+          return;
+        }
+        // Settings requested security concurrently with the held roster.
+        if (!view) expect(followups.some((call) => call.operation === 'security.get')).toBe(true);
+        expect(followups.every((call) => call.authorization === 'Bearer ' + newToken)).toBe(true);
+        if (mode === 'settings' || view) {
+          expect(await read).toBe('ok');
+          expect(followups.filter((call) => call.operation === 'device.presence')).toHaveLength(1);
+        } else {
+          expect(backend.calls.some((call) => call.operation === 'sync.pull')).toBe(true);
+          expect(getRuntimeStatus().syncEnabled).toBe(false);
+        }
+      } finally {
+        roster.resolve();
+        rotation.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['hello', 'no hello', 'near expiry', 'disconnected', 'paused', 'wake only'])(
+    'shares one catch-up between storage unlock, a queued wake and the socket (%s)',
+    async (mode) => {
+      vi.useFakeTimers();
+      const refresh = vi.spyOn(SyncAuthService.prototype, 'refreshSession');
+      const start = vi.spyOn(MeshHostRuntimePool.prototype, 'start');
+      const network = vi.spyOn(MeshHostRuntimePool.prototype, 'networkChanged');
+      const reply = Promise.withResolvers<void>();
+      let release: (() => void) | undefined;
+      try {
+        const factory = fakeSocketFactory();
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: factory.createSocket,
+          refreshReply: reply.promise,
+        });
+        const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
+        release = pool.retain('retained-peer');
+        const nearExpiry = mode === 'near expiry' || mode === 'wake only';
+        if (!nearExpiry)
+          refresh.mockRejectedValueOnce(
+            new Error('Saved sync credentials are locked or unavailable'),
+          );
+        await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+        if (nearExpiry) vi.setSystemTime(Date.now() + 51);
+        else {
+          await vi.advanceTimersByTimeAsync(55);
+          expect(getRuntimeStatus().lastError).toContain('locked');
+          onSystemResume();
+        }
+        backend.calls.length = 0;
+        network.mockClear();
+        const unlocking =
+          mode === 'wake only'
+            ? vi.advanceTimersByTimeAsync(55)
+            : resumeSyncAfterCredentialStorageReady();
+        if (mode === 'wake only') await unlocking;
+        else await vi.advanceTimersByTimeAsync(1);
+        if (nearExpiry) onSystemResume();
+        reply.resolve();
+        await unlocking;
+        await vi.advanceTimersByTimeAsync(1);
+        if (mode === 'hello') onSystemResume(); // The OS can wake us again during the handshake.
+        if (mode === 'paused') {
+          disconnectBackend();
+          onBackendDisconnected();
+          backend.calls.length = 0;
+        } else if (mode === 'disconnected') factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+        else if (mode !== 'no hello') {
+          await vi.advanceTimersByTimeAsync(90);
+          factory.sockets
+            .at(-1)!
+            .emit('message', JSON.stringify({ type: 'hello', version: 1, id: 'h', enrollmentId }));
+        }
+        await vi.advanceTimersByTimeAsync(550);
+        const expected = mode === 'paused' ? 0 : 1;
+        expect(backend.calls.filter((c) => c.path === '/v1/session/refresh')).toHaveLength(
+          expected,
+        );
+        expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(expected);
+        expect(backend.calls.filter((c) => c.operation === 'security.get')).toHaveLength(expected);
+        expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(expected);
+        if (mode !== 'paused') expect(network).toHaveBeenCalledTimes(1);
+      } finally {
+        release?.();
+        reply.resolve();
+        refresh.mockRestore();
+        start.mockRestore();
+        network.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    'wake first',
+    'wake first with unlock',
+    'wake first late hello unlock',
+    'wake first late revision unlock',
+    'wake first late gap unlock',
+    'wake first late gap at 2100 unlock',
+    'wake first late worker',
+    'wake first late worker retry',
+    'wake first late worker delayed',
+    'wake first late worker delayed opt out',
+    'wake first late worker claim',
+    'wake first late worker claim delayed',
+    'wake first late gap at 2100 repeat unlock',
+    'wake first late sync unlock',
+    'wake first late alert unlock',
+    'wake first late failure unlock',
+    'pending reconnect',
+    'pending reconnect repeated wake',
+    'pending reconnect interrupted cycle',
+    'ready IPC',
+    'ready without hello',
+  ])('joins one replacement catch-up across the refresh boundary (%s)', async (event) => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.8);
+    const start = vi.spyOn(MeshHostRuntimePool.prototype, 'start');
+    const reply = Promise.withResolvers<void>();
+    const factory = fakeSocketFactory();
+    const errors: unknown[] = [];
+    const pendingReconnect = event.startsWith('pending reconnect');
+    const interrupted = event.endsWith('interrupted cycle');
+    let interruptRoster = false;
+    const accessToken = vi.spyOn(SyncAuthService.prototype, 'getAccessToken');
+    const worker = event.includes('worker');
+    const delayed = event.includes('delayed');
+    const claim = event.includes('claim');
+    const unavailable = () =>
+      Response.json(
+        { error: { code: 'unavailable', retryable: true } },
+        {
+          status: 503,
+          headers: delayed ? { 'Retry-After': '60' } : {},
+        },
+      );
+    let sweeps = 0;
+    let failedAt = 0;
+    let unsubscribe: (() => void) | undefined;
+    let release: (() => void) | undefined;
+    try {
+      const { backend, enrollmentId } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+        meshRead: (op, params, self) => {
+          if (op === 'worker.connect')
+            return {
+              workerIncarnation: 'steady',
+              leaseExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+            };
+          if (
+            op === 'device.policy.publish' ||
+            op.startsWith('worker.') ||
+            op.startsWith('replica.')
+          )
+            return {};
+          if (interruptRoster && op === 'device.list') {
+            interruptRoster = false;
+            // The bearer changed before the engine could push pending work.
+            accessToken.mockReturnValue('retired-during-roster');
+          }
+          if (op === 'job.claim') {
+            failedAt = performance.now();
+            return unavailable();
+          }
+          if (op === 'job.list') {
+            if (params.state === 'queued' && ++sweeps === 1) {
+              if (claim) return { jobs: [{ id: 'queued', targetEnrollmentId: self }] };
+              if (delayed) {
+                failedAt = performance.now();
+                return unavailable();
+              }
+              if (event.includes('retry')) throw new Error('lost queued jobs');
+            }
+            return { jobs: [] };
+          }
+          if (op === 'sync.snapshot.get' && event.includes('failure'))
+            throw new Error('lost cursor response');
+          if (op === 'sync.snapshot.get' && event === 'wake first late sync unlock')
+            return {
+              currentCursor: '1',
+              datasetEpoch: SPIKE_DATASET_EPOCH,
+              keyVersion: 0,
+              recoveryFloor: 0,
+              manifest: null,
+              previousManifest: null,
+            };
+          return undefined;
+        },
+      });
+      const hello = (revision = 1) =>
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'hello',
+            version: 1,
+            id: 'h',
+            enrollmentId,
+            meshViews: { streamId: 'steady', revision },
+          }),
+        );
+      hello();
+      await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+      if (worker) {
+        vi.stubGlobal('fetch', backend.fetchFn);
+        await setMeshWorkerOptIn(true);
+      }
+      const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
+      release = pool.retain('active-peer');
+      await vi.advanceTimersByTimeAsync(1);
+      const dials = factory.sockets.length;
+      backend.calls.length = 0;
+      const ready = event.startsWith('ready') || event.endsWith('unlock');
+      if (ready)
+        unsubscribe = onMeshViewsChanged(({ areas, reset }) => {
+          if (!reset && areas.includes('jobs'))
+            void listMeshJobs().catch((error) => errors.push(error));
+        });
+      if (pendingReconnect) factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      if (event.startsWith('wake first')) {
+        // The OS clock advances in sleep before the scheduled rotation can run.
+        vi.setSystemTime(Date.now() + 51);
+        onSystemResume();
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(55);
+        if (pendingReconnect) onSystemResume();
+      }
+      expect(backend.calls.filter((c) => c.path === '/v1/session/refresh')).toHaveLength(1);
+      if (ready) {
+        // In the same order as the credential-ready Settings IPC.
+        onMeshCredentialStorageChanged();
+        void resumeSyncAfterCredentialStorageReady();
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      interruptRoster = interrupted;
+      reply.resolve();
+      const late = event.includes('late');
+      const gap = event.includes('gap');
+      const changed = event.includes('revision');
+      if (event.includes('repeat unlock')) {
+        await vi.advanceTimersByTimeAsync(1_500);
+        onMeshCredentialStorageChanged();
+        await resumeSyncAfterCredentialStorageReady();
+        await vi.advanceTimersByTimeAsync(600);
+      } else {
+        await vi.advanceTimersByTimeAsync(
+          event.includes('2100') ? 2_100 : gap ? 3_000 : late ? 600 : 100,
+        );
+      }
+      if (worker) expect(sweeps).toBe(1);
+      if (gap) expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(1);
+      if (pendingReconnect) {
+        expect(factory.sockets).toHaveLength(dials);
+        await vi.advanceTimersByTimeAsync(450);
+        if (event.includes('repeated')) onSystemResume();
+        await vi.advanceTimersByTimeAsync(193);
+        expect(factory.sockets).toHaveLength(dials);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(factory.sockets).toHaveLength(dials + 1);
+      }
+      if (interrupted) {
+        expect(interruptRoster).toBe(false);
+        expect(backend.calls.filter((c) => c.operation === 'sync.pull')).toHaveLength(0);
+        accessToken.mockRestore();
+      }
+      if (event !== 'ready without hello') hello(changed ? 2 : 1);
+      if ((late && !changed && !gap) || (pendingReconnect && !interrupted))
+        await vi.waitFor(() =>
+          expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(1),
+        );
+      if (event.includes('alert')) {
+        await vi.advanceTimersByTimeAsync(10);
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'sync.invalidate',
+            id: 'update',
+            version: 1,
+            epoch: SPIKE_DATASET_EPOCH,
+            watermark: 2,
+          }),
+        );
+      }
+      await vi.advanceTimersByTimeAsync(950);
+      expect(errors).toEqual([]);
+      expect(factory.sockets).toHaveLength(dials + 1);
+      const passes =
+        changed ||
+        gap ||
+        event.includes('sync') ||
+        event.includes('alert') ||
+        event.includes('failure')
+          ? 2
+          : 1;
+      if (gap)
+        expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(0);
+      if (worker) expect(sweeps).toBe(!delayed && (event.includes('retry') || claim) ? 2 : 1);
+      expect(backend.calls.filter((c) => c.operation === 'job.list')).toHaveLength(
+        ready ? (changed || gap ? 2 : 1) : sweeps,
+      );
+      if (interrupted) {
+        expect(backend.calls.filter((c) => c.operation === 'sync.pull')).toHaveLength(1);
+        expect(backend.calls.filter((c) => c.operation === 'sync.snapshot.get')).toHaveLength(0);
+      }
+      expect(backend.calls.filter((c) => c.operation === 'device.list')).toHaveLength(
+        interrupted ? 2 : passes,
+      );
+      expect(backend.calls.filter((c) => c.operation === 'security.get')).toHaveLength(passes);
+      expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(
+        changed || gap ? 2 : 1,
+      );
+      if (delayed) {
+        expect(failedAt).toBeGreaterThan(0);
+        if (event.includes('opt out')) await setMeshWorkerOptIn(false);
+        await vi.advanceTimersByTimeAsync(failedAt + 60_000 - performance.now() - 1);
+        expect(sweeps).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sweeps).toBe(event.includes('opt out') ? 1 : 2);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(sweeps).toBe(event.includes('opt out') ? 1 : 2);
+      }
+      if (claim) expect(backend.calls.filter((c) => c.operation === 'job.claim')).toHaveLength(1);
+    } finally {
+      reply.resolve();
+      unsubscribe?.();
+      release?.();
+      accessToken.mockRestore();
+      if (worker) {
+        await setMeshWorkerOptIn(false);
+        vi.unstubAllGlobals();
+      }
+      random.mockRestore();
+      start.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['before', 'after', 'teardown'])(
+    'restores a hosted retry on HTTP rotation %s the deadline without hello',
+    async (order) => {
+      vi.useFakeTimers();
+      const reply = Promise.withResolvers<void>();
+      const factory = fakeSocketFactory();
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+        meshRead: (op) => (op === 'environment.list' ? { environments: [] } : undefined),
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      backend.expireAccessTokens();
+      const sync = requestSync().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(backend.calls.filter((c) => c.path === '/v1/session/refresh')).toHaveLength(1);
+      const now = new Date().toISOString();
+      const record = {
+        id: 'chat',
+        createRequestId: 'create',
+        workspaceId: 'workspace',
+        provider: 'codex',
+        model: 'codex',
+        permissionMode: 'on-request',
+        backendId: SCOPE.backendId,
+        accountId: SCOPE.accountId,
+        scopeEpoch: SCOPE.datasetEpoch,
+        target: 'mezair-hosted-cloud',
+        targetEnrollmentId: 'worker',
+        environmentId: 'environ',
+        state: 'starting',
+        activeTurnId: 'turn',
+        createdAt: now,
+        turns: [
+          { id: 'turn', requestJson: JSON.stringify({ requestId: 'sealed' }), createdAt: now },
+        ],
+        submissionRetry: { turnId: 'turn', requestId: 'sealed', at: Date.now() + 120_000 },
+      };
+      db.prepare(
+        `INSERT INTO remote_chats
+        (id, create_request_id, backend_id, account_id, scope_epoch, workspace_id, target_enrollment_id,
+         provider, model, permission_mode, state, record_json, created_at, updated_at)
+        VALUES ('chat','create',?,?,?,'workspace','worker','codex','codex','on-request','starting',?,?,?)`,
+      ).run(SCOPE.backendId, SCOPE.accountId, SCOPE.datasetEpoch, JSON.stringify(record), now, now);
+      // The prior drain finished with no usable bearer and no peer connection.
+      await remoteChatTick();
+      const lookups = () => backend.calls.filter((c) => c.operation === 'environment.list');
+      if (order === 'after') vi.setSystemTime(Date.now() + 120_500);
+      if (order === 'teardown') onBackendDisconnected();
+      expect(lookups()).toHaveLength(0);
+      reply.resolve();
+      await sync;
+      if (order !== 'after') {
+        await vi.advanceTimersByTimeAsync(119_999);
+        expect(lookups()).toHaveLength(0);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lookups()).toHaveLength(order === 'teardown' ? 0 : 1);
+    },
+  );
+
+  it('restores expired chat demand on discovery before a pending reconnect without hello', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.8);
+    const start = vi.spyOn(MeshHostRuntimePool.prototype, 'start');
+    const retain = vi.spyOn(MeshHostRuntimePool.prototype, 'retain');
+    const reply = Promise.withResolvers<void>();
+    const factory = fakeSocketFactory();
+    try {
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: factory.createSocket,
+        refreshReply: reply.promise,
+      });
+      await vi.advanceTimersByTimeAsync(14 * 60_000 - 50);
+      const pool = start.mock.contexts.at(-1) as MeshHostRuntimePool;
+      adoptHandoffRemoteChat({
+        workspaceId: 'workspace',
+        targetEnrollmentId: 'active-peer',
+        handoffId: 'move',
+        sourceSessionId: 'source',
+        provider: 'cursor',
+        model: 'cursor-small',
+        permissionMode: 'on-request',
+        prepareJobId: 'prep',
+        activationJobId: 'job',
+        activationRequestJson: JSON.stringify({ requestId: 'activation' }),
+      });
+      expect(pool.hasActiveDemand()).toBe(true);
+      await vi.advanceTimersByTimeAsync(55);
+      vi.setSystemTime(Date.now() + 61_000);
+      getRuntimeStatus();
+      expect(pool.hasActiveDemand()).toBe(false);
+      const dials = factory.sockets.length;
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      backend.calls.length = 0;
+      reply.resolve();
+      await vi.advanceTimersByTimeAsync(401);
+      expect(factory.sockets).toHaveLength(dials);
+      expect(backend.calls.filter((c) => c.path === '/v1/mesh/hosts')).toHaveLength(1);
+      expect(pool.hasActiveDemand()).toBe(true);
+      expect(retain).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(factory.sockets).toHaveLength(dials + 1);
+      expect(pool.hasActiveDemand()).toBe(true);
+      expect(retain).toHaveBeenCalledTimes(2);
+    } finally {
+      reply.resolve();
+      start.mockRestore();
+      retain.mockRestore();
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['deadline', 'early resume', 'resume', 'lost reply', 'teardown'])(
+    'reserves a single reconnect while a committed refresh reply is delayed (%s)',
+    async (event) => {
+      vi.useFakeTimers();
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      const reply = Promise.withResolvers<void>();
+      try {
+        const factory = fakeSocketFactory();
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: factory.createSocket,
+          refreshReply: reply.promise,
+        });
+        const first = factory.sockets.at(-1)!;
+        first.emit('message', JSON.stringify({ type: 'hello', version: 1, id: 'h', enrollmentId }));
+        await vi.advanceTimersByTimeAsync(14 * 60_000 - 100);
+        const connections = factory.sockets.length;
+        const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+        first.emit('close', 1006, 'lost');
+        await vi.advanceTimersByTimeAsync(200);
+        if (event === 'early resume') onSystemResume();
+        await vi.advanceTimersByTimeAsync(400);
+        const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+        expect(newToken).not.toBe(oldToken);
+        if (event === 'resume') onSystemResume();
+        if (event === 'teardown') stopSyncRuntimeForOneShot();
+        const beforeReply = factory.sockets.length;
+        if (event === 'lost reply') {
+          reply.reject(new Error('reply dropped after rotation'));
+          await vi.advanceTimersByTimeAsync(1);
+          onSystemResume();
+          await vi.advanceTimersByTimeAsync(4_998);
+          expect(factory.sockets).toHaveLength(connections);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(
+            2,
+          );
+        } else {
+          reply.resolve();
+          await vi.advanceTimersByTimeAsync(2_000);
+        }
+        expect(beforeReply).toBe(connections);
+        expect(factory.sockets).toHaveLength(event === 'teardown' ? connections : connections + 1);
+        if (event !== 'teardown')
+          expect(Object.values(factory.connections.at(-1)!.headers)).toContain(
+            'Bearer ' + newToken,
+          );
+      } finally {
+        reply.resolve();
+        random.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('clears old reconnect backoff when a stable connection rotates credentials', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const factory = fakeSocketFactory();
+      await enrollEstablishedDevice({ createSocket: factory.createSocket });
+      const hello = () =>
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'hello',
+            version: 1,
+            id: 'h',
+            enrollmentId: 'enr',
+          }),
+        );
+      for (const delay of [500, 1000, 2000]) {
+        hello();
+        factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+        await vi.advanceTimersByTimeAsync(delay);
+      }
+      hello();
+      const stable = factory.sockets.at(-1)!;
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(stable.closedWith?.reason).toBe('credential rotation');
+      const count = factory.sockets.length;
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(factory.sockets).toHaveLength(count + 1);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the additional live recovery check for a configured device', async () => {
+    const { backend } = await enrollEstablishedDevice({ remoteSync: true });
+    await setupDeviceRecovery('auto-trust-authenticated');
+    backend.calls.length = 0;
+    await requestSync();
+    expect(backend.calls.filter((call) => call.operation === 'security.get')).toHaveLength(2);
+    expect(backend.calls.some((call) => call.operation === 'security.updateRecovery')).toBe(false);
+  });
+
+  it('keeps presentation subscriptions quiet through healthy credential rotations', async () => {
+    const factory = fakeSocketFactory();
+    vi.useFakeTimers();
+    const observed: string[] = [];
+    const stop = onMeshViewsChanged((change) => observed.push(...change.areas));
+    try {
+      const { backend } = await enrollEstablishedDevice({
+        remoteSync: true,
+        createSocket: (...args) => {
+          const socket = factory.createSocket(...args);
+          setTimeout(
+            () =>
+              socket.emit(
+                'message',
+                JSON.stringify({
+                  type: 'hello',
+                  version: 1,
+                  id: 'h',
+                  enrollmentId: 'enr',
+                  meshViews: { streamId: 'idle', revision: 7 },
+                }),
+              ),
+            10,
+          );
+          return socket;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      observed.length = 0;
+      backend.calls.length = 0;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(backend.calls.filter((call) => call.path === '/v1/session/refresh')).toHaveLength(4);
+      expect(backend.calls.filter((call) => call.path === '/v1/mesh/hosts')).toHaveLength(0);
+      expect(backend.calls.filter((call) => call.operation === 'sync.pull')).toHaveLength(4);
+      expect(backend.calls.filter((call) => call.operation === 'sync.push')).toHaveLength(0);
+      expect(backend.calls.filter((call) => call.operation === 'device.list')).toHaveLength(4);
+      expect(backend.calls.filter((call) => call.operation === 'security.get')).toHaveLength(4);
+      expect(factory.sockets.length).toBe(5);
+      expect(getRuntimeStatus().connectionState).toBe('live');
+      expect(observed).toEqual([]);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['timer', 'ready'] as const)(
+    'repairs a pre-scope handoff on %s after a verified reboot and wakes ownership views',
+    async (pass) => {
+      vi.useFakeTimers();
+      const boot = vi
+        .spyOn(providerBoot, 'providerBootId')
+        .mockResolvedValue('1e17321a-40d5-4d05-aa22-d10d6f9aea3b');
+      const factory = fakeSocketFactory();
+      const observed: string[] = [];
+      const stop = onMeshViewsChanged((change) => observed.push(...change.areas));
+      let available = false;
+      let reads = 0;
+      try {
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: factory.createSocket,
+          meshRead(operation, _, enrollment) {
+            if (operation !== 'handoff.get') return;
+            reads++;
+            if (!available) throw new Error('offline');
+            if (pass === 'timer')
+              factory.sockets[0]!.emit(
+                'message',
+                JSON.stringify({
+                  type: 'mesh.views-changed',
+                  version: 1,
+                  id: 'wake',
+                  streamId: 'legacy',
+                  revision: 2,
+                  areas: ['handoffs'],
+                }),
+              );
+            return {
+              handoff: {
+                id: 'legacy',
+                sessionId: 'session',
+                state: 'cancelled',
+                cancelledFrom: 'source-quiescing',
+                sourceEnrollmentId: enrollment,
+                targetEnrollmentId: 'peer',
+                sourceGeneration: 1,
+                targetGeneration: null,
+                checkpoint: null,
+              },
+            };
+          },
+        });
+        vi.stubGlobal('fetch', backend.fetchFn);
+        const beforeBoot = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO mesh_session_ownership(session_id,generation,owner_enrollment_id,state,updated_at)
+        VALUES ('session',1,?,'relinquished',?)`,
+        ).run(enrollmentId, beforeBoot);
+        db.prepare(
+          `INSERT INTO mesh_handoff_journal(handoff_id,session_id,role,state,created_at,updated_at,source_stop_boot_id)
+        VALUES ('legacy','session','source','source-quiescing',?,?,'58b4370d-fb7e-4395-aaed-b4ab9924b204')`,
+        ).run(beforeBoot, beforeBoot);
+        available = pass === 'ready';
+        observed.length = 0;
+        factory.sockets[0]!.emit(
+          'message',
+          JSON.stringify({
+            type: 'hello',
+            version: 1,
+            id: 'h',
+            enrollmentId,
+            meshViews: { streamId: 'legacy', revision: 1 },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(500);
+        expect(reads).toBe(1);
+        if (pass === 'timer') {
+          available = true;
+          observed.length = 0;
+          await vi.advanceTimersByTimeAsync(36_000);
+          expect(reads).toBe(2);
+        }
+        expect(db.prepare('SELECT state FROM mesh_session_ownership').get()).toEqual({
+          state: 'owned',
+        });
+        expect(observed.filter((area) => area === 'handoffs')).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(100_000);
+        expect(reads).toBe(pass === 'timer' ? 2 : 1);
+      } finally {
+        boot.mockRestore();
+        stop();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('backs off an unchanged activation and returns to a prompt check on a handoff hint', async () => {
+    vi.useFakeTimers();
+    const factory = fakeSocketFactory();
+    try {
+      const { backend } = await enrollEstablishedDevice({
+        createSocket: (...args) => {
+          const socket = factory.createSocket(...args);
+          setTimeout(
+            () =>
+              socket.emit(
+                'message',
+                JSON.stringify({
+                  type: 'hello',
+                  version: 1,
+                  id: 'h',
+                  enrollmentId: 'enr',
+                  meshViews: { streamId: 'idle', revision: 7 },
+                }),
+              ),
+            10,
+          );
+          return socket;
+        },
+        meshRead(operation, _, enrollment) {
+          if (operation === 'handoff.get')
+            return {
+              handoff: {
+                id: 'stalled',
+                sessionId: 'session',
+                state: 'target-activating',
+                sourceEnrollmentId: enrollment,
+                targetEnrollmentId: 'peer',
+                sourceGeneration: 1,
+                targetGeneration: 2,
+                checkpoint: null,
+              },
+            };
+        },
+      });
+      vi.stubGlobal('fetch', backend.fetchFn);
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal
+        (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch)
+        VALUES ('stalled','session','source','target-activating','','',?,?,?)`,
+      ).run(SCOPE.backendId, SCOPE.accountId, SCOPE.datasetEpoch);
+      await vi.advanceTimersByTimeAsync(1000);
+      const calls = () => backend.calls.filter((call) => call.operation === 'handoff.get').length;
+      expect(calls()).toBeGreaterThan(0);
+      backend.calls.length = 0;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(calls()).toBeGreaterThanOrEqual(7);
+      expect(calls()).toBeLessThanOrEqual(9);
+      const count = calls();
+      const hint = (revision: number) =>
+        factory.sockets.at(-1)!.emit(
+          'message',
+          JSON.stringify({
+            type: 'mesh.views-changed',
+            version: 1,
+            id: 'wake',
+            streamId: 'idle',
+            revision,
+            areas: ['handoffs'],
+          }),
+        );
+      hint(8);
+      await vi.advanceTimersByTimeAsync(20_000);
+      hint(9);
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(calls()).toBe(count + 1);
+      for (let revision = 10; revision < 16; revision++) {
+        hint(revision);
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+      expect(calls()).toBeGreaterThanOrEqual(count + 3);
+      expect(calls()).toBeLessThanOrEqual(count + 5);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares display reads, including security, without caching an authorization decision', async () => {
+    const { backend } = await enrollEstablishedDevice();
+    backend.calls.length = 0;
+    const [first, second, status] = await Promise.all([
+      meshDeviceRoster(),
+      meshDeviceRoster(),
+      getDeviceSecurityStatus(),
+    ]);
+    expect(first).toEqual(second);
+    expect(first.some((row) => row.self)).toBe(true);
+    expect(status.accountId).toBe(SCOPE.accountId);
+    await meshDeviceRoster();
+    const counts = () =>
+      backend.calls
+        .map(({ operation }) => operation)
+        .filter((op) => op === 'security.get' || op === 'device.list')
+        .sort();
+    expect(counts()).toEqual(['device.list', 'security.get']);
+    await listDevices();
+    await meshDeviceRoster(true);
+    expect(counts()).toEqual([...Array(3).fill('device.list'), ...Array(3).fill('security.get')]);
+    await signOutSync();
+    await expect(meshDeviceRoster()).rejects.toThrow();
+  });
+
+  it.each([true, false])(
+    'shares compact job detail and reuses the job with legacy approvals (combined=%s)',
+    async (combined) => {
+      const job = { id: 'job', requestId: 'request', state: 'awaiting-approval' };
+      const approvals = [{ id: 'proof', state: 'pending' }];
+      const { backend } = await enrollEstablishedDevice({
+        meshRead(operation) {
+          if (operation === 'job.list') return { jobs: [job] };
+          if (operation === 'job.get')
+            return { job, attempts: [], ...(combined ? { approvals } : {}) };
+          if (operation === 'approval.get') return { approvals };
+        },
+      });
+      backend.calls.length = 0;
+      const [jobs, one, two] = await Promise.all([
+        listMeshJobs(),
+        getMeshJobDetail('job'),
+        getMeshJobDetail('job'),
+      ]);
+      expect(jobs).toEqual([job]);
+      expect(one).toEqual({ job, approvals, attempts: [] });
+      expect(two).toEqual(one);
+      expect(
+        backend.calls
+          .filter((call) => call.operation?.match(/^(job|approval)\./))
+          .map(({ operation, params }) => [operation, params]),
+      ).toEqual([
+        ['job.list', { view: 'status', limit: 100 }],
+        ['job.get', { jobId: 'job', view: 'status' }],
+        ...(combined ? [] : [['approval.get', { jobId: 'job' }]]),
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    'never sends out-of-scope ids, and bounds history by insertion cursor (batch=%s)',
+    async (batch) => {
+      const { backend } = await enrollEstablishedDevice({
+        meshRead(operation, params, enrollment) {
+          const row = (id: string) => ({
+            id,
+            sessionId: 'thread-' + id,
+            state: 'completed',
+            sourceEnrollmentId: enrollment,
+            targetEnrollmentId: 'peer',
+            sourceGeneration: 1,
+            targetGeneration: 2,
+          });
+          if (operation === 'handoff.list' && batch)
+            return {
+              handoffs: (params.ids as string[]).map((id) => ({
+                ...row(id),
+                checkpointInfo: null,
+              })),
+            };
+          if (operation === 'handoff.get')
+            return {
+              handoff: {
+                ...row(String(params.handoffId)),
+                checkpoint: { provider: 'codex', messages: ['do not export'] },
+              },
+            };
+        },
+      });
+      const insert = db.prepare(`INSERT INTO mesh_handoff_journal
+      (handoff_id, session_id, role, state, created_at, updated_at, backend_id, account_id, scope_epoch)
+      VALUES (?, ?, 'source', 'completed', '', '', ?, ?, ?)`);
+      const add = (id: string, scope = SCOPE) =>
+        insert.run(id, 'thread-' + id, scope.backendId, scope.accountId, scope.datasetEpoch);
+      for (let n = 0; n < 51; n++) add(String(n));
+      add('foreign-backend', { ...SCOPE, backendId: 'other' });
+      add('foreign-account', { ...SCOPE, accountId: 'other' });
+      add('foreign-dataset', { ...SCOPE, datasetEpoch: 'other' });
+      backend.calls.length = 0;
+      expect((await getSessionMeshState('thread-foreign-backend')).handoff).toBeNull();
+      const [page, secondWindow] = await Promise.all([listMeshHandoffs(), listMeshHandoffs()]);
+      expect(page).toEqual(secondWindow);
+      expect(page.handoffs).toHaveLength(50);
+      expect(page.handoffs[0]?.id).toBe('50');
+      expect(page.before).toBeDefined();
+      expect(JSON.stringify(page)).not.toContain('do not export');
+      expect(await listMeshHandoffs()).toEqual(page);
+      add('new');
+      const older = await listMeshHandoffs(page.before);
+      expect(older.handoffs.map((row) => row.id)).toEqual(['0']);
+      expect(older.before).toBeUndefined();
+      const history = backend.calls.filter((call) => call.operation?.startsWith('handoff.'));
+      expect(JSON.stringify(history.map((call) => call.params))).not.toContain('foreign');
+      expect(history.filter((call) => call.operation === 'handoff.get')).toHaveLength(
+        batch ? 0 : 51,
+      );
+      expect(history.filter((call) => call.operation === 'handoff.list')).toHaveLength(
+        batch ? 2 : 1,
+      );
+      expect((await listMeshHandoffs(undefined, true)).handoffs[0]?.id).toBe('new');
+    },
+  );
+
+  it('adopts pre-scope history only for the original enrollment, session and generation', async () => {
+    const { backend, enrollmentId } = await enrollEstablishedDevice({
+      meshRead(operation, params, enrollment) {
+        if (operation === 'handoff.list')
+          return {
+            handoffs: (params.ids as string[]).map((id) => ({
+              id,
+              sessionId: id === 'moved' ? 'other' : id,
+              state: 'completed',
+              sourceEnrollmentId: id === 'other-device' ? 'other' : enrollment,
+              targetEnrollmentId: 'peer',
+              sourceGeneration: id === 'stale' ? 2 : 1,
+              targetGeneration: 2,
+              checkpointInfo: null,
+            })),
+          };
+      },
+    });
+    for (const id of ['ok', 'stale', 'other-device', 'moved', 'foreign']) {
+      db.prepare(`INSERT INTO mesh_session_ownership VALUES (?,1,?,'relinquished','')`).run(
+        id,
+        id === 'foreign' ? 'another' : enrollmentId,
+      );
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal
+        (handoff_id,session_id,role,state,created_at,updated_at)
+        VALUES (?,?,'source','completed','','')`,
+      ).run(id, id);
+    }
+    backend.calls.length = 0;
+    const [page, chip] = await Promise.all([listMeshHandoffs(), getSessionMeshState('ok')]);
+    expect(page.handoffs.map((row) => row.id)).toEqual(['ok']);
+    expect(chip.handoff).toMatchObject({ id: 'ok', targetEnrollmentId: 'peer' });
+    expect((await getSessionMeshState('stale')).handoff).toBe('unavailable');
+    expect(JSON.stringify(backend.calls.map((call) => call.params))).not.toContain('foreign');
+    expect(
+      db.prepare('SELECT handoff_id FROM mesh_handoff_journal WHERE account_id IS NOT NULL').all(),
+    ).toEqual([{ handoff_id: 'ok' }]);
+  });
+
+  it('reuses terminal legacy rows while one handoff moves, with a fresh manual read', async () => {
+    const { backend } = await enrollEstablishedDevice({
+      meshRead(operation, params, enrollment) {
+        if (operation !== 'handoff.get') return;
+        return {
+          handoff: {
+            id: String(params.handoffId),
+            sessionId: 'thread',
+            state: params.handoffId === '0' ? 'source-quiescing' : 'completed',
+            sourceEnrollmentId: enrollment,
+            targetEnrollmentId: 'peer',
+            sourceGeneration: 1,
+            targetGeneration: null,
+            checkpoint: null,
+          },
+        };
+      },
+    });
+    const insert = db.prepare(`INSERT INTO mesh_handoff_journal
+      (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch)
+      VALUES (?, 'thread','source','requested','','',?,?,?)`);
+    for (let i = 0; i < 50; i++)
+      insert.run(String(i), SCOPE.backendId, SCOPE.accountId, SCOPE.datasetEpoch);
+    const calls = () => backend.calls.filter((c) => c.operation === 'handoff.get').length;
+    expect((await listMeshHandoffs()).handoffs).toHaveLength(50);
+    expect(calls()).toBe(50);
+    for (let i = 0; i < 4; i++) await listMeshHandoffs();
+    expect(calls()).toBe(54);
+    await listMeshHandoffs(undefined, true);
+    expect(calls()).toBe(104);
+    await listMeshHandoffs();
+    expect(calls()).toBe(105);
   });
 
   it('keeps automatic account trust separate from local Sync keys and host requests', async () => {
@@ -517,7 +1794,14 @@ describe('device security runtime integration', () => {
     });
     ensureDeviceIdentity(SCOPE, 'enr-peer');
     setDeviceTrust(SCOPE, 'enr-peer', 'pending');
-    await approveDeviceTrust('enr-peer', deviceVerificationCode('enr-peer').code);
+    const changes: string[] = [];
+    const stop = onMeshViewsChanged(({ areas }) => changes.push(...areas));
+    try {
+      await approveDeviceTrust('enr-peer', deviceVerificationCode('enr-peer').code);
+      expect(changes).toContain('devices');
+    } finally {
+      stop();
+    }
 
     expect(deviceTrustStateForTest('enr-peer')).toBe('trusted');
     expect(backend.calls.filter((call) => call.operation === 'security.approve')).toHaveLength(0);
@@ -631,10 +1915,15 @@ interface FakeSession {
   enrollmentExpiresAt?: string;
 }
 
+type MeshRead = (operation: string, params: Record<string, unknown>, enrollment: string) => unknown;
+
 function fakeBackend(
   options: {
+    meshRead?: MeshRead;
     presence?: Record<string, unknown>;
     accessTtlMs?: number;
+    refreshReply?: Promise<void>;
+    replayReply?: Promise<void>;
     /** When set, `session.describe` reports this hosted entitlement (BILL-05). */
     entitlement?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
     fairUse?: SyncFairUseStatus;
@@ -662,6 +1951,7 @@ function fakeBackend(
   const codes = new Map<string, string>();
   const sessions = new Map<string, FakeSession>();
   const refreshIndex = new Map<string, string>();
+  const lostReplies = new Map<string, Response>();
   const accessIndex = new Map<string, string>();
   const identityBindings = new Map<string, string>();
   const identityBoundTimes = new Map<string, string>();
@@ -848,6 +2138,11 @@ function fakeBackend(
     if (path === '/v1/session/refresh') {
       const enrollmentId = body['enrollmentId'] as string;
       const presented = body['refreshToken'] as string;
+      const replay = lostReplies.get(presented);
+      if (replay) {
+        if (options.replayReply) await options.replayReply;
+        return replay;
+      }
       const session = sessions.get(enrollmentId);
       if (session === undefined || refreshIndex.get(presented) !== enrollmentId) {
         return err('invalid-proof');
@@ -861,7 +2156,7 @@ function fakeBackend(
       session.accessExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
       refreshIndex.set(session.refreshToken, enrollmentId);
       accessIndex.set(session.accessToken, enrollmentId);
-      return Response.json({
+      const reply = Response.json({
         accessToken: session.accessToken,
         accessExpiresAt: session.accessExpiresAt,
         refreshToken: session.refreshToken,
@@ -870,6 +2165,15 @@ function fakeBackend(
         accountId: session.accountId,
         datasetEpoch: SPIKE_DATASET_EPOCH,
       } satisfies Record<string, unknown>);
+      if (options.refreshReply) {
+        try {
+          await options.refreshReply;
+        } catch (error) {
+          lostReplies.set(presented, reply);
+          throw error;
+        }
+      }
+      return reply;
     }
 
     if (path === '/v1/session/revoke') {
@@ -890,6 +2194,18 @@ function fakeBackend(
       }
       const operation = body['operation'] as string;
       const requestId = body['requestId'] as string;
+      const display = options.meshRead?.(
+        operation,
+        body['params'] as Record<string, unknown>,
+        session.enrollmentId,
+      );
+      if (display instanceof Response) return display;
+      if (display !== undefined)
+        return Response.json({
+          requestId,
+          serverTime: new Date().toISOString(),
+          result: await display,
+        });
       if (operation === 'session.describe') {
         return Response.json({
           requestId,
@@ -1092,7 +2408,24 @@ function fakeBackend(
           },
         });
       }
-      if (operation === 'security.configure') {
+      if (operation === 'security.challenge' && recoveryEnvelope) {
+        const params = body['params'] as Record<string, unknown>;
+        return Response.json({
+          requestId,
+          serverTime: new Date().toISOString(),
+          result: {
+            ...params,
+            challengeId: 'sch_update_recovery',
+            challenge: 'challenge-value',
+            accountId: session.accountId,
+            enrollmentId: session.enrollmentId,
+            accountRevision: 1,
+            recoveryRevision: 1,
+            recoveryId: recoveryEnvelope['recoveryId'],
+          },
+        });
+      }
+      if (operation === 'security.configure' || operation === 'security.updateRecovery') {
         const params = body['params'] as {
           policy?: unknown;
           recovery?: { envelope?: unknown };
@@ -2077,6 +3410,37 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     }
   }
 
+  it('waits for live provider trust before binding and rechecks after the device is approved', async () => {
+    const trustedEnrollmentIds: string[] = [];
+    const backend = fakeBackend({
+      remoteSync: true,
+      bootstrapEnrollmentId: 'existing-device',
+      trustedEnrollmentIds,
+      workosDeviceCode: 'private-device-code',
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-trust-'));
+    initSyncRuntime(dir, { fetchFn: workosFetch(backend) });
+    pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
+    const { enrollmentId } = await signInWithWorkOSDevice({
+      startRuntime: false,
+      timeoutMs: 10_000,
+    });
+    const challenges = () =>
+      backend.calls.filter((c) => c.operation === 'security.identityChallenge');
+    expect(backend.calls.some((c) => c.operation === 'device.list')).toBe(true);
+    expect(challenges()).toHaveLength(0);
+    expect(backend.identityBindings.has(enrollmentId!)).toBe(false);
+    enableSync();
+    await requestSync();
+    expect(challenges()).toHaveLength(0);
+    trustedEnrollmentIds.push(enrollmentId!);
+    await requestSync();
+    expect(challenges()).toHaveLength(1);
+    expect(backend.identityBindings.has(enrollmentId!)).toBe(true);
+    await requestSync();
+    expect(challenges()).toHaveLength(1);
+  });
+
   it('keeps provider-authenticated peers pending when account policy requires approval', async () => {
     const backend = fakeBackend({
       remoteSync: true,
@@ -2196,6 +3560,96 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(session?.generation).toBeGreaterThan(1);
     expect(backend.calls.filter((c) => c.path === '/v1/session/refresh').length).toBeGreaterThan(0);
   });
+
+  it('retries a lost rotation reply within replay grace after repeated service delays', async () => {
+    const backend = fakeBackend({ accessTtlMs: 0 });
+    const fetchFn = backend.fetchFn;
+    const times: number[] = [];
+    let rotated: Response | undefined;
+    backend.fetchFn = async (input, init) => {
+      if (!String(input).endsWith('/session/refresh')) return fetchFn(input, init);
+      times.push(Date.now());
+      if (times.length <= 3)
+        return Response.json(
+          { error: { code: 'unavailable', retryable: true } },
+          { status: 503, headers: { 'Retry-After': '60' } },
+        );
+      if (rotated && Date.now() - times[3] < 30_000) return rotated;
+      rotated = await fetchFn(input, init);
+      if (times.length === 4) throw new Error('rotation committed but response lost');
+      return rotated;
+    };
+    await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+    const enrollmentId = getRuntimeStatus().auth.enrollmentId;
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      enableSync();
+      await requestSync();
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(times.map((t) => t - times[0])).toEqual([0, 60_000, 120_000, 180_000]);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(times).toHaveLength(5);
+      expect(getRuntimeStatus().sessionExpired).toBe(false);
+      expect(getRuntimeStatus().auth.enrollmentId).toBe(enrollmentId);
+      expect(Date.parse(getRuntimeStatus().auth.expiresAt!)).toBeGreaterThan(Date.now());
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['waiting', 're-enabled', 'storage ready'])(
+    'keeps the refresh deadline under an explicit service delay (%s)',
+    async (event) => {
+      const backend = fakeBackend({ accessTtlMs: 0 });
+      const fetchFn = backend.fetchFn;
+      let attempts = 0;
+      backend.fetchFn = async (input, init) => {
+        if (String(input).endsWith('/session/refresh') && ++attempts === 1) {
+          return Response.json(
+            { error: { code: 'unavailable', retryable: true } },
+            {
+              status: 503,
+              headers: { 'Retry-After': '900' },
+            },
+          );
+        }
+        return fetchFn(input, init);
+      };
+      await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+      const enrollmentId = getRuntimeStatus().auth.enrollmentId;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        backend.calls.length = 0;
+        enableSync();
+        await requestSync();
+        expect(attempts).toBe(1);
+        await vi.advanceTimersByTimeAsync(60_000);
+        if (event === 're-enabled') {
+          disconnectBackend();
+          onBackendDisconnected();
+          enableSync();
+          onSystemResume();
+        }
+        if (event === 'storage ready') await resumeSyncAfterCredentialStorageReady();
+        await vi.advanceTimersByTimeAsync(839_999);
+        await Promise.all([requestSync(), requestSync()]);
+        await expect(prepareMeshRequest()).rejects.toThrow('reconnecting');
+        expect(attempts).toBe(1);
+        expect(backend.calls).toHaveLength(0);
+        expect(getRuntimeStatus().sessionExpired).toBe(false);
+        await vi.advanceTimersByTimeAsync(5_001);
+        expect(attempts).toBe(2);
+        expect(backend.calls[0]?.path).toBe('/v1/session/refresh');
+        expect(getRuntimeStatus().auth.enrollmentId).toBe(enrollmentId);
+        expect(getRuntimeStatus().sessionExpired).toBe(false);
+        expect(Date.parse(getRuntimeStatus().auth.expiresAt!)).toBeGreaterThan(Date.now());
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('retries a lost refresh response silently without sending the expired token', async () => {
     const backend = fakeBackend({ accessTtlMs: 0 });
@@ -2348,12 +3802,19 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     });
     pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: workosDescriptorFixture() });
     const first = await signInWithBrowser();
+    const changed = vi.fn();
+    const stopViews = onMeshViewsChanged(changed);
     backend.sessions.delete(first.enrollmentId!);
     enableSync();
     const scope = activeSyncScope()!;
     const queued = listOutboxRows(scope);
     expect(queued.length).toBeGreaterThan(0);
     await vi.waitFor(() => expect(getRuntimeStatus().sessionExpired).toBe(true));
+    stopViews();
+    // An unknown enrollment on a legacy backend may have been revoked.
+    // Keep the queue, but do not preserve an unverified recovery code.
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ reset: true }));
+    expect(changed).not.toHaveBeenCalledWith(expect.objectContaining({ sessionExpired: true }));
     expect(listOutboxRows(scope)).toEqual(queued);
     expect(openExternal).toHaveBeenCalledTimes(1);
     const recovered = await signInWithBrowser();
@@ -2537,11 +3998,90 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     expect(backend.calls.some((c) => c.path === '/v1/session/revoke')).toBe(true);
   });
 
+  it('fences a checkpointed handoff while sign-out is waiting for revocation', async () => {
+    vi.useFakeTimers();
+    const reading = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    const revoke = Promise.withResolvers<void>();
+    const backend = fakeBackend({
+      meshRead(operation, _, enrollment) {
+        if (operation === 'handoff.get')
+          return {
+            handoff: {
+              id: 'move',
+              sessionId: 'session',
+              sourceEnrollmentId: enrollment,
+              sourceGeneration: 1,
+              targetEnrollmentId: 'peer',
+              targetGeneration: null,
+              state: 'source-relinquished-and-checkpointed',
+            },
+          };
+      },
+    });
+    const transport = backend.fetchFn;
+    backend.fetchFn = async (input, init) => {
+      if (String(input).endsWith('/v1/session/revoke')) await revoke.promise;
+      const response = await transport(input, init);
+      if (JSON.parse(String(init?.body ?? '{}')).operation === 'handoff.get') {
+        reading.resolve();
+        await deliver.promise;
+      }
+      return response;
+    };
+    try {
+      vi.stubGlobal('fetch', backend.fetchFn);
+      await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+      const enrollment = getRuntimeStatus().auth.enrollmentId!;
+      db.prepare(
+        `INSERT INTO mesh_session_ownership (session_id,generation,owner_enrollment_id,state,updated_at)
+        VALUES ('session',1,?,'relinquished','')`,
+      ).run(enrollment);
+      db.prepare(
+        `INSERT INTO mesh_handoff_journal
+        (handoff_id,session_id,role,state,created_at,updated_at,backend_id,account_id,scope_epoch,
+        source_checkpoint_json,preparation_request_json,preparation_job_id,activation_request_json,
+        activation_workspace_id,activation_target_enrollment_id,activation_provider,activation_model,
+        activation_permission_mode,activation_auth_mode)
+        VALUES ('move','session','source','source-quiescing','','',?,?,?,?,'{}','prep','{}',
+        'workspace','peer','codex','model','on-request','target-local')`,
+      ).run(
+        SCOPE.backendId,
+        SCOPE.accountId,
+        SCOPE.datasetEpoch,
+        JSON.stringify({ sessionId: 'session', sourceGeneration: 1 }),
+      );
+      enableSync();
+      await reading.promise;
+      const pending = signOutSync();
+      expect(getRuntimeStatus().auth.state).toBe('signed-in');
+      deliver.resolve();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(
+        backend.calls
+          .filter((call) => call.operation?.startsWith('handoff.'))
+          .map((call) => call.operation),
+      ).toEqual(['handoff.get']);
+      expect(db.prepare('SELECT state FROM mesh_handoff_journal').get()).toEqual({
+        state: 'source-quiescing',
+      });
+      revoke.resolve();
+      await pending;
+    } finally {
+      deliver.resolve();
+      revoke.resolve();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('fences outbound Mesh and advertisements before a pending sign-out revocation completes', async () => {
     const backend = fakeBackend();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
     let releaseRevoke: (() => void) | undefined;
-    const revokePending = new Promise<void>((resolve) => { releaseRevoke = resolve; });
+    const revokePending = new Promise<void>((resolve) => {
+      releaseRevoke = resolve;
+    });
     const fetchFn: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (new URL(url).pathname === '/v1/session/revoke') await revokePending;
@@ -2549,10 +4089,12 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     };
     const pools: MeshHostRuntimePool[] = [];
     const originalStart = MeshHostRuntimePool.prototype.start;
-    const capturePool = vi.spyOn(MeshHostRuntimePool.prototype, 'start').mockImplementation(function (this: MeshHostRuntimePool) {
-      pools.push(this);
-      originalStart.call(this);
-    });
+    const capturePool = vi
+      .spyOn(MeshHostRuntimePool.prototype, 'start')
+      .mockImplementation(function (this: MeshHostRuntimePool) {
+        pools.push(this);
+        originalStart.call(this);
+      });
     try {
       initSyncRuntime(dir, { fetchFn });
       pinBackend({ baseUrl: 'https://backend.example.test/', descriptor: oidcDescriptorFixture() });
@@ -2569,22 +4111,30 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       const activePool = pools.at(-1);
       expect(activePool).toBeDefined();
       const scope = companionAdvertisementScopeKey();
+      expect(meshDiscoveryScopeKey()).not.toBeNull();
       expect(scope).not.toBeNull();
       const pending = signOutSync();
       expect(getRuntimeStatus().auth.state).toBe('signed-in');
       expect(companionAdvertisementScopeKey()).toBeNull();
+      expect(meshDiscoveryScopeKey()).toBeNull();
       const before = backend.calls.length;
-      await expect(publishCompanionAdvertisement({ endpoints: [], capabilities: [] }, scope!))
-        .rejects.toThrow('scope changed');
-      await expect(publishCompanionAdvertisement({ endpoints: [], capabilities: [] }))
-        .rejects.toThrow('scope changed');
+      await expect(
+        publishCompanionAdvertisement({ endpoints: [], capabilities: [] }, scope!),
+      ).rejects.toThrow('scope changed');
+      await expect(
+        publishCompanionAdvertisement({ endpoints: [], capabilities: [] }),
+      ).rejects.toThrow('scope changed');
       await expect(activePool!.request('peer', 'read.snapshot', {})).resolves.toBeNull();
       const release = activePool!.retain('peer');
       await activePool!.refresh();
       release();
-      expect(backend.calls.slice(before).some((call) =>
-        call.path.startsWith('/v1/mesh/') || call.operation === 'device.advertise',
-      )).toBe(false);
+      expect(
+        backend.calls
+          .slice(before)
+          .some(
+            (call) => call.path.startsWith('/v1/mesh/') || call.operation === 'device.advertise',
+          ),
+      ).toBe(false);
       releaseRevoke?.();
       await pending;
     } finally {
@@ -2592,6 +4142,86 @@ describe('real auth transport (contract routes over injected fetch)', () => {
       capturePool.mockRestore();
     }
   });
+
+  it.each([
+    'create',
+    'replace',
+    'wrong-envelope',
+    'sign-out',
+    'identity-review',
+    'storage-reset',
+    'revoked',
+    'legacy-denial',
+  ] as const)(
+    'finishes only an acknowledged recovery code on same-session expiry (%s)',
+    async (mode) => {
+      const backend = fakeBackend();
+      const transport = backend.fetchFn;
+      const committed = Promise.withResolvers<void>();
+      const deliver = Promise.withResolvers<void>();
+      const replacing = mode === 'replace' || mode === 'revoked';
+      const operation = replacing ? 'security.updateRecovery' : 'security.configure';
+      let acceptedId = '';
+      backend.fetchFn = async (input, init) => {
+        if (String(input).endsWith('/session/refresh') && acceptedId && mode !== 'legacy-denial') {
+          const reason = mode === 'revoked' ? 'enrollment-revoked' : 'session-expired';
+          return Response.json(
+            { error: { code: 'invalid-proof', retryable: false, details: { reason } } },
+            { status: 401 },
+          );
+        }
+        const response = await transport(input, init);
+        const body = JSON.parse(String(init?.body ?? '{}')) as { operation?: string };
+        if (body.operation !== operation) return response;
+        const receipt = (await response.json()) as {
+          result: { recovery: { envelope: { recoveryId: string; ct: string } } };
+        };
+        acceptedId = receipt.result.recovery.envelope.recoveryId;
+        committed.resolve();
+        await deliver.promise;
+        if (mode === 'wrong-envelope') receipt.result.recovery.envelope.ct = 'different';
+        return Response.json(receipt);
+      };
+      try {
+        await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+        enableSync();
+        await requestSync();
+        if (replacing) await setupDeviceRecovery('auto-trust-authenticated');
+        const before = currentRecoveryId(SCOPE);
+        const reply = replacing
+          ? replaceDeviceRecovery()
+          : setupDeviceRecovery('auto-trust-authenticated');
+        await Promise.race([committed.promise, reply]);
+        expect(acceptedId).toBeTruthy();
+        expect(currentRecoveryId(SCOPE)).toBe(before);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 16 * 60_000);
+        backend.sessions.clear();
+        await expect(requestSync()).rejects.toThrow();
+        expect(getRuntimeStatus().sessionExpired).toBe(true);
+        if (mode === 'sign-out') await signOutSync();
+        if (mode === 'storage-reset') onMeshCredentialStorageChanged();
+        if (mode === 'identity-review')
+          pinBackend({
+            baseUrl: 'https://changed.example.test/',
+            descriptor: oidcDescriptorFixture(),
+          });
+        deliver.resolve();
+        if (mode === 'create' || mode === 'replace') {
+          const result = await reply;
+          expect(result.recoveryCode.length).toBeGreaterThan(0);
+          expect(currentRecoveryId(SCOPE)).toBe(acceptedId);
+        } else {
+          await expect(reply).rejects.toThrow();
+          expect(currentRecoveryId(SCOPE)).toBe(before);
+        }
+        expect(backend.calls.filter((call) => call.operation === operation)).toHaveLength(1);
+      } finally {
+        deliver.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('flags sessionExpired when the backend rejects the refresh credential', async () => {
     // accessTtlMs 0 → the first requestSync must refresh before cycling.
@@ -2806,6 +4436,29 @@ describe('live channel', () => {
     setSyncRuntimeRpcForTests(undefined);
   });
 
+  it('resumes visible reads after enable even when the live socket never opens', () => {
+    const factory = fakeSocketFactory();
+    initSyncRuntime(mkdtempSync(join(tmpdir(), 'sync-runtime-')), {
+      devSpikeEnabled: true,
+      createSocket: factory.createSocket,
+      fetchFn: liveControlFetch,
+    });
+    pinTestBackend();
+    spikeEnroll({ accountId: 'account-1' });
+    const changes: string[] = [];
+    const stop = onMeshViewsChanged((change) =>
+      changes.push(...(change.reset ? ['reset'] : change.areas)),
+    );
+    try {
+      enableSync();
+      expect(changes[0]).toBe('reset');
+      expect(changes.slice(1)).toEqual(expect.arrayContaining(['devices', 'jobs', 'handoffs']));
+      expect(getRuntimeStatus().connectionState).toBe('connecting');
+    } finally {
+      stop();
+    }
+  });
+
   it('opens the socket with the session bearer and flips to live on hello', async () => {
     const factory = fakeSocketFactory();
     const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
@@ -2862,6 +4515,115 @@ describe('live channel', () => {
       expect(refresh).toHaveBeenCalledTimes(2);
     } finally {
       refresh.mockRestore();
+    }
+  });
+
+  it('keeps a rejected observation from redialing Sync and replaying every other chat', async () => {
+    vi.useFakeTimers();
+    const factory = fakeSocketFactory();
+    const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
+    vi.stubGlobal('fetch', liveControlFetch);
+    try {
+      initSyncRuntime(dir, {
+        devSpikeEnabled: true,
+        createSocket: factory.createSocket,
+        fetchFn: liveControlFetch,
+      });
+      pinTestBackend();
+      spikeEnroll({ accountId: 'account-1' });
+      enableSync();
+      const socket = factory.sockets[0]!;
+      const emit = (frame: Record<string, unknown>) =>
+        socket.emit('message', JSON.stringify({ version: 1, ...frame }));
+      emit({ type: 'hello', id: 'hello', enrollmentId: 'e' });
+      const offMissing = observeAttemptActivity('missing-attempt', () => undefined);
+      const activity = vi.fn();
+      const offActive = observeAttemptActivity('active-attempt', activity);
+      const sent = () => socket.sent.map((s) => JSON.parse(s));
+      const rejected = sent().find((f) => f.type === 'subscribe');
+      expect(rejected).toBeDefined();
+      emit({
+        type: 'error',
+        id: rejected.id,
+        code: 'not-found',
+        message: 'scope',
+        retryable: false,
+      });
+      expect(socket.closedWith).toBeNull();
+      expect(getRuntimeStatus().connectionState).toBe('live');
+      emit({
+        type: 'activity',
+        id: 'output',
+        attemptId: 'active-attempt',
+        generation: 1,
+        streamId: 'stdout',
+        sequence: 1,
+        payload: { kind: 'stdout', text: 'live', byteLength: 4, truncated: false },
+      });
+      expect(activity).toHaveBeenCalledWith(expect.objectContaining({ text: 'live' }));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(factory.sockets).toHaveLength(1);
+      expect(
+        sent()
+          .filter((f) => f.type === 'subscribe')
+          .map((f) => f.scope),
+      ).toEqual(['missing-attempt', 'active-attempt', 'active-attempt']);
+      offActive();
+      offMissing();
+      // Connection-wide failures still close the socket.
+      emit({
+        type: 'error',
+        id: 'session',
+        code: 'unauthenticated',
+        message: 'expired',
+        retryable: false,
+      });
+      expect(socket.closedWith?.code).toBe(1008);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off repeated hello and close cycles, then recovers quickly after a stable socket', async () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const factory = fakeSocketFactory();
+      const dir = mkdtempSync(join(tmpdir(), 'sync-runtime-'));
+      initSyncRuntime(dir, {
+        devSpikeEnabled: true,
+        createSocket: factory.createSocket,
+        fetchFn: liveControlFetch,
+      });
+      pinTestBackend();
+      spikeEnroll({ accountId: 'account-1' });
+      enableSync();
+      const hello = () =>
+        factory.sockets
+          .at(-1)!
+          .emit(
+            'message',
+            JSON.stringify({ type: 'hello', version: 1, id: 'h', enrollmentId: 'e' }),
+          );
+      for (const delay of [500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]) {
+        const before = factory.sockets.length;
+        hello();
+        factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(factory.sockets).toHaveLength(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(factory.sockets).toHaveLength(before + 1);
+      }
+      hello();
+      await vi.advanceTimersByTimeAsync(30_000);
+      const before = factory.sockets.length;
+      factory.sockets.at(-1)!.emit('close', 1006, 'lost');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(factory.sockets).toHaveLength(before + 1);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
     }
   });
 
@@ -3257,14 +5019,16 @@ describe('hosted entitlement (BILL-05)', () => {
       describes = backend.calls.filter((c) => c.operation === 'session.describe').length;
       clearSyncEntitlement('backend-1', 'account-1');
       onAppFocus();
+      await Promise.all([refreshHostedEntitlement(true), refreshHostedEntitlement(true)]);
       await vi.advanceTimersByTimeAsync(0);
+      await refreshHostedEntitlement(true);
     } finally {
       vi.useRealTimers();
     }
     await vi.waitFor(() => {
-      expect(
-        backend.calls.filter((c) => c.operation === 'session.describe').length,
-      ).toBeGreaterThan(describes);
+      expect(backend.calls.filter((c) => c.operation === 'session.describe').length).toBe(
+        describes + 1,
+      );
     });
     await vi.waitFor(() => {
       expect(getSyncEntitlement('backend-1', 'account-1')?.state).toBe('preview');

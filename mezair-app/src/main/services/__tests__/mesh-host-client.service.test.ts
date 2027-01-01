@@ -1,3 +1,4 @@
+import { MeshHostRuntimePool } from '../mesh-host-runtime.service.js';
 import { hkdfSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -203,6 +204,67 @@ describe('mesh host route and frame helpers', () => {
     expect(first.clientPublicRaw).toHaveLength(1216);
     expect(first.clientPublicKey).not.toBe(second.clientPublicKey);
   });
+
+  it.each(['rotating', 'renewed', 'scope changed'])(
+    'rechecks the current admission credential after a held host probe (%s)',
+    async (event) => {
+      const setup = makeAdmissionHandshake();
+      const target = host(Date.now());
+      target.routes = target.routes.filter((r) => r.url === 'https://private.example.test');
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const needed = vi.fn();
+      let token: string | null = 'before';
+      let source = 'source-device';
+      const pool = new MeshHostRuntimePool(
+        () => ({
+          apiUrl: 'https://account.example.test/v1',
+          accessToken: token,
+          accountId: 'account-1',
+          enrollmentId: source,
+          socketFactory: setup.socketFactory,
+          onCredentialNeeded: needed,
+          fetchFn: async (url, init) => {
+            if (new URL(String(url)).pathname === '/api/machine/v2/info') {
+              started.resolve();
+              await release.promise;
+            }
+            return setup.fetchFn(url, init);
+          },
+        }),
+        { discover: async () => [target], connect: connectMeshMachineHost },
+      );
+      const tickets = () =>
+        setup.calls
+          .filter((c) => c.url.endsWith('/admission-tickets'))
+          .map((c) => c.headers.get('Authorization'));
+      try {
+        await pool.refresh();
+        const drop = pool.retain(target.enrollmentId);
+        await started.promise;
+        token = event === 'rotating' ? null : 'renewed';
+        if (event === 'scope changed') source = 'different-device';
+        release.resolve();
+        if (event === 'rotating') {
+          await vi.waitFor(() => expect(needed).toHaveBeenCalledTimes(1));
+          expect(tickets()).toEqual([]);
+          expect(pool.hasActiveDemand()).toBe(true);
+          token = 'renewed';
+          await pool.refresh();
+        } else if (event === 'scope changed') {
+          await vi.waitFor(() => expect(pool.hasActiveDemand()).toBe(false));
+          expect(tickets()).toEqual([]);
+          return;
+        }
+        await vi.waitFor(() => expect(pool.hasHealthyPush(target.enrollmentId)).toBe(true));
+        expect(tickets()).toEqual(['Bearer renewed']);
+        drop();
+      } finally {
+        release.resolve();
+        pool.stop();
+      }
+    },
+  );
 
   it('keeps the account bearer on HTTPS broker calls and proves the host before dialing', async () => {
     const setup = makeAdmissionHandshake();

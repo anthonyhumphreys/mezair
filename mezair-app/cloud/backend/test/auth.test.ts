@@ -344,7 +344,83 @@ describe('enrollment-code authentication', () => {
           sessions.push(attempt.body as unknown as DeviceSession);
         }
 
+        const leaseCalls: string[] = [];
+        const lease = async (
+          operation: 'worker.connect' | 'device.advertise',
+          legacy = false,
+          disable = false,
+        ) => {
+          const route = (ns: DurableObjectNamespace, inspectSession: boolean) =>
+            ({
+              idFromName: (name: string) => ns.idFromName(name),
+              get: (id: DurableObjectId) => ({
+                async fetch(input: string | Request, init?: RequestInit) {
+                  const req = new Request(input, init);
+                  const url = new URL(req.url);
+                  leaseCalls.push(url.pathname + url.search);
+                  if (inspectSession && legacy && url.pathname === '/internal/validate') {
+                    const { accessToken } = (await req.json()) as { accessToken: string };
+                    return ns
+                      .get(id)
+                      .fetch(req.url, { method: 'POST', body: JSON.stringify({ accessToken }) });
+                  }
+                  return ns.get(id).fetch(req);
+                },
+              }),
+            }) as unknown as DurableObjectNamespace;
+          leaseCalls.length = 0;
+          const response = await worker.fetch(
+            new Request('https://spike.test/v1/rpc?checked=' + operation, {
+              method: 'POST',
+              headers: {
+                authorization: bearer(sessions[0]!),
+                'x-mezair-checked': operation,
+                'x-mezair-account': 'foreign',
+                'x-mezair-enrollment': 'foreign',
+              },
+              body: JSON.stringify({
+                protocol: PROTOCOL,
+                requestId: 'lease',
+                operation,
+                params: operation === 'worker.connect' ? {} : { endpoints: [], capabilities: [] },
+              }),
+            }),
+            {
+              ...env,
+              SESSIONS: route(env.SESSIONS, true),
+              ACCOUNT: route(env.ACCOUNT, false),
+              ...(disable ? { MEZAIR_MESH_INLINE_RENEWALS: 'false' } : {}),
+            },
+          );
+          return { status: response.status, body: await response.json() };
+        };
+        expect(
+          (
+            await postRpc(
+              'device.policy.publish',
+              { worker: { allowJobs: true } },
+              bearer(sessions[0]!),
+            )
+          ).status,
+        ).toBe(200);
+        for (const op of ['worker.connect', 'device.advertise'] as const) {
+          expect((await lease(op)).status).toBe(200);
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc?checked=' + op]);
+          // A legacy reply or any absent check must use the coordinator's existing live gate.
+          expect((await lease(op, true)).status).toBe(200);
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc']);
+          expect((await lease(op, false, true)).status).toBe(200);
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc']);
+        }
         env.HOSTED_SYNC_LIMITS = JSON.stringify({ devices: 5 });
+        for (const op of ['worker.connect', 'device.advertise'] as const) {
+          const denied = await lease(op);
+          expect(denied.status).toBe(403);
+          expect(denied.body).toMatchObject({
+            error: { details: { reason: 'device-limit-exceeded' } },
+          });
+          expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc']);
+        }
         const descriptor = expectSuccess<SessionDescribeResult>(
           await postRpc('session.describe', {}, bearer(sessions[0]!)),
         );
@@ -393,6 +469,8 @@ describe('enrollment-code authentication', () => {
           await postRpc('session.describe', {}, bearer(sessions[0]!)),
         );
         expect(resumed.entitlement).toMatchObject({ state: 'active', reason: 'paid' });
+        expect((await lease('worker.connect')).status).toBe(200);
+        expect(leaseCalls).toEqual(['/internal/validate', '/v1/rpc?checked=worker.connect']);
         const admittedWrite = await postRpc(
           'sync.push',
           {
@@ -439,35 +517,93 @@ describe('session reads', () => {
         },
       }),
     } as unknown as DurableObjectNamespace;
-    const read = (operation: string, session: DeviceSession) => worker.fetch(
-      new Request('https://spike.test/v1/rpc', {
-        method: 'POST',
-        headers: {
-          authorization: bearer(session),
-          'x-mezair-account': 'ignore-this-account',
-          'x-mezair-enrollment': 'ignore-this-device',
-        },
-        body: JSON.stringify({ protocol: PROTOCOL, requestId: 'read', operation, params: {} }),
-      }),
-      { ...env, SESSIONS: sessions },
-    );
-    return { calls, read };
+    const read = (operation: string, session: DeviceSession) =>
+      worker.fetch(
+        new Request('https://spike.test/v1/rpc', {
+          method: 'POST',
+          headers: {
+            authorization: bearer(session),
+            'x-mezair-account': 'ignore-this-account',
+            'x-mezair-enrollment': 'ignore-this-device',
+          },
+          body: JSON.stringify({ protocol: PROTOCOL, requestId: 'read', operation, params: {} }),
+        }),
+        { ...env, SESSIONS: sessions },
+      );
+    return { calls, read, sessions };
   }
 
-  it.each(reads)('authenticates %s in one call and immediately rejects a rotated token', async (op) => {
+  it.each([
+    ['2026-12-31T20:53:00Z', 900],
+    ['2026-12-31T23:59:43.850Z', 17],
+  ] as const)('keeps a daily request block temporary at %s', async (now, seconds) => {
     const session = await freshSession();
-    const { calls, read } = probe();
-    const response = await read(op, session);
-    expect(response.status).toBe(200);
-    const payload = await response.json() as { requestId: string; result: unknown };
-    expect(payload.requestId).toBe('read');
-    expect(JSON.stringify(payload.result)).toContain(session.enrollmentId);
-    expect(JSON.stringify(payload.result)).not.toContain(session.accessToken);
-    expect(calls).toHaveLength(1);
-    expect((await refresh(session)).status).toBe(200);
-    expect((await read(op, session)).status).toBe(401);
-    expect(calls).toHaveLength(2);
+    const blocked = probe(() => {
+      throw new Error('Exceeded allowed volume of requests in Durable Objects free tier.');
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now));
+    try {
+      const refresh = await worker.fetch(
+        new Request('https://spike.test/v1/session/refresh', {
+          method: 'POST',
+          body: JSON.stringify({
+            refreshToken: session.refreshToken,
+            enrollmentId: session.enrollmentId,
+          }),
+        }),
+        { ...env, SESSIONS: blocked.sessions },
+      );
+      for (const response of [
+        refresh,
+        await blocked.read('device.list', session),
+        await blocked.read('job.list', session),
+      ]) {
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe(String(seconds));
+        expect(await response.json()).toEqual({
+          ...(response === refresh ? {} : { requestId: 'read' }),
+          error: { code: 'unavailable', retryable: true, retryAfterMs: seconds * 1_000 },
+        });
+      }
+      expect(blocked.calls).toEqual([
+        '/session/refresh',
+        '/internal/session-read',
+        '/internal/validate',
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
   });
+
+  it('does not infer a daily request block from a different service failure', async () => {
+    const session = await freshSession();
+    const failure = new Error('Exceeded allowed volume of rows in Durable Objects free tier.');
+    const busy = probe(() => {
+      throw failure;
+    });
+    const read = await busy.read('device.list', session);
+    expect(read.status).toBe(503);
+    expect(read.headers.has('Retry-After')).toBe(false);
+    await expect(busy.read('job.list', session)).rejects.toBe(failure);
+  });
+
+  it.each(reads)(
+    'authenticates %s in one call and immediately rejects a rotated token',
+    async (op) => {
+      const session = await freshSession();
+      const { calls, read } = probe();
+      const response = await read(op, session);
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as { requestId: string; result: unknown };
+      expect(payload.requestId).toBe('read');
+      expect(JSON.stringify(payload.result)).toContain(session.enrollmentId);
+      expect(JSON.stringify(payload.result)).not.toContain(session.accessToken);
+      expect(calls).toHaveLength(1);
+      expect((await refresh(session)).status).toBe(200);
+      expect((await read(op, session)).status).toBe(401);
+      expect(calls).toHaveLength(2);
+    },
+  );
 
   it('checks both expiry deadlines and revocation on every read', async () => {
     const sessions = env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));
@@ -501,6 +637,29 @@ describe('session reads', () => {
 });
 
 describe('device session lifecycle', () => {
+  it('identifies expired or revoked refreshes only to the credential holder', async () => {
+    const sessions = env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));
+    const session = await freshSession();
+    for (const [column, reason] of [
+      ['enrollment_expires_at', 'session-expired'],
+      ['revoked_at', 'enrollment-revoked'],
+    ]) {
+      await runInDurableObject(sessions, (_instance: SessionCoordinator, state) => {
+        state.storage.sql.exec(
+          `UPDATE device_sessions SET ${column} = 1 WHERE enrollment_id = ?`,
+          session.enrollmentId,
+        );
+      });
+      expect(await refresh(session)).toMatchObject({
+        status: 401,
+        body: { error: { code: 'invalid-proof', retryable: false, details: { reason } } },
+      });
+      const mismatch = await refresh({ ...session, refreshToken: 'unrelated' });
+      expect(mismatch.status).toBe(401);
+      expect(mismatch.body).toEqual({ error: { code: 'invalid-proof', retryable: false } });
+    }
+  });
+
   it('rotates credentials on refresh and invalidates the old access token', async () => {
     const session = await freshSession();
     const rotated = await refresh(session);
@@ -681,6 +840,10 @@ describe('device.* account lifecycle', () => {
     const { a, b } = await twoDevices();
     const revoked = await postRpc('device.revoke', { enrollmentId: b.enrollmentId }, bearer(a));
     expectSuccess<DeviceRevokeResult>(revoked);
+    expect(await refresh(b)).toMatchObject({
+      status: 401,
+      body: { error: { code: 'invalid-proof', details: { reason: 'enrollment-revoked' } } },
+    });
     // The revoked device's bearer no longer authenticates.
     const dead = await postRpc('sync.pull', { cursor: null, maxBytes: 1024 }, bearer(b));
     expect(dead.status).toBe(httpStatusForErrorCode('unauthenticated'));

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, Copy, KeyRound, Loader2, LockKeyhole, ShieldCheck, Trash2 } from 'lucide-react';
 import type {
@@ -65,9 +65,13 @@ export function DeviceSecurityPanel({
   const [unlockCode, setUnlockCode] = useState('');
   const [resetConfirmation, setResetConfirmation] = useState('');
 
-  useEffect(() => {
-    onRecoveryCodePending?.(recoveryCode !== null);
-  }, [onRecoveryCodePending, recoveryCode]);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (securityStatus) setSecurity(securityStatus);
@@ -107,24 +111,35 @@ export function DeviceSecurityPanel({
     }
   };
 
-  const showRecoveryCode = (result: SyncDeviceRecoveryResult): void => {
-    setRecoveryCode(result.recoveryCode);
-    setRecoverySaved(false);
-    setRecoveryCopied(false);
-  };
-
-  const handleSetupRecovery = async (): Promise<void> => {
+  const requestRecoveryCode = async (
+    issue: () => Promise<SyncDeviceRecoveryResult>,
+  ): Promise<void> => {
+    if (busy || recoveryCode !== null) return;
+    // Pin this identity's panel before the request. Expiry can arrive after
+    // the server has changed the code but before the one-time reply arrives.
+    onRecoveryCodePending?.(true);
     setBusy(true);
     onError(null);
     try {
-      const result = await window.mezair.syncRuntime.setupDeviceRecovery(policyChoice);
-      showRecoveryCode(result);
+      const result = await issue();
+      if (!mounted.current) return;
+      setRecoveryCode(result.recoveryCode);
+      setRecoverySaved(false);
+      setRecoveryCopied(false);
     } catch (error) {
+      if (!mounted.current) return;
+      onRecoveryCodePending?.(false);
       onError(error);
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
+
+  const handleSetupRecovery = () =>
+    requestRecoveryCode(() => window.mezair.syncRuntime.setupDeviceRecovery(policyChoice));
+
+  const handleReplaceRecovery = () =>
+    requestRecoveryCode(() => window.mezair.syncRuntime.replaceDeviceRecovery());
 
   const handleConfigureManualPolicy = async (): Promise<void> => {
     await runAction(async () => {
@@ -144,19 +159,6 @@ export function DeviceSecurityPanel({
       await window.mezair.syncRuntime.unlockDeviceRecovery(unlockCode.trim());
       setUnlockCode('');
     });
-  };
-
-  const handleReplaceRecovery = async (): Promise<void> => {
-    setBusy(true);
-    onError(null);
-    try {
-      const result = await window.mezair.syncRuntime.replaceDeviceRecovery();
-      showRecoveryCode(result);
-    } catch (error) {
-      onError(error);
-    } finally {
-      setBusy(false);
-    }
   };
 
   const handleReset = async (): Promise<void> => {
@@ -275,7 +277,7 @@ export function DeviceSecurityPanel({
               <button
                 type="button"
                 onClick={() => void handleSetupRecovery()}
-                disabled={busy}
+                disabled={busy || recoveryCode !== null}
                 className="flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground disabled:opacity-50"
               >
                 <KeyRound size={14} />
@@ -382,7 +384,7 @@ export function DeviceSecurityPanel({
                 <button
                   type="button"
                   onClick={() => void handleReplaceRecovery()}
-                  disabled={busy || !security.hasAccountKey}
+                  disabled={busy || recoveryCode !== null || !security.hasAccountKey}
                   className="flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
                 >
                   <KeyRound size={14} /> Replace recovery code
@@ -422,7 +424,7 @@ export function DeviceSecurityPanel({
                     <button
                       type="button"
                       onClick={() => void handleReplaceRecovery()}
-                      disabled={busy}
+                      disabled={busy || recoveryCode !== null}
                       className="flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
                     >
                       <KeyRound size={14} /> Replace recovery code
@@ -431,7 +433,7 @@ export function DeviceSecurityPanel({
                     <button
                       type="button"
                       onClick={() => void handleSetupRecovery()}
-                      disabled={busy}
+                      disabled={busy || recoveryCode !== null}
                       className="flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
                     >
                       <KeyRound size={14} /> Set up recovery code
@@ -486,6 +488,7 @@ export function DeviceSecurityPanel({
               type="button"
               onClick={() => {
                 setRecoveryCode(null);
+                onRecoveryCodePending?.(false);
                 setRecoverySaved(false);
                 setRecoveryCopied(false);
                 void refresh().then(onRefresh);

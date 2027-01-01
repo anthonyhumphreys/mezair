@@ -1,10 +1,16 @@
-import { openAttemptResult, remoteFailure } from './mesh-attempt-result.js';
+import {
+  openAttemptResult,
+  remoteFailure,
+  UNKNOWN_TURN_FAILURE,
+  UNREADABLE_TURN_FAILURE,
+} from './mesh-attempt-result.js';
 import { downloadCloudPatch } from './mesh-artifact.service.js';
 import type { CloudPatchRequest, CloudTurnReview } from '../../shared/remote-chat.js';
 import { verifyCustomerWorker } from './cloud-worker-access.service.js';
 import { serveCheckout } from './cloud-checkout.service.js';
 import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
 import type { CloudOutput } from '../../shared/cloud-live.js';
+import type { MeshHostRetention } from './mesh-host-runtime.service.js';
 import { hasRemoteChatBinding } from './remote-chat-binding.js';
 import {
   localOnlyProvider,
@@ -91,11 +97,16 @@ interface RemoteChatContext {
   /** Direct host-session read; account RPC remains the route when push is not healthy. */
   readHostJob?: (targetEnrollmentId: string, jobId: string) => Promise<JobGetResult | null>;
   hasHealthyHostPush?: (targetEnrollmentId: string) => boolean;
-  retainHost?: (targetEnrollmentId: string) => () => void;
+  retainHost?: (targetEnrollmentId: string) => MeshHostRetention | undefined;
+  onHandoffRetryChanged?: () => void;
 }
 
 interface StoredTurn extends RemoteChatTurn {
   requestId: string;
+  /** Explicit checkpoint retries keep the first activation identity for recovery. */
+  retryOfActivationJobId?: string;
+  /** This attempt may already have performed the requested action. */
+  unknownOutcome?: boolean;
   permissionMode?: PermissionMode;
   reasoningEffort?: RemoteChatRecord['reasoningEffort'];
   /** Exact sealed job.create params are replayed after a crash/lost response. */
@@ -117,6 +128,9 @@ interface StoredChat extends RemoteChatRecord {
   turns: StoredTurn[];
   prepareRequestJson?: string;
   prepareJobId?: string;
+  /** The service can defer a sealed submission before returning a job ID. */
+  submissionRetry?: { turnId: string; requestId: string; at: number };
+  cancelRetry?: { turnId: string; jobId: string; at: number; failures: number } | null;
   activeTurnId?: string;
   cancelRequested?: boolean;
   /** Launch policy applies to managed cloud targets, separately from desktop auth choices. */
@@ -156,17 +170,39 @@ const SOURCE_THREAD_CONTEXT_CHARS = 30_000;
 
 let contextProvider: (() => RemoteChatContext | null) | null = null;
 let watching = false;
+let resumeFallbackOnCredential = false;
+let chatGeneration = 0;
+let hostReports: Set<string> | 'all' = new Set();
 let tickDueAt = 0;
 let tickTimer: ReturnType<typeof setTimeout> | null = null;
 let tickInFlight: Promise<void> | null = null;
 // A full refresh supersedes individual reports. Keep reports received during a slow read
 // for the next pass, even when the current pass is already reading the same job.
-let pendingRefresh: Map<string, string> | 'all' = new Map();
+interface ChatRefresh {
+  turnId: string | undefined;
+  reportedBy?: string;
+  jobId?: string;
+}
+interface FallbackRead extends ChatRefresh {
+  /** Unlike local backoff, a server deadline also applies to live reports. */
+  readAfter?: number;
+  /** Wake the same drain for Stop without consuming a result read. */
+  stopAt?: number;
+  confirmation?: boolean;
+  at: number;
+  failures: number;
+}
+let pendingRefresh: Map<string, ChatRefresh> | 'all' = new Map();
+let fallbackReads = new Map<string, FallbackRead>();
 let refreshingAll = false;
+const REMOTE_CHAT_STARTUP_MS = 60_000;
+const REMOTE_CHAT_FAST_MS = 3_000;
+const MAX_STOP_ATTEMPTS = 4;
+const REMOTE_CHAT_RETRY_MAX_MS = 15 * 60_000;
 const REMOTE_CHAT_FALLBACK_MIN_MS = 25_000;
 const REMOTE_CHAT_FALLBACK_MAX_MS = 35_000;
 const provisioning = new Map<string, Promise<void>>();
-const remoteChatHostReleases = new Map<string, () => void>();
+const remoteChatHostReleases = new Map<string, MeshHostRetention>();
 
 export function configureRemoteChatContext(provider: () => RemoteChatContext | null): void {
   contextProvider = provider;
@@ -189,33 +225,32 @@ function context(expected?: CreateRemoteChatInput['expectedScope']): RemoteChatC
   return current;
 }
 
-function assertScope(
-  expected: Pick<StoredChat, 'backendId' | 'accountId' | 'scopeEpoch'>,
-): RemoteChatContext {
+type ChatScope = Pick<StoredChat, 'backendId' | 'accountId' | 'scopeEpoch'>;
+
+function matchesChatScope(record: ChatScope, scope: SyncScope | undefined): boolean {
+  return (
+    scope !== undefined &&
+    scope.backendId === record.backendId &&
+    scope.accountId === record.accountId &&
+    scope.datasetEpoch === record.scopeEpoch
+  );
+}
+
+function assertScope(expected: ChatScope): RemoteChatContext {
   const current = context();
-  if (
-    current.scope!.backendId !== expected.backendId ||
-    current.scope!.accountId !== expected.accountId ||
-    current.scope!.datasetEpoch !== expected.scopeEpoch
-  )
+  if (!matchesChatScope(expected, current.scope))
     throw new Error('The sync account changed during this remote chat operation.');
   return current;
 }
 
 function readStored(id: string): StoredChat | null {
+  const scope = contextProvider?.()?.scope;
+  if (!scope) return null;
   const row = getDb().prepare('SELECT record_json FROM remote_chats WHERE id = ?').get(id) as
     { record_json: string } | undefined;
-  if (row === undefined) return null;
-  const current = contextProvider?.() ?? null;
-  if (current?.scope === undefined) return null;
+  if (!row) return null;
   const record = JSON.parse(row.record_json) as StoredChat;
-  if (
-    record.backendId !== current.scope.backendId ||
-    record.accountId !== current.scope.accountId ||
-    record.scopeEpoch !== current.scope.datasetEpoch
-  )
-    return null;
-  return record;
+  return matchesChatScope(record, scope) ? record : null;
 }
 
 const checkoutTransfers = new Map<string, { attempt: string; close: () => void }>();
@@ -294,13 +329,19 @@ async function syncCheckout(chat: StoredChat, preparation: JobGetResult) {
   });
 }
 
-function save(record: StoredChat): void {
+function save(record: StoredChat, source: 'snapshot' | 'stop' = 'snapshot'): void {
   assertScope(record);
+  let retryChanged = false;
+  let firstRead: FallbackRead | undefined;
   const priorRow = getDb()
     .prepare('SELECT record_json FROM remote_chats WHERE id = ?')
     .get(record.id) as { record_json: string } | undefined;
   if (priorRow !== undefined) {
     const prior = JSON.parse(priorRow.record_json) as StoredChat;
+    retryChanged =
+      !!record.handoffId &&
+      prior.state !== record.state &&
+      (prior.state === 'failed' || ['failed', 'cancelled', 'completed'].includes(record.state));
     if (
       prior.state === 'ended' ||
       (prior.state === 'ending' && !['ending', 'ended'].includes(record.state))
@@ -312,6 +353,14 @@ function save(record: StoredChat): void {
     if (
       prior.activeTurnId !== record.activeTurnId &&
       prior.turns.some((turn) => turn.id === record.activeTurnId)
+    )
+      return;
+    // A status read can outlive Stop, including an acknowledgement received
+    // during credential rotation. It cannot reopen the settled turn.
+    if (
+      prior.state === 'cancelled' &&
+      prior.activeTurnId === record.activeTurnId &&
+      !['checkpointing', 'paused', 'ending', 'ended'].includes(record.state)
     )
       return;
     if (
@@ -330,8 +379,37 @@ function save(record: StoredChat): void {
         active.jobId ??= priorActive.jobId;
         active.credentialMarker ??= priorActive.credentialMarker;
       }
-      if (!['completed', 'failed', 'cancelled'].includes(record.state))
-        record.state = 'cancel-requested';
+      record.state = 'cancel-requested';
+      // Only a Stop response or manual retry changes its deadline. Carry
+      // forward a cleared deadline too, so a stale poll cannot revive it.
+      if (source !== 'stop' && currentJobId(prior) === currentJobId(record)) {
+        record.cancelRetry = prior.cancelRetry;
+        if (prior.cancelRetry) record.error = prior.error;
+      }
+    }
+    // Never let an older snapshot shorten a delay accepted for this request.
+    if (prior.submissionRetry && (submissionRetryAt(prior) ?? 0) > (submissionRetryAt(record) ?? 0))
+      record.submissionRetry = prior.submissionRetry;
+    if (record.submissionRetry && submissionRetryAt(record) === undefined)
+      record.submissionRetry = undefined;
+    if (record.cancelRetry && !pendingCancel(record)) record.cancelRetry = undefined;
+    // Reserve the first confirmation at acknowledgement. Another chat may
+    // hold the drain past the end of this turn's fast startup window.
+    if (
+      watching &&
+      !record.cancelRequested &&
+      record.target !== 'mezair-hosted-cloud' &&
+      (record.state === 'starting' || record.state === 'preparing')
+    ) {
+      const jobId = currentJobId(record);
+      if (jobId && jobId !== currentJobId(prior))
+        firstRead = {
+          turnId: record.activeTurnId,
+          jobId,
+          confirmation: true,
+          at: Date.now() + REMOTE_CHAT_FAST_MS,
+          failures: 0,
+        };
     }
   }
   const now = new Date().toISOString();
@@ -369,13 +447,15 @@ function save(record: StoredChat): void {
       record.createdAt,
       now,
     );
+  if (firstRead) fallbackReads.set(record.id, firstRead);
   reconcileRemoteChatHostDemand();
+  if (retryChanged) contextProvider?.()?.onHandoffRetryChanged?.();
   // A newly created chat may be the first one since startup. There may be
   // no existing observer, timer or push event to advance it.
   if (watching && tickInFlight === null) scheduleFallbackTick();
 }
 
-function reconcileRemoteChatHostDemand(): void {
+export function reconcileRemoteChatHostDemand(): void {
   const current = contextProvider?.() ?? null;
   const wanted = new Set<string>();
   if (watching && current?.scope !== undefined && current.retainHost !== undefined) {
@@ -394,9 +474,11 @@ function reconcileRemoteChatHostDemand(): void {
       }
     }
     for (const enrollmentId of wanted) {
-      if (!remoteChatHostReleases.has(enrollmentId)) {
-        remoteChatHostReleases.set(enrollmentId, current.retainHost(enrollmentId));
-      }
+      // Expiry can close the pool while this chat remains active. Reacquire
+      // only the lost lease, leaving healthy sessions alone across hellos.
+      if (remoteChatHostReleases.get(enrollmentId)?.isActive()) continue;
+      const release = current.retainHost(enrollmentId);
+      if (release) remoteChatHostReleases.set(enrollmentId, release);
     }
   }
   for (const [enrollmentId, release] of remoteChatHostReleases) {
@@ -408,6 +490,14 @@ function reconcileRemoteChatHostDemand(): void {
 }
 
 function publicRecord(record: StoredChat): RemoteChatRecord {
+  const stop = pendingCancel(record);
+  const error =
+    stop && stop.failures >= MAX_STOP_ATTEMPTS
+      ? 'We couldn’t confirm Stop. The job may still be running. ' +
+        (stop.at > Date.now()
+          ? `Try Stop again after ${new Date(stop.at).toLocaleTimeString()}.`
+          : 'Try Stop again.')
+      : record.error;
   return {
     id: record.id,
     workspaceId: record.workspaceId,
@@ -450,7 +540,7 @@ function publicRecord(record: StoredChat): RemoteChatRecord {
     ),
     ...(record.prepareJobId === undefined ? {} : { prepareJobId: record.prepareJobId }),
     ...(record.jobId === undefined ? {} : { jobId: record.jobId }),
-    ...(record.error === undefined ? {} : { error: record.error }),
+    ...(error === undefined ? {} : { error }),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -674,52 +764,192 @@ async function jobRpc<T>(
   expected?: Pick<StoredChat, 'backendId' | 'accountId' | 'scopeEpoch'> &
     Partial<Pick<StoredChat, 'targetEnrollmentId'>>,
 ): Promise<T> {
-  const ctx = expected === undefined ? context() : assertScope(expected);
+  let ctx = expected === undefined ? context() : assertScope(expected);
   if (operation === 'job.get' && expected?.targetEnrollmentId !== undefined) {
     const jobId =
       typeof params === 'object' && params !== null && 'jobId' in params
         ? (params as { jobId?: unknown }).jobId
         : undefined;
     if (typeof jobId === 'string' && ctx.readHostJob !== undefined) {
+      const generation = chatGeneration;
       const direct = await ctx.readHostJob(expected.targetEnrollmentId, jobId);
       if (direct !== null) return direct as T;
+      // A route probe can span a rotation. Never reuse its captured bearer.
+      const live = assertScope(expected);
+      if (
+        generation !== chatGeneration ||
+        live.enrollmentId !== ctx.enrollmentId ||
+        live.apiUrl !== ctx.apiUrl
+      )
+        throw new Error('The Sync account or device changed during the job read.');
+      ctx = live;
     }
   }
   return (await rpc<T>({ apiUrl: ctx.apiUrl }, operation, params, ctx.accessToken)).result;
 }
 
+function submissionRetryAt(
+  chat: StoredChat,
+  active = chat.turns.find((turn) => turn.id === chat.activeTurnId),
+): number | undefined {
+  const retry = chat.submissionRetry;
+  if (!retry || !active || retry.turnId !== active.id || active.jobId !== undefined) return;
+  const pending =
+    active.requestJson ?? (chat.prepareJobId === undefined ? chat.prepareRequestJson : undefined);
+  if (pending && (JSON.parse(pending) as JobCreateParams).requestId === retry.requestId)
+    return retry.at;
+}
+
+function pendingSubmission(
+  current: StoredChat | null,
+  expected: StoredChat,
+  json: string,
+): StoredTurn | undefined {
+  if (
+    !current ||
+    current.backendId !== expected.backendId ||
+    current.accountId !== expected.accountId ||
+    current.scopeEpoch !== expected.scopeEpoch ||
+    current.activeTurnId !== expected.activeTurnId ||
+    turnFinished(current) ||
+    ['ending', 'ended', 'paused', 'checkpointing'].includes(current.state)
+  )
+    return;
+  const active = current.turns.find((turn) => turn.id === current.activeTurnId);
+  const pending =
+    active?.requestJson ??
+    (current.prepareJobId === undefined ? current.prepareRequestJson : undefined);
+  return active && active.jobId === undefined && pending === json ? active : undefined;
+}
+
+function persistChatDelay(
+  expected: StoredChat,
+  message: string,
+  update: (chat: StoredChat) => Pick<StoredChat, 'submissionRetry' | 'cancelRetry'> | undefined,
+): void {
+  const db = getDb();
+  const row = db
+    .prepare(
+      'SELECT record_json FROM remote_chats WHERE id = ? AND backend_id = ? AND account_id = ? AND scope_epoch = ?',
+    )
+    .get(expected.id, expected.backendId, expected.accountId, expected.scopeEpoch) as
+    { record_json: string } | undefined;
+  if (!row) return;
+  const current = JSON.parse(row.record_json) as StoredChat;
+  if (
+    current.activeTurnId !== expected.activeTurnId ||
+    current.backendId !== expected.backendId ||
+    current.accountId !== expected.accountId ||
+    current.scopeEpoch !== expected.scopeEpoch
+  )
+    return;
+  const patch = update(current);
+  if (!patch) return;
+  if (matchesChatScope(current, contextProvider?.()?.scope)) {
+    Object.assign(current, patch);
+    current.error = message;
+    save(current, 'cancelRetry' in patch ? 'stop' : 'snapshot');
+    return;
+  }
+  // A rotation can hide the bearer before the refusal arrives. Only attach
+  // the deadline to the unchanged request. Don't publish or resume this chat.
+  db.prepare(
+    `UPDATE remote_chats SET record_json = json_patch(record_json, ?)
+     WHERE id = ? AND record_json = ?`,
+  ).run(JSON.stringify(patch), expected.id, row.record_json);
+  if (watching) resumeFallbackOnCredential = true;
+}
+
+function deferSubmission(
+  expected: StoredChat,
+  json: string,
+  requestId: string,
+  delay: number,
+  message: string,
+) {
+  persistChatDelay(expected, message, (current) => {
+    const active = pendingSubmission(current, expected, json);
+    if (!active) return;
+    return {
+      submissionRetry: {
+        turnId: active.id,
+        requestId,
+        at: Math.max(
+          submissionRetryAt(current, active) ?? 0,
+          Date.now() + Math.min(delay, 2_147_483_647),
+        ),
+      },
+    };
+  });
+}
+
+function pendingCancel(chat: StoredChat) {
+  const retry = chat.cancelRetry;
+  return retry &&
+    chat.state === 'cancel-requested' &&
+    chat.cancelRequested &&
+    chat.activeTurnId === retry.turnId &&
+    currentJobId(chat) === retry.jobId
+    ? retry
+    : undefined;
+}
+
+function deferCancellation(chat: StoredChat, jobId: string, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  persistChatDelay(chat, message, (current) => {
+    if (
+      !current.activeTurnId ||
+      current.state !== 'cancel-requested' ||
+      !current.cancelRequested ||
+      currentJobId(current) !== jobId
+    )
+      return;
+    const prior = pendingCancel(current);
+    const failures = Math.min(MAX_STOP_ATTEMPTS, (prior?.failures ?? 0) + 1);
+    const backoff = Math.min(REMOTE_CHAT_RETRY_MAX_MS, 2_000 * 2 ** (failures - 1));
+    const serviceDelay = error instanceof BackendRpcError ? (error.retryAfterMs ?? 0) : 0;
+    const delay = Math.max(backoff, Math.min(serviceDelay, 2_147_483_647));
+    return {
+      cancelRetry: {
+        turnId: current.activeTurnId,
+        jobId,
+        failures,
+        at: Math.max(prior?.at ?? 0, Date.now() + delay),
+      },
+    };
+  });
+}
+
 async function submitExactRequest(json: string, expected: StoredChat): Promise<JobSummary | null> {
   assertScope(expected);
-  if (expected.target === 'mezair-hosted-cloud' && expected.cancelRequested !== true) {
+  // An environment lookup may have waited behind another submitter. Use
+  // the latest request and deadline immediately before dispatch.
+  const latest = readStored(expected.id);
+  const active = pendingSubmission(latest, expected, json);
+  if (!latest || !active || (submissionRetryAt(latest, active) ?? 0) > Date.now()) return null;
+  if (latest.target === 'mezair-hosted-cloud' && latest.cancelRequested !== true) {
     assertMezairCloudAgentsEnabled();
   }
+  const params = JSON.parse(json) as JobCreateParams;
   try {
-    return await submitPreparedJob(JSON.parse(json) as JobCreateParams);
+    return await submitPreparedJob(params);
   } catch (error) {
     // Only a definitive job.create refusal ends submission. Lost replies still
     // require exact replay, and a refused job.get or job.cancel may leave work running.
-    if (
-      !(error instanceof BackendRpcError) ||
-      error.retryable ||
-      (error.code !== 'forbidden' &&
-        !(error.code === 'conflict' && error.details?.reason === 'target-not-live'))
-    )
-      throw error;
-    const current = readStored(expected.id);
-    if (
-      !current ||
-      current.activeTurnId !== expected.activeTurnId ||
-      turnFinished(current) ||
-      current.state === 'ended' ||
-      current.state === 'paused'
-    )
+    if (!(error instanceof BackendRpcError)) throw error;
+    const delay = error.retryable ? (error.retryAfterMs ?? 0) : 0;
+    if (delay > 0) {
+      deferSubmission(expected, json, params.requestId, delay, error.message);
       return null;
-    const active = current.turns.find((turn) => turn.id === current.activeTurnId);
-    const pending =
-      active?.requestJson ??
-      (current.prepareJobId === undefined ? current.prepareRequestJson : undefined);
-    if (!active || active.jobId !== undefined || pending !== json) return null;
-    failActiveTurn(current, describeMeshDispatchError(error));
+    }
+    const refused =
+      !error.retryable &&
+      (error.code === 'forbidden' ||
+        (error.code === 'conflict' && error.details?.reason === 'target-not-live'));
+    if (!refused) throw error;
+    const current = readStored(expected.id);
+    if (current && pendingSubmission(current, expected, json))
+      failActiveTurn(current, describeMeshDispatchError(error));
     return null;
   }
 }
@@ -1190,6 +1420,12 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
   if (accessIssue) throw new Error(accessIssue);
   const nextReasoningEffort = input.reasoningEffort ?? chat.reasoningEffort;
   const retryHandoffFromCheckpoint = chat.state === 'failed' && chat.handoffId !== undefined;
+  if (retryHandoffFromCheckpoint) {
+    const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
+    if (active?.error === UNREADABLE_TURN_FAILURE) throw new Error(UNREADABLE_TURN_FAILURE);
+    if (active?.unknownOutcome || active?.error === UNKNOWN_TURN_FAILURE)
+      throw new Error(UNKNOWN_TURN_FAILURE);
+  }
   if (
     chat.target === 'mezair-hosted-cloud' &&
     (chat.state === 'paused' || chat.state === 'checkpointing')
@@ -1315,6 +1551,7 @@ export async function sendRemoteChat(input: SendRemoteChatInput): Promise<Remote
     id: randomUUID(),
     requestId: input.requestId,
     prompt: input.prompt,
+    ...(retryHandoffFromCheckpoint ? { retryOfActivationJobId: chat.turns[0]?.jobId } : {}),
     permissionMode: nextPermissionMode,
     ...(nextReasoningEffort === undefined ? {} : { reasoningEffort: nextReasoningEffort }),
     state: 'queued',
@@ -1397,6 +1634,146 @@ function createPayloadHash(input: CreateRemoteChatInput): string {
     .digest('hex');
 }
 
+interface StopReceipt extends ChatScope {
+  enrollmentId: string;
+  turnId: string | undefined;
+  jobId: string;
+  cancelled: boolean;
+}
+
+const stopReceipts = new Map<string, StopReceipt>();
+const stopsInFlight = new Map<string, Promise<RemoteChatRecord>>();
+
+// A reply can arrive while a bearer is hidden. Keep only the outcome
+// and its exact identity, never a credential, output or permission.
+function flushStopReceipts(): void {
+  if (!stopReceipts.size) return;
+  const ctx = contextProvider?.();
+  if (!ctx?.scope) return;
+  for (const [id, receipt] of stopReceipts) {
+    stopReceipts.delete(id);
+    if (ctx.enrollmentId !== receipt.enrollmentId || !matchesChatScope(receipt, ctx.scope))
+      continue;
+    const current = readStored(id);
+    if (
+      !current ||
+      current.state !== 'cancel-requested' ||
+      current.activeTurnId !== receipt.turnId ||
+      currentJobId(current) !== receipt.jobId
+    )
+      continue;
+    current.cancelRetry = undefined;
+    current.error = undefined;
+    if (receipt.cancelled) {
+      const turn = current.turns.find((t) => t.id === receipt.turnId);
+      if (turn) turn.state = 'cancelled';
+      current.state = 'cancelled';
+    } else {
+      // A completed job still needs its authenticated result. Recover
+      // only that job without resending Stop.
+      rememberHostReport(current.targetEnrollmentId, receipt.jobId);
+    }
+    save(current, 'stop');
+  }
+}
+
+function sendJobCancellation(chat: StoredChat, jobId: string): Promise<RemoteChatRecord> {
+  const { enrollmentId } = assertScope(chat);
+  const key = JSON.stringify([
+    chat.backendId,
+    chat.accountId,
+    chat.scopeEpoch,
+    enrollmentId,
+    chat.id,
+    chat.activeTurnId,
+    jobId,
+  ]);
+  const pending = stopsInFlight.get(key);
+  if (pending) return pending;
+  const request = cancelJob(chat, jobId, enrollmentId).finally(() => {
+    if (stopsInFlight.get(key) === request) stopsInFlight.delete(key);
+  });
+  stopsInFlight.set(key, request);
+  return request;
+}
+
+async function cancelJob(
+  chat: StoredChat,
+  jobId: string,
+  enrollmentId: string,
+): Promise<RemoteChatRecord> {
+  const generation = chatGeneration;
+  let job: JobSummary;
+  try {
+    ({ job } = await jobRpc<{ job: JobSummary }>('job.cancel', { jobId }, chat));
+    if (job.id !== jobId) throw new Error('Stop returned a different job.');
+  } catch (error) {
+    if (generation !== chatGeneration) return publicRecord(chat);
+    if (error instanceof BackendRpcError && !error.retryable) {
+      // A definitive failure must retire the due timer, even across rotation.
+      persistChatDelay(chat, error.message, (current) => {
+        const retry = pendingCancel(current);
+        if (retry?.jobId !== jobId) return;
+        // A definitive refusal ends automatic retries for this job. Leave
+        // the deadline and manual Stop available, even after another failure.
+        return { cancelRetry: { ...retry, failures: MAX_STOP_ATTEMPTS } };
+      });
+      throw error;
+    }
+    deferCancellation(chat, jobId, error);
+    return publicRecord(readStored(chat.id) ?? chat);
+  }
+  if (generation !== chatGeneration) return publicRecord(chat);
+  const ctx = contextProvider?.();
+  if (!ctx?.scope) {
+    if (watching)
+      stopReceipts.set(chat.id, {
+        backendId: chat.backendId,
+        accountId: chat.accountId,
+        scopeEpoch: chat.scopeEpoch,
+        enrollmentId,
+        turnId: chat.activeTurnId,
+        jobId,
+        cancelled: job.state === 'cancelled',
+      });
+    return publicRecord(chat);
+  }
+  if (ctx.enrollmentId !== enrollmentId || !matchesChatScope(chat, ctx.scope))
+    return publicRecord(chat);
+  const current = readStored(chat.id);
+  if (
+    !current ||
+    current.activeTurnId !== chat.activeTurnId ||
+    currentJobId(current) !== jobId ||
+    current.state !== 'cancel-requested'
+  )
+    return publicRecord(current ?? chat);
+  const active = current.turns.find((turn) => turn.id === current.activeTurnId);
+  current.cancelRetry = undefined;
+  current.error = undefined;
+  if (job.state === 'cancelled') {
+    if (active) active.state = 'cancelled';
+    current.state = 'cancelled';
+  } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
+    // The stop is acknowledged. A later result read must not resend it.
+    if (active?.jobId !== undefined) {
+      save(current, 'stop');
+      if (watching) {
+        // Use the normal result drain, including its targeted read retry.
+        // A Stop from this drain must not wait on itself.
+        const idle = tickInFlight === null;
+        rememberHostReport(current.targetEnrollmentId, jobId);
+        flushHostReports();
+        if (idle) await tickInFlight;
+        return publicRecord(readStored(chat.id) ?? current);
+      }
+      await observeJob(current, active, active.jobId);
+    } else recordPreparationStop(current, active, { job, attempts: [] });
+  }
+  save(current, 'stop');
+  return publicRecord(current);
+}
+
 export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
   context();
   const chat = readStored(id);
@@ -1408,48 +1785,41 @@ export async function cancelRemoteChat(id: string): Promise<RemoteChatRecord> {
     chat.state === 'paused'
   )
     return publicRecord(chat);
+  const retry = pendingCancel(chat);
+  // A manual attempt may extend the server delay but never renews the
+  // automatic retry budget for this job. Only an acknowledgement clears it.
+  if (retry && (retry.failures < MAX_STOP_ATTEMPTS || retry.at > Date.now()))
+    return publicRecord(chat);
   chat.cancelRequested = true;
-  save(chat);
+  chat.state = 'cancel-requested';
+  save(chat, 'stop');
+  // The refresh drain owns a deferred replay, including the interval
+  // between sending it and receiving its ID. It will cancel on receipt.
+  if (submissionRetryAt(chat) !== undefined) return publicRecord(chat);
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
-  const activeSubmissionPending = active?.jobId === undefined && active?.requestJson !== undefined;
-  const jobId = active?.jobId ?? (activeSubmissionPending ? undefined : chat.prepareJobId);
-  if (jobId !== undefined) {
-    const { job } = await jobRpc<{ job: JobSummary }>('job.cancel', { jobId }, chat);
-    if (job.state === 'cancelled') {
-      if (active !== undefined) active.state = 'cancelled';
-      chat.state = 'cancelled';
-      save(chat);
-    } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
-      if (active?.jobId !== undefined) await observeJob(chat, active, active.jobId);
-      else recordPreparationStop(chat, active, { job, attempts: [] });
-      save(chat);
+  const jobId = currentJobId(chat, active);
+  if (jobId !== undefined) return sendJobCancellation(chat, jobId);
+  const exactRequest = active?.requestJson ?? chat.prepareRequestJson;
+  if (exactRequest !== undefined) {
+    // Submission may still be in flight, or the process may have stopped
+    // after persisting the sealed request and before recording its reply.
+    // Replay the same idempotent request, then cancel the resulting job.
+    const job = await submitExactRequest(exactRequest, chat);
+    const latest = readStored(chat.id) ?? chat;
+    if (!job) return publicRecord(latest);
+    if (active?.requestJson !== undefined) {
+      const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
+      if (latestActive !== undefined) latestActive.jobId = job.id;
+      latest.jobId = job.id;
     } else {
-      chat.state = 'cancel-requested';
-      save(chat);
+      latest.prepareJobId = job.id;
     }
-  } else {
-    const exactRequest = active?.requestJson ?? chat.prepareRequestJson;
-    if (exactRequest !== undefined) {
-      // Submission may still be in flight, or the process may have stopped
-      // after persisting the sealed request and before recording its reply.
-      // Replay the same idempotent request, then cancel the resulting job.
-      const job = await submitExactRequest(exactRequest, chat);
-      const latest = readStored(chat.id) ?? chat;
-      if (!job) return publicRecord(latest);
-      if (active?.requestJson !== undefined) {
-        const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
-        if (latestActive !== undefined) latestActive.jobId = job.id;
-        latest.jobId = job.id;
-      } else {
-        latest.prepareJobId = job.id;
-      }
-      save(latest);
-      return await cancelRemoteChat(latest.id);
-    }
-    chat.state = 'cancelled';
-    if (active !== undefined) active.state = 'cancelled';
-    save(chat);
+    save(latest);
+    return await cancelRemoteChat(latest.id);
   }
+  chat.state = 'cancelled';
+  if (active !== undefined) active.state = 'cancelled';
+  save(chat);
   return publicRecord(chat);
 }
 
@@ -1549,12 +1919,18 @@ function recordPreparationStop(
       : undefined;
   if (active) {
     active.state = chat.state;
+    if (result.job.state === 'unknown-outcome') active.unknownOutcome = true;
     active.error = chat.error;
   }
 }
 
-async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Promise<void> {
-  const result = await readChatJob(chat, jobId, turn.requestJson);
+async function observeJob(
+  chat: StoredChat,
+  turn: StoredTurn,
+  jobId: string,
+  knownResult?: JobGetResult,
+): Promise<void> {
+  const result = knownResult ?? (await readChatJob(chat, jobId, turn.requestJson));
   const { job } = result;
   if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
   if (
@@ -1615,8 +1991,8 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
     }
     if (typeof record?.['assistantOutput'] !== 'string') {
       chat.state = turn.state = 'failed';
-      chat.error = turn.error =
-        'The worker finished, but this device could not open the encrypted reply. Check Sync and the remote workspace before repeating the task.';
+      turn.unknownOutcome = true;
+      chat.error = turn.error = UNREADABLE_TURN_FAILURE;
       return;
     }
     turn.response = record['assistantOutput'];
@@ -1643,6 +2019,7 @@ async function observeJob(chat: StoredChat, turn: StoredTurn, jobId: string): Pr
       turn.resumeHandle = resumeHandle;
   }
   if (job.state === 'failed' || job.state === 'unknown-outcome') {
+    if (job.state === 'unknown-outcome') turn.unknownOutcome = true;
     turn.error = remoteFailure(assertScope(chat).scope!, result);
     chat.error = turn.error;
   }
@@ -1895,14 +2272,129 @@ async function advanceHostedChat(chat: StoredChat): Promise<boolean> {
   return true;
 }
 
-function currentJobId(chat: StoredChat): string | undefined {
-  return chat.turns.find((turn) => turn.id === chat.activeTurnId)?.jobId ?? chat.prepareJobId;
+function currentJobId(
+  chat: StoredChat,
+  active = chat.turns.find((turn) => turn.id === chat.activeTurnId),
+): string | undefined {
+  // A saved start still awaiting acknowledgement cannot receive host events
+  // for its new job. A completed preparation is no longer the active job.
+  return active?.jobId ?? (active?.requestJson === undefined ? chat.prepareJobId : undefined);
 }
 
-async function tickChat(id: string, reportedJobId?: string): Promise<void> {
-  const chat = readStored(id);
-  if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
-  if (reportedJobId !== undefined && currentJobId(chat) !== reportedJobId) return;
+// During a replay, a live worker may have reported completion before the
+// controller knew its job ID. Join any matching report in this refresh drain.
+function queueRecoveredJobRead(chat: StoredChat, jobId: string): void {
+  // Reconnecting can disarm a fallback timer before it fires. Keep this
+  // one read independent of the current transport.
+  if (watching && pendingRefresh !== 'all' && chat.target !== 'mezair-hosted-cloud')
+    pendingRefresh.set(chat.id, {
+      turnId: chat.activeTurnId,
+      jobId,
+      reportedBy: chat.targetEnrollmentId,
+    });
+}
+
+async function submitSavedPreparation(chat: StoredChat, json: string): Promise<void> {
+  const job = await submitExactRequest(json, chat);
+  if (!job) return;
+  const latest = readStored(chat.id);
+  if (!latest || !pendingSubmission(latest, chat, json)) return;
+  latest.prepareJobId = job.id;
+  latest.error = undefined;
+  save(latest);
+  if (latest.cancelRequested) await cancelRemoteChat(latest.id);
+  else queueRecoveredJobRead(latest, job.id);
+}
+
+async function submitSavedStart(
+  chat: StoredChat,
+  turn: StoredTurn,
+  source: 'prepared' | 'replay',
+): Promise<void> {
+  if (turn.requestJson === undefined) throw new Error('remote chat lost exact job.create request');
+  const started = await submitExactRequest(turn.requestJson, chat);
+  if (!started) return;
+  const latest = readStored(chat.id);
+  if (
+    !latest ||
+    latest.activeTurnId !== turn.id ||
+    turnFinished(latest) ||
+    latest.state === 'ended' ||
+    latest.state === 'paused'
+  )
+    return;
+  const active = latest.turns.find((candidate) => candidate.id === turn.id);
+  if (!active || active.jobId !== undefined || active.requestJson !== turn.requestJson) return;
+  active.jobId = started.id;
+  latest.jobId = started.id;
+  latest.hostedIdleSince = undefined;
+  latest.error = undefined;
+  if (!latest.cancelRequested) latest.state = 'starting';
+  save(latest);
+  if (latest.cancelRequested) await cancelRemoteChat(latest.id);
+  else if (
+    source === 'replay' ||
+    Date.now() - Date.parse(active.createdAt) >= REMOTE_CHAT_STARTUP_MS - REMOTE_CHAT_FAST_MS
+  )
+    queueRecoveredJobRead(latest, started.id);
+}
+
+async function tickChat(chat: StoredChat, target?: ChatRefresh): Promise<void> {
+  const { id } = chat;
+  if (['paused', 'ended'].includes(chat.state)) return;
+  if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
+    return;
+  const prior = fallbackReads.get(id);
+  const previous =
+    prior && prior.turnId === chat.activeTurnId && prior.jobId === currentJobId(chat)
+      ? prior
+      : undefined;
+  const readAfter = previous?.readAfter;
+  const now = Date.now();
+  // A full snapshot also covers any reports folded into it. Only an
+  // explicit refresh can supersede local backoff, never a Stop timer.
+  const refreshResult = !target || !!target.reportedBy;
+  const deferredRead = readAfter !== undefined && readAfter > now;
+  if (previous && deferredRead && refreshResult) {
+    previous.at = readAfter;
+    previous.reportedBy ??= target?.reportedBy;
+  }
+  // A failed Stop already has a job ID. Its deadline is independent of a
+  // throttled result read for the same job.
+  const stop = pendingCancel(chat);
+  if (
+    stop &&
+    stop.failures < MAX_STOP_ATTEMPTS &&
+    stop.at <= now &&
+    stop.at <= (previous?.at ?? Infinity)
+  ) {
+    // After sleep both may be due. Read an earlier result first, since it
+    // can settle the job without another Stop. Stop wins only a tie.
+    if (refreshResult) {
+      fallbackReads.set(id, {
+        turnId: stop.turnId,
+        jobId: stop.jobId,
+        // A Stop is not a read. Carry the live hint until the first read.
+        reportedBy: target?.reportedBy ?? previous?.reportedBy,
+        at: readAfter ?? now,
+        readAfter,
+        confirmation: true,
+        failures: previous?.failures ?? 0,
+      });
+    }
+    try {
+      await sendJobCancellation(chat, stop.jobId);
+    } catch (error) {
+      // cancelJob already recorded a definitive refusal. It is not a
+      // failed result read and must not replace that read's deadline.
+      if (!(error instanceof BackendRpcError) || error.retryable) throw error;
+    }
+    return;
+  }
+  // A full refresh or a reconnect must respect a deferred submission too.
+  if (deferredRead || (submissionRetryAt(chat) ?? 0) > Date.now()) return;
+  // A queued report for the previous job cannot consume this job's confirmation.
+  fallbackReads.delete(id);
   if (chat.target === 'mezair-hosted-cloud') {
     if (!(await advanceHostedChat(chat))) return;
   } else if (turnFinished(chat)) {
@@ -1910,21 +2402,15 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
   }
   const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
   if (active === undefined) return;
+  // Resume the exact start (including a pending cancellation) without
+  // polling a preparation that already finished.
+  if (active.jobId === undefined && active.requestJson !== undefined)
+    return submitSavedStart(chat, active, 'replay');
   if (chat.cancelRequested) {
-    if (active.jobId === undefined && active.requestJson !== undefined) {
-      const started = await submitExactRequest(active.requestJson, chat);
-      if (!started) return;
-      const latest = readStored(chat.id) ?? chat;
-      const latestActive = latest.turns.find((turn) => turn.id === latest.activeTurnId);
-      if (latestActive !== undefined) latestActive.jobId = started.id;
-      latest.jobId = started.id;
-      latest.hostedIdleSince = undefined;
-      save(latest);
-      await cancelRemoteChat(latest.id);
-      return;
-    }
     const activeJobId = active.jobId ?? chat.prepareJobId;
-    if (activeJobId === undefined) {
+    if (activeJobId === undefined && chat.prepareRequestJson) {
+      await submitSavedPreparation(chat, chat.prepareRequestJson);
+    } else if (activeJobId === undefined) {
       chat.state = 'cancelled';
       active.state = 'cancelled';
       save(chat);
@@ -1940,7 +2426,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
         active.state = 'cancelled';
       } else if (['completed', 'failed', 'unknown-outcome'].includes(job.state)) {
         if (active.jobId === undefined) recordPreparationStop(chat, active, result);
-        else await observeJob(chat, active, activeJobId);
+        else await observeJob(chat, active, activeJobId, result);
       } else {
         chat.state = 'cancel-requested';
         if (active.state !== 'completed') active.state = 'running';
@@ -1979,14 +2465,7 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     latest.hostedResumeManifest = undefined;
     latest.state = 'starting';
     save(latest);
-    const started = await submitExactRequest(latestActive.requestJson, latest);
-    if (!started) return;
-    const submitted = readStored(latest.id) ?? latest;
-    const submittedTurn = submitted.turns.find((turn) => turn.id === submitted.activeTurnId);
-    if (submittedTurn !== undefined) submittedTurn.jobId = started.id;
-    submitted.jobId = started.id;
-    save(submitted);
-    return;
+    return submitSavedStart(latest, latestActive, 'prepared');
   }
   if (chat.prepareJobId === undefined) {
     if (
@@ -2022,75 +2501,47 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
       return;
     }
     if (chat.prepareRequestJson === undefined) return;
-    const job = await submitExactRequest(chat.prepareRequestJson, chat);
-    if (!job) return;
-    const latest = readStored(chat.id) ?? chat;
-    latest.prepareJobId = job.id;
-    latest.error = undefined;
-    save(latest);
-    if (latest.cancelRequested) await cancelRemoteChat(latest.id);
-    return;
+    return submitSavedPreparation(chat, chat.prepareRequestJson);
   }
   if (active.jobId === undefined) {
     const preparation = await readChatJob(chat, chat.prepareJobId, chat.prepareRequestJson);
     const { job } = preparation;
     if (job.keyDelivery === 'pending' && !chat.cancelRequested) await ensureTaskKeyDelivery(job);
     await syncCheckout(chat, preparation);
+    chat.error = undefined;
     if (job.state === 'completed') {
-      if (active.requestJson === undefined) {
-        const prepared = JSON.parse(chat.prepareRequestJson ?? '') as JobCreateParams;
-        if (prepared.inputManifest === undefined)
-          throw new Error('remote workspace preparation lost its target manifest pins');
-        const params = await prepareStartSessionJob({
-          requestId: `remote-chat-start:${chat.id}:${active.id}`,
-          workspaceId: chat.workspaceId,
-          targetEnrollmentId: chat.targetEnrollmentId,
-          provider: chat.provider,
-          model: chat.model,
-          reasoningEffort: active.reasoningEffort ?? chat.reasoningEffort,
-          permissionMode: chat.permissionMode,
-          ...(chat.credentialChoice === undefined ? {} : { authMode: chat.credentialChoice }),
-          authSessionId: chat.sourceSessionId ?? chat.id,
-          ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
-          prompt: active.providerPrompt ?? active.prompt,
-          manifestPin: chat.hostedRetryManifestPin ?? {
-            workspaceDefinitionRevision: prepared.inputManifest.workspaceDefinitionRevision,
-            repositories: prepared.inputManifest.repositories,
-            bootstrapDigest: prepared.inputManifest.bootstrapDigest,
-          },
-        });
-        const latest = readStored(chat.id);
-        if (latest === null) throw new Error(`remote chat not found: ${chat.id}`);
-        if (latest.cancelRequested || latest.state === 'ended' || latest.activeTurnId !== active.id)
-          return;
-        const latestActive = latest.turns.find((turn) => turn.id === active.id);
-        if (latestActive === undefined) throw new Error('remote chat lost its active turn');
-        latestActive.requestJson = JSON.stringify(params);
-        latest.hostedRetryManifestPin = undefined;
-        latest.hostedPrepareRequestId = undefined;
-        save(latest);
-      }
-      const beforeStart = readStored(chat.id);
-      if (
-        beforeStart === null ||
-        beforeStart.cancelRequested ||
-        beforeStart.state === 'ended' ||
-        beforeStart.activeTurnId !== active.id
-      )
+      const prepared = JSON.parse(chat.prepareRequestJson ?? '') as JobCreateParams;
+      if (prepared.inputManifest === undefined)
+        throw new Error('remote workspace preparation lost its target manifest pins');
+      const params = await prepareStartSessionJob({
+        requestId: `remote-chat-start:${chat.id}:${active.id}`,
+        workspaceId: chat.workspaceId,
+        targetEnrollmentId: chat.targetEnrollmentId,
+        provider: chat.provider,
+        model: chat.model,
+        reasoningEffort: active.reasoningEffort ?? chat.reasoningEffort,
+        permissionMode: chat.permissionMode,
+        ...(chat.credentialChoice === undefined ? {} : { authMode: chat.credentialChoice }),
+        authSessionId: chat.sourceSessionId ?? chat.id,
+        ...(chat.cloudTarget && !chat.handoffId ? { checkoutId: chat.id } : {}),
+        prompt: active.providerPrompt ?? active.prompt,
+        manifestPin: chat.hostedRetryManifestPin ?? {
+          workspaceDefinitionRevision: prepared.inputManifest.workspaceDefinitionRevision,
+          repositories: prepared.inputManifest.repositories,
+          bootstrapDigest: prepared.inputManifest.bootstrapDigest,
+        },
+      });
+      const latest = readStored(chat.id);
+      if (latest === null) throw new Error(`remote chat not found: ${chat.id}`);
+      if (latest.cancelRequested || latest.state === 'ended' || latest.activeTurnId !== active.id)
         return;
-      const beforeStartTurn = beforeStart.turns.find((turn) => turn.id === active.id);
-      if (beforeStartTurn?.requestJson === undefined)
-        throw new Error('remote chat lost exact job.create request');
-      const started = await submitExactRequest(beforeStartTurn.requestJson, beforeStart);
-      if (!started) return;
-      const submitted = readStored(chat.id) ?? beforeStart;
-      const submittedTurn = submitted.turns.find((turn) => turn.id === active.id);
-      if (submittedTurn !== undefined) submittedTurn.jobId = started.id;
-      submitted.jobId = started.id;
-      submitted.state = 'starting';
-      save(submitted);
-      if (submitted.cancelRequested) await cancelRemoteChat(submitted.id);
-      return;
+      const latestActive = latest.turns.find((turn) => turn.id === active.id);
+      if (latestActive === undefined) throw new Error('remote chat lost its active turn');
+      latestActive.requestJson = JSON.stringify(params);
+      latest.hostedRetryManifestPin = undefined;
+      latest.hostedPrepareRequestId = undefined;
+      save(latest);
+      return submitSavedStart(latest, latestActive, 'prepared');
     } else if (
       job.state === 'failed' ||
       job.state === 'cancelled' ||
@@ -2105,7 +2556,6 @@ async function tickChat(id: string, reportedJobId?: string): Promise<void> {
     }
     return;
   }
-  if (active.jobId === undefined) throw new Error('remote chat lost exact job.create request');
   await observeJob(chat, active, active.jobId);
   save(chat);
 }
@@ -2148,13 +2598,28 @@ async function checkpointHostedChat(chat: StoredChat): Promise<void> {
 
 export function remoteChatOnReady(): void {
   watching = true;
+  flushStopReceipts();
   reconcileRemoteChatHostDemand();
-  if (tickTimer === null) void remoteChatTick();
+  if (tickTimer === null && !tickInFlight) void remoteChatTick();
+  flushHostReports();
+}
+
+/** HTTP recovery can precede the socket hello or never receive one. */
+export function remoteChatOnCredentialReady(): void {
+  flushStopReceipts();
+  if (resumeFallbackOnCredential) scheduleFallbackTick();
+  flushHostReports();
 }
 
 export function remoteChatOnGone(): void {
   watching = false;
+  chatGeneration += 1;
+  stopReceipts.clear();
+  stopsInFlight.clear();
+  resumeFallbackOnCredential = false;
+  hostReports = new Set();
   pendingRefresh = new Map();
+  fallbackReads.clear();
   if (tickTimer !== null) clearTimeout(tickTimer);
   tickTimer = null;
   for (const release of remoteChatHostReleases.values()) release();
@@ -2170,16 +2635,36 @@ export function remoteChatOnHostEvent(event?: {
 }): void {
   if (!watching || event?.eventKind === 'activity') return;
   if (event?.eventKind !== 'attempt.reported' || !event.jobId || !event.enrollmentId) {
-    pendingRefresh = 'all';
-  } else if (pendingRefresh !== 'all') {
-    // Bound queued work by local chats, not the number of jobs advertised by a peer.
+    hostReports = 'all';
+  } else rememberHostReport(event.enrollmentId, event.jobId);
+  flushHostReports();
+}
+
+function rememberHostReport(enrollmentId: string, jobId: string): void {
+  if (hostReports === 'all') return;
+  // A peer may continue to send reports while rotation hides the bearer.
+  // Keep only routing hints. On overflow use the existing resnapshot path.
+  hostReports.add(JSON.stringify([enrollmentId, jobId]));
+  if (hostReports.size > 64) hostReports = 'all';
+}
+
+function flushHostReports(): void {
+  if (hostReports !== 'all' && !hostReports.size) return;
+  if (!contextProvider?.()?.scope) return;
+  const reports = hostReports;
+  hostReports = new Set();
+  if (reports === 'all') pendingRefresh = 'all';
+  else if (pendingRefresh !== 'all') {
     for (const row of rows()) {
-      if (row.target_enrollment_id !== event.enrollmentId) continue;
       if (['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(row.state)) continue;
       const chat = JSON.parse(row.record_json) as StoredChat;
-      if (currentJobId(chat) === event.jobId) {
-        pendingRefresh.set(row.id, event.jobId);
-      }
+      const jobId = currentJobId(chat);
+      if (jobId && reports.has(JSON.stringify([row.target_enrollment_id, jobId])))
+        pendingRefresh.set(row.id, {
+          turnId: chat.activeTurnId,
+          jobId,
+          reportedBy: row.target_enrollment_id,
+        });
     }
     if (!pendingRefresh.size) return;
   }
@@ -2190,74 +2675,140 @@ export function remoteChatOnHostConnectivityChanged(): void {
   scheduleFallbackTick();
 }
 
-function nextFallbackDelay(): number | null {
-  const current = contextProvider?.() ?? null;
-  if (current === null) return null;
-  const now = Date.now();
-  const fallback =
+function fallbackDelay(): number {
+  return (
     REMOTE_CHAT_FALLBACK_MIN_MS +
-    Math.floor(Math.random() * (REMOTE_CHAT_FALLBACK_MAX_MS - REMOTE_CHAT_FALLBACK_MIN_MS + 1));
-  let delay = Infinity;
-  for (const row of rows()) {
-    if (row.state === 'paused' || row.state === 'ended') continue;
-    const chat = JSON.parse(row.record_json) as StoredChat;
-    const hosted = chat.target === 'mezair-hosted-cloud';
-    if (turnFinished(chat)) {
-      if (hosted) {
-        // A finished hosted turn still owes a checkpoint. Do not require a
-        // push event, and back off on a failed overdue suspension request.
-        const left = checkpointImmediately(chat)
-          ? 0
-          : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
-        delay = Math.min(delay, left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback);
-      }
-      continue;
-    }
-    const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
-    const jobId = active?.jobId ?? chat.prepareJobId;
-    const needsGrant =
-      active?.jobId !== undefined &&
-      !active.credentialMarker &&
-      ['openai-api-key', 'codex-host-auth', 'cloud-provider'].includes(chat.credentialChoice ?? '');
-    const healthy =
-      !hosted &&
-      jobId !== undefined &&
-      current.hasHealthyHostPush?.(chat.targetEnrollmentId) === true;
-    // Several durable phases precede the first token. Give startup a short,
-    // bounded fast path, including the worker's one-minute grant window.
-    const starting = ['provisioning', 'preparing', 'starting'].includes(chat.state);
-    const age = now - Date.parse(active?.createdAt ?? chat.createdAt);
-    const fast = (starting || needsGrant) && age >= 0 && age < 60_000 && !chat.error;
-    if (healthy && !fast && !needsGrant) continue;
-    delay = Math.min(delay, fast ? 3000 : fallback);
-  }
-  return Number.isFinite(delay) ? delay : null;
+    Math.floor(Math.random() * (REMOTE_CHAT_FALLBACK_MAX_MS - REMOTE_CHAT_FALLBACK_MIN_MS + 1))
+  );
 }
 
 function scheduleFallbackTick(): void {
-  const delay = watching ? nextFallbackDelay() : null;
+  // The active drain reschedules once after its last batch.
+  if (tickInFlight !== null) return;
+  const current = watching ? contextProvider?.() : null;
+  if (watching && !current) {
+    // Preserve existing per-turn deadlines while the bearer is unavailable.
+    resumeFallbackOnCredential = true;
+    return;
+  }
+  const resuming = resumeFallbackOnCredential;
+  resumeFallbackOnCredential = false;
+  const now = Date.now();
+  const fallback = fallbackDelay();
+  const next = new Map<string, FallbackRead>();
+  let earliest = Infinity;
+  for (const row of current ? rows() : []) {
+    if (row.state === 'paused' || row.state === 'ended') continue;
+    const chat = JSON.parse(row.record_json) as StoredChat;
+    const hosted = chat.target === 'mezair-hosted-cloud';
+    const active = chat.turns.find((turn) => turn.id === chat.activeTurnId);
+    const jobId = currentJobId(chat, active);
+    const turnId = chat.activeTurnId;
+    const prior = fallbackReads.get(row.id);
+    const previous = prior && prior.turnId === turnId && prior.jobId === jobId ? prior : undefined;
+    const stop = pendingCancel(chat);
+    if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
+      // Only the next wake is shared. A result can become available while
+      // Stop backs off, and either operation may have its own Retry-After.
+      const read = previous ?? { turnId, jobId, at: Infinity, failures: 0 };
+      read.stopAt = stop.at;
+      next.set(row.id, read);
+      earliest = Math.min(earliest, stop.at, read.at);
+      continue;
+    }
+    if (previous) previous.stopAt = undefined;
+    const submissionAt = submissionRetryAt(chat, active);
+    if (submissionAt !== undefined && (resuming || submissionAt > now) && !turnFinished(chat)) {
+      const at = Math.max(now, submissionAt);
+      next.set(row.id, { turnId, at, failures: 0 });
+      earliest = Math.min(earliest, at);
+      continue;
+    }
+    let delay: number;
+    if (turnFinished(chat)) {
+      if (!hosted) continue;
+      // Finished hosted turns still owe a checkpoint.
+      const left = checkpointImmediately(chat)
+        ? 0
+        : Date.parse(chat.hostedIdleSince ?? '') + HOSTED_IDLE_GRACE_MS - now;
+      delay = left > 0 && left <= HOSTED_IDLE_GRACE_MS ? left : fallback;
+    } else if (
+      previous &&
+      (previous.readAfter || previous.confirmation || (previous.failures && chat.error))
+    ) {
+      // Keep a server deadline even when a Stop acknowledgement cleared the error.
+      if (previous.readAfter) previous.at = Math.max(previous.at, previous.readAfter);
+      next.set(row.id, previous);
+      earliest = Math.min(earliest, previous.at);
+      continue;
+    } else {
+      const needsGrant =
+        active?.jobId !== undefined &&
+        !active.credentialMarker &&
+        ['openai-api-key', 'codex-host-auth', 'cloud-provider'].includes(
+          chat.credentialChoice ?? '',
+        );
+      const healthy =
+        !hosted &&
+        jobId !== undefined &&
+        current?.hasHealthyHostPush?.(chat.targetEnrollmentId) === true;
+      // A sealed start without an ID may still be in flight. Fast reads
+      // confirm an acknowledged job, they must not replay the create.
+      const starting =
+        ['provisioning', 'preparing', 'starting'].includes(chat.state) &&
+        (jobId !== undefined || !active?.requestJson);
+      const age = now - Date.parse(active?.createdAt ?? chat.createdAt);
+      const fast =
+        (starting || needsGrant) && age >= 0 && age < REMOTE_CHAT_STARTUP_MS && !chat.error;
+      if (healthy && !fast && !needsGrant) continue;
+      delay = fast ? REMOTE_CHAT_FAST_MS : fallback;
+    }
+    // Preserve earlier deadlines for the same turn across connectivity events.
+    const at = Math.min(now + delay, previous?.at ?? Infinity);
+    next.set(row.id, { turnId, jobId, at, failures: 0 });
+    earliest = Math.min(earliest, at);
+  }
+  fallbackReads = next;
   if (tickTimer !== null) {
-    // Frequent host events must not keep moving a pending deadline forward.
-    if (delay !== null && tickDueAt <= Date.now() + delay) return;
+    if (tickDueAt === earliest) return;
     clearTimeout(tickTimer);
     tickTimer = null;
   }
-  if (delay === null) return;
-  tickDueAt = Date.now() + delay;
-  tickTimer = setTimeout(() => {
-    tickTimer = null;
-    void remoteChatTick();
-  }, delay);
+  if (!Number.isFinite(earliest)) return;
+  tickDueAt = earliest;
+  tickTimer = setTimeout(
+    () => {
+      tickTimer = null;
+      // A timer only wakes due turns. A full reconnect or explicit resnapshot
+      // already includes them.
+      if (pendingRefresh !== 'all') {
+        const cutoff = Math.max(earliest, Date.now());
+        for (const [id, target] of fallbackReads) {
+          if (Math.min(target.at, target.stopAt ?? Infinity) <= cutoff && !pendingRefresh.has(id))
+            pendingRefresh.set(id, target);
+        }
+      }
+      void drainRefreshes();
+    },
+    Math.max(0, earliest - now),
+  );
   tickTimer.unref?.();
 }
 
 export function remoteChatTick(): Promise<void> {
-  if (!refreshingAll) pendingRefresh = 'all';
+  // Do not manufacture a full catch-up for a tick requested while offline.
+  // A resnapshot that actually started before the credential disappeared
+  // still owns its reports until the drain can service them.
+  if (!refreshingAll && contextProvider?.()?.scope) pendingRefresh = 'all';
   return drainRefreshes();
 }
 
 function drainRefreshes(): Promise<void> {
   if (tickInFlight !== null) return tickInFlight;
+  // Keep unrelated deadlines, but do not enqueue a duplicate timer read
+  // while a slow live update is already reading the same job.
+  if (tickTimer !== null) clearTimeout(tickTimer);
+  tickTimer = null;
   tickInFlight = Promise.resolve().then(async () => {
     try {
       while (pendingRefresh === 'all' || pendingRefresh.size > 0) {
@@ -2275,19 +2826,43 @@ function drainRefreshes(): Promise<void> {
   return tickInFlight;
 }
 
-async function refreshChats(batch: Map<string, string> | 'all'): Promise<void> {
-  if ((contextProvider?.() ?? null) === null) return;
+async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<void> {
+  const generation = chatGeneration;
+  if (!contextProvider?.()?.scope) {
+    if (watching && batch === 'all') hostReports = 'all';
+    else if (watching && batch !== 'all') {
+      for (const target of batch.values())
+        if (target.reportedBy && target.jobId) rememberHostReport(target.reportedBy, target.jobId);
+    }
+    return;
+  }
   for (const row of rows()) {
+    if (generation !== chatGeneration) return;
     if (batch !== 'all' && !batch.has(row.id)) continue;
+    // Earlier rows may have waited on a slow host. Capture the job we are
+    // about to read, not the job that was current when the batch started.
+    const dispatched = readStored(row.id);
+    const turnId = dispatched?.activeTurnId;
+    const jobId = dispatched ? currentJobId(dispatched) : undefined;
+    const previous = fallbackReads.get(row.id);
+    const target = batch === 'all' ? undefined : batch.get(row.id);
+    let delayed = false;
     try {
-      await tickChat(row.id, batch === 'all' ? undefined : batch.get(row.id));
+      if (dispatched) await tickChat(dispatched, target);
     } catch (error) {
-      const chat = readStored(row.id);
+      if (generation !== chatGeneration) return;
+      const live = readStored(row.id);
+      // A refusal may arrive during rotation. Retain only its scheduling
+      // information for the original turn. Never save through a hidden scope.
+      const retryAfter =
+        error instanceof BackendRpcError ? Math.min(error.retryAfterMs ?? 0, 2_147_483_647) : 0;
+      const chat = live ?? (retryAfter > 0 && !contextProvider?.()?.scope ? dispatched : null);
       if (
         chat !== null &&
         chat.state !== 'ended' &&
         chat.state !== 'paused' &&
-        chat.activeTurnId === (JSON.parse(row.record_json) as StoredChat).activeTurnId
+        chat.activeTurnId === turnId &&
+        currentJobId(chat) === jobId
       ) {
         chat.error = error instanceof Error ? error.message : String(error);
         if (
@@ -2299,7 +2874,58 @@ async function refreshChats(batch: Map<string, string> | 'all'): Promise<void> {
           failActiveTurn(chat, chat.error);
           continue;
         }
-        save(chat);
+        if (
+          watching &&
+          jobId &&
+          !turnFinished(chat) &&
+          (retryAfter > 0 || chat.target !== 'mezair-hosted-cloud')
+        ) {
+          // A running host may have just sent its last report. Keep a retry
+          // even if push stays healthy, and keep offline polling at its normal cadence.
+          const backoff =
+            ['preparing', 'starting'].includes(chat.state) ||
+            contextProvider?.()?.hasHealthyHostPush?.(chat.targetEnrollmentId);
+          const sameJob = previous && previous.turnId === turnId && previous.jobId === jobId;
+          const failures = backoff && sameJob ? previous.failures + 1 : 1;
+          const delay = Math.min(REMOTE_CHAT_RETRY_MAX_MS, fallbackDelay() * 2 ** (failures - 1));
+          const now = Date.now();
+          delayed = retryAfter > 0;
+          // Once per live report, retry as soon as allowed. Timer-driven
+          // failures thereafter use normal backoff even for a short delay.
+          const firstReportRetry =
+            delayed &&
+            (target?.reportedBy !== undefined || (sameJob && previous.reportedBy !== undefined));
+          fallbackReads.set(row.id, {
+            turnId,
+            jobId,
+            failures,
+            at: now + (firstReportRetry ? retryAfter : Math.max(delay, retryAfter)),
+            readAfter: delayed ? now + retryAfter : undefined,
+          });
+        }
+        if (live) save(chat);
+      }
+    } finally {
+      // A second rotation can interrupt this or any later read in the batch.
+      // Return unconsumed hints to the same bounded queue until a scoped read succeeds.
+      if (
+        generation === chatGeneration &&
+        watching &&
+        !contextProvider?.()?.scope &&
+        !delayed &&
+        !['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(
+          dispatched?.state ?? row.state,
+        )
+      ) {
+        const interrupted =
+          batch === 'all'
+            ? (jobId ?? currentJobId(JSON.parse(row.record_json) as StoredChat))
+            : batch.get(row.id)?.jobId;
+        if (interrupted)
+          rememberHostReport(
+            dispatched?.targetEnrollmentId ?? row.target_enrollment_id,
+            interrupted,
+          );
       }
     }
   }

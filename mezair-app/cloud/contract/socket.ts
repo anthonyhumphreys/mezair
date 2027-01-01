@@ -12,6 +12,28 @@ export const SOCKET_FRAME_VERSION = 1;
 export const SOCKET_FEATURES_HEADER = 'X-Mezair-Socket-Features';
 export const MACHINE_ROUTES_CHANGED_FEATURE = 'machine.routes-changed/1';
 
+/** Opt-in, replaceable presentation hints. No job IDs or content travel on this channel. */
+export const MESH_VIEWS_FEATURE = 'mesh.views-changed/1';
+export const MESH_VIEW_AREAS = ['jobs', 'handoffs', 'devices'] as const;
+export type MeshViewArea = (typeof MESH_VIEW_AREAS)[number];
+
+export interface MeshViewCursor {
+  /** Opaque per-account stream. Discontinuity requires a fresh snapshot. */
+  streamId: string;
+  revision: number;
+  /** A worker lost its transport. Recheck once after its lease can expire. */
+  workerDisconnected?: true;
+  /** Server lease deadline in ms. Orders coalesced hints and never grants authority. */
+  disconnectedLeaseUntil?: number;
+}
+
+export interface MeshViewsChangedFrame extends MeshViewCursor {
+  type: 'mesh.views-changed';
+  version: typeof SOCKET_FRAME_VERSION;
+  id: string;
+  areas: MeshViewArea[];
+}
+
 export type SocketFrameType =
   | 'hello'
   | 'subscribe'
@@ -19,6 +41,7 @@ export type SocketFrameType =
   | 'sync.invalidate'
   | 'worker.available'
   | 'machine.routes-changed'
+  | 'mesh.views-changed'
   | 'job.available'
   | 'activity'
   | 'gap'
@@ -31,6 +54,7 @@ export interface HelloFrame {
   id: string;
   enrollmentId: string;
   workerIncarnation?: string;
+  meshViews?: MeshViewCursor;
 }
 
 export interface SubscribeFrame {
@@ -95,6 +119,11 @@ export interface ActivityFrame {
   generation: number;
   streamId: string;
   sequence: number;
+  /** Server-assigned per-job journal position for an individual status row. */
+  cursor?: number;
+  /** Server-only UTF-16 text offsets before each subsequent stdout/stderr chunk.
+   * An array of N offsets covers N+1 consecutive stream positions ending at sequence. */
+  chunkEnds?: number[];
   payload: ActivityPayload;
 }
 
@@ -131,6 +160,7 @@ export type SocketFrame =
   | SyncInvalidateFrame
   | WorkerAvailableFrame
   | MachineRoutesChangedFrame
+  | MeshViewsChangedFrame
   | JobAvailableFrame
   | ActivityFrame
   | GapFrame

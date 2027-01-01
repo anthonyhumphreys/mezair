@@ -38,6 +38,13 @@ const backendReachable = await fetch(`${BACKEND_URL}/.well-known/mezair-backend`
 let activeDb: Database.Database;
 
 vi.mock('../../db/database.js', () => ({ getDb: () => activeDb }));
+// Exercise ownership and workspace preparation, never launch a real provider in the fixture.
+vi.mock('../mesh-session.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../mesh-session.service.js')>()),
+  runRemoteSessionTurn: async () => {
+    throw new Error('Provider launch outside acceptance gate');
+  },
+}));
 vi.mock('../persona.service.js', () => ({
   getPersonaById: (id: string) => (id === 'coder' ? { id } : null),
   buildSystemPrompt: () => '',
@@ -52,7 +59,12 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  approveDeviceTrust,
   beginDataExport,
+  deviceTrustStates,
+  deviceVerificationCode,
+  getMeshJobDetail,
+  listMeshHandoffs,
   bindLocalEntities,
   enableSync,
   enrollWithEnrollmentCode,
@@ -74,14 +86,12 @@ import { isSealedCheckpoint } from '../../../../cloud/contract/handoff';
 import type { SessionCheckpoint } from '../../../../cloud/contract/handoff';
 import { readSessionOwnership, writeSessionOwnership } from '../mesh-ownership.service';
 import {
-  buildDevicePolicy,
   createDiagnosticJob,
   createPrepareWorkspaceJob,
   decideMeshApproval,
   getMeshJob,
   listMeshApprovals,
 } from '../mesh-worker.service';
-import { recordBootstrapApproval } from '../bootstrap-policy.service';
 import { observeAttempt, type AttemptActivity } from '../mesh-observe.service';
 import { downloadMeshArtifact, listMeshArtifacts } from '../mesh-artifact.service';
 import { pinBackend } from '../sync-backend.service';
@@ -173,6 +183,41 @@ async function enrollProfile(profile: Profile, code: string): Promise<SyncRuntim
   await requestSync();
   expect(getRuntimeStatus().lastError).toBeNull();
   return status;
+}
+
+async function syncTargetIdentity(enrollmentId: string): Promise<void> {
+  // The source must pull the paired worker's identity before it can wrap a task key.
+  await requestSync();
+  expect(getRuntimeStatus().lastError).toBeNull();
+  if (
+    deviceTrustStates().some((row) => row.enrollmentId === enrollmentId && row.state === 'pending')
+  ) {
+    await approveDeviceTrust(enrollmentId, deviceVerificationCode(enrollmentId).code);
+  }
+  expect(deviceTrustStates()).toContainEqual(
+    expect.objectContaining({ enrollmentId, state: 'trusted' }),
+  );
+}
+
+/** Keep the target's module-level worker and database alive while the source approves or transfers. */
+async function withWorkerProfile<T>(target: Profile, run: () => Promise<T>): Promise<T> {
+  const descriptor = await backendDescriptor();
+  vi.resetModules();
+  vi.doMock('../../db/database.js', () => ({ getDb: () => target.db }));
+  const peer = await import('../sync-runtime.service');
+  try {
+    peer.initSyncRuntime(target.dir);
+    (await import('../sync-backend.service')).pinBackend({ baseUrl: BACKEND_URL, descriptor });
+    peer.enableSync();
+    await peer.requestSync();
+    expect(peer.getRuntimeStatus().lastError).toBeNull();
+    expect((await peer.setMeshWorkerOptIn(true)).connected).toBe(true);
+    return await run();
+  } finally {
+    peer.resetSyncRuntimeForTests();
+    vi.resetModules();
+    vi.doMock('../../db/database.js', () => ({ getDb: () => activeDb }));
+  }
 }
 
 function scopeFor(status: SyncRuntimeStatus, deploymentId: string): SyncScope {
@@ -600,8 +645,8 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
         .run(repoDir);
       a.db
         .prepare(
-          `INSERT INTO workspaces (id, name, bootstrap_json, created_at, updated_at)
-           VALUES ('ws-gate', 'gate-workspace', ?, datetime('now'), datetime('now'))`,
+          `INSERT INTO workspaces (id, name, sync_selected, bootstrap_json, created_at, updated_at)
+           VALUES ('ws-gate', 'gate-workspace', 1, ?, datetime('now'), datetime('now'))`,
         )
         .run(JSON.stringify(recipe));
       a.db
@@ -616,9 +661,7 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
       const pairing = await issuePublishedPairing();
 
       // ---- Profile C: enroll as worker, sync the workspace, then map its
-      // own checkout of the same commit and PRE-APPROVE the exact bootstrap
-      // digest locally (the "operator already approved this recipe" path —
-      // no remote approval is requested).
+      // own checkout of the same commit. Consent binds to the claimed attempt.
       const c = openProfile('c-prepare');
       openProfiles.push(c);
       const cStatus = await enrollProfile(c, pairingPayload(pairing));
@@ -653,17 +696,12 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
         )
         .run(cDef!.portable_id);
       c.db.prepare(`UPDATE workspaces SET definition_state = 'ready' WHERE id = 'ws-gate'`).run();
-      recordBootstrapApproval('ws-gate', {
-        recipe: recipe as never,
-        repositoryCommits: { [cDef!.portable_id]: head },
-        executionPolicy: buildDevicePolicy(),
-        shellApproved: false,
-      });
 
       // ---- Back on A: create the pinned prepare-workspace job for C.
       reopenProfile(a);
       pinBackend({ baseUrl: BACKEND_URL, descriptor });
       enableSync();
+      await syncTargetIdentity(cEnrollmentId!);
       const job = await createPrepareWorkspaceJob({
         requestId: `prep-${Date.now()}`,
         workspaceId: 'ws-gate',
@@ -671,32 +709,38 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
       });
       expect(job.state).toBe('queued');
 
-      // ---- C claims via the durable sweep, verifies the pins, runs the
-      // approved recipe, reports — poll the local attempt journal.
-      const c2 = reopenProfile(c);
-      pinBackend({ baseUrl: BACKEND_URL, descriptor });
-      enableSync();
-      const deadline = Date.now() + 30_000;
-      let attempt: { state: string; journal_json: string } | undefined;
-      while (Date.now() < deadline) {
-        attempt = c2.db
-          .prepare('SELECT state, journal_json FROM mesh_attempts WHERE job_id = ?')
-          .get(job.id) as { state: string; journal_json: string } | undefined;
-        if (attempt !== undefined && ['completed', 'failed'].includes(attempt.state)) break;
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
-      expect(attempt?.state).toBe('completed');
-      expect(attempt?.journal_json).toContain('materialized');
+      // C runs a real claim and A approves precisely that attempt via the new display projection.
+      await withWorkerProfile(c, async () => {
+        const approvalId = await vi.waitFor(
+          async () => {
+            const detail = await getMeshJobDetail(job.id);
+            expect(detail.job.state).toBe('awaiting-approval');
+            expect(detail.approvals).toHaveLength(1);
+            expect(detail.approvals[0]?.details).toContain('mesh-bootstrap-ok');
+            expect(detail.approvals[0]?.attemptId).toBe(detail.attempts[0]?.id);
+            return detail.approvals[0]!.id;
+          },
+          { timeout: 10_000, interval: 250 },
+        );
+        await decideMeshApproval(approvalId, 'approved');
 
-      const run = c2.db
-        .prepare(`SELECT state FROM bootstrap_runs WHERE workspace_id = 'ws-gate'`)
-        .get() as { state: string } | undefined;
-      expect(run?.state).toBe('verified');
+        await vi.waitFor(
+          async () => {
+            const attempt = c.db
+              .prepare('SELECT state, journal_json FROM mesh_attempts WHERE job_id = ?')
+              .get(job.id) as { state: string; journal_json: string } | undefined;
+            expect(attempt?.state).toBe('completed');
+            expect(attempt?.journal_json).toContain('materialized');
+            expect((await getMeshJobDetail(job.id)).job.state).toBe('completed');
+          },
+          { timeout: 10_000, interval: 250 },
+        );
+        const run = c.db
+          .prepare("SELECT state FROM bootstrap_runs WHERE workspace_id = 'ws-gate'")
+          .get() as { state: string } | undefined;
+        expect(run?.state).toBe('verified');
+      });
 
-      // ---- Source reads the terminal state.
-      reopenProfile(a);
-      pinBackend({ baseUrl: BACKEND_URL, descriptor });
-      enableSync();
       const final = await getMeshJob(job.id);
       expect(final?.state).toBe('completed');
       await signOutSync();
@@ -753,8 +797,8 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
         .run(repoDir);
       a.db
         .prepare(
-          `INSERT INTO workspaces (id, name, bootstrap_json, created_at, updated_at)
-           VALUES ('ws-gate', 'gate-workspace', ?, datetime('now'), datetime('now'))`,
+          `INSERT INTO workspaces (id, name, sync_selected, bootstrap_json, created_at, updated_at)
+           VALUES ('ws-gate', 'gate-workspace', 1, ?, datetime('now'), datetime('now'))`,
         )
         .run(JSON.stringify(recipe));
       a.db
@@ -804,6 +848,7 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
       reopenProfile(a);
       pinBackend({ baseUrl: BACKEND_URL, descriptor });
       enableSync();
+      await syncTargetIdentity(cEnrollmentId!);
       const job = await createPrepareWorkspaceJob({
         requestId: `prep-approval-${Date.now()}`,
         workspaceId: 'ws-gate',
@@ -842,6 +887,9 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
         await new Promise((resolve) => setTimeout(resolve, 300));
       }
       expect(pending.length).toBe(1);
+      const detail = await getMeshJobDetail(job.id);
+      expect(detail.job.state).toBe('awaiting-approval');
+      expect(detail.approvals.map((approval) => approval.id)).toContain(pending[0]!.id);
       const decision = await decideMeshApproval(pending[0]!.id, 'denied', 'gate test denial');
       expect(decision.job.state).toBe('failed');
       const final = await getMeshJob(job.id);
@@ -923,14 +971,29 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
       const sessionId = randomUUID();
       const threadId = randomUUID();
       const repoId = 'repo-launch-handoff';
+      const workspaceId = 'ws-launch';
+      const remote = 'https://example.test/launch.git';
       a2.db
-        .prepare('INSERT INTO repos (id, name, path) VALUES (?, ?, ?)')
-        .run(repoId, 'handoff', repoDir);
+        .prepare('INSERT INTO repos (id, name, path, remote_url) VALUES (?, ?, ?, ?)')
+        .run(repoId, 'handoff', repoDir, remote);
       a2.db
         .prepare(
-          'INSERT INTO chat_threads (id, persona_id, title, repo_ids_json) VALUES (?, ?, ?, ?)',
+          "INSERT INTO workspaces (id, name, sync_selected, created_at, updated_at) VALUES (?, ?, 1, datetime('now'), datetime('now'))",
         )
-        .run(threadId, 'coder', 'Launch handoff', JSON.stringify([repoId]));
+        .run(workspaceId, 'Launch');
+      a2.db
+        .prepare(
+          "INSERT INTO workspace_repos (workspace_id, repo_id, added_at) VALUES (?, ?, datetime('now'))",
+        )
+        .run(workspaceId, repoId);
+      await syncTargetIdentity(cEnrollment!);
+      bindLocalEntities(aScope);
+      await requestSync();
+      a2.db
+        .prepare(
+          'INSERT INTO chat_threads (id, workspace_id, persona_id, title, repo_ids_json) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(threadId, workspaceId, 'coder', 'Launch handoff', JSON.stringify([repoId]));
       a2.db
         .prepare('INSERT INTO chat_sessions (id, thread_id, provider) VALUES (?, ?, ?)')
         .run(sessionId, threadId, 'codex');
@@ -939,13 +1002,34 @@ describe.skipIf(!backendReachable)('two-profile acceptance gate (real worker)', 
         .run(randomUUID(), threadId, 'assistant', 'checkpoint summary for the handoff');
       writeSessionOwnership(sessionId, 1, aEnrollment ?? '', 'owned');
 
-      const initiated = await initiateHandoff({
-        sessionId,
-        targetEnrollmentId: cEnrollment ?? '',
+      const checkout = join(c.dir, 'launch-checkout');
+      execFileSync('git', ['clone', bareDir, checkout]);
+      const initiated = await withWorkerProfile(c, async () => {
+        c.db
+          .prepare('INSERT INTO repos (id, name, path, remote_url) VALUES (?, ?, ?, ?)')
+          .run('repo-target', 'handoff', checkout, remote);
+        const mapped = c.db
+          .prepare(
+            "UPDATE workspace_repo_definitions SET mapped_repo_id = 'repo-target' WHERE workspace_id = ?",
+          )
+          .run(workspaceId);
+        expect(mapped.changes).toBe(1);
+        c.db
+          .prepare("UPDATE workspaces SET definition_state = 'ready' WHERE id = ?")
+          .run(workspaceId);
+        return initiateHandoff({ sessionId, targetEnrollmentId: cEnrollment! });
       });
       expect(initiated.ok).toBe(true);
       if (initiated.ok) {
         expect(initiated.handoff.state).toBe('ownership-transferred');
+        const page = await listMeshHandoffs();
+        expect(page.handoffs).toHaveLength(1);
+        expect(page.handoffs[0]).toMatchObject({
+          id: initiated.handoff.id,
+          sessionId,
+          checkpointInfo: { sealed: true },
+        });
+        expect(page.handoffs[0]).not.toHaveProperty('checkpoint');
         // The checkpoint carries the exact commit + bounded context. On a
         // scoped session it travels sealed — open it the same way the
         // handoff target does before reading the plaintext fields.

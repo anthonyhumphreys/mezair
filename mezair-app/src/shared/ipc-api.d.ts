@@ -250,7 +250,9 @@ import type {
   CloudEnvironmentRecord,
   EnvironmentProviderId,
   ExecutionAttempt,
-  HandoffRecord,
+  MeshViewChange,
+  MeshJobDetail,
+  MeshHandoffPage,
   JobSummary,
   SessionMeshState,
   SyncAdoptionPreviewItem,
@@ -1117,7 +1119,7 @@ export interface MezairAPI {
      * current renderer-safe view. Null when the backend reports no hosted
      * entitlement (self-host) or the session is signed out.
      */
-    refreshHostedEntitlement: () => Promise<SyncHostedStatus | null>;
+    refreshHostedEntitlement: (focus?: boolean) => Promise<SyncHostedStatus | null>;
     /**
      * Opens the fixed hosted account page (https://mezair.dev/account) in the
      * system browser. Payment state is never read back from a URL — the
@@ -1197,7 +1199,10 @@ export interface MezairAPI {
       reason?: string,
     ) => Promise<{ approval: ApprovalRecord; job: JobSummary; duplicate: boolean }>;
     /** Handoffs this device participated in, refreshed against the backend. */
-    listMeshHandoffs: () => Promise<HandoffRecord[]>;
+    listMeshHandoffs: (before?: number, fresh?: boolean) => Promise<MeshHandoffPage>;
+    onMeshViewsChanged: (callback: (change: MeshViewChange) => void) => () => void;
+    meshDeviceRoster: (fresh?: boolean) => Promise<SyncDevice[]>;
+    getMeshJobDetail: (jobId: string) => Promise<MeshJobDetail>;
     /** Local ownership mirror + live handoff rows for a chat session. */
     getSessionMeshState: (sessionId: string) => Promise<SessionMeshState>;
     /**
@@ -1218,6 +1223,7 @@ export interface MezairAPI {
     observeAttemptActivity: (
       attemptId: string,
       listener: (item: SyncAttemptActivity) => void,
+      replayOnly?: boolean,
     ) => () => void;
   };
 

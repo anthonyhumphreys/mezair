@@ -120,6 +120,106 @@ describe('MeshHostRuntimePool demand connections', () => {
     pool.stop();
   });
 
+  it('discovers immediately if credential replay arrives before a tokenless refresh settles', async () => {
+    const discover = vi.fn(async () => [] as MeshMachineHost[]);
+    const needed = vi.fn();
+    let current: MeshHostRuntimeContext = {
+      ...context(),
+      accessToken: null,
+      onCredentialNeeded: needed,
+    };
+    const pool = new MeshHostRuntimePool(() => current, { discover, connect: vi.fn() });
+    try {
+      const blocked = pool.refresh();
+      expect(needed).toHaveBeenCalledOnce();
+      expect(discover).not.toHaveBeenCalled();
+      current = { ...context(), accessToken: 'replacement' };
+      await Promise.all([blocked, pool.refresh()]);
+      expect(discover).toHaveBeenCalledTimes(1);
+      expect(discover).toHaveBeenCalledWith(
+        expect.objectContaining({ accessToken: 'replacement' }),
+      );
+    } finally {
+      pool.stop();
+    }
+  });
+
+  it.each(['rotated', 'unchanged', 'replaced'])(
+    'recovers discovery after an old request fails with a %s credential',
+    async (mode) => {
+      const held = Promise.withResolvers<MeshMachineHost[]>();
+      const discover = vi.fn(async () => [host]).mockReturnValueOnce(held.promise);
+      const needed = vi.fn();
+      let current = context();
+      const pool = new MeshHostRuntimePool(() => current, { discover, connect: vi.fn() });
+      try {
+        const initial = pool.refresh();
+        current = { ...context(), accessToken: null, onCredentialNeeded: needed };
+        await pool.refresh();
+        expect(needed).toHaveBeenCalledOnce();
+        current = mode === 'unchanged' ? context() : { ...context(), accessToken: 'replacement' };
+        const replay = pool.refresh();
+        const duplicate = pool.refresh();
+        if (mode === 'replaced') current = { ...current, accountId: 'other' };
+        held.reject(new Error('rejected old credential'));
+        await Promise.all([initial, replay, duplicate]);
+        expect(discover).toHaveBeenCalledTimes(mode === 'rotated' ? 2 : 1);
+        if (mode === 'rotated') {
+          expect(discover).toHaveBeenLastCalledWith(
+            expect.objectContaining({ accessToken: 'replacement' }),
+          );
+          expect(pool.statuses()).toHaveLength(1);
+        } else expect(pool.statuses()).toHaveLength(0);
+      } finally {
+        pool.stop();
+      }
+    },
+  );
+
+  it('keeps a retained host live while the broker credential is rotating', async () => {
+    const connection = {
+      routeKind: 'private',
+      request: vi.fn(),
+      close: vi.fn(),
+    } as unknown as MeshMachineSessionConnection;
+    const discover = vi.fn(async () => [host]);
+    const connect = vi.fn(async () => connection);
+    let current: MeshHostRuntimeContext | null = context();
+    const pool = new MeshHostRuntimePool(() => current, {
+      discover,
+      connect,
+    } as unknown as MeshHostRuntimeDependencies);
+    try {
+      await pool.refresh();
+      const release = pool.retain(host.enrollmentId);
+      await vi.waitFor(() => expect(pool.hasHealthyPush(host.enrollmentId)).toBe(true));
+
+      current = { ...context(), accessToken: null };
+      expect(pool.statuses()).toMatchObject([{ state: 'live' }]);
+      await pool.refresh();
+      expect(pool.hasActiveDemand()).toBe(true);
+      expect(pool.hasHealthyPush(host.enrollmentId)).toBe(true);
+      expect(connection.close).not.toHaveBeenCalled();
+      expect(discover).toHaveBeenCalledTimes(1);
+
+      current = { ...context(), accessToken: 'rotated' };
+      await pool.refresh();
+      expect(discover).toHaveBeenLastCalledWith(
+        expect.objectContaining({ accessToken: 'rotated' }),
+      );
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(pool.hasHealthyPush(host.enrollmentId)).toBe(true);
+
+      current = null;
+      expect(pool.statuses()).toEqual([]);
+      expect(pool.hasActiveDemand()).toBe(false);
+      expect(connection.close).toHaveBeenCalledTimes(1);
+      release();
+    } finally {
+      pool.stop();
+    }
+  });
+
   it('rejects oversized WebSocket messages before delivering them to the host client', async () => {
     const server = new WebSocketServer({
       port: 0,

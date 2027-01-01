@@ -86,6 +86,42 @@ async function advanceOk(
 await provision(SRC_AUTH);
 await provision(TGT_AUTH);
 
+describe('handoff.list', () => {
+  it('batches a bounded set for a participant without exporting checkpoint contents', async () => {
+    const sessionId = 'session-' + crypto.randomUUID();
+    const first = await createHandoff(sessionId);
+    const second = await createHandoff('other-' + crypto.randomUUID());
+    await advanceOk(first.id, 'requested', 'target-prepared-without-execution', SRC_AUTH);
+    await advanceOk(first.id, 'target-prepared-without-execution', 'source-quiescing', SRC_AUTH);
+    await advanceOk(
+      first.id,
+      'source-quiescing',
+      'source-relinquished-and-checkpointed',
+      SRC_AUTH,
+      checkpointFor(sessionId, 1),
+    );
+    const ids = [second.id, first.id];
+    const read = async (auth: string) =>
+      expectSuccess<{ handoffs: HandoffRecord[] }>(await postRpc('handoff.list', { ids }, auth))
+        .handoffs;
+    const page = await read(TGT_AUTH);
+    expect(page.map((item) => item.id)).toEqual(ids);
+    expect(page[1]).toMatchObject({ checkpointInfo: { provider: 'codex', hasMessages: false } });
+    expect(JSON.stringify(page)).not.toContain('turn summary');
+    const stranger = spikeBearer(ACCT, 'not-a-participant');
+    await provision(stranger);
+    expect(await read(stranger)).toEqual([]);
+    const boundary = Array.from({ length: 50 }, () => crypto.randomUUID());
+    expect((await postRpc('handoff.list', { ids: boundary }, SRC_AUTH)).status).toBe(200);
+    expect((await postRpc('handoff.list', { ids: [...boundary, first.id] }, SRC_AUTH)).status).toBe(
+      400,
+    );
+    expect((await postRpc('handoff.list', { ids: [first.id, first.id] }, SRC_AUTH)).status).toBe(
+      400,
+    );
+  });
+});
+
 describe('handoff.create', () => {
   it('creates a requested handoff and binds the session generation', async () => {
     const h = await createHandoff(`sess-${crypto.randomUUID()}`);
@@ -119,7 +155,7 @@ describe('handoff.create', () => {
 
   it('rejects a second in-flight handoff for the same session', async () => {
     const sessionId = `sess-${crypto.randomUUID()}`;
-    await createHandoff(sessionId);
+    const existing = await createHandoff(sessionId);
     const second = await postRpc(
       'handoff.create',
       {
@@ -132,7 +168,13 @@ describe('handoff.create', () => {
       SRC_AUTH,
     );
     expect((second.body as RpcError).error.code).toBe('conflict');
-    expect((second.body as RpcError).error.details?.['reason']).toBe('handoff-in-flight');
+    expect((second.body as RpcError).error.details).toMatchObject({
+      reason: 'handoff-in-flight',
+      handoffId: existing.id,
+    });
+    const retired = await advanceOk(existing.id, 'requested', 'failed', SRC_AUTH);
+    expect(retired.targetGeneration).toBeNull();
+    expect((await createHandoff(sessionId)).state).toBe('requested');
   });
 
   it('rejects a source generation or owner that does not match the bound session', async () => {
@@ -184,6 +226,27 @@ describe('handoff.create', () => {
 });
 
 describe('handoff.advance', () => {
+  it('fences recovery cleanup against a concurrent ownership transfer', async () => {
+    const sessionId = 'session-' + crypto.randomUUID();
+    const { id } = await createHandoff(sessionId);
+    await advanceOk(id, 'requested', 'target-prepared-without-execution', SRC_AUTH);
+    await advanceOk(id, 'target-prepared-without-execution', 'source-quiescing', SRC_AUTH);
+    const prepared = await advanceOk(
+      id,
+      'source-quiescing',
+      'source-relinquished-and-checkpointed',
+      SRC_AUTH,
+      checkpointFor(sessionId, 1),
+    );
+    await advanceOk(id, prepared.state, 'ownership-transferred', SRC_AUTH);
+    const rollback = await advance(id, prepared.state, 'failed', SRC_AUTH);
+    expect((rollback.body as RpcError).error.code).toBe('conflict');
+    const current = expectSuccess<{ handoff: HandoffRecord }>(
+      await postRpc('handoff.get', { handoffId: id }, SRC_AUTH),
+    );
+    expect(current.handoff).toMatchObject({ state: 'ownership-transferred', targetGeneration: 2 });
+  });
+
   it('drives the full transfer with per-side enrollment gates', async () => {
     const sessionId = `sess-${crypto.randomUUID()}`;
     const h = await createHandoff(sessionId, 1);

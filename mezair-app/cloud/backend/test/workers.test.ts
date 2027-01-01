@@ -1,5 +1,5 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { DeviceSession, EnrollmentCodeIssueResult } from '../../contract/auth';
 import type { MeshWorkerPresenceResult } from '../../contract/companion';
@@ -458,10 +458,61 @@ describe('worker incarnation lifecycle', () => {
 });
 
 describe('worker mailbox', () => {
+  it.each(['shutdown', 'credential rotation', 'replaced'])(
+    'checks an unreplaced worker lease after %s without extending it',
+    async (reason) => {
+      const ids = uniqueIds('mailbox-close');
+      const workerAuth = spikeBearer(ids.accountId, ids.enrollmentId);
+      await publishPolicy(workerAuth);
+      const incarnation = await connectWorker(workerAuth);
+      const observer = (
+        await SELF.fetch('https://spike.test/v1/connect', {
+          headers: {
+            Upgrade: 'websocket',
+            Authorization: spikeBearer(ids.accountId, 'observer'),
+            'X-Mezair-Socket-Features': 'mesh.views-changed/1',
+          },
+        })
+      ).webSocket!;
+      const hello = nextFrameOfType(observer, 'hello');
+      observer.accept();
+      try {
+        await hello;
+        const worker = await openSocket(workerAuth);
+        const hints: unknown[] = [];
+        observer.addEventListener('message', (event) => {
+          const frame = JSON.parse(String(event.data));
+          if (frame.type === 'mesh.views-changed') hints.push(frame);
+        });
+        worker.close(1000, reason === 'shutdown' ? 'shutdown' : 'credential rotation');
+        if (reason === 'replaced') {
+          const replacement = await openSocket(workerAuth);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 2400));
+            expect(hints).toEqual([]);
+          } finally {
+            replacement.close(1000, 'shutdown');
+          }
+        }
+        await vi.waitFor(() => expect(hints).toHaveLength(1), { timeout: 3500 });
+        expect(hints[0]).toMatchObject({ areas: ['devices'], workerDisconnected: true });
+        const described = expectSuccess<WorkerDescribeResult>(
+          await postRpc('worker.describe', {}, workerAuth),
+        );
+        expect(described.leaseExpiresAt).toBe(incarnation.leaseExpiresAt);
+        expect(described.workerIncarnation).toBe(incarnation.workerIncarnation);
+      } finally {
+        observer.close(1000, 'done');
+      }
+    },
+  );
+
   it('announces a live worker opting back in and suppresses routine renewals', async () => {
     const ids = uniqueIds('mailbox-renewal');
     const workerAuth = spikeBearer(ids.accountId, ids.enrollmentId);
-    const observer = await openSocket(spikeBearer(ids.accountId, `enr-observer-${crypto.randomUUID()}`));
+    const observer = await openSocket(
+      spikeBearer(ids.accountId, `enr-observer-${crypto.randomUUID()}`),
+    );
     const announcements: unknown[] = [];
     observer.addEventListener('message', (event) => {
       const frame = JSON.parse(String(event.data)) as { type: string };

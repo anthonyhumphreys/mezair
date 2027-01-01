@@ -7,8 +7,13 @@ import {
   Loader2,
   Monitor,
   ShieldCheck,
+  TriangleAlert,
 } from 'lucide-react';
-import type { HandoffState, SyncDevice } from '../../../shared/sync-runtime';
+import type {
+  HandoffActivationOutcome,
+  HandoffState,
+  SyncDevice,
+} from '../../../shared/sync-runtime';
 import type { AgentProvider } from '../../../shared/types';
 
 const steps = {
@@ -23,8 +28,19 @@ const steps = {
   failed: 'Move failed',
 } satisfies Record<HandoffState, string>;
 
-export function handoffLabel(state: HandoffState) {
-  return steps[state];
+export function handoffLabel(state: HandoffState, outcome?: HandoffActivationOutcome) {
+  switch (outcome) {
+    case 'retry':
+      return 'Send a message to retry on the destination device.';
+    case 'uncertain':
+      return 'Check the destination device before repeating this task.';
+    case 'cancelled':
+      return 'Turn cancelled on the destination device.';
+    case 'completed':
+      return 'Turn finished on the destination device.';
+    default:
+      return steps[state];
+  }
 }
 
 export function handoffTargets(devices: SyncDevice[], provider: AgentProvider) {
@@ -84,10 +100,12 @@ export function HandoffRoute({
   source,
   destination,
   status,
+  stopped = false,
 }: {
   source: string;
   destination?: Endpoint;
   status?: string;
+  stopped?: boolean;
 }) {
   return (
     <div className="rounded-xl border border-border-subtle bg-linear-to-r from-bg-tertiary via-bg-primary to-accent/8 p-3">
@@ -96,7 +114,9 @@ export function HandoffRoute({
         <div aria-hidden="true" className="mt-2 flex items-center">
           <div className="relative h-px flex-1 bg-linear-to-r from-border to-accent/80 before:absolute before:-top-px before:right-1/2 before:size-1 before:rounded-full before:bg-accent/75" />
           <div className="relative grid size-7 place-items-center rounded-full border border-accent/40 bg-bg-secondary text-accent">
-            {status ? (
+            {stopped ? (
+              <TriangleAlert size={15} className="text-warning" />
+            ) : status ? (
               <Loader2 size={15} className="animate-spin motion-reduce:animate-none" />
             ) : (
               <ArrowRight size={15} />

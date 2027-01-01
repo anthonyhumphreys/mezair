@@ -70,6 +70,7 @@ export const OPERATIONS = [
   'approval.decide',
   // Handoff
   'handoff.create',
+  'handoff.list',
   'handoff.get',
   'handoff.advance',
   'handoff.cancel',
@@ -179,6 +180,7 @@ export const OPERATION_ROLE: Record<OperationName, ActorRole> = {
   'approval.get': 'either',
   'approval.decide': 'user',
   'handoff.create': 'user',
+  'handoff.list': 'user',
   'handoff.get': 'either',
   'handoff.advance': 'either',
   'handoff.cancel': 'either',
@@ -343,6 +345,7 @@ export const HOSTED_OPERATION_CLASS: Record<OperationName, HostedOperationClass>
   'approval.decide': 'control',
   'handoff.create': 'mutating',
   'handoff.get': 'control',
+  'handoff.list': 'control',
   'handoff.advance': 'mutating',
   'handoff.cancel': 'control',
   'artifact.reserve': 'mutating',

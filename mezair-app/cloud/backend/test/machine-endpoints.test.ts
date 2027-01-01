@@ -7,6 +7,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeviceSession, EnrollmentCodeIssueResult } from '../../contract/auth';
+import type { DevicePresenceResult } from '../../contract/companion';
 import type { MeshMachineHostsResponse } from '../../contract/machine';
 import { handleMachineApiRequest, listMachineHostsForAccount } from '../src/hosted/machine-api';
 import {
@@ -133,14 +134,141 @@ afterEach(() => {
 });
 
 describe('managed machine endpoint broker', () => {
+  it('checks only currently trusted devices of the same account in one bounded read', async () => {
+    const accountId = randomId('batch');
+    const first = await enroll(accountId, 'First');
+    const second = await pairEnrollment(first, 'Second');
+    const foreign = await enroll(randomId('foreign'), 'Foreign');
+    const sessions = env.SESSIONS.get(env.SESSIONS.idFromName('sessions'));
+    const read = (enrollmentIds: string[]) =>
+      sessions.fetch('https://internal.mezair/internal/active-devices-for-account', {
+        method: 'POST',
+        body: JSON.stringify({ accountId, enrollmentIds }),
+      });
+    const eligible = async () => {
+      const response = await read([
+        first.enrollmentId,
+        second.enrollmentId,
+        foreign.enrollmentId,
+        'absent',
+      ]);
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { active: string[] }).active.sort();
+    };
+    expect(await eligible()).toEqual([first.enrollmentId, second.enrollmentId].sort());
+    for (const assignments of [
+      "trust_state = 'pending'",
+      "trust_state = 'trusted', enrollment_class = 'ephemeral'",
+      "enrollment_class = 'device', enrollment_expires_at = 1",
+      'enrollment_expires_at = NULL, revoked_at = 1',
+    ]) {
+      await runInDurableObject(sessions, (_instance, state) => {
+        state.storage.sql.exec(
+          `UPDATE device_sessions SET ${assignments} WHERE enrollment_id = ?`,
+          second.enrollmentId,
+        );
+      });
+      expect(await eligible()).toEqual([first.enrollmentId]);
+    }
+    expect((await read([])).status).toBe(400);
+    expect((await read([''])).status).toBe(400);
+    expect((await read(Array.from({ length: 51 }, (_, i) => String(i)))).status).toBe(400);
+  });
+
+  it('bounds host discovery by pages and only falls back on an older coordinator', async () => {
+    const devices = Array.from({ length: 100 }, (_, i) => ({
+      enrollmentId: 'host-' + i,
+      lastSeenAt: new Date().toISOString(),
+      ...hostAdvertisement('host-' + i, machineId(), generation()),
+    }));
+    let count = 10;
+    let mode = 'healthy';
+    let reads = 0;
+    const namespace = (fetch: (url: string, init: RequestInit) => Promise<Response>) => ({
+      idFromName: () => 'test',
+      get: () => ({ fetch }),
+    });
+    const bindings = {
+      ACCOUNT: namespace(async () =>
+        Response.json({ result: { devices: devices.slice(0, count) } }),
+      ),
+      SESSIONS: namespace(async (url, init) => {
+        ++reads;
+        const body = JSON.parse(String(init.body));
+        if (url.endsWith('/device-active-for-account'))
+          return Response.json({ active: body.enrollmentId !== 'host-1' });
+        if (mode === 'legacy') return new Response(null, { status: 404 });
+        if (mode === 'busy') return new Response(null, { status: 503 });
+        if (mode === 'malformed') return Response.json({ active: ['host-0', 'unrequested'] });
+        return Response.json({
+          active: body.enrollmentIds.filter((id: string) => id !== 'host-1'),
+        });
+      }),
+    } as unknown as Env;
+    const list = () => listMachineHostsForAccount(bindings, 'account', 'client');
+    for (count of [0, 1, 10, 50, 51, 100]) {
+      reads = 0;
+      expect((await list())?.hosts.map((host) => host.enrollmentId)).toEqual(
+        devices
+          .slice(0, count)
+          .map((device) => device.enrollmentId)
+          .filter((id) => id !== 'host-1'),
+      );
+      expect(reads).toBe(Math.ceil(count / 50));
+    }
+    count = 3;
+    mode = 'legacy';
+    reads = 0;
+    expect((await list())?.hosts.map((host) => host.enrollmentId)).toEqual(['host-0', 'host-2']);
+    expect(reads).toBe(4);
+    for (mode of ['busy', 'malformed']) {
+      reads = 0;
+      expect(await list()).toBeNull();
+      expect(reads).toBe(1);
+    }
+  });
+
+  it('omits unrelated advertisements on host-local reads and still hides duplicate machines', async () => {
+    const host = await enroll(randomId('scope'), 'First');
+    const other = await pairEnrollment(host, 'Second');
+    for (const device of [host, other]) {
+      expectSuccess(
+        await postRpc(
+          'device.advertise',
+          hostAdvertisement(device.enrollmentId, machineId(), generation()),
+          `Bearer ${device.accessToken}`,
+        ),
+      );
+    }
+    const presence = async (params: unknown) =>
+      expectSuccess<DevicePresenceResult>(
+        await postRpc('device.presence', params, `Bearer ${host.accessToken}`),
+      );
+    const full = await presence({});
+    expect(full.devices).toHaveLength(2);
+    const own = await presence({ selfOnly: true, enrollmentId: other.enrollmentId });
+    expect(own.devices).toEqual(full.devices.filter((d) => d.self));
+    expect(own.devices[0]?.machine).toBeDefined();
+    const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(host.accountId));
+    await runInDurableObject(account, (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE presence_advertisements SET machine = ? WHERE enrollment_id = ?',
+        JSON.stringify(own.devices[0]!.machine),
+        other.enrollmentId,
+      );
+    });
+    expect((await presence({ selfOnly: true })).devices[0]?.machine).toBeUndefined();
+  });
+
   it('skips unused broker calls while preserving trust checks and cleanup', async () => {
     const host = hostAdvertisement('host', machineId(), generation());
-    const device = { enrollmentId: 'host', self: true, lastSeenAt: new Date().toISOString(), ...host };
-    const devices = [
-      { enrollmentId: 'client' },
-      { enrollmentId: 'phone' },
-      device,
-    ];
+    const device = {
+      enrollmentId: 'host',
+      self: true,
+      lastSeenAt: new Date().toISOString(),
+      ...host,
+    };
+    const devices = [{ enrollmentId: 'client' }, { enrollmentId: 'phone' }, device];
     const trust = vi.fn(async () => Response.json({ active: true }));
     const endpointFetch = vi.fn(async () => Response.json({ allocations: [] }));
     const namespace = (fetch: () => Promise<Response>) => ({

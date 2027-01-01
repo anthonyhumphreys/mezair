@@ -825,7 +825,33 @@ rollout changes. Keep allocation renewal separate from authorization refresh.
 Keep the reservation across temporary connector-token failures. Share
 discovery across concurrent readers, recheck offline hosts on demand,
 preserve trailing route hints and avoid roster fetches on unrelated Sync
-changes and job deliveries.
+changes and job deliveries. Batch live trust checks for discovery. Keep
+individual checks on admission and writes, and check every advertised
+machine ID for collisions even when returning just the caller's record.
+
+Share presentation reads across windows within the authenticated scope.
+Negotiate content-free Mesh change hints on the existing socket. Reconcile
+on gaps, reconnect and demand. Keep history reads bounded and stop background
+recovery for an exact relinquished activation awaiting a user retry. Preserve
+the target's ownership, checkpoint and generation fences. Require proof of
+provider exit before reopening a stopped source, including across restart.
+Allow routine credential rotation within a move. A decision should wake the
+waiting attempt immediately. Display an acknowledged decision at once and
+let the live job notice refresh the view, with a bounded fallback if missed.
+Verify the exact sealed request and live authority before acting. Display
+state never authorizes an action. Keep lease and session deadlines intact
+when combining live renewal checks. Accept old
+Desktop attempt subscription keys within the same account, keep live output
+within the frame limit and recover gaps without reconnecting the account.
+Renew from confirmed journal positions. Never skip an unseen attempt row
+or treat a stream sequence as a durable cursor.
+Treat the platform’s daily request block as temporary. Respect an explicit
+refresh delay without discarding the session or sending expired tokens. Skip
+the post-sync recovery read only when this device has no recovery root.
+Avoid identity challenges for ineligible enrollments while still checking
+the live roster for revocation and newly approved devices on each sync. See the
+[Mesh request budget](mezair-app/docs/plans/sync-mesh/request-budget.md).
+
 For managed HTTP and WebSocket ingress, verify the exact assigned Host and
 loopback peers. If the connector sends forwarded authority, require the same
 hostname and HTTPS together. Private listeners continue to reject forwarding.
@@ -1188,6 +1214,10 @@ Keep requested approval profiles separate from temporary Plan clamps and from
 provider-confirmed access. Apply effective changes only after acknowledgement;
 rejected controls retain the prior effective authority. The composer identifies
 the next-turn selection separately from confirmed provider access.
+Proposals that target only the explicit local ID skip fleet, cloud and account
+reads. Local discovery stays usable when Sync cannot refresh. Named targets
+and remote IDs still need the trusted roster and the original approval checks.
+Discard discovery results that cross a change of account or credential storage.
 Local-only proposals in workspace-auto and full-access start directly after
 live scope checks. Native Accept Edits and Auto Review also allow local workers
 preserving that profile or running strictly read-only. Other modes and remote

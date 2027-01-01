@@ -8,6 +8,7 @@ describe('sampled feature attribution', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const input = {
       operation: 'attempt.renew',
+      meshPath: 'private-user-supplied-label',
       status: 200,
       wallMs: 9.8,
       batchItems: 2,
@@ -28,6 +29,18 @@ describe('sampled feature attribution', () => {
     });
     expect(JSON.stringify(metric)).not.toMatch(/secret|private-/);
     expect(metric).not.toHaveProperty('accountId');
+    expect(metric).not.toHaveProperty('meshPath');
+  });
+
+  it('attributes fallback calls with a fixed enum and preserves unknown byte counts', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    emitFeatureUsage(
+      { operation: 'worker.connect', status: 200, wallMs: 1, meshPath: 'separate-renewal' },
+      0,
+    );
+    const metric = JSON.parse(log.mock.calls[0]![0] as string);
+    expect(metric.meshPath).toBe('separate-renewal');
+    expect(metric).not.toHaveProperty('responseBytes');
   });
 
   it('does not emit outside the sample or for unbounded operation labels', () => {

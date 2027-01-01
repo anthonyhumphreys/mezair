@@ -31,7 +31,16 @@ describe('Sync session recovery', () => {
   });
 
   it('offers sign-in again when a rejected session prevents loading device security', () => {
-    const runtime: Pick<SyncRuntimeStatus, 'sessionExpired' | 'syncEnabled' | 'meshWorker'> = {
+    const runtime: Pick<
+      SyncRuntimeStatus,
+      'auth' | 'sessionExpired' | 'syncEnabled' | 'meshWorker'
+    > = {
+      auth: {
+        state: 'signed-in',
+        accountId: 'test-account',
+        enrollmentId: 'test-device',
+        expiresAt: null,
+      },
       sessionExpired: true,
       syncEnabled: true,
       meshWorker: {
@@ -69,10 +78,15 @@ describe('Sync session recovery', () => {
 
     const pending = renderToStaticMarkup(
       <SyncConnectionSetup
-        setup={{ ...setup, recoveryCodePending: true }}
+        setup={{
+          ...setup,
+          recoveryCodePending: true,
+          status: { ...setup.status!, state: 'active', backendId: 'backend' },
+        }}
         securityCompact={false}
       />,
     );
+    expect(pending).toMatch(/<button[^>]* disabled=""[^>]*>Disconnect<\/button>/);
     expect(pending).toContain('Save your recovery code below');
     expect(pending).toContain('Device security, recovery, and new-device access');
     expect(pending).toMatch(/<button[^>]*disabled[^>]*>Sign in again<\/button>/);

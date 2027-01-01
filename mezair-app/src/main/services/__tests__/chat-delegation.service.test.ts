@@ -371,6 +371,7 @@ describe('chat-native delegation', () => {
     const session = { ...ctx, mode: 'workspace-auto' as const };
     mocks.scope.mockReturnValue(session);
     await callAgentTool(session, 'delegation_propose', proposal());
+    expect(mocks.discover).toHaveBeenCalledWith(session, 'local');
     expect(mocks.approval).not.toHaveBeenCalled();
     expect(mocks.start.mock.calls[0][0].definition.nodes[0].permissionMode).toBe('read-only');
   });
@@ -574,6 +575,7 @@ describe('chat-native delegation', () => {
     await expect(callAgentTool(ctx, 'delegation_propose', input)).rejects.toThrow(
       'Commit local changes',
     );
+    expect(mocks.discover).toHaveBeenCalledWith(ctx, 'all');
     expect(mocks.approval).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });

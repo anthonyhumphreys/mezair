@@ -89,7 +89,11 @@ import type {
 import { GROK_SDK_VERSION } from './cloud-grok.service.js';
 import { isSealedCheckpoint } from '../../../cloud/contract/handoff.js';
 import { resolveBackendPaths } from '../../../cloud/contract/discovery.js';
-import { authorizeTaskKeyDelivery, storeSourceTaskKey } from './mesh-task-delivery.js';
+import {
+  authorizeTaskKeyDelivery,
+  sourceTaskKeyStatus,
+  storeSourceTaskKey,
+} from './mesh-task-delivery.js';
 import {
   deviceTrustState,
   listDeviceIdentities,
@@ -135,9 +139,11 @@ import type {
   DevicePolicy,
   WorkerCapabilities,
   WorkerConnectResult,
+  WorkerDescribeResult,
 } from '../../../cloud/contract/workers.js';
 import type {
   ApprovalDecision,
+  ApprovalGetResult,
   ApprovalRecord,
   AttemptRenewResult,
   AttemptResultManifest,
@@ -193,6 +199,9 @@ export type { MeshWorkerStatus } from '../../shared/sync-runtime.js';
 import type { MeshWorkerStatus } from '../../shared/sync-runtime.js';
 
 interface MeshWorkerContext {
+  /** These change on sign-out and storage lock, not routine credential rotation. */
+  generation?: number;
+  storageGeneration?: number;
   backendFeatures: readonly string[];
   apiUrl: string;
   backendUrl?: string;
@@ -269,6 +278,8 @@ interface WorkerRegistration {
   inFlight: Promise<void> | null;
   policyInFlight: Promise<unknown> | null;
   replicasInFlight: Promise<void> | null;
+  queueRetryAt?: number;
+  queueRetryTimer?: ReturnType<typeof setTimeout>;
 }
 let workerRegistration: WorkerRegistration | null = null;
 let disablingWorker: Promise<void> | null = null;
@@ -303,8 +314,10 @@ function workerRegistrationScope(context: MeshWorkerContext): string {
   ]);
 }
 
-function isCurrentRegistration(registration: WorkerRegistration): boolean {
-  const context = workerContext();
+function isCurrentRegistration(
+  registration: WorkerRegistration,
+  context = workerContext(),
+): boolean {
   return (
     registration === workerRegistration &&
     context !== null &&
@@ -725,6 +738,7 @@ async function connectWorker(): Promise<WorkerRegistration | null> {
   if (!isMeshWorkerEnabled()) return null;
   const scope = workerRegistrationScope(context);
   if (workerRegistration?.scope !== scope) {
+    clearTimeout(workerRegistration?.queueRetryTimer);
     workerRegistration = {
       scope,
       policy: null,
@@ -832,58 +846,116 @@ async function refreshWorkerRegistration(
   }
 }
 
-/** Called by the runtime when sync becomes enabled / the channel goes live. */
-export function meshWorkerOnSyncReady(): void {
-  if (!isMeshWorkerEnabled()) return;
+/** Returns whether the ready pass covered the worker queue, including when opted out. */
+export function meshWorkerOnSyncReady(): Promise<boolean> {
+  if (!isMeshWorkerEnabled()) return Promise.resolve(true);
   for (const attemptId of activityAppendQueues.keys()) void flushActivityAppend(attemptId);
-  void connectWorker()
-    .then(async (registration) => {
-      if (registration === null) return;
-      void publishReplicas().catch(() => undefined);
-      await sweepClaimableJobs(registration);
-      if (!isCurrentRegistration(registration)) return;
-      // Reclaim environments whose TTL lapsed while the provisioner was offline.
-      const scope = provisionerScope();
-      if (scope !== null) await reapExpiredEnvironments(scope);
-    })
-    .catch(() => undefined);
   armHeartbeat();
+  const initial = workerContext();
+  if (initial === null) return Promise.resolve(false);
+  const { generation, storageGeneration } = initial;
+  return connectWorker()
+    .then(async (registration) => {
+      if (!registration || !queueSessionCurrent(registration, generation, storageGeneration))
+        return false;
+      void publishReplicas().catch(() => undefined);
+      const covered = await sweepClaimableJobs(registration);
+      if (!queueSessionCurrent(registration, generation, storageGeneration)) return false;
+      // Reclaim expired environments independently of the queue read.
+      const scope = provisionerScope();
+      if (scope !== null) void reapExpiredEnvironments(scope).catch(() => undefined);
+      return covered;
+    })
+    .catch(() => false);
 }
 
-/**
- * Durable catch-up for missed `job.available` frames: on connect, claim any
- * queued job already targeted at this enrollment. The socket accelerates;
- * this read is the recovery path.
- */
-async function sweepClaimableJobs(registration: WorkerRegistration): Promise<void> {
+function queueSessionCurrent(
+  registration: WorkerRegistration,
+  generation: number | undefined,
+  storageGeneration: number | undefined,
+): boolean {
+  const live = workerContext();
+  return (
+    live !== null &&
+    live.generation === generation &&
+    live.storageGeneration === storageGeneration &&
+    isCurrentRegistration(registration, live)
+  );
+}
+
+function deferQueueSweep(registration: WorkerRegistration, ctx: MeshWorkerContext): boolean {
+  clearTimeout(registration.queueRetryTimer);
+  const wait = (registration.queueRetryAt ?? 0) - performance.now();
+  if (wait <= 0) return false;
+  const { generation, storageGeneration } = ctx;
+  registration.queueRetryTimer = setTimeout(
+    () => {
+      if (queueSessionCurrent(registration, generation, storageGeneration))
+        void sweepClaimableJobs(registration, true).catch(() => undefined);
+    },
+    Math.min(2_147_483_647, Math.ceil(wait)),
+  );
+  registration.queueRetryTimer.unref?.();
+  return true;
+}
+
+/** A retry re-reads the queue. Only the coordinator can grant a claim. */
+async function sweepClaimableJobs(
+  registration: WorkerRegistration,
+  delayed = false,
+): Promise<boolean> {
   const ctx = workerContext();
-  if (ctx === null || registration.incarnation === null || !isCurrentRegistration(registration)) {
-    return;
-  }
+  if (
+    ctx === null ||
+    registration.incarnation === null ||
+    !isCurrentRegistration(registration, ctx)
+  )
+    return false;
+  if (deferQueueSweep(registration, ctx)) return true;
+  registration.queueRetryAt = undefined;
+  const current = () => queueSessionCurrent(registration, ctx.generation, ctx.storageGeneration);
+  const failed = (error: unknown) => {
+    if (!current()) return false;
+    if (!(error instanceof BackendRpcError)) return false;
+    if (!error.retryable) return true;
+    if (!error.retryAfterMs || error.retryAfterMs <= 0) return false;
+    registration.queueRetryAt = Math.max(
+      registration.queueRetryAt ?? 0,
+      performance.now() + error.retryAfterMs,
+    );
+    // Honour a delay on either ready pass. A delayed read can record a
+    // later deadline for the next event but cannot start a polling loop.
+    return !delayed && deferQueueSweep(registration, ctx);
+  };
   let result: JobListResult;
   try {
     result = await meshRpcWithContext<JobListResult>(ctx, 'job.list', {
       state: 'queued',
       limit: 20,
     });
-  } catch {
-    return;
+  } catch (error) {
+    return failed(error);
   }
+  if (!current()) return false;
+  let covered = true;
   for (const job of result.jobs) {
     if (job.targetEnrollmentId !== ctx.enrollmentId) continue;
-    if (
-      !isCurrentRegistration(registration) ||
-      activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS
-    ) {
-      return;
+    if (!current() || activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS) return false;
+    try {
+      await handleJobAvailable(job.id);
+    } catch (error) {
+      if (failed(error)) return true;
+      if (!current() || registration.queueRetryAt !== undefined) return false;
+      covered = false;
     }
-    await handleJobAvailable(job.id).catch(() => undefined);
   }
+  return covered;
 }
 
 /** Called when sync is disabled, the session is lost, or the backend changes. */
 export function meshWorkerOnSyncGone(): void {
   stopHeartbeat();
+  stopApprovalWaiters();
   workerRegistration = null;
   // enabled stays set — the worker re-arms on the next ready transition.
   writeWorkerState({ incarnation: null, lease_expires_at: null });
@@ -905,6 +977,7 @@ function armHeartbeat(): void {
 }
 
 function stopHeartbeat(): void {
+  clearTimeout(workerRegistration?.queueRetryTimer);
   if (heartbeatTimer === null) return;
   clearInterval(heartbeatTimer);
   heartbeatTimer = null;
@@ -995,21 +1068,35 @@ export async function publishReplicas(): Promise<void> {
  * active-attempt count before claiming.
  */
 export async function handleJobAvailable(jobId: string): Promise<void> {
-  if (!isMeshWorkerEnabled()) return;
-  const state = readWorkerState();
-  if (state.incarnation === null) return;
+  const registration = workerRegistration;
+  const ctx = workerContext();
+  if (!registration || !ctx || !isCurrentRegistration(registration, ctx)) return;
+  const incarnation = registration.incarnation;
+  if (incarnation === null || readWorkerState().incarnation !== incarnation) return;
   if (activeAttempts().length >= DEFAULT_MAX_CONCURRENT_JOBS) return;
+  const { generation, storageGeneration } = ctx;
 
   let claimed: JobClaimResult;
   try {
-    claimed = await meshRpc<JobClaimResult>('job.claim', { jobId });
+    claimed = await meshRpcWithContext<JobClaimResult>(ctx, 'job.claim', { jobId });
   } catch (error) {
-    // Raced out, expired, cancelled, or policy-changed — not claimable by us.
-    if (error instanceof BackendRpcError) return;
+    // A definitive refusal ends this claim. A transient failure leaves
+    // the queue uncovered for the next ready pass to check again.
+    if (error instanceof BackendRpcError && !error.retryable) return;
     throw error;
   }
   const job = claimed.job;
   const attempt = claimed.attempt;
+  // An accepted claim belongs to the original session. If that session
+  // was retired, leave reconciliation to the coordinator's attempt lease.
+  if (
+    !queueSessionCurrent(registration, generation, storageGeneration) ||
+    registration.incarnation !== incarnation ||
+    attempt.workerIncarnation !== incarnation ||
+    job.id !== jobId ||
+    attempt.jobId !== jobId
+  )
+    return;
 
   // Local attempt journal BEFORE any work starts (spec §9): a crash between
   // claim and execution is reconstructable from this row. The job's sealed
@@ -1024,7 +1111,7 @@ export async function handleJobAvailable(jobId: string): Promise<void> {
   ).run(
     attempt.id,
     job.id,
-    workerContext()?.enrollmentId ?? '',
+    ctx.enrollmentId,
     attempt.workerIncarnation,
     attempt.fence,
     job.kind,
@@ -1780,21 +1867,36 @@ export function notifyMeshWorkerAttemptEvent(attemptId: string): void {
   for (const wake of approvalWaiters.get(attemptId) ?? []) wake();
 }
 
-function waitForApprovalWake(attemptId: string, fallbackMs: number): Promise<void> {
-  return new Promise((resolve) => {
+let approvalGeneration = 0;
+
+function stopApprovalWaiters(): void {
+  approvalGeneration++;
+  for (const waiters of approvalWaiters.values()) {
+    for (const wake of waiters) wake();
+  }
+  approvalWaiters.clear();
+}
+
+// Install before the send/read so an acknowledgement or decision racing either
+// one is retained. Always unregister, including early returns and exceptions.
+function armApprovalWake(attemptId: string, fallbackMs: number) {
+  let cancel!: () => void;
+  const ready = new Promise<void>((resolve) => {
     const waiters = approvalWaiters.get(attemptId) ?? new Set<() => void>();
     let timer: ReturnType<typeof setTimeout>;
     const finish = (): void => {
+      if (!waiters.delete(finish)) return;
       clearTimeout(timer);
-      waiters.delete(finish);
       if (waiters.size === 0) approvalWaiters.delete(attemptId);
       resolve();
     };
+    cancel = finish;
     waiters.add(finish);
     approvalWaiters.set(attemptId, waiters);
     timer = setTimeout(finish, fallbackMs);
-    if (typeof timer.unref === 'function') timer.unref();
+    timer.unref?.();
   });
+  return { ready, cancel };
 }
 
 /**
@@ -1806,8 +1908,8 @@ function waitForApprovalWake(attemptId: string, fallbackMs: number): Promise<voi
  *    before the request lands and after a grant, so job state alone can
  *    never prove a grant.
  * 2. The request is only "sent" once its row exists — control frames ride a
- *    reconnecting socket, so the send retries each poll until the row
- *    appears (the backend dedupes same-digest re-requests).
+ *    reconnecting socket. Re-read before resending so a fast decision
+ *    cannot generate another pending approval.
  *
  * Reaching the TTL cap, a dead socket, or an unreachable backend all
  * resolve 'denied'. A terminal job state ends the wait early. Push only wakes
@@ -1844,59 +1946,134 @@ async function requestAndAwaitApproval(
     lastRetryReason = reason;
     appendJournal(attempt.id, event, { reason });
   };
-  while (Date.now() < deadline && !isCancelRequested(attempt.id)) {
-    if (!requestSeen) {
-      try {
-        sendControl(attempt, {
-          request: 'approval',
-          actionDigest,
-          ...(sealedDetails === undefined ? {} : { sealedDetails }),
-        });
-      } catch (error) {
-        // Socket still connecting or mid-reconnect — retried next poll.
-        journalRetry('approval-send-retry', error);
-      }
-    }
+  const generation = approvalGeneration;
+  const current = () => {
+    const active = workerContext();
+    return (
+      generation === approvalGeneration &&
+      ctx !== null &&
+      active !== null &&
+      workerRegistrationScope(active) === workerRegistrationScope(ctx)
+    );
+  };
+  const sendRequest = () => {
     try {
-      const { approvals } = await meshRpc<{ approvals: ApprovalRecord[] }>('approval.get', {
-        attemptId: attempt.id,
+      sendControl(attempt, {
+        request: 'approval',
+        actionDigest,
+        ...(sealedDetails === undefined ? {} : { sealedDetails }),
       });
-      const mine = approvals.find((row) => row.actionDigest === actionDigest);
-      if (mine !== undefined) {
-        if (!requestSeen) {
-          requestSeen = true;
-          appendJournal(attempt.id, 'approval-registered', {
-            actionDigest,
-            approvalId: mine.id,
-            expiresAt: mine.expiresAt,
-          });
-        }
-        if (mine.state !== 'pending') {
-          appendJournal(attempt.id, `approval-${mine.state}`, {
-            actionDigest,
-            approvalId: mine.id,
-          });
-          return mine.state === 'approved' ? 'approved' : 'denied';
-        }
-      }
-      const { job: current } = await meshRpc<JobGetResult>('job.get', { jobId: job.id });
-      if (current.state !== 'running' && current.state !== 'awaiting-approval') {
-        appendJournal(attempt.id, 'approval-resolved', {
-          actionDigest,
-          jobState: current.state,
-        });
-        return 'denied';
-      }
     } catch (error) {
-      // Reachability blip — keep polling inside the TTL window.
-      journalRetry('approval-poll-retry', error);
+      journalRetry('approval-send-retry', error);
     }
+  };
+  let first = true;
+  while (Date.now() < deadline && current() && !isCancelRequested(attempt.id)) {
     const fallbackMs =
       pollMs ??
       APPROVAL_RECHECK_MIN_MS +
         Math.floor(Math.random() * (APPROVAL_RECHECK_MAX_MS - APPROVAL_RECHECK_MIN_MS + 1));
-    await waitForApprovalWake(attempt.id, Math.min(fallbackMs, Math.max(1, deadline - Date.now())));
+    const wake = armApprovalWake(
+      attempt.id,
+      Math.min(fallbackMs, Math.max(1, deadline - Date.now())),
+    );
+    try {
+      const justSent = first;
+      first = false;
+      if (justSent) sendRequest();
+      try {
+        const result = await meshRpc<ApprovalGetResult>('approval.get', { attemptId: attempt.id });
+        if (!current() || isCancelRequested(attempt.id)) return 'denied';
+        if (Date.now() >= deadline) break;
+        const mine = result.approvals.find(
+          (row) =>
+            row.attemptId === attempt.id &&
+            row.generation === attempt.fence &&
+            row.jobId === job.id &&
+            row.actionDigest === actionDigest &&
+            (sealedDetails === undefined ||
+              (row.sealedDetails !== undefined &&
+                canonicalJson(row.sealedDetails) === canonicalJson(sealedDetails))),
+        );
+        if (mine !== undefined) {
+          if (!requestSeen) {
+            requestSeen = true;
+            appendJournal(attempt.id, 'approval-registered', {
+              actionDigest,
+              approvalId: mine.id,
+              expiresAt: mine.expiresAt,
+            });
+          }
+          if (mine.state !== 'pending') {
+            if (mine.state === 'approved') {
+              // Older coordinators return only the decision. The newest attempt
+              // in a fresh job read is ordered by fence and must still be ours.
+              let active = result.activeAttempt;
+              let state = result.jobState;
+              let workerLease = result.workerLeaseExpiresAt;
+              if (active === undefined) {
+                // The attempt may outlive the worker. Neither read renews a lease.
+                const [latest, worker] = await Promise.all([
+                  meshRpc<JobGetResult>('job.get', { jobId: job.id }),
+                  meshRpc<WorkerDescribeResult>('worker.describe', {}),
+                ]);
+                active = latest.attempts?.at(-1) ?? null;
+                state = latest.job.id === job.id ? latest.job.state : undefined;
+                if (
+                  worker.available === true &&
+                  worker.enrollmentId === ctx?.enrollmentId &&
+                  worker.workerIncarnation === attempt.workerIncarnation &&
+                  worker.policy?.worker?.allowJobs === true
+                )
+                  workerLease = worker.leaseExpiresAt ?? undefined;
+                else workerLease = undefined;
+              }
+              if (!current() || isCancelRequested(attempt.id)) return 'denied';
+              if (Date.now() >= deadline) break;
+              if (
+                state !== 'running' ||
+                !active ||
+                active.id !== attempt.id ||
+                active.jobId !== job.id ||
+                active.fence !== attempt.fence ||
+                active.workerIncarnation !== attempt.workerIncarnation ||
+                !['claimed', 'preparing', 'running'].includes(active.state) ||
+                !workerLease ||
+                !(Date.parse(workerLease) > Date.now()) ||
+                !(Date.parse(active.leaseExpiresAt) > Date.now())
+              ) {
+                if (current())
+                  appendJournal(attempt.id, 'approval-no-longer-active', { approvalId: mine.id });
+                return 'denied';
+              }
+            }
+            appendJournal(attempt.id, `approval-${mine.state}`, {
+              actionDigest,
+              approvalId: mine.id,
+            });
+            return mine.state === 'approved' ? 'approved' : 'denied';
+          }
+        }
+        const jobState =
+          result.jobState ?? (await meshRpc<JobGetResult>('job.get', { jobId: job.id })).job.state;
+        if (!current() || isCancelRequested(attempt.id)) return 'denied';
+        if (Date.now() >= deadline) break;
+        if (jobState !== 'running' && jobState !== 'awaiting-approval') {
+          appendJournal(attempt.id, 'approval-resolved', { actionDigest, jobState });
+          return 'denied';
+        }
+        if (!requestSeen && !justSent) sendRequest();
+      } catch (error) {
+        if (!current()) return 'denied';
+        if (error instanceof BackendRpcError && error.code === 'forbidden') return 'denied';
+        journalRetry('approval-poll-retry', error);
+      }
+      await wake.ready;
+    } finally {
+      wake.cancel();
+    }
   }
+  if (!current()) return 'denied';
   appendJournal(attempt.id, 'approval-expired', { actionDigest });
   return 'denied';
 }
@@ -3735,13 +3912,10 @@ export async function reconcileMeshAttemptsOnBoot(): Promise<void> {
 }
 
 export function resetMeshWorkerForTests(): void {
+  stopHeartbeat();
   workerRegistration = null;
   disablingWorker = null;
-  for (const waiters of approvalWaiters.values()) {
-    for (const wake of waiters) wake();
-  }
-  approvalWaiters.clear();
-  stopHeartbeat();
+  stopApprovalWaiters();
   contextProvider = null;
   activitySequences.clear();
   clearActivityAppendQueues();
@@ -3800,11 +3974,24 @@ async function deliverTaskKeys(
   ctx: MeshWorkerContext,
   submitted?: JobCreateParams,
 ): Promise<void> {
-  const current = workerContext();
-  if (!current || workerRegistrationScope(current) !== workerRegistrationScope(ctx)) return;
   const delivery = authorizeTaskKeyDelivery(scope, ctx.enrollmentId, job, submitted);
-  if (!delivery || !['queued', 'running', 'awaiting-approval'].includes(job.state)) return;
-  const { recipients, taskKey } = delivery;
+  if (!delivery) {
+    // A task-only vault lock during create need not change the Sync session.
+    if (submitted) assertSubmissionKey(ctx, submitted);
+    return;
+  }
+  if (!['queued', 'running', 'awaiting-approval'].includes(job.state)) return;
+  // Once bound locally, a later observation can retry wrapping or sending
+  // without replaying job.create.
+  await sendTaskKeyWraps(scope, job, ctx, delivery).catch(() => undefined);
+}
+
+async function sendTaskKeyWraps(
+  scope: SyncScope,
+  job: JobSummary,
+  ctx: MeshWorkerContext,
+  { recipients, taskKey }: { recipients: Set<string>; taskKey: Buffer },
+): Promise<void> {
   const pubs = new Map(listDeviceIdentities(scope).map((d) => [d.enrollmentId, d.pub]));
   const wraps: TaskKeyWrapPayload[] = [];
   for (const enrollmentId of recipients) {
@@ -3992,6 +4179,24 @@ export function assertJobCompatibility(
   }
 }
 
+function assertSubmissionKey(ctx: MeshWorkerContext, params: JobCreateParams): void {
+  if (params.sealedInputs === undefined) return;
+  const status = ctx.scope && sourceTaskKeyStatus(ctx.scope, ctx.enrollmentId, params);
+  if (status === 'ready') return;
+  if (status === 'mismatch')
+    throw new BackendRpcError({
+      code: 'forbidden',
+      retryable: false,
+      details: { reason: 'job-source-changed' },
+      message: 'This job no longer matches the original device or its saved key.',
+    });
+  throw new BackendRpcError({
+    code: 'unavailable',
+    retryable: true,
+    message: 'Unlock credential storage to resume this job.',
+  });
+}
+
 /** Sends a prepared `job.create` and delivers TCK wraps. */
 export async function submitPreparedJob(
   params: JobCreateParams,
@@ -4011,6 +4216,7 @@ export async function submitPreparedJob(
   assertJobCompatibility(params);
   const ctx = validatedContext ?? workerContext();
   if (!ctx) throw new Error('Mesh worker has no active sync session.');
+  assertSubmissionKey(ctx, params);
   let result: { job: JobSummary };
   try {
     result = await meshRpcWithContext<{ job: JobSummary }>(ctx, 'job.create', params);
@@ -4027,7 +4233,22 @@ export async function submitPreparedJob(
     throw error;
   }
   if (ctx.scope !== undefined) {
-    await deliverTaskKeys(ctx.scope, result.job, ctx, params).catch(() => undefined);
+    // Observation cannot bind a request to its job for the first time.
+    // Keep the exact submission pending if the vault or session changed.
+    const current = workerContext();
+    if (
+      !current ||
+      current.generation !== ctx.generation ||
+      current.storageGeneration !== ctx.storageGeneration ||
+      workerRegistrationScope(current) !== workerRegistrationScope(ctx)
+    )
+      throw new BackendRpcError({
+        code: 'unavailable',
+        retryable: true,
+        message: 'Waiting for Sync to reconnect to confirm this job.',
+      });
+    // A routine token refresh keeps the same session and needs no replay.
+    await deliverTaskKeys(ctx.scope, result.job, current, params);
   }
   return result.job;
 }

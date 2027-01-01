@@ -150,7 +150,9 @@ adding fields or forwarding logs to a third party.
 
 The `feature.usage` metric samples 1% of completed, recognised operations. Its fields are
 `operation`, HTTP `status`, `sampleRate`, `wallMs`, and optional `requestBytes`, `responseBytes`
-and `batchItems`. Labels come from the fixed protocol inventory or machine broker routes.
+and `batchItems`. The optional `meshPath` distinguishes `status` and `full` reads,
+`combined-renewal`, `separate-renewal` and `session-fallback`. Labels come from
+the fixed protocol inventory or machine broker routes.
 Account IDs, device IDs, hostnames, request IDs, credentials and content are excluded. Emission
 does not write a Durable Object counter or create a timer. Keep the sample rate in the query;
 the metric is a usage estimate, not an exact request ledger.

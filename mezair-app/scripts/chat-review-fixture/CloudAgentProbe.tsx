@@ -32,7 +32,8 @@ window.mezair = {
       auth: { accountId: 'owner', enrollmentId: 'me', state: 'signed-in' },
     }),
     listRemoteChats: async () => [],
-    listDevices: async () =>
+    onMeshViewsChanged: () => () => {},
+    meshDeviceRoster: async () =>
       ['mine', 'unverified', 'expiring'].map((id) => ({
         displayName: 'Worker ' + id,
         enrollmentClass: 'ephemeral',

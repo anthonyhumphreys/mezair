@@ -5,6 +5,7 @@ import { RepoIndexProvider } from '../../src/renderer/contexts/RepoIndexContext'
 import { sharedPollingCache } from '../../src/renderer/utils/shared-polling-cache';
 import { ChatView } from '../../src/renderer/components/chat/ChatView';
 import type { ChatEntry } from '../../src/renderer/contexts/ChatContext';
+import type { MeshViewChange } from '../../src/shared/sync-runtime';
 import type { MezairAPI } from '../../src/shared/ipc-api';
 import type { AgentProvider, ReasoningEffort } from '../../src/shared/types';
 import '../../src/renderer/styles/global.css';
@@ -61,12 +62,19 @@ let state: Record<string, unknown>;
 let workspaceId = 'ws';
 let switchWorkspace: (id: string) => void;
 const historyRequests: Array<(titles: string[]) => void> = [];
+const meshListeners = new Set<(change: MeshViewChange) => void>();
+const handoffChanged = () =>
+  meshListeners.forEach((listener) => listener({ areas: ['handoffs'], live: true }));
 const noop = () => undefined;
 const api = (parts: string[] = []): unknown =>
   new Proxy(noop, {
     get: (_target, key) => api([...parts, String(key)]),
     apply: (_target, _receiver, args) => {
       const method = parts.at(-1)!;
+      if (method === 'onMeshViewsChanged') {
+        meshListeners.add(args[0]);
+        return () => meshListeners.delete(args[0]);
+      }
       if (method.startsWith('on')) return noop;
       if (parts.join('.') === 'agentRuns.list')
         return new Promise((resolve) => {
@@ -164,7 +172,7 @@ const api = (parts: string[] = []): unknown =>
           finishMove = () => resolve({ ok: true });
         });
       }
-      if (parts.join('.') === 'syncRuntime.listDevices')
+      if (parts.join('.') === 'syncRuntime.meshDeviceRoster')
         return Promise.resolve([
           { enrollmentId: 'worker', displayName: 'Studio', trustState: 'trusted' },
           { enrollmentId: 'enr_123456', displayName: duplicateName, trustState: 'trusted' },
@@ -472,17 +480,17 @@ Object.assign(window, {
     confirm.click();
     await until(() => finishMove);
     handoffPhase = 'source-quiescing';
-    document.dispatchEvent(new Event('visibilitychange'));
+    handoffChanged();
     await until(() => document.body.innerText.includes('Pausing session'));
     handoffPhase = 'unavailable';
-    document.dispatchEvent(new Event('visibilitychange'));
+    handoffChanged();
     await until(() => document.body.innerText.includes('Waiting for handoff status'));
     const route = document.querySelector<HTMLElement>('span[title="' + destination + '"]');
     check(!!route && fits(route), 'Keep the submitted destination while the move is pending');
     finishMove!();
     await until(() => document.body.innerText.includes('Session location unavailable'));
     handoffPhase = undefined;
-    document.dispatchEvent(new Event('visibilitychange'));
+    handoffChanged();
     await until(() => button('Move session'));
     await openThread('resolving');
     await frame();
@@ -1024,7 +1032,7 @@ Object.assign(window, {
       'A reopened remote thread without Sync must keep drafts editable and block local sends',
     );
     reconnected = true;
-    await sharedPollingCache.refresh('chat-run-target:sync-scope');
+    await sharedPollingCache.refresh('chat-run-target:sync-scope:0');
     await until(() => document.body.innerText.includes('Remote answer.'));
     const remote = [
       ...document.querySelectorAll<HTMLElement>('section[aria-label="Chat turn"]'),

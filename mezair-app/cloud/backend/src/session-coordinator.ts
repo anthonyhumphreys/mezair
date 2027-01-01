@@ -39,6 +39,7 @@ import {
   type SyncAccountStats,
 } from '../../contract/auth';
 import {
+  ACTIVE_DEVICE_BATCH_LIMIT,
   generateDeviceToken,
   parseDeviceBearer,
   parseVerifiedAuth,
@@ -169,15 +170,20 @@ interface SessionRow {
   identity_pub: string | null;
   identity_bound_at: number | null;
   trust_source:
-    | 'first-device'
-    | 'manual-approval'
-    | 'pairing'
-    | 'recovery'
-    | 'automatic-auth'
-    | null;
+    'first-device' | 'manual-approval' | 'pairing' | 'recovery' | 'automatic-auth' | null;
   trust_generation: number | null;
   [key: string]: string | number | null;
 }
+
+type ActiveDeviceRow = Pick<
+  SessionRow,
+  | 'enrollment_id'
+  | 'account_id'
+  | 'revoked_at'
+  | 'trust_state'
+  | 'enrollment_class'
+  | 'enrollment_expires_at'
+>;
 
 interface CodeRow {
   code_hash: string;
@@ -658,7 +664,9 @@ export class SessionCoordinator extends DurableObject<Env> {
     return { auth, row };
   }
 
-  private trustState(row: SessionRow): 'pending' | 'trusted' | 'revoked' {
+  private trustState(
+    row: Pick<SessionRow, 'revoked_at' | 'trust_state'>,
+  ): 'pending' | 'trusted' | 'revoked' {
     if (row.revoked_at !== null || row.trust_state === 'revoked') return 'revoked';
     return row.trust_state === 'trusted' ? 'trusted' : 'pending';
   }
@@ -890,6 +898,8 @@ export class SessionCoordinator extends DurableObject<Env> {
         // stub.fetch — index.ts routes no public traffic here.
         case 'POST /internal/device-list-for-account':
           return await this.handleDeviceListForAccount(request);
+        case 'POST /internal/active-devices-for-account':
+          return await this.handleActiveDevicesForAccount(request);
         case 'POST /internal/device-active-for-account':
           return await this.handleDeviceActiveForAccount(request);
         case 'POST /internal/device-rename-for-account':
@@ -973,6 +983,17 @@ export class SessionCoordinator extends DurableObject<Env> {
     } catch {
       return rpcErrorResponse(undefined, 'unavailable');
     }
+  }
+
+  /** Only successful roster mutations need a hint. Authentication and token rotation stay quiet. */
+  private notifyRosterChanged(accountId: string): void {
+    const stub = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(accountId));
+    this.ctx.waitUntil(
+      stub.fetch('https://internal.mezair/internal/roster-changed', { method: 'POST' }).then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
   }
 
   /** The account object's epoch + OPS-01 stats (creating it lazily). */
@@ -1248,6 +1269,7 @@ export class SessionCoordinator extends DurableObject<Env> {
     }
     try {
       const epoch = await this.datasetEpoch(accountId);
+      this.notifyRosterChanged(accountId);
       return this.toDeviceSession(row, { accessToken, refreshToken, accessExpiresAt }, epoch);
     } catch (error) {
       // Token issuance is intentionally not replayable. If the account epoch
@@ -1573,11 +1595,17 @@ export class SessionCoordinator extends DurableObject<Env> {
     }
     const params = body as unknown as SessionRefreshParams;
     const row = this.sessionByEnrollment(params.enrollmentId);
-    if (row === null || row.revoked_at !== null || enrollmentExpired(row, Date.now())) {
-      return authError('invalid-proof');
-    }
+    if (row === null) return authError('invalid-proof');
     const now = Date.now();
     const presentedHash = await sha256Hex(params.refreshToken);
+    if (row.revoked_at !== null || enrollmentExpired(row, now)) {
+      // Keep the legacy denial code. Only the current credential holder can
+      // distinguish expiry from revocation, which invalidates recovery codes.
+      if (row.refresh_token_hash !== presentedHash) return authError('invalid-proof');
+      return authError('invalid-proof', {
+        reason: row.revoked_at !== null ? 'enrollment-revoked' : 'session-expired',
+      });
+    }
 
     if (
       row.prev_refresh_token_hash === presentedHash &&
@@ -1603,6 +1631,7 @@ export class SessionCoordinator extends DurableObject<Env> {
           row.enrollment_id,
         );
         this.invalidateRecoveryOnTrustedRevoke(row.account_id, row);
+        this.notifyRosterChanged(row.account_id);
         return authError('refresh-reuse-detected');
       }
       return authError('invalid-proof');
@@ -1944,6 +1973,26 @@ export class SessionCoordinator extends DurableObject<Env> {
     }
     const row = await this.liveAccessSession(body['accessToken']);
     if (row === null) return authError('unauthenticated');
+    // Check only the live session's account, within this validation. An absent,
+    // unrecognized or denied result keeps the existing per-write limit check.
+    const renewal = body['renewal'];
+    let checkedRenewal: string | undefined;
+    if (
+      this.env.MEZAIR_MESH_INLINE_RENEWALS !== 'false' &&
+      hostedEnforcementEnabled(this.env) &&
+      (renewal === 'worker.connect' || renewal === 'device.advertise')
+    ) {
+      const status = this.hostedDeviceLimitStatus(row.account_id, Date.now());
+      if (
+        !status.overLimit &&
+        Number.isSafeInteger(status.limit) &&
+        status.limit > 0 &&
+        Number.isSafeInteger(status.activeCount) &&
+        status.activeCount >= 0 &&
+        status.activeCount <= status.limit
+      )
+        checkedRenewal = renewal;
+    }
     // enrollmentClass + environmentId ride along so the worker can forward
     // them to the account object — ephemeral environments carry a
     // restricted op set and a bound environment record.
@@ -1954,6 +2003,7 @@ export class SessionCoordinator extends DurableObject<Env> {
         enrollmentClass: row.enrollment_class ?? 'device',
         proofMethod: row.proof_method ?? 'enrollment-code',
         trustState: this.trustState(row),
+        ...(checkedRenewal ? { checkedRenewal } : {}),
         ...(typeof row.environment_id === 'string' ? { environmentId: row.environment_id } : {}),
       },
       { status: 200 },
@@ -2796,6 +2846,7 @@ export class SessionCoordinator extends DurableObject<Env> {
         caller.auth.enrollmentId,
       );
     }
+    this.notifyRosterChanged(caller.auth.accountId);
     this.securityAudit(caller.auth.accountId, 'configure', 'accepted', caller.row, {
       policy,
       recoveryRevision: nextRecoveryRevision,
@@ -2847,6 +2898,7 @@ export class SessionCoordinator extends DurableObject<Env> {
     if (updated.length === 0) {
       return rpcErrorResponse(undefined, 'forbidden', { reason: 'revoked-enrollment' });
     }
+    this.notifyRosterChanged(caller.auth.accountId);
     this.securityAudit(caller.auth.accountId, 'recover', 'accepted', caller.row, {
       recoveryRevision: security.recovery_revision,
     });
@@ -2911,6 +2963,7 @@ export class SessionCoordinator extends DurableObject<Env> {
     if (changed.length !== 1) {
       return rpcErrorResponse(undefined, 'conflict', { reason: 'enrollment-state-changed' });
     }
+    this.notifyRosterChanged(caller.auth.accountId);
     this.securityAudit(caller.auth.accountId, 'approve', 'accepted', caller.row, {
       targetEnrollmentId: target.enrollment_id,
       source: body['source'],
@@ -3209,15 +3262,49 @@ export class SessionCoordinator extends DurableObject<Env> {
       return authError('malformed-request');
     }
     const row = this.sessionByEnrollment(body['enrollmentId']);
-    const now = Date.now();
-    const active =
-      row !== null &&
-      row.account_id === body['accountId'] &&
-      row.revoked_at === null &&
+    return Response.json({
+      active: row !== null && this.activeDevice(row, body['accountId'], Date.now()),
+    });
+  }
+
+  private activeDevice(row: ActiveDeviceRow, accountId: string, now: number): boolean {
+    return (
+      row.account_id === accountId &&
       this.trustState(row) === 'trusted' &&
       (row.enrollment_class === null || row.enrollment_class === 'device') &&
-      (row.enrollment_expires_at === null || row.enrollment_expires_at > now);
-    return Response.json({ active }, { status: 200 });
+      (row.enrollment_expires_at === null || row.enrollment_expires_at > now)
+    );
+  }
+
+  /** A single live snapshot for discovery. Tickets and writes still recheck trust individually. */
+  private async handleActiveDevicesForAccount(request: Request): Promise<Response> {
+    const body = await readJson(request);
+    if (!isRecord(body)) return authError('malformed-request');
+    const accountId = body['accountId'];
+    const ids = body['enrollmentIds'];
+    if (
+      typeof accountId !== 'string' ||
+      !accountId ||
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.length > ACTIVE_DEVICE_BATCH_LIMIT ||
+      !ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)
+    )
+      return authError('malformed-request');
+    const now = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec<ActiveDeviceRow>(
+        `SELECT enrollment_id, account_id, revoked_at, trust_state, enrollment_class, enrollment_expires_at
+       FROM device_sessions WHERE account_id = ? AND enrollment_id IN (${ids.map(() => '?').join(',')})`,
+        accountId,
+        ...ids,
+      )
+      .toArray();
+    return Response.json({
+      active: rows
+        .filter((row) => this.activeDevice(row, accountId, now))
+        .map((row) => row.enrollment_id),
+    });
   }
 
   /**
@@ -3238,6 +3325,7 @@ export class SessionCoordinator extends DurableObject<Env> {
       displayName.length === 0 ? null : displayName,
       row.enrollment_id,
     );
+    if (row.display_name !== (displayName || null)) this.notifyRosterChanged(accountId);
     const result: DeviceRenameResult = { renamed: true, enrollmentId: row.enrollment_id };
     return Response.json(result, { status: 200 });
   }

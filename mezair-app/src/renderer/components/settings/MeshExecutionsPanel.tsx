@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { pollWhileVisible } from '../../utils/visible-polling';
+import { handoffLabel } from '../chat/SessionHandoff';
+import { preserveApprovalDecisions, useApprovalDeadlines } from '../../hooks/useApprovalDeadlines';
+import {
+  MESH_CONSISTENCY_MS,
+  watchMeshView,
+  type MeshViewWatch,
+} from '../../utils/mesh-view-refresh';
 import type { ReactNode } from 'react';
 import {
   CheckCircle2,
@@ -12,11 +18,10 @@ import {
   Square,
   XCircle,
 } from 'lucide-react';
-import { isSealedCheckpoint } from '../../../shared/sync-runtime';
 import type {
   ApprovalRecord,
   ExecutionAttempt,
-  HandoffRecord,
+  MeshHandoffPage,
   JobState,
   JobSummary,
   SyncAttemptActivity,
@@ -85,15 +90,28 @@ const JOB_LIST_LIMIT = 100;
 
 export function MeshExecutionsPanel({
   localWorkerIncarnation,
+  devices,
 }: {
+  devices: SyncDevice[];
   localWorkerIncarnation: string | null;
 }): ReactNode {
   const [jobs, setJobs] = useState<JobSummary[] | null>(null);
-  const [handoffs, setHandoffs] = useState<HandoffRecord[]>([]);
-  const [devices, setDevices] = useState<SyncDevice[]>([]);
+  const [page, setPage] = useState<MeshHandoffPage>({ handoffs: [] });
+  const [cursors, setCursors] = useState<number[]>([]);
+  const before = cursors.at(-1);
+  const { handoffs } = page;
+  const jobWatch = useRef<MeshViewWatch | null>(null);
+  const forceHistoryRead = useRef(false);
+  const historyWatch = useRef<MeshViewWatch | null>(null);
+  const expanded = useRef<string | null>(null);
+  const detailRequest = useRef(0);
+  const detailState = useRef<JobState | null>(null);
+  const [jobError, setJobError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [attemptsByJob, setAttemptsByJob] = useState<Record<string, ExecutionAttempt[]>>({});
-  const [approvalsByJob, setApprovalsByJob] = useState<Record<string, ApprovalRecord[]>>({});
+  const [approvalRows, setApprovalRows] = useState<ApprovalRecord[]>([]);
+  const approvals = useApprovalDeadlines(approvalRows);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
@@ -111,58 +129,112 @@ export function MeshExecutionsPanel({
     [devices],
   );
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const expand = useCallback((id: string | null) => {
+    detailRequest.current++;
+    expanded.current = id;
+    detailState.current = null;
+    setExpandedJobId(id);
+    setAttemptsByJob({});
+    setApprovalRows([]);
+    setObservingAttemptId(null);
+    setActivity([]);
     setError(null);
+  }, []);
+
+  const readDetail = useCallback(async (id: string) => {
+    const request = ++detailRequest.current;
     try {
-      const [jobsNext, handoffsNext, devicesNext] = await Promise.all([
-        window.mezair.syncRuntime.listMeshJobs(),
-        window.mezair.syncRuntime.listMeshHandoffs(),
-        window.mezair.syncRuntime.listDevices(),
-      ]);
-      setJobs(jobsNext);
-      setHandoffs(handoffsNext);
-      setDevices(devicesNext);
-      setRefreshedAt(new Date().toLocaleTimeString());
-      if (expandedJobId !== null) {
-        try {
-          const [detail, approvals] = await Promise.all([
-            window.mezair.syncRuntime.getMeshJob(expandedJobId),
-            window.mezair.syncRuntime.getMeshApprovals(expandedJobId),
-          ]);
-          setAttemptsByJob((prev) => ({ ...prev, [expandedJobId]: detail.attempts }));
-          setApprovalsByJob((prev) => ({ ...prev, [expandedJobId]: approvals }));
-        } catch {
-          // The expanded job may have been deleted server-side — collapse it
-          // rather than erroring every poll on a row that no longer exists.
-          setExpandedJobId(null);
-        }
-      }
+      const detail = await window.mezair.syncRuntime.getMeshJobDetail(id);
+      if (request !== detailRequest.current) return;
+      detailState.current = detail.job.state;
+      setAttemptsByJob({ [id]: detail.attempts });
+      setApprovalRows((rows) => preserveApprovalDecisions(rows, detail.approvals));
+      setError(null);
     } catch (err) {
-      setError(toErrorMessage(err));
+      if (request === detailRequest.current) setError(toErrorMessage(err));
     }
-  }, [expandedJobId]);
+  }, []);
 
   useEffect(() => {
-    return pollWhileVisible(refresh, 15_000);
-  }, [refresh]);
+    const watch = watchMeshView({
+      area: 'jobs',
+      read: () => window.mezair.syncRuntime.listMeshJobs(),
+      accept: (next) => {
+        setJobs(next);
+        setJobError(null);
+        setRefreshedAt(new Date().toLocaleTimeString());
+        const id = expanded.current;
+        if (!id) return;
+        const row = next.find((job) => job.id === id);
+        if (!row) expand(null);
+        else if (!JOB_TERMINAL.has(row.state) || detailState.current !== row.state)
+          void readDetail(id);
+      },
+      reset: () => {
+        setJobs(null);
+        setRefreshedAt(null);
+        setJobError(null);
+        expand(null);
+      },
+      fail: (err) => setJobError(toErrorMessage(err)),
+      interval: (rows, live) =>
+        live && rows.every((job) => JOB_TERMINAL.has(job.state)) ? 2 * MESH_CONSISTENCY_MS : 15_000,
+    });
+    jobWatch.current = watch;
+    return () => {
+      detailRequest.current++;
+      jobWatch.current = null;
+      watch.dispose();
+    };
+  }, [expand, readDetail]);
 
-  const handleExpand = async (jobId: string): Promise<void> => {
-    if (expandedJobId === jobId) {
-      setExpandedJobId(null);
-      return;
-    }
-    setExpandedJobId(jobId);
+  useEffect(() => {
+    const watch = watchMeshView({
+      area: 'handoffs',
+      read: () => {
+        const fresh = forceHistoryRead.current;
+        forceHistoryRead.current = false;
+        return window.mezair.syncRuntime.listMeshHandoffs(before, fresh);
+      },
+      accept: (next) => {
+        setPage(next);
+        setHistoryError(null);
+      },
+      reset: () => {
+        setCursors([]);
+        setPage({ handoffs: [] });
+        setHistoryError(null);
+      },
+      fail: (err) => setHistoryError(toErrorMessage(err)),
+      interval: (next, live) =>
+        next.handoffs.every(
+          (row) =>
+            row.activationOutcome || ['completed', 'failed', 'cancelled'].includes(row.state),
+        )
+          ? 2 * MESH_CONSISTENCY_MS
+          : live
+            ? 30_000
+            : 15_000,
+    });
+    historyWatch.current = watch;
+    return () => {
+      historyWatch.current = null;
+      watch.dispose();
+    };
+  }, [before]);
+
+  const refresh = () => {
     setError(null);
-    try {
-      const [detail, approvals] = await Promise.all([
-        window.mezair.syncRuntime.getMeshJob(jobId),
-        window.mezair.syncRuntime.getMeshApprovals(jobId),
-      ]);
-      setAttemptsByJob((prev) => ({ ...prev, [jobId]: detail.attempts }));
-      setApprovalsByJob((prev) => ({ ...prev, [jobId]: approvals }));
-    } catch (err) {
-      setError(toErrorMessage(err));
-    }
+    detailState.current = null;
+    void jobWatch.current?.refresh();
+    forceHistoryRead.current = true;
+    void historyWatch.current?.refresh();
+  };
+
+  const handleExpand = (jobId: string) => {
+    const id = expandedJobId === jobId ? null : jobId;
+    expand(id);
+    if (id) void readDetail(id);
   };
 
   const handleCancel = async (jobId: string): Promise<void> => {
@@ -170,7 +242,7 @@ export function MeshExecutionsPanel({
     setError(null);
     try {
       await window.mezair.syncRuntime.cancelMeshJob(jobId);
-      await refresh();
+      await jobWatch.current?.refresh();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -178,22 +250,26 @@ export function MeshExecutionsPanel({
     }
   };
 
-  const handleDecide = async (
-    jobId: string,
-    approvalId: string,
-    decision: 'approved' | 'denied',
-  ) => {
+  const handleDecide = async (approvalId: string, decision: 'approved' | 'denied') => {
     setBusyKey(`approval:${approvalId}`);
     setError(null);
     try {
-      await window.mezair.syncRuntime.decideMeshApproval(approvalId, decision);
-      const [detail, approvals] = await Promise.all([
-        window.mezair.syncRuntime.getMeshJob(jobId),
-        window.mezair.syncRuntime.getMeshApprovals(jobId),
-      ]);
-      setAttemptsByJob((prev) => ({ ...prev, [jobId]: detail.attempts }));
-      setApprovalsByJob((prev) => ({ ...prev, [jobId]: approvals }));
-      await refresh();
+      const watch = jobWatch.current;
+      const { approval } = await window.mezair.syncRuntime.decideMeshApproval(approvalId, decision);
+      if (watch !== jobWatch.current) return;
+      if (approval.id === approvalId && approval.jobId === expanded.current) {
+        // A detail read started before the acknowledgement must not reopen
+        // the controls. Keep any locally decrypted action text on this row.
+        detailRequest.current++;
+        setApprovalRows((rows) =>
+          rows.map((row) =>
+            row.id === approvalId && row.state === 'pending'
+              ? { ...row, state: approval.state }
+              : row,
+          ),
+        );
+      }
+      watch?.afterDecision();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -392,9 +468,9 @@ export function MeshExecutionsPanel({
                       </ul>
                     )}
 
-                    {(approvalsByJob[job.id] ?? []).length > 0 && (
+                    {approvals.length > 0 && (
                       <ul className="space-y-1.5">
-                        {(approvalsByJob[job.id] ?? []).map((approval) => (
+                        {approvals.map((approval) => (
                           <li
                             key={approval.id}
                             className="flex items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-1.5"
@@ -425,9 +501,7 @@ export function MeshExecutionsPanel({
                                 <span className="flex shrink-0 gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      void handleDecide(job.id, approval.id, 'approved')
-                                    }
+                                    onClick={() => void handleDecide(approval.id, 'approved')}
                                     disabled={busyKey === `approval:${approval.id}`}
                                     className="flex items-center gap-1 rounded-md bg-success/15 px-2 py-1 text-xs font-medium text-success transition-colors hover:bg-success/25 disabled:opacity-50"
                                   >
@@ -435,7 +509,7 @@ export function MeshExecutionsPanel({
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => void handleDecide(job.id, approval.id, 'denied')}
+                                    onClick={() => void handleDecide(approval.id, 'denied')}
                                     disabled={busyKey === `approval:${approval.id}`}
                                     className="flex items-center gap-1 rounded-md bg-error/15 px-2 py-1 text-xs font-medium text-error transition-colors hover:bg-error/25 disabled:opacity-50"
                                   >
@@ -484,7 +558,7 @@ export function MeshExecutionsPanel({
         </>
       )}
 
-      {handoffs.length > 0 && (
+      {(handoffs.length > 0 || before !== undefined || page.before !== undefined) && (
         <div className="space-y-1.5">
           <p className="text-xs font-medium uppercase tracking-wide text-text-tertiary">
             Session handoffs
@@ -497,16 +571,18 @@ export function MeshExecutionsPanel({
                     {deviceName(handoff.sourceEnrollmentId)} →{' '}
                     {deviceName(handoff.targetEnrollmentId)}
                   </p>
-                  <span className="shrink-0 text-xs text-text-tertiary">{handoff.state}</span>
+                  <span className="shrink-0 text-xs text-text-tertiary">
+                    {handoffLabel(handoff.state, handoff.activationOutcome)}
+                  </span>
                 </div>
                 <p className="mt-0.5 text-xs text-text-tertiary">
                   session {handoff.sessionId.slice(0, 8)}… · generation{' '}
                   {handoff.targetGeneration ?? handoff.sourceGeneration}
-                  {handoff.checkpoint !== null &&
-                    (isSealedCheckpoint(handoff.checkpoint)
+                  {handoff.checkpointInfo !== null &&
+                    (handoff.checkpointInfo.sealed
                       ? ' · resumes via sealed checkpoint — no live process migrates'
-                      : ` · resumes via ${handoff.checkpoint.provider} ${
-                          (handoff.checkpoint.messages?.length ?? 0) > 0
+                      : ` · resumes via ${handoff.checkpointInfo.provider} ${
+                          handoff.checkpointInfo.hasMessages
                             ? 'checkpoint import'
                             : 'summary continuation'
                         } — no live process migrates`)}
@@ -519,12 +595,39 @@ export function MeshExecutionsPanel({
               </li>
             ))}
           </ul>
+          <div className="flex justify-between gap-2 text-xs text-text-secondary">
+            {before !== undefined && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPage({ handoffs: [] });
+                  setCursors((values) => values.slice(0, -1));
+                }}
+              >
+                Newer handoffs
+              </button>
+            )}
+            {page.before !== undefined && (
+              <button
+                type="button"
+                className="ml-auto"
+                onClick={() => {
+                  const cursor = page.before;
+                  if (cursor === undefined) return;
+                  setPage({ handoffs: [] });
+                  setCursors((values) => [...values, cursor]);
+                }}
+              >
+                Older handoffs
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {error !== null && (
+      {(error ?? jobError ?? historyError) !== null && (
         <p role="alert" className="text-xs text-error">
-          {error}
+          {error ?? jobError ?? historyError}
         </p>
       )}
     </div>

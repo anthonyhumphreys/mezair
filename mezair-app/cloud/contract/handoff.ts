@@ -154,6 +154,35 @@ export interface HandoffRecord {
   updatedAt: string;
 }
 
+/** The history page never needs checkpoint contents or resume credentials. */
+export const HANDOFF_PAGE_SIZE = 50;
+export interface HandoffListParams {
+  ids: string[];
+}
+export interface HandoffSummary extends Omit<HandoffRecord, 'checkpoint'> {
+  checkpointInfo:
+    null | { sealed: true } | { sealed: false; provider: string; hasMessages: boolean };
+}
+export interface HandoffListResult {
+  handoffs: HandoffSummary[];
+}
+
+export function summarizeHandoff({ checkpoint, ...handoff }: HandoffRecord): HandoffSummary {
+  return {
+    ...handoff,
+    checkpointInfo:
+      checkpoint === null
+        ? null
+        : isSealedCheckpoint(checkpoint)
+          ? { sealed: true }
+          : {
+              sealed: false,
+              provider: checkpoint.provider,
+              hasMessages: !!checkpoint.messages?.length,
+            },
+  };
+}
+
 export interface HandoffCreateResult {
   handoff: HandoffRecord;
 }

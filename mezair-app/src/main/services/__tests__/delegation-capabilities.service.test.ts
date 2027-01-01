@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   gateway: vi.fn(),
   cloud: vi.fn(),
   runtime: vi.fn(),
+  scopeKey: vi.fn(),
+  prepare: vi.fn(),
   devices: vi.fn(),
   environments: vi.fn(),
   connections: vi.fn(),
@@ -22,6 +24,8 @@ vi.mock('../cloud-agent-settings.service.js', () => ({ getCloudAgentSettings: mo
 vi.mock('../mesh-device-tools.js', () => ({ localIOSSimulatorAvailable: async () => true }));
 vi.mock('../sync-runtime.service.js', () => ({
   getRuntimeStatus: mocks.runtime,
+  meshDiscoveryScopeKey: mocks.scopeKey,
+  prepareMeshRequest: mocks.prepare,
   listDevices: mocks.devices,
   listCloudEnvironments: mocks.environments,
   listCloudProviderConnections: mocks.connections,
@@ -52,6 +56,8 @@ beforeEach(() => {
     ],
   });
   mocks.cursor.mockResolvedValue({ installed: true, models: [{ id: 'auto', label: 'Auto' }] });
+  mocks.scopeKey.mockReturnValue('current');
+  mocks.prepare.mockResolvedValue(undefined);
   mocks.runtime.mockReturnValue({
     auth: { state: 'signed-in' },
     meshHosts: [
@@ -119,6 +125,58 @@ describe('delegation capability discovery', () => {
       capabilities: ['workflow-node', 'ios-simulator', 'provider:codex'],
     });
     expect(destinations.some((destination) => destination.id === 'device:cloud')).toBe(false);
+  });
+
+  it('discovers an explicitly local proposal without accessing Sync or cloud settings', async () => {
+    const result = await discoverDelegationCapabilities(ctx, 'local');
+    expect(result.destinations.map((d) => d.id)).toEqual(['local']);
+    expect(result.destinations[0].providers).toContain('codex');
+    for (const fn of [
+      mocks.runtime,
+      mocks.prepare,
+      mocks.devices,
+      mocks.environments,
+      mocks.connections,
+      mocks.cloud,
+    ])
+      expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('keeps local discovery available while a Cloudflare block prevents session refresh', async () => {
+    mocks.prepare.mockRejectedValue(new Error('Sync is reconnecting.'));
+    mocks.connections.mockImplementation(() => {
+      throw new Error('Sign in before managing cloud environment connections.');
+    });
+    const result = await discoverDelegationCapabilities(ctx);
+    expect(result.destinations.map((d) => d.id)).toEqual(['local']);
+    expect(result.notices.join()).toContain('reconnect');
+    for (const fn of [mocks.devices, mocks.environments, mocks.connections])
+      expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('discards remote discovery if the account changes while the roster is in flight', async () => {
+    mocks.devices.mockImplementation(async () => {
+      mocks.scopeKey.mockReturnValue('changed');
+      return { devices: [{ enrollmentId: 'previous', self: true, displayName: 'previous name' }] };
+    });
+    const result = await discoverDelegationCapabilities(ctx);
+    expect(result.destinations.map((d) => d.id)).toEqual(['local']);
+    expect(JSON.stringify(result)).not.toContain('previous name');
+    expect(mocks.connections).not.toHaveBeenCalled();
+  });
+
+  it('keeps fleet discovery when a local cloud provider read fails', async () => {
+    mocks.connections.mockImplementation(() => {
+      throw new Error('sensitive internal error');
+    });
+    const result = await discoverDelegationCapabilities(ctx);
+    expect(result.destinations.map((d) => d.id)).toEqual([
+      'local',
+      'device:trusted',
+      'environment:running',
+    ]);
+    expect(result.notices.join()).toContain('provider connections');
+    expect(JSON.stringify(result)).not.toContain('sensitive internal error');
   });
 
   it('keeps local jobs available while the vault is locked', async () => {

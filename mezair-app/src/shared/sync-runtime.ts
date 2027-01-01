@@ -2,6 +2,8 @@
  * Renderer-safe Sync runtime contracts. Tokens never appear here.
  */
 
+import type { MeshViewArea } from '../../cloud/contract/socket.js';
+import type { HandoffSummary } from '../../cloud/contract/handoff.js';
 import type { CompanionPolicyState } from './types.js';
 import type { HandoffRecord } from '../../cloud/contract/handoff.js';
 import type { MeshMachineHostStatus } from '../../cloud/contract/machine.js';
@@ -251,6 +253,29 @@ export interface SyncDataImportCommitResult {
 // Wire types are re-exported from the provider-neutral contract (the
 // `sync-mesh.ts` precedent) so desktop and backend share one schema.
 
+export type { MeshViewArea, HandoffSummary };
+
+export interface MeshJobDetail {
+  job: import('../../cloud/contract/jobs.js').JobSummary;
+  attempts: import('../../cloud/contract/jobs.js').ExecutionAttempt[];
+  approvals: import('../../cloud/contract/jobs.js').ApprovalRecord[];
+}
+
+export interface MeshViewChange {
+  areas: readonly MeshViewArea[];
+  live: boolean;
+  /** Clear any presentation state from an earlier authentication generation. */
+  reset?: boolean;
+  /** Only an expired session keeps its existing account and unsaved recovery code. */
+  sessionExpired?: true;
+}
+
+export type HandoffActivationOutcome = 'retry' | 'uncertain' | 'cancelled' | 'completed';
+export interface MeshHandoffPage {
+  handoffs: (HandoffSummary & { activationOutcome?: HandoffActivationOutcome })[];
+  before?: number;
+}
+
 export type { HandoffRecord, HandoffState } from '../../cloud/contract/handoff.js';
 export { isSealedCheckpoint } from '../../cloud/contract/handoff.js';
 export type {
@@ -288,6 +313,8 @@ export type SyncInitiateHandoffResult =
 /** Local ownership mirror + live handoff rows for one chat session. */
 export interface SessionMeshState {
   signInAttemptId?: string;
+  /** A known first-turn result does not change the target's ownership. */
+  activationOutcome?: HandoffActivationOutcome;
   ownership: {
     state: 'owned' | 'relinquished';
     generation: number;

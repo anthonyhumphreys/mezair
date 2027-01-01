@@ -14,6 +14,7 @@ import {
   negotiateLimits,
   normalizeBaseUrl,
   openSocket,
+  postAuthRoute,
   rpc,
   toPublicDescriptor,
 } from '../sync-backend-client.service';
@@ -242,6 +243,40 @@ describe('discover over HTTP (127.0.0.1 fake server)', () => {
     }
   });
 
+  it('carries the retry delay of a temporarily unavailable refresh without losing credentials', async () => {
+    for (const body of [
+      'Temporarily unavailable',
+      JSON.stringify({ error: { code: 'unavailable', retryable: true } }),
+    ]) {
+      await expect(
+        postAuthRoute(
+          { apiUrl: 'https://test.invalid/v1/' },
+          'session/refresh',
+          {},
+          {
+            fetchFn: async () =>
+              new Response(body, { status: 503, headers: { 'Retry-After': '120' } }),
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+    }
+  });
+
+  it('respects the edge retry delay even when a throttled response has no RPC envelope', async () => {
+    const connection = { apiUrl: 'https://test.invalid/v1/' };
+    for (const body of [
+      'Temporarily blocked',
+      JSON.stringify({ error: { code: 'throttled', retryAfterMs: 5 } }),
+    ]) {
+      await expect(
+        rpc(connection, 'job.list', {}, 'device-token', {
+          fetchFn: async () =>
+            new Response(body, { status: 429, headers: { 'Retry-After': '60' } }),
+        }),
+      ).rejects.toMatchObject({ retryAfterMs: 60_000 });
+    }
+  });
+
   it('posts RPC envelopes with bearer auth and parses both outcomes', async () => {
     const seenAuth: string[] = [];
     const server = await startFakeServer(async (req, res) => {
@@ -304,6 +339,27 @@ describe('discover over HTTP (127.0.0.1 fake server)', () => {
 });
 
 describe('openSocket', () => {
+  it('accepts negotiated, bounded view hints and rejects unknown areas', () => {
+    const fake = new FakeSocket();
+    const socket = openSocket({ socketUrl: 'wss://example.com/v1/connect' }, 'device-token', {
+      createSocket: () => fake,
+    });
+    const seen = vi.fn();
+    socket.onFrame(seen);
+    const hint = {
+      type: 'mesh.views-changed',
+      id: 'h',
+      version: 1,
+      streamId: 's',
+      revision: 2,
+      areas: ['devices'],
+    };
+    fake.emit('message', JSON.stringify(hint));
+    fake.emit('message', JSON.stringify({ ...hint, areas: ['other'] }));
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(fake.closedWith?.code).toBe(1008);
+  });
+
   it('accepts account machine-route hints and rejects malformed invalidations', () => {
     const fake = new FakeSocket();
     const socket = openSocket({ socketUrl: 'wss://example.com/v1/connect' }, 'device-token', {
@@ -344,7 +400,7 @@ describe('openSocket', () => {
         protocols: ['mezair.mesh.v1'],
         headers: {
           Authorization: 'Bearer device-token',
-          'X-Mezair-Socket-Features': 'machine.routes-changed/1',
+          'X-Mezair-Socket-Features': 'machine.routes-changed/1, mesh.views-changed/1',
         },
       },
     ]);

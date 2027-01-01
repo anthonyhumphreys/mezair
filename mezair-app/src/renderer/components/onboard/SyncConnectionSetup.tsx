@@ -225,7 +225,7 @@ function AdvancedConnectionSettings({
               key={mode}
               type="button"
               onClick={() => void selectMode(mode)}
-              disabled={setup.isBusy}
+              disabled={setup.isBusy || setup.recoveryCodePending}
               aria-pressed={setup.mode === mode}
               className={`flex items-center gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors disabled:opacity-50 ${
                 setup.mode === mode
@@ -436,7 +436,7 @@ function AdvancedConnectionSettings({
                 <button
                   type="button"
                   onClick={() => void disconnect()}
-                  disabled={disconnecting || setup.isBusy}
+                  disabled={disconnecting || setup.isBusy || setup.recoveryCodePending}
                   className="rounded-md border border-border px-2.5 py-1 text-xs text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
                 >
                   {disconnecting ? 'Pausing…' : 'Disconnect'}
@@ -484,7 +484,10 @@ export function SyncConnectionSetup({
     !identityReviewRequired &&
     !setup.statusLoading &&
     !setup.isBusy &&
-    (hostedOrLocal || setup.authModes.includes('oidc-pkce') || setup.authModes.includes('workos-device'));
+    (hostedOrLocal ||
+      setup.authModes.includes('oidc-pkce') ||
+      setup.authModes.includes('workos-device'));
+  const securityKey = setup.recoveryCodeOwner;
   const showSecurity =
     setup.signedIn &&
     setup.credentialStorage.isReady &&
@@ -910,6 +913,7 @@ export function SyncConnectionSetup({
           )}
           {securityCompact ? (
             <DeviceSecurityPanel
+              key={securityKey}
               onRefresh={setup.refresh}
               onError={handleSecurityError}
               onRecoveryCodePending={setup.setRecoveryCodePending}
@@ -930,6 +934,7 @@ export function SyncConnectionSetup({
                 Device security, recovery, and new-device access
               </summary>
               <DeviceSecurityPanel
+                key={securityKey}
                 onRefresh={setup.refresh}
                 onError={handleSecurityError}
                 onRecoveryCodePending={setup.setRecoveryCodePending}

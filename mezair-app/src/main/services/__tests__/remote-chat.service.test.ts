@@ -4,7 +4,12 @@ vi.mock('../cloud-worker-access.service.js', () => ({
 import { verifyCustomerWorker } from '../cloud-worker-access.service.js';
 import { BackendRpcError } from '../sync-backend-client.service.js';
 import { randomUUID } from 'node:crypto';
-import { sealMeshMachineFrame } from '../mesh-host-client.service';
+import {
+  sealMeshMachineFrame,
+  type MeshMachineSessionConnection,
+} from '../mesh-host-client.service';
+import type { MeshMachineHost } from '../../../../cloud/contract/machine.js';
+import { MeshHostRuntimePool } from '../mesh-host-runtime.service.js';
 import type { JobGetResult } from '../../../../cloud/contract/jobs';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,7 +38,11 @@ let prepare: (input: unknown) => Promise<unknown> = async (input) => ({
 let resolveDevice: () => unknown = () => ({
   devices: [{ enrollmentId: 'enr-target', revoked: false, enrollmentClass: 'device' }],
 });
-let rpcHandler: (operation: string, params: unknown) => unknown | Promise<unknown> = () => ({});
+let rpcHandler: (
+  operation: string,
+  params: unknown,
+  token: string,
+) => unknown | Promise<unknown> = () => ({});
 let prepareStart: (input: unknown) => Promise<unknown> = async (input) => ({
   requestId: (input as { requestId: string }).requestId,
   inputManifest: {
@@ -80,10 +89,10 @@ let targetTrustState: 'trusted' | 'pending' | 'revoked' | null = 'trusted';
 vi.mock('../../db/database.js', () => ({ getDb: () => db }));
 vi.mock('../sync-backend-client.service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../sync-backend-client.service.js')>()),
-  rpc: async (_connection: unknown, operation: string, params: unknown) => {
+  rpc: async (_connection: unknown, operation: string, params: unknown, token: string) => {
     if (operation === 'device.list') return { result: resolveDevice(), serverTime: '' };
     rpcCalls.push({ operation, params });
-    return { result: await rpcHandler(operation, params), serverTime: '' };
+    return { result: await rpcHandler(operation, params, token), serverTime: '' };
   },
 }));
 vi.mock('../mesh-worker.service.js', () => ({
@@ -134,6 +143,7 @@ import {
   listRemoteChats,
   remoteChatTick,
   remoteChatOnReady,
+  remoteChatOnCredentialReady,
   remoteChatOnHostEvent,
   remoteChatOnGone,
   remoteChatOnHostConnectivityChanged,
@@ -254,6 +264,7 @@ describe('remote chat controller', () => {
 
   it.each([
     ['forbidden', 'target-not-eligible', 'Allow this device to run Mesh jobs'],
+    ['forbidden', 'job-source-changed', 'original device'],
     ['forbidden', 'device-limit-exceeded', 'device limit'],
     ['forbidden', 'unknown-reason', 'backend refused'],
     ['conflict', 'target-not-live', 'offline'],
@@ -297,6 +308,21 @@ describe('remote chat controller', () => {
       turns: [{ state: 'failed', error: expect.stringContaining('worker policy') }],
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it('recovers a preparation accepted before Stop lost its reply without a retry delay', async () => {
+    submit = async () => {
+      throw new BackendRpcError({ code: 'unavailable', retryable: true });
+    };
+    const chat = await createRemoteChat(input);
+    await expect(cancelRemoteChat(chat.id)).rejects.toMatchObject({ retryable: true });
+    expect(getRemoteChat(chat.id)?.state).toBe('cancel-requested');
+    submit = async () => ({ id: 'accepted' });
+    rpcHandler = () => ({ job: { id: 'accepted', state: 'cancelled' } });
+    await remoteChatTick();
+    expect(calls).toEqual([calls[0], calls[0], calls[0]]);
+    expect(rpcCalls).toEqual([{ operation: 'job.cancel', params: { jobId: 'accepted' } }]);
+    expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
   });
 
   it('handles a denied replay during Stop without claiming a job was cancelled', async () => {
@@ -512,6 +538,77 @@ describe('remote chat controller', () => {
     expect(environmentRequests).toHaveLength(1);
     expect(listRemoteChats()).toHaveLength(1);
     expect(first).not.toHaveProperty('launchWorkspacePin');
+  });
+
+  it('restores a retained peer after its credential expires without recycling healthy connections', async () => {
+    vi.useFakeTimers();
+    runningChats(1);
+    let valid = true;
+    const id = input.targetEnrollmentId;
+    const close = vi.fn();
+    const connect = vi.fn(
+      async () => ({ routeKind: 'private', close }) as unknown as MeshMachineSessionConnection,
+    );
+    const host: MeshMachineHost = {
+      enrollmentId: id,
+      machineId: 'peer-machine',
+      endpointGeneration: 'g',
+      protocolVersion: 2,
+      capabilities: ['machine.session/2', 'machine.stream/1'],
+      operations: ['read.job'],
+      online: true,
+      lastSeenAt: new Date().toISOString(),
+      reachableUntil: new Date(Date.now() + 300_000).toISOString(),
+      routes: [
+        {
+          kind: 'private',
+          url: 'http://100.64.1.2:4312',
+          machineId: 'peer-machine',
+          endpointGeneration: 'g',
+          reachableUntil: new Date(Date.now() + 300_000).toISOString(),
+        },
+      ],
+      allocationState: 'ready',
+    };
+    const pool = new MeshHostRuntimePool(
+      () => (valid ? { ...context, ...scope } : null),
+      { discover: async () => [host], connect },
+      { random: () => 0 },
+    );
+    const retainHost = vi.fn((target: string) => pool.retain(target));
+    configureRemoteChatContext(() =>
+      valid
+        ? {
+            ...context,
+            retainHost,
+            hasHealthyHostPush: (target) => pool.hasHealthyPush(target),
+            readHostJob: async (target, jobId) => chatJob(target, jobId, 'running'),
+          }
+        : null,
+    );
+    try {
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(59_900);
+      expect(pool.hasHealthyPush(id)).toBe(true);
+      valid = false;
+      await vi.advanceTimersByTimeAsync(101);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(pool.hasActiveDemand()).toBe(false);
+      valid = true;
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(1);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pool.hasHealthyPush(id)).toBe(true);
+      expect(retainHost).toHaveBeenCalledTimes(2);
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenCalledTimes(1);
+      remoteChatOnGone();
+      expect(pool.hasActiveDemand()).toBe(false);
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      pool.stop();
+    }
   });
 
   it('advances a first chat without a push and disarms polling on disconnect', async () => {
@@ -904,7 +1001,7 @@ describe('remote chat controller', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('suspends after a completed turn and automatically resumes the same environment for a follow-up', async () => {
+  async function completedHostedChat() {
     vi.useFakeTimers();
     remoteChatOnReady();
     await remoteChatTick();
@@ -915,10 +1012,10 @@ describe('remote chat controller', () => {
       `INSERT OR IGNORE INTO chat_threads (id, workspace_id, persona_id, title) VALUES ('thread-a', 'workspace-a', 'codex', 'Thread A')`,
     ).run();
     db.prepare(
-      `INSERT INTO chat_messages (id, thread_id, kind, role, content, timestamp) VALUES ('old-user', 'thread-a', 'user', 'user', 'Earlier request', datetime('now', '-2 minutes'))`,
+      `INSERT OR IGNORE INTO chat_messages (id, thread_id, kind, role, content, timestamp) VALUES ('old-user', 'thread-a', 'user', 'user', 'Earlier request', datetime('now', '-2 minutes'))`,
     ).run();
     db.prepare(
-      `INSERT INTO chat_messages (id, thread_id, kind, role, content, timestamp) VALUES ('old-assistant', 'thread-a', 'assistant', 'assistant', 'Earlier answer', datetime('now', '-1 minute'))`,
+      `INSERT OR IGNORE INTO chat_messages (id, thread_id, kind, role, content, timestamp) VALUES ('old-assistant', 'thread-a', 'assistant', 'assistant', 'Earlier answer', datetime('now', '-1 minute'))`,
     ).run();
     const startInputs: Array<Record<string, unknown>> = [];
     prepareStart = async (value) => {
@@ -987,6 +1084,77 @@ describe('remote chat controller', () => {
     expect(startInputs[0]?.['prompt']).toContain('Earlier answer');
     await remoteChatTick();
     expect(getRemoteChat(created.id)?.state).toBe('completed');
+    return created;
+  }
+
+  it('lets the active drain cancel a deferred hosted replay exactly once', async () => {
+    const chat = await completedHostedChat();
+    submit = async () => {
+      throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+    };
+    await sendRemoteChat({ sessionId: chat.id, requestId: 'deferred', prompt: 'Next turn' });
+    const count = calls.length;
+    const held = Promise.withResolvers<{ id: string }>();
+    submit = async () => held.promise;
+    rpcHandler = () => ({ job: { id: 'acknowledged', state: 'cancelled' } });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toHaveLength(count + 1);
+    const stopped = cancelRemoteChat(chat.id);
+    const onStop = calls.length;
+    held.resolve({ id: 'acknowledged' });
+    await stopped;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onStop).toBe(count + 1);
+    expect(calls[count]).toEqual(calls[count - 1]);
+    expect(rpcCalls.filter((c) => c.operation === 'job.cancel')).toHaveLength(1);
+    expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
+  });
+
+  it('rechecks a hosted submission delay after a concurrent environment lookup', async () => {
+    const chat = await completedHostedChat();
+    const create = Promise.withResolvers<{ id: string }>();
+    const sent = Promise.withResolvers<void>();
+    const lookup = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    submit = async () => {
+      sent.resolve();
+      return create.promise;
+    };
+    const followup = sendRemoteChat({
+      sessionId: chat.id,
+      requestId: 'held-follow-up',
+      prompt: 'Next turn',
+    });
+    await sent.promise;
+    const count = calls.length;
+    configureRemoteChatContext(() => ({
+      ...context,
+      listHostedEnvironments: async () => {
+        lookup.resolve();
+        await release.promise;
+        return { environments: hostedEnvironments as never };
+      },
+    }));
+    const refreshing = remoteChatTick();
+    await lookup.promise;
+    create.reject(
+      new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+    );
+    await followup;
+    submit = async () => ({ id: 'follow-up-job' });
+    release.resolve();
+    await refreshing;
+    expect(calls).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(calls).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(count + 1);
+    expect(calls[count]).toEqual(calls[count - 1]);
+    expect(getRemoteChat(chat.id)?.jobId).toBe('follow-up-job');
+  });
+
+  it('suspends after a completed turn and automatically resumes the same environment for a follow-up', async () => {
+    const created = await completedHostedChat();
     expect(hostedEnvironments[0]?.state).toBe('enrolled');
     await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(hostedEnvironments[0]?.state).toBe('enrolled');
@@ -1534,6 +1702,1415 @@ describe('remote chat controller', () => {
     expect(JSON.stringify(calls[0])).toBe(exactBefore);
   });
 
+  it.each(['fresh', 'late', 'lost-read', 'reconnecting'])(
+    'recovers an interrupted start automatically when unlock races a healthy host refresh (%s)',
+    async (timing) => {
+      vi.useFakeTimers();
+      const chat = await createRemoteChat(input);
+      const gate = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      let connected = true;
+      const host = () => ({ ...context, hasHealthyHostPush: () => connected });
+      configureRemoteChatContext(host);
+      rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+      submit = async () => {
+        sent.resolve();
+        await gate.promise;
+        throw new BackendRpcError({ code: 'unavailable', retryable: true });
+      };
+      remoteChatOnReady();
+      await sent.promise;
+      configureRemoteChatContext(() => null);
+      remoteChatOnGone();
+      if (timing !== 'fresh') await vi.advanceTimersByTimeAsync(65_000);
+      configureRemoteChatContext(host);
+      remoteChatOnReady();
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(2);
+      const jobId = 'same-start-job';
+      submit = async () => {
+        remoteChatOnHostEvent({
+          enrollmentId: input.targetEnrollmentId,
+          eventKind: 'attempt.reported',
+          jobId,
+        });
+        if (timing === 'reconnecting') connected = false;
+        return { id: jobId };
+      };
+      let lost = timing === 'lost-read';
+      rpcHandler = () => {
+        if (lost) {
+          lost = false;
+          throw new Error('confirmation unavailable');
+        }
+        return chatJob(input.targetEnrollmentId, jobId, 'completed');
+      };
+      const beforeRetry = Date.now();
+      await vi.advanceTimersToNextTimerAsync();
+      expect(Date.now() - beforeRetry).toBeGreaterThanOrEqual(25_000);
+      expect(Date.now() - beforeRetry).toBeLessThanOrEqual(35_000);
+      expect(calls).toHaveLength(3);
+      expect(calls[2]).toEqual(calls[1]);
+      if (timing === 'reconnecting') {
+        connected = true;
+        remoteChatOnHostConnectivityChanged();
+        await vi.advanceTimersByTimeAsync(35_000);
+      }
+      if (timing === 'lost-read') {
+        expect(getRemoteChat(chat.id)?.error).toBe('confirmation unavailable');
+        await vi.advanceTimersToNextTimerAsync();
+      }
+      expect(getRemoteChat(chat.id)).toMatchObject({
+        jobId,
+        state: 'completed',
+        turns: [{ response: 'The answer.' }],
+      });
+      expect(getRemoteChat(chat.id)?.error).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(calls).toHaveLength(3);
+      const readIds = rpcCalls
+        .filter((call) => call.operation === 'job.get')
+        .map((call) => (call.params as { jobId: string }).jobId);
+      expect(readIds).toEqual(
+        timing === 'lost-read' ? ['prep-job-1', jobId, jobId] : ['prep-job-1', jobId],
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('catches up a late preparation and its start without rereading unrelated live chats', async () => {
+    vi.useFakeTimers();
+    submit = async () => {
+      throw new Error('lost preparation reply');
+    };
+    const chat = await createRemoteChat(input);
+    const [unrelated] = runningChats(1);
+    await vi.advanceTimersByTimeAsync(65_000);
+    const reads: string[] = [];
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, jobId) => {
+        reads.push(jobId);
+        return chatJob(target, jobId, jobId === unrelated ? 'running' : 'completed');
+      },
+    }));
+    submit = async () => {
+      const jobId = calls.length === 2 ? 'prep-job-1' : 'late-start';
+      remoteChatOnHostEvent({
+        eventKind: 'attempt.reported',
+        enrollmentId: input.targetEnrollmentId,
+        jobId,
+      });
+      return { id: jobId };
+    };
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(getRemoteChat(chat.id)).toMatchObject({ jobId: 'late-start', state: 'completed' });
+    expect(calls).toHaveLength(3);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(reads).toEqual([unrelated, 'prep-job-1', 'late-start']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([59_900, 65_000])(
+    'backs off only the missed job and wakes it on a report (age %i)',
+    async (age) => {
+      vi.useFakeTimers();
+      const chat = await createRemoteChat(input);
+      const [other] = runningChats(1);
+      await vi.advanceTimersByTimeAsync(age);
+      const jobId = 'late-start';
+      const reads: string[] = [];
+      let available = false;
+      configureRemoteChatContext(() => ({
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target, id) => {
+          reads.push(id);
+          if (id === jobId && !available) throw new Error('temporary disconnect');
+          return chatJob(target, id, id === other ? 'running' : 'completed');
+        },
+      }));
+      const report = {
+        enrollmentId: input.targetEnrollmentId,
+        eventKind: 'attempt.reported',
+        jobId,
+      };
+      submit = async () => {
+        remoteChatOnHostEvent(report);
+        return { id: jobId };
+      };
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getRemoteChat(chat.id)?.error).toBe('temporary disconnect');
+      expect(reads.filter((id) => id === other)).toHaveLength(1);
+      reads.length = 0;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const before = Date.now();
+        await vi.advanceTimersByTimeAsync(1_000);
+        remoteChatOnHostConnectivityChanged();
+        await vi.advanceTimersToNextTimerAsync();
+        expect(reads.splice(0)).toEqual([jobId]);
+        expect(Date.now() - before).toBeGreaterThanOrEqual(
+          Math.min(25_000 * 2 ** attempt, 900_000),
+        );
+        expect(Date.now() - before).toBeLessThanOrEqual(Math.min(35_000 * 2 ** attempt, 900_000));
+      }
+      available = true;
+      remoteChatOnHostEvent(report);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(calls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(reads).toEqual([jobId]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['same drain', 'later report', 'stale preparation report'])(
+    'keeps the first confirmation when another read crosses 60 seconds (%s)',
+    async (otherRead) => {
+      vi.useFakeTimers();
+      const [other] = runningChats(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const chat = await createRemoteChat(input);
+      const jobId = 'just-before-cutoff';
+      const reads: string[] = [];
+      const held = Promise.withResolvers<void>();
+      let slow = otherRead !== 'later report';
+      configureRemoteChatContext(() => ({
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target, id) => {
+          reads.push(id);
+          if (otherRead === 'stale preparation report' && id === 'prep-job-1') {
+            remoteChatOnHostEvent({
+              eventKind: 'attempt.reported',
+              enrollmentId: input.targetEnrollmentId,
+              jobId: id,
+            });
+          }
+          if (id === other && slow) await held.promise;
+          return chatJob(target, id, id === other ? 'running' : 'completed');
+        },
+      }));
+      submit = async () => {
+        remoteChatOnHostEvent({
+          eventKind: 'attempt.reported',
+          enrollmentId: input.targetEnrollmentId,
+          jobId,
+        });
+        return { id: jobId };
+      };
+      await vi.advanceTimersByTimeAsync(56_900);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(2600);
+      expect(getRemoteChat(chat.id)?.jobId).toBe(jobId);
+      if (otherRead === 'later report') {
+        slow = true;
+        remoteChatOnHostEvent({
+          eventKind: 'attempt.reported',
+          enrollmentId: input.targetEnrollmentId,
+          jobId: other,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(600);
+      held.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(reads.filter((id) => id === jobId)).toHaveLength(1);
+      expect(reads.filter((id) => id === 'prep-job-1')).toHaveLength(1);
+      expect(reads.filter((id) => id === other)).toHaveLength(otherRead === 'later report' ? 2 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['rotation', 'new enrollment', 'disconnected'])(
+    'rechecks the credential before account fallback after a direct miss during %s',
+    async (mode) => {
+      const [jobId] = runningChats(1);
+      const used: string[] = [];
+      rpcHandler = (_operation, _params, token) => {
+        used.push(token);
+        return chatJob(input.targetEnrollmentId, jobId!, 'completed');
+      };
+      configureRemoteChatContext(() => ({
+        ...context,
+        readHostJob: async () => {
+          if (mode === 'disconnected') remoteChatOnGone();
+          configureRemoteChatContext(() => ({
+            ...context,
+            accessToken: 'replacement',
+            enrollmentId: mode === 'new enrollment' ? 'another-device' : context.enrollmentId,
+          }));
+          return null;
+        },
+      }));
+      await remoteChatTick();
+      expect(used).toEqual(mode === 'rotation' ? ['replacement'] : []);
+      if (mode === 'rotation') expect(listRemoteChats()[0]?.state).toBe('completed');
+    },
+  );
+
+  it.each(['report', 'direct miss', 'retry', 'full'])(
+    'recovers buffered reports if a second rotation interrupts the %s read',
+    async (source) => {
+      vi.useFakeTimers();
+      const jobs = runningChats(3);
+      let visible = true;
+      let finishing = false;
+      let failures = source === 'retry' ? 2 : 0;
+      const gate = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                if (finishing) {
+                  if (failures > 0) {
+                    failures -= 1;
+                    throw new BackendRpcError({
+                      code: 'unavailable',
+                      retryable: true,
+                      retryAfterMs: 120_000,
+                    });
+                  }
+                  reads.push(id);
+                  if (reads.length === 1) {
+                    await gate.promise;
+                    if (source === 'direct miss') return null;
+                  }
+                }
+                return chatJob(target, id, finishing ? 'completed' : 'running');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      visible = false;
+      finishing = true;
+      if (source === 'full') remoteChatOnHostEvent();
+      else
+        for (const jobId of jobs.slice(0, 2))
+          remoteChatOnHostEvent({
+            eventKind: 'attempt.reported',
+            enrollmentId: input.targetEnrollmentId,
+            jobId,
+          });
+      visible = true;
+      remoteChatOnCredentialReady();
+      if (source === 'retry') {
+        await vi.advanceTimersByTimeAsync(119_999);
+        expect(reads).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+      } else await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toHaveLength(1);
+      visible = false;
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rpcCalls).toEqual([]);
+      visible = true;
+      remoteChatOnCredentialReady();
+      await vi.advanceTimersByTimeAsync(1);
+      if (source !== 'full') expect(reads).not.toContain(jobs[2]);
+      expect(listRemoteChats().filter((chat) => chat.state === 'completed')).toHaveLength(
+        source === 'full' ? 3 : 2,
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['visible', 'interrupted', 'expired'])(
+    'uses a completion at the server deadline ahead of local backoff (%s)',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [sibling, delayed] = runningChats(2);
+      const reads: string[] = [];
+      let visible = true;
+      let active = false;
+      let interrupt = mode !== 'visible';
+      // The live report gets one read at the service deadline. Refuse that
+      // retry too so a second report can interrupt genuine local backoff.
+      let refusals = 2;
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                if (!active) return chatJob(target, id, 'running');
+                reads.push(id);
+                if (id === delayed && refusals-- > 0) {
+                  throw new BackendRpcError({
+                    code: 'unavailable',
+                    retryable: true,
+                    retryAfterMs: 5_000,
+                  });
+                }
+                if (id === sibling && interrupt) {
+                  interrupt = false;
+                  visible = false;
+                }
+                return chatJob(target, id, 'completed');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      const report = (jobId: string) =>
+        remoteChatOnHostEvent({
+          eventKind: 'attempt.reported',
+          enrollmentId: input.targetEnrollmentId,
+          jobId,
+        });
+      active = true;
+      report(delayed!);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(mode === 'expired' ? 6_000 : 3_000);
+      expect(reads).toEqual([delayed, delayed]);
+      if (mode !== 'visible') {
+        // The other read is first in the same batch and loses its credential.
+        db.prepare(
+          "UPDATE remote_chats SET updated_at='2090-01-01' WHERE handoff_id='handoff-0'",
+        ).run();
+        report(sibling!);
+      }
+      report(delayed!);
+      await vi.advanceTimersByTimeAsync(0);
+      if (mode !== 'visible') {
+        expect(visible).toBe(false);
+        visible = true;
+        remoteChatOnCredentialReady();
+      }
+      if (mode !== 'expired') {
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(reads.filter((id) => id === delayed)).toHaveLength(2);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads.filter((id) => id === delayed)).toHaveLength(3);
+      expect(listRemoteChats().find((chat) => chat.jobId === delayed)?.state).toBe('completed');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('uses the job acknowledged while the full batch was busy to enforce Retry-After', async () => {
+    vi.useFakeTimers();
+    const [first, second] = runningChats(2);
+    const { id } = listRemoteChats().find((chat) => chat.jobId === second)!;
+    const saved = (
+      db.prepare('SELECT record_json FROM remote_chats WHERE id=?').get(id) as {
+        record_json: string;
+      }
+    ).record_json;
+    // This sealed start has no ID when the full batch is captured.
+    db.prepare(
+      `UPDATE remote_chats SET record_json=json_remove(record_json,'$.turns[0].jobId','$.jobId'),
+      updated_at='2000-01-01' WHERE id=?`,
+    ).run(id);
+    const sibling = Promise.withResolvers<void>();
+    const reading = Promise.withResolvers<JobGetResult>();
+    const seen: string[] = [];
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, jobId) => {
+        seen.push(jobId);
+        if (jobId === first) await sibling.promise;
+        else if (seen.length === 2) return reading.promise;
+        return chatJob(target, jobId, jobId === first ? 'running' : 'completed');
+      },
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([first]);
+    db.prepare('UPDATE remote_chats SET record_json=? WHERE id=?').run(saved, id);
+    sibling.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([first, second]);
+    rpcHandler = () => ({ job: { id: second, state: 'completed' } });
+    await cancelRemoteChat(id);
+    reading.reject(
+      new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+    );
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(seen).toEqual([first, second]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen).toEqual([first, second, second]);
+    expect(getRemoteChat(id)?.state).toBe('completed');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    [1_000, 2_000, false],
+    [1_000, 2_000, true],
+    [2_000, 2_000, false],
+    [5_000, 5_000, false],
+    [5_000, 2_000, false],
+    [120_000, 2_000, false],
+  ] as const)(
+    'keeps a hidden result deadline of %i ms with Stop at %i ms (wake late %s)',
+    async (delay, stopDelay, late) => {
+      vi.useFakeTimers();
+      const [jobId] = runningChats(1);
+      const held = Promise.withResolvers<JobGetResult>();
+      let visible = true;
+      let reads = 0;
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                reads += 1;
+                if (reads === 2) return held.promise;
+                return chatJob(target, id, reads === 1 ? 'running' : 'completed');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      const chat = listRemoteChats()[0]!;
+      const report = {
+        eventKind: 'attempt.reported',
+        enrollmentId: input.targetEnrollmentId,
+        jobId,
+      };
+      remoteChatOnHostEvent(report);
+      await vi.advanceTimersByTimeAsync(0);
+      rpcHandler = () => {
+        throw new BackendRpcError({
+          code: 'unavailable',
+          retryable: true,
+          retryAfterMs: stopDelay,
+        });
+      };
+      await cancelRemoteChat(chat.id);
+      visible = false;
+      held.reject(
+        new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: delay }),
+      );
+      await vi.advanceTimersByTimeAsync(late ? stopDelay + 1_000 : 0);
+      visible = true;
+      rpcHandler = () => {
+        throw new BackendRpcError({ code: 'forbidden', retryable: false });
+      };
+      remoteChatOnCredentialReady();
+      if (delay === 5_000 && stopDelay < delay) remoteChatOnHostEvent(report);
+      if (!late) await vi.advanceTimersByTimeAsync(Math.min(stopDelay, delay) - 1);
+      expect(reads).toBe(2);
+      expect(rpcCalls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(
+        delay < stopDelay ? ['job.cancel'] : ['job.cancel', 'job.cancel'],
+      );
+      if (delay === 120_000) remoteChatOnHostEvent(report);
+      if (delay > stopDelay) {
+        await vi.advanceTimersByTimeAsync(delay - stopDelay - 1);
+        expect(reads).toBe(2);
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(3);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each([true, false])(
+    'keeps the result read on reconnect when overdue Stop fails (retryable %s)',
+    async (retryable) => {
+      vi.useFakeTimers();
+      runningChats(1);
+      let reads = 0;
+      configureRemoteChatContext(() => ({
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target, id) => {
+          reads++;
+          return chatJob(target, id, 'completed');
+        },
+      }));
+      const chat = listRemoteChats()[0]!;
+      rpcHandler = () => {
+        if (rpcCalls.length === 1) throw new Error('no reply');
+        throw new BackendRpcError(
+          retryable
+            ? { code: 'unavailable', retryable, retryAfterMs: 120_000 }
+            : { code: 'forbidden', retryable },
+        );
+      };
+      await cancelRemoteChat(chat.id);
+      remoteChatOnGone();
+      await vi.advanceTimersByTimeAsync(3_000);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(['job.cancel', 'job.cancel']);
+      expect(reads).toBe(1);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['busy drain', 'hidden bearer'])(
+    'keeps one fast report retry when Stop is already due after a %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [sibling, jobId] = runningChats(2);
+      const held = Promise.withResolvers<void>();
+      let visible = true;
+      let ready = false;
+      let reads = 0;
+      let otherReads = 0;
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                if (!ready) return chatJob(target, id, 'running');
+                if (id === sibling) {
+                  otherReads++;
+                  await held.promise;
+                  return chatJob(target, id, 'completed');
+                }
+                reads++;
+                if (reads <= 2)
+                  throw new BackendRpcError({
+                    code: 'unavailable',
+                    retryable: true,
+                    retryAfterMs: 1_000,
+                  });
+                return chatJob(target, id, 'completed');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      ready = true;
+      const chat = listRemoteChats().find((c) => c.jobId === jobId)!;
+      const report = (id: string) =>
+        remoteChatOnHostEvent({
+          eventKind: 'attempt.reported',
+          enrollmentId: input.targetEnrollmentId,
+          jobId: id,
+        });
+      rpcHandler = () => {
+        if (rpcCalls.length === 1) throw new Error('Stop lost');
+        throw new BackendRpcError({ code: 'forbidden', retryable: false });
+      };
+      await cancelRemoteChat(chat.id);
+      if (mode === 'busy drain') {
+        report(sibling!);
+        await vi.advanceTimersByTimeAsync(0);
+      } else visible = false;
+      report(jobId!);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(reads).toBe(0);
+      if (mode === 'busy drain') held.resolve();
+      else {
+        visible = true;
+        remoteChatOnCredentialReady();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(['job.cancel', 'job.cancel']);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(49_999);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(reads).toBe(3);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(otherReads).toBe(mode === 'busy drain' ? 1 : 0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('backs off after the first report retry at the service deadline', async () => {
+    vi.useFakeTimers();
+    const [jobId] = runningChats(1);
+    let reads = 0;
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, id) => {
+        reads++;
+        if (reads === 2 || reads === 3)
+          throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 1_000 });
+        return chatJob(target, id, reads === 1 ? 'running' : 'completed');
+      },
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    remoteChatOnHostEvent({
+      eventKind: 'attempt.reported',
+      enrollmentId: input.targetEnrollmentId,
+      jobId,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(3);
+    await vi.advanceTimersByTimeAsync(49_999);
+    expect(reads).toBe(3);
+    await vi.advanceTimersByTimeAsync(20_001);
+    expect(reads).toBe(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([0, 5_000])(
+    'uses a completion report while Stop backs off and the read waits %i ms',
+    async (delay) => {
+      vi.useFakeTimers();
+      const [jobId] = runningChats(1);
+      let reads = 0;
+      configureRemoteChatContext(() => ({
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target, id) => {
+          reads++;
+          if (delay && reads === 2)
+            throw new BackendRpcError({
+              code: 'unavailable',
+              retryable: true,
+              retryAfterMs: delay,
+            });
+          return chatJob(target, id, reads === 1 ? 'running' : 'completed');
+        },
+      }));
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      const chat = listRemoteChats()[0]!;
+      rpcHandler = () => {
+        throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+      };
+      await cancelRemoteChat(chat.id);
+      const report = {
+        eventKind: 'attempt.reported',
+        enrollmentId: input.targetEnrollmentId,
+        jobId,
+      };
+      remoteChatOnHostEvent(report);
+      await vi.advanceTimersByTimeAsync(0);
+      if (delay) {
+        remoteChatOnHostEvent(report);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(reads).toBe(2);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(reads).toBe(delay ? 3 : 2);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(['job.cancel']);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('keeps Stop manual after a definitive refusal before the automatic limit', async () => {
+    vi.useFakeTimers();
+    runningChats(1);
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, id) => chatJob(target, id, 'running'),
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    const chat = listRemoteChats()[0]!;
+    rpcHandler = () => {
+      if (rpcCalls.length === 2) throw new BackendRpcError({ code: 'forbidden', retryable: false });
+      throw new Error('no reply');
+    };
+    await cancelRemoteChat(chat.id);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(rpcCalls).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+    await cancelRemoteChat(chat.id);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(rpcCalls).toHaveLength(3);
+    expect(getRemoteChat(chat.id)?.error).toMatch(/confirm.*Stop/i);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('skips terminal history when rotation interrupts a full refresh', async () => {
+    vi.useFakeTimers();
+    const [one, two] = runningChats(67);
+    db.prepare(
+      `UPDATE remote_chats SET state='completed',
+      record_json=json_set(record_json,'$.state','completed'),updated_at='2000-01-01'
+      WHERE handoff_id NOT IN ('handoff-0','handoff-1')`,
+    ).run();
+    let visible = true;
+    const reads: string[] = [];
+    configureRemoteChatContext(() =>
+      visible
+        ? {
+            ...context,
+            hasHealthyHostPush: () => true,
+            readHostJob: async (target, id) => {
+              reads.push(id);
+              if (reads.length === 2) visible = false;
+              return chatJob(target, id, reads.length === 1 ? 'running' : 'completed');
+            },
+          }
+        : null,
+    );
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.slice().sort()).toEqual([one, two].sort());
+    visible = true;
+    remoteChatOnCredentialReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.slice(2)).toEqual([reads[1]]);
+    expect(listRemoteChats().filter((chat) => chat.state === 'completed')).toHaveLength(66);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['late Stop', 'hidden bearer', 'late Stop during rotation'])(
+    'respects the read deadline across %s, a queued report and a full refresh',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [jobId] = runningChats(1);
+      const held = Promise.withResolvers<JobGetResult>();
+      const stopped = Promise.withResolvers<unknown>();
+      let reads = 0;
+      let visible = true;
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                reads += 1;
+                if (reads === 2) return held.promise;
+                return chatJob(target, id, reads === 1 ? 'running' : 'completed');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      rpcHandler = () => stopped.promise;
+      const chat = listRemoteChats()[0]!;
+      const stopping = mode === 'hidden bearer' ? undefined : cancelRemoteChat(chat.id);
+      const report = {
+        eventKind: 'attempt.reported',
+        enrollmentId: input.targetEnrollmentId,
+        jobId,
+      };
+      remoteChatOnHostEvent(report);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(2);
+      visible = mode === 'late Stop';
+      stopped.resolve({ job: { id: jobId, state: 'completed' } });
+      await stopping;
+      held.reject(
+        new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      visible = true;
+      remoteChatOnCredentialReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(2);
+      remoteChatOnHostEvent(report);
+      await remoteChatTick();
+      await vi.advanceTimersByTimeAsync(119_998);
+      expect(reads).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(3);
+      expect(getRemoteChat(chat.id)?.state).toBe('completed');
+      expect(rpcCalls.map((r) => r.operation)).toEqual(stopping ? ['job.cancel'] : []);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('catches a missed completion behind a delayed chat without rereading healthy peers', async () => {
+    vi.useFakeTimers();
+    const [jobId, other] = runningChats(2);
+    const reads: string[] = [];
+    let visible = true;
+    let finished = false;
+    configureRemoteChatContext(() =>
+      visible
+        ? {
+            ...context,
+            hasHealthyHostPush: () => true,
+            readHostJob: async (target, id) => {
+              reads.push(id);
+              return chatJob(target, id, finished && id === jobId ? 'completed' : 'running');
+            },
+          }
+        : null,
+    );
+    submit = async () => {
+      throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+    };
+    await createRemoteChat(input);
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.splice(0).sort()).toEqual([jobId, other].sort());
+    visible = false;
+    finished = true;
+    await remoteChatTick();
+    const report = { eventKind: 'attempt.reported', enrollmentId: input.targetEnrollmentId, jobId };
+    remoteChatOnHostEvent(report);
+    remoteChatOnHostEvent(report);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads).toEqual([]);
+    visible = true;
+    remoteChatOnCredentialReady();
+    await vi.advanceTimersByTimeAsync(1);
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(118_998);
+    expect(reads).toEqual([jobId]);
+    expect(listRemoteChats().find((chat) => chat.jobId === jobId)?.state).toBe('completed');
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each(['running', 'stopping'])(
+    'retries a missed report for a %s job without waking its healthy sibling',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [jobId, other] = runningChats(2);
+      const reads: string[] = [];
+      let finished = false;
+      let failOnce = false;
+      configureRemoteChatContext(() => ({
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target, id) => {
+          reads.push(id);
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('read interrupted');
+          }
+          return chatJob(target, id, finished && id === jobId ? 'completed' : 'running');
+        },
+      }));
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads.splice(0).sort()).toEqual([jobId, other].sort());
+      if (mode === 'stopping') {
+        rpcHandler = () => ({ job: { id: jobId, state: 'cancel-requested' } });
+        await cancelRemoteChat(listRemoteChats().find((chat) => chat.jobId === jobId)!.id);
+      }
+      finished = failOnce = true;
+      remoteChatOnHostEvent({
+        eventKind: 'attempt.reported',
+        enrollmentId: input.targetEnrollmentId,
+        jobId,
+      });
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(reads).toEqual([jobId]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(reads).toEqual([jobId, jobId]);
+      expect(rpcCalls.map((r) => r.operation)).toEqual(mode === 'stopping' ? ['job.cancel'] : []);
+      expect(listRemoteChats().find((chat) => chat.jobId === jobId)?.state).toBe('completed');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('respects a server delay while another chat uses its own fallback timer', async () => {
+    vi.useFakeTimers();
+    const [delayed, polling] = runningChats(2);
+    const reads: string[] = [];
+    let available = false;
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => false,
+      readHostJob: async (target, id) => {
+        reads.push(id);
+        if (id === delayed && !available)
+          throw new BackendRpcError({
+            code: 'unavailable',
+            retryable: true,
+            retryAfterMs: 120_000,
+          });
+        return chatJob(target, id, id === polling && !available ? 'running' : 'completed');
+      },
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.splice(0).sort()).toEqual([delayed, polling].sort());
+    available = true;
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(reads.splice(0)).toEqual([polling]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toEqual([delayed]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['prepare', 'start', 'cancel prepare', 'cancel start'])(
+    'honors a server delay before a saved %s gets a job id',
+    async (stage) => {
+      const preparing = stage.endsWith('prepare');
+      const cancelling = stage.startsWith('cancel');
+      vi.useFakeTimers();
+      const blocked = async () => {
+        throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+      };
+      if (preparing) submit = blocked;
+      const chat = await createRemoteChat(input);
+      const seen = preparing ? 1 : 2;
+      configureRemoteChatContext(() => ({ ...context, hasHealthyHostPush: () => true }));
+      rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+      submit = blocked;
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(seen);
+      submit = async () => ({ id: 'acknowledged' });
+      rpcHandler = (op) =>
+        op === 'job.cancel'
+          ? { job: { id: 'acknowledged', state: 'cancelled' } }
+          : chatJob(input.targetEnrollmentId, 'acknowledged', 'running');
+      if (cancelling) expect((await cancelRemoteChat(chat.id)).state).toBe('cancel-requested');
+      await vi.advanceTimersByTimeAsync(36_000);
+      expect(calls).toHaveLength(seen);
+      remoteChatOnGone();
+      remoteChatOnReady();
+      await remoteChatTick();
+      remoteChatOnHostConnectivityChanged();
+      await vi.advanceTimersByTimeAsync(83_999);
+      expect(calls).toHaveLength(seen);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(seen + 1);
+      expect(calls[seen]).toEqual(calls[seen - 1]);
+      if (cancelling) {
+        expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
+        expect(
+          rpcCalls.filter((call) => call.operation === 'job.cancel').map((call) => call.params),
+        ).toEqual([{ jobId: 'acknowledged' }]);
+      } else if (!preparing) expect(getRemoteChat(chat.id)?.jobId).toBe('acknowledged');
+      expect(rpcCalls.filter((call) => call.operation === 'job.get')).toHaveLength(
+        cancelling ? seen - 1 : seen,
+      );
+    },
+  );
+
+  it.each(['scope', 'turn', 'sealed request', 'job id', 'ended'])(
+    'ignores a late server delay after the saved %s changes',
+    async (change) => {
+      const chat = await createRemoteChat(input);
+      const sent = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<{ id: string }>();
+      rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+      submit = async () => {
+        sent.resolve();
+        return held.promise;
+      };
+      const tick = remoteChatTick();
+      await sent.promise;
+      configureRemoteChatContext(() => null);
+      const read = db.prepare('SELECT record_json FROM remote_chats WHERE id = ?').pluck();
+      const record = JSON.parse(read.get(chat.id) as string);
+      if (change === 'scope') record.accountId = 'other';
+      if (change === 'turn') record.activeTurnId = record.turns[0].id = 'next';
+      if (change === 'sealed request')
+        record.turns[0].requestJson = JSON.stringify({
+          ...(calls[1] as object),
+          sealedInputs: 'different',
+        });
+      if (change === 'job id') record.turns[0].jobId = 'acknowledged';
+      if (change === 'ended') record.state = 'ended';
+      const replaced = JSON.stringify(record);
+      db.prepare('UPDATE remote_chats SET record_json = ?, account_id = ? WHERE id = ?').run(
+        replaced,
+        record.accountId,
+        chat.id,
+      );
+      held.reject(
+        new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+      );
+      await tick;
+      expect(read.get(chat.id)).toBe(replaced);
+      expect(calls).toHaveLength(2);
+    },
+  );
+
+  it.each(['prepare', 'start'])(
+    'retries only an interrupted Stop after a deferred %s',
+    async (phase) => {
+      vi.useFakeTimers();
+      const block = async () => {
+        throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+      };
+      if (phase === 'prepare') submit = block;
+      const chat = await createRemoteChat(input);
+      configureRemoteChatContext(() => ({ ...context, hasHealthyHostPush: () => true }));
+      rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+      submit = block;
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      const count = calls.length;
+      await cancelRemoteChat(chat.id);
+      submit = async () => ({ id: 'acknowledged' });
+      let attempts = 0;
+      rpcHandler = (op) => {
+        if (op !== 'job.cancel')
+          return { job: { id: 'acknowledged', state: 'running' }, attempts: [] };
+        attempts += 1;
+        if (attempts === 1) return block();
+        return { job: { id: 'acknowledged', state: 'cancelled' } };
+      };
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(attempts).toBe(1);
+      expect(getRemoteChat(chat.id)?.state).toBe('cancel-requested');
+      remoteChatOnGone();
+      remoteChatOnReady();
+      await remoteChatTick();
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(2);
+      expect(calls).toHaveLength(count + 1);
+      expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['confirmed', 'delayed'])(
+    'keeps a %s Stop when a stale running snapshot arrives last',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [jobId] = runningChats(1);
+      const reading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let block = false;
+      let visible = true;
+      configureRemoteChatContext(() =>
+        visible
+          ? {
+              ...context,
+              hasHealthyHostPush: () => true,
+              readHostJob: async (target, id) => {
+                if (block) {
+                  reading.resolve();
+                  await release.promise;
+                }
+                return chatJob(target, id, 'running');
+              },
+            }
+          : null,
+      );
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      const chat = listRemoteChats()[0]!;
+      block = true;
+      const stale = remoteChatTick();
+      await reading.promise;
+      const ack = Promise.withResolvers<unknown>();
+      rpcHandler = () => ack.promise;
+      const stopping = cancelRemoteChat(chat.id);
+      visible = false;
+      if (mode === 'confirmed') ack.resolve({ job: { id: jobId, state: 'cancelled' } });
+      else
+        ack.reject(
+          new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+        );
+      await stopping;
+      visible = true;
+      remoteChatOnCredentialReady();
+      release.resolve();
+      await stale;
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(rpcCalls).toHaveLength(1);
+      if (mode === 'delayed') {
+        rpcHandler = () => ({ job: { id: jobId, state: 'cancelled' } });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(rpcCalls).toHaveLength(2);
+      }
+      expect(rpcCalls.every((r) => r.operation === 'job.cancel')).toBe(true);
+      expect(getRemoteChat(chat.id)).toMatchObject({
+        state: 'cancelled',
+        turns: [{ state: 'cancelled' }],
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('reads an already completed job once after Stop and recovers a missed result without resending Stop', async () => {
+    vi.useFakeTimers();
+    const [jobId] = runningChats(1);
+    let reads = 0;
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, id) => {
+        reads += 1;
+        if (reads === 2) throw new Error('lost result');
+        return chatJob(target, id, reads === 1 ? 'running' : 'completed');
+      },
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    const chat = listRemoteChats()[0]!;
+    rpcHandler = () => ({ job: { id: jobId, state: 'completed' } });
+    await cancelRemoteChat(chat.id);
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(reads).toBe(3);
+    expect(rpcCalls.map((r) => r.operation)).toEqual(['job.cancel']);
+    expect(getRemoteChat(chat.id)?.state).toBe('completed');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('joins concurrent Stop clicks for the same job while waiting for the service', async () => {
+    const [jobId] = runningChats(1);
+    const chat = listRemoteChats()[0]!;
+    const held = Promise.withResolvers<unknown>();
+    rpcHandler = () => held.promise;
+    const first = cancelRemoteChat(chat.id);
+    const second = cancelRemoteChat(chat.id);
+    held.resolve({ job: { id: jobId, state: 'cancelled' } });
+    expect((await Promise.all([first, second])).map((c) => c.state)).toEqual([
+      'cancelled',
+      'cancelled',
+    ]);
+    expect(rpcCalls).toEqual([{ operation: 'job.cancel', params: { jobId } }]);
+  });
+
+  it('bounds automatic Stop attempts and respects the final service deadline on manual retry', async () => {
+    vi.useFakeTimers();
+    const [jobId] = runningChats(1);
+    configureRemoteChatContext(() => ({
+      ...context,
+      hasHealthyHostPush: () => true,
+      readHostJob: async (target, id) => chatJob(target, id, 'running'),
+    }));
+    remoteChatOnReady();
+    await vi.advanceTimersByTimeAsync(0);
+    const chat = listRemoteChats()[0]!;
+    rpcHandler = () => {
+      throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 });
+    };
+    await cancelRemoteChat(chat.id);
+    await vi.advanceTimersByTimeAsync(3 * 120_000);
+    expect(rpcCalls).toHaveLength(4);
+    expect(getRemoteChat(chat.id)?.error).toMatch(/confirm.*Stop/i);
+    await vi.advanceTimersByTimeAsync(119_999);
+    await cancelRemoteChat(chat.id);
+    expect(rpcCalls).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await remoteChatTick();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(rpcCalls).toHaveLength(4);
+    expect(getRemoteChat(chat.id)?.error).toMatch(/confirm.*Stop/i);
+    // A definitive refusal followed by a transient failure must not reset the budget.
+    const transient = rpcHandler;
+    rpcHandler = () => {
+      throw new BackendRpcError({ code: 'forbidden', retryable: false });
+    };
+    await expect(cancelRemoteChat(chat.id)).rejects.toMatchObject({ retryable: false });
+    rpcHandler = transient;
+    await cancelRemoteChat(chat.id);
+    await vi.advanceTimersByTimeAsync(119_999);
+    await cancelRemoteChat(chat.id);
+    expect(rpcCalls).toHaveLength(6);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(rpcCalls).toHaveLength(6);
+    expect(getRemoteChat(chat.id)?.error).toMatch(/confirm.*Stop/i);
+    rpcHandler = () => ({ job: { id: jobId, state: 'cancelled' } });
+    expect((await cancelRemoteChat(chat.id)).state).toBe('cancelled');
+    expect(rpcCalls).toEqual(Array(7).fill({ operation: 'job.cancel', params: { jobId } }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['first', 'retry', 'teardown'])(
+    'recovers a successful Stop acknowledgement across rotation on %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      runningChats(1);
+      const ready = {
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target: string, id: string) => chatJob(target, id, 'running'),
+      };
+      configureRemoteChatContext(() => ready);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      const chat = listRemoteChats()[0]!;
+      const held = Promise.withResolvers<unknown>();
+      let attempts = 0;
+      rpcHandler = () => {
+        attempts += 1;
+        if (mode === 'retry' && attempts === 1) throw new Error('reply lost');
+        return held.promise;
+      };
+      const stopping = cancelRemoteChat(chat.id);
+      if (mode === 'retry') await vi.advanceTimersByTimeAsync(2_000);
+      if (mode === 'teardown') remoteChatOnGone();
+      configureRemoteChatContext(() => null);
+      held.resolve({ job: { id: chat.jobId, state: 'cancelled' } });
+      await stopping;
+      await vi.advanceTimersByTimeAsync(0);
+      configureRemoteChatContext(() => ready);
+      remoteChatOnCredentialReady();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(attempts).toBe(mode === 'retry' ? 2 : 1);
+      expect(getRemoteChat(chat.id)?.state).toBe(
+        mode === 'teardown' ? 'cancel-requested' : 'cancelled',
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['denied', 'success', 'new delay', 'teardown'])(
+    'bounds a lost Stop reply across rotation and a %s on retry',
+    async (mode) => {
+      vi.useFakeTimers();
+      const [jobId] = runningChats(1);
+      const ready = {
+        ...context,
+        hasHealthyHostPush: () => true,
+        readHostJob: async (target: string, id: string) => chatJob(target, id, 'running'),
+      };
+      configureRemoteChatContext(() => ready);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(0);
+      const chat = listRemoteChats()[0]!;
+      let attempts = 0;
+      rpcHandler = (op) => {
+        expect(op).toBe('job.cancel');
+        attempts += 1;
+        if (attempts === 1) {
+          configureRemoteChatContext(() => null);
+          throw new Error('response lost');
+        }
+        if (attempts === 2 && mode === 'denied')
+          throw new BackendRpcError({ code: 'forbidden', retryable: false });
+        if (attempts === 2 && mode === 'new delay')
+          throw new BackendRpcError({
+            code: 'unavailable',
+            retryable: true,
+            retryAfterMs: 120_000,
+          });
+        return { job: { id: jobId, state: 'cancelled' } };
+      };
+      await cancelRemoteChat(chat.id);
+      if (mode === 'teardown') remoteChatOnGone();
+      configureRemoteChatContext(() => ready);
+      remoteChatOnCredentialReady();
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(mode === 'teardown' ? 1 : 2);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(attempts).toBe(mode === 'teardown' ? 1 : 2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(mode === 'teardown' ? 1 : mode === 'new delay' ? 3 : 2);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('shows Stop during a pending submission before a server delay crosses rotation', async () => {
+    vi.useFakeTimers();
+    const chat = await createRemoteChat(input);
+    const sent = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<{ id: string }>();
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    submit = async () => {
+      sent.resolve();
+      return held.promise;
+    };
+    const tick = remoteChatTick();
+    await sent.promise;
+    const stop = cancelRemoteChat(chat.id);
+    const beforeRotation = getRemoteChat(chat.id)?.state;
+    const count = calls.length;
+    configureRemoteChatContext(() => null);
+    held.reject(
+      new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+    );
+    await Promise.all([tick, stop]);
+    configureRemoteChatContext(() => ({ ...context, accessToken: 'replacement' }));
+    submit = async () => ({ id: 'acknowledged' });
+    rpcHandler = () => ({ job: { id: 'acknowledged', state: 'cancelled' } });
+    remoteChatOnReady();
+    await remoteChatTick();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(calls).toHaveLength(count);
+    expect(beforeRotation).toBe('cancel-requested');
+    expect(getRemoteChat(chat.id)?.state).toBe('cancel-requested');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(count + 1);
+    expect(calls[count]).toEqual(calls[count - 1]);
+    expect(rpcCalls.filter((call) => call.operation === 'job.cancel')).toHaveLength(1);
+    expect(getRemoteChat(chat.id)?.state).toBe('cancelled');
+  });
+
+  it('keeps the server delay when a create reply arrives without a bearer', async () => {
+    vi.useFakeTimers();
+    const chat = await createRemoteChat(input);
+    const sent = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<{ id: string }>();
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    submit = async () => {
+      sent.resolve();
+      return held.promise;
+    };
+    const tick = remoteChatTick();
+    await sent.promise;
+    configureRemoteChatContext(() => null);
+    held.reject(
+      new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: 120_000 }),
+    );
+    await tick;
+    expect(getRemoteChat(chat.id)).toBeNull();
+    configureRemoteChatContext(() => ({ ...context, accessToken: 'replacement' }));
+    submit = async () => ({ id: 'acknowledged' });
+    rpcHandler = () => chatJob(input.targetEnrollmentId, 'acknowledged', 'running');
+    remoteChatOnReady();
+    await remoteChatTick();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toEqual(calls[1]);
+    expect(getRemoteChat(chat.id)?.jobId).toBe('acknowledged');
+  });
+
+  it('replays the saved start after a vault lock interrupts job confirmation', async () => {
+    const chat = await createRemoteChat(input);
+    rpcHandler = () => ({ job: { id: 'prep-job-1', state: 'completed' }, attempts: [] });
+    submit = async () => {
+      configureRemoteChatContext(() => null);
+      throw new BackendRpcError({ code: 'unavailable', retryable: true });
+    };
+    await remoteChatTick();
+    const stored = db.prepare('SELECT record_json FROM remote_chats WHERE id = ?').get(chat.id) as {
+      record_json: string;
+    };
+    const pending = JSON.parse(stored.record_json).turns[0];
+    expect(pending.jobId).toBeUndefined();
+    expect(pending.requestJson).toBe(JSON.stringify(calls[1]));
+    await remoteChatTick();
+    configureRemoteChatContext(() => ({ ...context, scope: { ...scope, accountId: 'account-b' } }));
+    await remoteChatTick();
+    expect(calls).toHaveLength(2);
+    configureRemoteChatContext(() => context);
+    submit = async () => ({ id: 'same-start-job' });
+    await remoteChatTick();
+    expect(calls).toHaveLength(3);
+    expect(JSON.stringify(calls[2])).toBe(pending.requestJson);
+    expect(getRemoteChat(chat.id)).toMatchObject({
+      state: 'starting',
+      jobId: 'same-start-job',
+      turns: [{ jobId: 'same-start-job' }],
+    });
+  });
+
   it('hides records after the active sync account changes', async () => {
     const created = await createRemoteChat(input);
     configureRemoteChatContext(() => ({ ...context, scope: { ...scope, accountId: 'account-b' } }));
@@ -1730,6 +3307,44 @@ describe('remote chat controller', () => {
     expect(next.state).toBe('starting');
   });
 
+  it.each(['unknown-outcome', 'completed'])(
+    'prevents a checkpoint retry for an unreadable %s activation',
+    async (state) => {
+      const chat = adoptHandoffRemoteChat({
+        handoffId: 'unknown-activation',
+        sourceSessionId: 'session-a',
+        workspaceId: 'workspace-a',
+        targetEnrollmentId: 'enr-target',
+        provider: 'codex',
+        model: 'gpt-5',
+        permissionMode: 'on-request',
+        prepareJobId: 'prepare-job',
+        activationJobId: 'activation-job',
+        activationRequestJson: JSON.stringify({ requestId: 'handoff-start:unknown-activation' }),
+        credentialChoice: 'codex-account',
+      });
+      rpcHandler = () => ({ job: { id: 'activation-job', state }, attempts: [] });
+      await remoteChatTick();
+      const row = db.prepare('SELECT record_json FROM remote_chats WHERE id=?').get(chat.id) as {
+        record_json: string;
+      };
+      expect(JSON.parse(row.record_json).turns[0].unknownOutcome).toBe(true);
+      await expect(
+        sendRemoteChat({ sessionId: chat.id, requestId: 'unsafe-retry', prompt: 'Retry' }),
+      ).rejects.toThrow(/remote workspace/i);
+      // Earlier cards contain the original warning but no structured marker.
+      const saved = JSON.parse(row.record_json);
+      delete saved.turns[0].unknownOutcome;
+      db.prepare('UPDATE remote_chats SET record_json=? WHERE id=?').run(
+        JSON.stringify(saved),
+        chat.id,
+      );
+      await expect(
+        sendRemoteChat({ sessionId: chat.id, requestId: 'unsafe-legacy-retry', prompt: 'Retry' }),
+      ).rejects.toThrow(/remote workspace/i);
+    },
+  );
+
   it('retries a failed handoff as a fresh provider turn pinned to the destination checkpoint', async () => {
     const activationRequest = {
       requestId: 'handoff-start:handoff-a',
@@ -1783,7 +3398,10 @@ describe('remote chat controller', () => {
         sealedInputs: 'retry-sealed',
       };
     };
-    submit = async () => ({ id: 'retry-activation-job' });
+    const retryChanged = vi.fn();
+    configureRemoteChatContext(() => ({ ...context, onHandoffRetryChanged: retryChanged }));
+    const submitRetry = vi.fn(async () => ({ id: 'retry-activation-job' }));
+    submit = submitRetry;
 
     const retried = await import('../remote-chat.service').then(({ sendRemoteChat }) =>
       sendRemoteChat({
@@ -1803,6 +3421,14 @@ describe('remote chat controller', () => {
     });
     expect(retryInput).not.toHaveProperty('resumeThreadId');
     expect(retried.turns[1]?.prompt).toContain('fresh provider turn');
+    expect(retryChanged).toHaveBeenCalledOnce();
+    expect(submitRetry).toHaveBeenCalledOnce();
+    const retryRow = db
+      .prepare('SELECT record_json FROM remote_chats WHERE id = ?')
+      .get(adopted.id) as { record_json: string };
+    const turns = JSON.parse(retryRow.record_json).turns;
+    expect(turns[1].retryOfActivationJobId).toBe(turns[0].jobId);
+    expect(turns[1].jobId).toBe('retry-activation-job');
   });
 
   it('replays a cancelled follow-up request after restart instead of cancelling old preparation', async () => {

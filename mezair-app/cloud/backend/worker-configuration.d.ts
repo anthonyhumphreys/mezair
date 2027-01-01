@@ -96,6 +96,9 @@ declare namespace Cloudflare {
     MEZAIR_PUBLIC_API_URL?: string;
     /** Managed host tunnels remain unavailable unless an operator enables them. */
     MEZAIR_MESH_MANAGED_ENDPOINTS?: string;
+    /** Independent fallback switches. Existing deployments default to negotiation and live inline checks. */
+    MEZAIR_MESH_VIEW_HINTS?: string;
+    MEZAIR_MESH_INLINE_RENEWALS?: string;
     CLOUDFLARE_TUNNEL_ACCOUNT_ID?: string;
     CLOUDFLARE_TUNNEL_ZONE_ID?: string;
     CLOUDFLARE_TUNNEL_API_TOKEN?: string;

@@ -12,6 +12,8 @@ export function describeMeshDispatchError(error: unknown): string {
   switch (error.details?.['reason']) {
     case 'target-not-eligible':
       return 'On the destination, enable the worker in Settings → Sync & Mesh → “Allow this device to run Mesh jobs” or run “mezair-daemon worker on” and restart the daemon. Check that its policy allows jobs from this device.';
+    case 'job-source-changed':
+      return 'This job no longer matches the original device or its saved key. Check the destination before starting another job.';
     case 'source-not-allowed':
       return 'The target worker does not allow jobs from this device. Check its Mesh worker policy.';
     case 'worker-policy-required':

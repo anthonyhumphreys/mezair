@@ -14,6 +14,8 @@ import {
 } from '../../../cloud/contract/version.js';
 import {
   MACHINE_ROUTES_CHANGED_FEATURE,
+  MESH_VIEWS_FEATURE,
+  MESH_VIEW_AREAS,
   SOCKET_FEATURES_HEADER,
   type SocketFrame,
   type SocketFrameType,
@@ -40,6 +42,7 @@ const KNOWN_SOCKET_FRAME_TYPES: ReadonlyArray<SocketFrameType> = [
   'sync.invalidate',
   'worker.available',
   'machine.routes-changed',
+  'mesh.views-changed',
   'job.available',
   'activity',
   'gap',
@@ -304,6 +307,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function rpcRetryDelay(response: Response): number | undefined {
+  if (response.status !== 429 && response.status !== 503) return undefined;
+  const header = response.headers.get('Retry-After')?.trim();
+  if (!header) return undefined;
+  const delay = /^\d+$/.test(header) ? Number(header) * 1_000 : Date.parse(header) - Date.now();
+  return Number.isFinite(delay) && delay > 0 ? delay : undefined;
+}
+
 function rpcUrl(apiUrl: string): string {
   const base = apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`;
   return new URL('rpc', base).href;
@@ -342,10 +353,13 @@ export async function rpc<R = unknown>(
   } catch (error) {
     throw new Error(`backend RPC ${operation} failed: ${toMessage(error)}`);
   }
+  const retryAfter = rpcRetryDelay(response);
   let payload: unknown;
   try {
     payload = (await response.json()) as unknown;
   } catch {
+    if (retryAfter)
+      throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: retryAfter });
     throw new Error(`backend RPC ${operation} returned an unreadable response`);
   }
   if (!isRecord(payload)) {
@@ -361,12 +375,17 @@ export async function rpc<R = unknown>(
       code: typeof errorBody['code'] === 'string' ? errorBody['code'] : 'unavailable',
       retryable: errorBody['retryable'] === true,
       retryAfterMs:
-        typeof errorBody['retryAfterMs'] === 'number' ? errorBody['retryAfterMs'] : undefined,
+        Math.max(
+          retryAfter ?? 0,
+          typeof errorBody['retryAfterMs'] === 'number' ? errorBody['retryAfterMs'] : 0,
+        ) || undefined,
       requestId: responseId,
       details: isRecord(errorBody['details']) ? errorBody['details'] : undefined,
     });
   }
   if (!response.ok) {
+    if (retryAfter)
+      throw new BackendRpcError({ code: 'unavailable', retryable: true, retryAfterMs: retryAfter });
     throw new Error(`backend RPC ${operation} failed with HTTP ${response.status}`);
   }
   if (!('result' in payload)) {
@@ -454,7 +473,7 @@ export function openSocket(
   const socket = createSocket(connection.socketUrl, protocols, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
-      [SOCKET_FEATURES_HEADER]: MACHINE_ROUTES_CHANGED_FEATURE,
+      [SOCKET_FEATURES_HEADER]: [MACHINE_ROUTES_CHANGED_FEATURE, MESH_VIEWS_FEATURE].join(', '),
     },
   });
   const frameListeners = new Set<(frame: SocketFrame) => void>();
@@ -507,6 +526,32 @@ export function openSocket(
     if (!KNOWN_SOCKET_FRAME_TYPE_SET.has(parsed['type'])) {
       failProtocol(`unknown socket frame type: ${parsed['type']}`);
       return;
+    }
+    if (
+      parsed['type'] === 'mesh.views-changed' ||
+      (parsed['type'] === 'hello' && parsed['meshViews'] !== undefined)
+    ) {
+      const cursor = parsed['type'] === 'hello' ? parsed['meshViews'] : parsed;
+      const areas = parsed['areas'];
+      if (
+        parsed['version'] !== 1 ||
+        typeof parsed['id'] !== 'string' ||
+        !isRecord(cursor) ||
+        typeof cursor['streamId'] !== 'string' ||
+        !cursor['streamId'] ||
+        cursor['streamId'].length > 128 ||
+        typeof cursor['revision'] !== 'number' ||
+        !Number.isSafeInteger(cursor['revision']) ||
+        cursor['revision'] < 0 ||
+        (parsed['type'] === 'mesh.views-changed' &&
+          (!Array.isArray(areas) ||
+            !areas.length ||
+            areas.length > MESH_VIEW_AREAS.length ||
+            !areas.every((area: unknown) => MESH_VIEW_AREAS.some((key) => area === key))))
+      ) {
+        failProtocol('malformed mesh view invalidation');
+        return;
+      }
     }
     if (
       parsed['type'] === 'machine.routes-changed' &&
@@ -590,6 +635,18 @@ export async function postAuthRoute<R = unknown>(
     });
   } catch (error) {
     throw new Error(`backend auth route ${route} failed: ${toMessage(error)}`);
+  }
+  // An edge throttle can have an HTML body. An explicit retry delay on
+  // refresh is a service interruption, never a rejection of the credential.
+  const retryAfterMs = route === 'session/refresh' ? rpcRetryDelay(response) : undefined;
+  if (retryAfterMs) {
+    await response.body?.cancel().catch(() => {});
+    throw new BackendRpcError({
+      code: 'unavailable',
+      retryable: true,
+      retryAfterMs,
+      message: 'Sync is temporarily unavailable. It will reconnect automatically.',
+    });
   }
   let payload: unknown;
   try {

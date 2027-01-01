@@ -72,6 +72,7 @@ import {
   onAppFocus,
   onSessionExpiryChanged,
   onSystemResume,
+  onBackendDisconnected,
   openHostedAccountPage,
   resolveHostedAccountUrl,
   previewAdoption,
@@ -134,7 +135,12 @@ import {
   upsertEnrollment,
   upsertSyncEntitlement,
 } from '../sync-persistence.service';
-import { activateBackend, pinBackend, resolveBackendIdentityReview } from '../sync-backend.service';
+import {
+  activateBackend,
+  disconnectBackend,
+  pinBackend,
+  resolveBackendIdentityReview,
+} from '../sync-backend.service';
 import { resetSyncEngineForTests } from '../sync-engine.service';
 import type { BackendWebSocketLike } from '../sync-backend-client.service';
 import { saveWorkflowTemplate } from '../workflow.service';
@@ -379,11 +385,13 @@ describe('device security runtime integration', () => {
       meshRead?: MeshRead;
       remoteSync?: boolean;
       refreshReply?: Promise<void>;
+      replayReply?: Promise<void>;
     } = {},
   ) {
     const backend = fakeBackend({
       remoteSync: options.remoteSync,
       refreshReply: options.refreshReply,
+      replayReply: options.replayReply,
       autoTrustPolicy: options.autoTrustPolicy,
       presence: options.presence,
       meshRead: options.meshRead,
@@ -512,6 +520,88 @@ describe('device security runtime integration', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['wake', 're-enable before retry', 're-enable during retry', 'disconnect during retry'])(
+    'waits for an early rotation replay before using the bearer (%s)',
+    async (event) => {
+      vi.useFakeTimers();
+      const reply = Promise.withResolvers<void>();
+      const replay = Promise.withResolvers<void>();
+      try {
+        const factory = fakeSocketFactory();
+        const { backend, enrollmentId } = await enrollEstablishedDevice({
+          createSocket: factory.createSocket,
+          refreshReply: reply.promise,
+          replayReply: replay.promise,
+        });
+        const connections = factory.sockets.length;
+        const oldToken = backend.sessions.get(enrollmentId)!.accessToken;
+        const refreshes = () => backend.calls.filter((call) => call.path === '/v1/session/refresh');
+        const reconnect = () => {
+          disconnectBackend();
+          onBackendDisconnected();
+          pinBackend({
+            baseUrl: 'https://backend.example.test/',
+            descriptor: oidcDescriptorFixture(),
+          });
+          enableSync();
+        };
+        await vi.advanceTimersByTimeAsync(100);
+        backend.expireAccessTokens();
+        const failed = expect(requestSync()).rejects.toThrow();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(refreshes()).toHaveLength(1);
+        const newToken = backend.sessions.get(enrollmentId)!.accessToken;
+        expect(newToken).not.toBe(oldToken);
+        reply.reject(new Error('reply dropped after early rotation'));
+        await failed;
+        const baseline = backend.calls.length;
+        await vi.advanceTimersByTimeAsync(1_500);
+        if (event === 're-enable before retry') reconnect();
+        await vi.advanceTimersByTimeAsync(3_499);
+        expect(refreshes()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(refreshes()).toHaveLength(2);
+        if (event === 're-enable during retry') reconnect();
+        onSystemResume();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(
+          backend.calls
+            .slice(baseline)
+            .filter((call) => call.authorization === 'Bearer ' + oldToken),
+        ).toEqual([]);
+        expect(factory.sockets).toHaveLength(connections);
+        if (event === 'disconnect during retry') {
+          disconnectBackend();
+          onBackendDisconnected();
+        }
+        replay.resolve();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(refreshes()).toHaveLength(2);
+        if (event === 'disconnect during retry') {
+          expect(factory.sockets).toHaveLength(connections);
+          expect(
+            backend.calls.slice(baseline).filter((call) => call.operation === 'device.list'),
+          ).toHaveLength(0);
+          return;
+        }
+        expect(factory.sockets).toHaveLength(connections + 1);
+        expect(Object.values(factory.connections.at(-1)!.headers)).toContain('Bearer ' + newToken);
+        expect(
+          backend.calls
+            .slice(baseline)
+            .some(
+              (call) =>
+                call.operation === 'device.list' && call.authorization === 'Bearer ' + newToken,
+            ),
+        ).toBe(true);
+      } finally {
+        reply.resolve();
+        replay.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(['deadline', 'early resume', 'resume', 'lost reply', 'teardown'])(
     'reserves a single reconnect while a committed refresh reply is delayed (%s)',
@@ -1243,6 +1333,7 @@ function fakeBackend(
     presence?: Record<string, unknown>;
     accessTtlMs?: number;
     refreshReply?: Promise<void>;
+    replayReply?: Promise<void>;
     /** When set, `session.describe` reports this hosted entitlement (BILL-05). */
     entitlement?: Record<string, unknown> | (() => Record<string, unknown> | undefined);
     fairUse?: SyncFairUseStatus;
@@ -1458,7 +1549,10 @@ function fakeBackend(
       const enrollmentId = body['enrollmentId'] as string;
       const presented = body['refreshToken'] as string;
       const replay = lostReplies.get(presented);
-      if (replay) return replay;
+      if (replay) {
+        if (options.replayReply) await options.replayReply;
+        return replay;
+      }
       const session = sessions.get(enrollmentId);
       if (session === undefined || refreshIndex.get(presented) !== enrollmentId) {
         return err('invalid-proof');
@@ -2910,46 +3004,56 @@ describe('real auth transport (contract routes over injected fetch)', () => {
     }
   });
 
-  it('pauses session refresh under an explicit service delay and reconnects without signing out', async () => {
-    const backend = fakeBackend({ accessTtlMs: 0 });
-    const fetchFn = backend.fetchFn;
-    let attempts = 0;
-    backend.fetchFn = async (input, init) => {
-      if (String(input).endsWith('/session/refresh') && ++attempts === 1) {
-        return Response.json(
-          { error: { code: 'unavailable', retryable: true } },
-          {
-            status: 503,
-            headers: { 'Retry-After': '900' },
-          },
-        );
+  it.each(['waiting', 're-enabled'])(
+    'keeps the refresh deadline under an explicit service delay (%s)',
+    async (event) => {
+      const backend = fakeBackend({ accessTtlMs: 0 });
+      const fetchFn = backend.fetchFn;
+      let attempts = 0;
+      backend.fetchFn = async (input, init) => {
+        if (String(input).endsWith('/session/refresh') && ++attempts === 1) {
+          return Response.json(
+            { error: { code: 'unavailable', retryable: true } },
+            {
+              status: 503,
+              headers: { 'Retry-After': '900' },
+            },
+          );
+        }
+        return fetchFn(input, init);
+      };
+      await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
+      const enrollmentId = getRuntimeStatus().auth.enrollmentId;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        backend.calls.length = 0;
+        enableSync();
+        await requestSync();
+        expect(attempts).toBe(1);
+        await vi.advanceTimersByTimeAsync(60_000);
+        if (event === 're-enabled') {
+          disconnectBackend();
+          onBackendDisconnected();
+          enableSync();
+          onSystemResume();
+        }
+        await vi.advanceTimersByTimeAsync(839_999);
+        await Promise.all([requestSync(), requestSync()]);
+        await expect(prepareMeshRequest()).rejects.toThrow('reconnecting');
+        expect(attempts).toBe(1);
+        expect(backend.calls).toHaveLength(0);
+        expect(getRuntimeStatus().sessionExpired).toBe(false);
+        await vi.advanceTimersByTimeAsync(5_001);
+        expect(attempts).toBe(2);
+        expect(backend.calls[0]?.path).toBe('/v1/session/refresh');
+        expect(getRuntimeStatus().auth.enrollmentId).toBe(enrollmentId);
+        expect(getRuntimeStatus().sessionExpired).toBe(false);
+        expect(Date.parse(getRuntimeStatus().auth.expiresAt!)).toBeGreaterThan(Date.now());
+      } finally {
+        vi.useRealTimers();
       }
-      return fetchFn(input, init);
-    };
-    await enrollTestSession(mkdtempSync(join(tmpdir(), 'sync-runtime-')), backend);
-    const enrollmentId = getRuntimeStatus().auth.enrollmentId;
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      backend.calls.length = 0;
-      enableSync();
-      await requestSync();
-      expect(attempts).toBe(1);
-      await vi.advanceTimersByTimeAsync(899_999);
-      await Promise.all([requestSync(), requestSync()]);
-      await expect(prepareMeshRequest()).rejects.toThrow('reconnecting');
-      expect(attempts).toBe(1);
-      expect(backend.calls).toHaveLength(0);
-      expect(getRuntimeStatus().sessionExpired).toBe(false);
-      await vi.advanceTimersByTimeAsync(5_001);
-      expect(attempts).toBe(2);
-      expect(backend.calls[0]?.path).toBe('/v1/session/refresh');
-      expect(getRuntimeStatus().auth.enrollmentId).toBe(enrollmentId);
-      expect(getRuntimeStatus().sessionExpired).toBe(false);
-      expect(Date.parse(getRuntimeStatus().auth.expiresAt!)).toBeGreaterThan(Date.now());
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it('retries a lost refresh response silently without sending the expired token', async () => {
     const backend = fakeBackend({ accessTtlMs: 0 });

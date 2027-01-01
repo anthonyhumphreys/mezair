@@ -445,6 +445,7 @@ let liveSocketGeneration = -1;
 let liveState: SyncConnectionState = 'offline';
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let dialAfterRefresh: number | null = null;
+let enableAfterRefresh: number | null = null;
 let reconnectAttempt = 0;
 let liveSince: number | null = null;
 let createSocketOverride: WebSocketFactory | undefined;
@@ -481,6 +482,9 @@ let pendingPairingRedemption: PendingPairingRedemption | null = null;
  * callback from an old account/backend can never mutate new-scope state.
  */
 let runtimeGeneration = 0;
+// Pausing or resuming Sync fences engine work but keeps the signed-in
+// session, including any rotation replay deadline, alive.
+let refreshGeneration = 0;
 let expiredSessionGeneration: number | null = null;
 let credentialStorageGeneration = 0;
 const meshViews = new MeshViews();
@@ -498,15 +502,16 @@ export function onMeshCredentialStorageChanged(): void {
   } else meshViews.invalidate(['devices', 'jobs', 'handoffs']);
 }
 
-function advanceRuntimeGeneration(reason?: 'session-expired'): number {
+function advanceRuntimeGeneration(reason?: 'session-expired' | 'sync-toggle'): number {
   expiredSessionGeneration = reason === 'session-expired' ? runtimeGeneration : null;
   runtimeGeneration += 1;
+  if (reason !== 'sync-toggle') refreshGeneration = runtimeGeneration;
   stopHandoffRecovery();
   handoffReconciliationInFlight = null;
   legacyHandoffBatchUntil = 0;
   hostedRefreshInFlight = null;
   retireDeferredSyncWork();
-  meshViews.reset(reason);
+  meshViews.reset(reason === 'session-expired' ? reason : undefined);
   return runtimeGeneration;
 }
 interface BrowserSignInAttempt {
@@ -5243,12 +5248,20 @@ function clearSessionRefresh(): void {
   }
 }
 
+function refreshRetryScheduled(): boolean {
+  return refreshRetryMs !== null && refreshTimer !== null;
+}
+
+function waitingForRefresh(): boolean {
+  return sessionRefreshInFlight?.generation === refreshGeneration || refreshRetryScheduled();
+}
+
 function runSessionRefresh(force = false): Promise<void> {
   if (sessionExpired) return Promise.resolve();
-  const generation = runtimeGeneration;
+  const generation = refreshGeneration;
   if (sessionRefreshInFlight?.generation === generation) return sessionRefreshInFlight.promise;
   // Poll, focus and socket events must not bypass a scheduled retry.
-  if (refreshRetryMs !== null && refreshTimer !== null) return Promise.resolve();
+  if (refreshRetryScheduled()) return Promise.resolve();
   // A newly rotated credential can also be rejected by a misconfigured
   // backend. Bound the 401 -> refresh -> socket hello -> sync loop.
   if (
@@ -5260,7 +5273,12 @@ function runSessionRefresh(force = false): Promise<void> {
   const promise = refreshRuntimeSession(generation, force).finally(() => {
     if (sessionRefreshInFlight?.promise !== promise) return;
     sessionRefreshInFlight = null;
-    if (dialAfterRefresh === generation && generation === runtimeGeneration) {
+    if (generation !== refreshGeneration || refreshRetryScheduled()) return;
+    if (enableAfterRefresh === runtimeGeneration) {
+      enableAfterRefresh = null;
+      dialAfterRefresh = null;
+      if (isSyncEnabled() && !syncCredentialIssue()) void resumeEnabledSyncRuntime();
+    } else if (dialAfterRefresh === runtimeGeneration) {
       dialAfterRefresh = null;
       connectLiveChannel();
     }
@@ -5285,7 +5303,7 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
       refreshAgainst(backend, fetchOverride),
       force ? Number.POSITIVE_INFINITY : REFRESH_AHEAD_MS,
     );
-    if (generation !== runtimeGeneration) {
+    if (generation !== refreshGeneration) {
       return;
     }
     if (snapshot.state === 'signed-in') {
@@ -5305,7 +5323,7 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
       pauseForSignIn();
     }
   } catch (error) {
-    if (generation !== runtimeGeneration) {
+    if (generation !== refreshGeneration) {
       return;
     }
     lastError = error instanceof Error ? error.message : String(error);
@@ -5338,7 +5356,7 @@ async function refreshRuntimeSession(generation: number, force: boolean): Promis
     }
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
-      if (generation === runtimeGeneration) void runSessionRefresh(force);
+      if (generation === refreshGeneration) void runSessionRefresh(force);
     }, wait);
     refreshTimer.unref?.();
   }
@@ -5363,7 +5381,7 @@ export function enableSync(): SyncRuntimeStatus {
     }
     throw new Error('This device session belongs to a different backend. Sign out first.');
   }
-  advanceRuntimeGeneration();
+  advanceRuntimeGeneration('sync-toggle');
   stopKeyringOnboardingPoll();
   activateBackend(backend.id);
   meshNetworkBlocked = false;
@@ -5373,35 +5391,14 @@ export function enableSync(): SyncRuntimeStatus {
     datasetEpoch: fields.datasetEpoch,
   };
   ensureCurrentEnrollment();
-  if (isExecutionWorker()) {
-    initializeSyncCrypto();
-    if (!oneShot) void resumeExecutionWorker();
-    return getRuntimeStatus();
-  }
-  bindLocalEntities(scope);
-  // Enrollment can complete while the backend is still paused. In that case
-  // the post-enrollment bootstrap ran before `currentScope()` existed, so
-  // publish the device identity again when Sync is actually enabled. This
-  // also marks the first device trusted locally before key provisioning.
+  if (!isExecutionWorker()) bindLocalEntities(scope);
+  // Enrollment may have completed while the backend was paused. Publish
+  // local identity now, but don't restart discovery with a retired bearer.
   initializeSyncCrypto();
-  if (oneShot) return getRuntimeStatus();
-  // Enabling clears mounted views. HTTPS can already work without a socket hello.
-  meshViews.invalidate(['devices', 'jobs', 'handoffs']);
-  meshHostPool?.start();
-  startMeshNetworkMonitoring();
-  syncLocalMeshHostListener();
-  connectLiveChannel();
-  armFallbackPoll();
-  armDashboardCommandPump();
-  meshWorkerOnSyncReady();
-  remoteChatOnReady();
-  startHandoffRecovery();
-  void reconcileHandoffsWhenReady().catch((error: unknown) => {
-    console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
-  });
-  // Fire-and-forget kick: a superseded/backoff rejection must not surface as
-  // an unhandled rejection; the error is already recorded in `lastError`.
-  void requestSync().catch(() => undefined);
+  if (!oneShot) {
+    if (waitingForRefresh()) enableAfterRefresh = runtimeGeneration;
+    else void resumeEnabledSyncRuntime();
+  }
   return getRuntimeStatus();
 }
 
@@ -5894,19 +5891,21 @@ export async function exportSyncDiagnostics(): Promise<SyncDiagnostics> {
 export async function requestSync(): Promise<void> {
   if (sessionExpired) throw new Error('Sync session expired; sign in again.');
   if (!isSyncEnabled() || syncCredentialIssue()) return;
-  // Refresh near-expiry credentials before they mid-flight a sync cycle.
-  const snapshot = auth?.getPublicSnapshot() ?? null;
-  if (snapshot?.state === 'signed-in' && snapshot.expiresAt !== null) {
-    const expiresAt = Date.parse(snapshot.expiresAt);
-    if (Number.isFinite(expiresAt) && expiresAt - Date.now() <= REFRESH_AHEAD_MS) {
-      await runSessionRefresh();
-      if (sessionExpired) {
-        throw new Error('Sync session expired; sign in again.');
-      }
-      if (!isSyncEnabled()) return;
-    }
+  const generation = runtimeGeneration;
+  // A forced rotation may already have invalidated a bearer with plenty
+  // of local lifetime left. Join its replay before reading any credential.
+  const snapshot = auth?.getPublicSnapshot();
+  if (
+    sessionRefreshInFlight?.generation === refreshGeneration ||
+    (snapshot?.state === 'signed-in' &&
+      snapshot.expiresAt !== null &&
+      Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS)
+  ) {
+    await runSessionRefresh();
+    if (sessionExpired) throw new Error('Sync session expired; sign in again.');
+    if (generation !== runtimeGeneration || !isSyncEnabled() || syncCredentialIssue()) return;
   }
-  if (refreshRetryMs !== null && refreshTimer !== null) return;
+  if (refreshRetryScheduled()) return;
   const backend = getActiveBackend();
   const fields = auth?.getSessionScopeFields() ?? null;
   const token = runtimeAccessToken();
@@ -5918,7 +5917,6 @@ export async function requestSync(): Promise<void> {
     accountId: fields.accountId,
     datasetEpoch: fields.datasetEpoch,
   };
-  const generation = runtimeGeneration;
   const fetchFn = fetchOverride;
   const cycleRpc: SyncEngineRpc | undefined =
     rpcOverride ??
@@ -6044,7 +6042,7 @@ export async function requestSync(): Promise<void> {
 }
 
 export function onBackendDisconnected(): void {
-  advanceRuntimeGeneration();
+  advanceRuntimeGeneration('sync-toggle');
   stopMeshNetworkMonitoring();
   stopPolling();
   teardownLiveChannel();
@@ -6063,7 +6061,7 @@ export function onBackendDisconnected(): void {
  * catch-up cycle. Generation-fenced inside like any other trigger.
  */
 export function onSystemResume(): void {
-  if (sessionExpired) return;
+  if (sessionExpired || enableAfterRefresh === runtimeGeneration) return;
   if (isSyncEnabled()) {
     startMeshNetworkMonitoring();
     meshNetworkMonitor?.sampleNow(true);
@@ -6213,10 +6211,7 @@ function connectLiveChannel(): void {
   }
   // A response lost after rotation leaves the old bearer unusable. Keep
   // one dial reserved through the existing retry, including wake events.
-  if (
-    sessionRefreshInFlight?.generation === runtimeGeneration ||
-    (refreshRetryMs !== null && refreshTimer !== null)
-  ) {
+  if (waitingForRefresh()) {
     clearLiveReconnect();
     dialAfterRefresh = runtimeGeneration;
     return;

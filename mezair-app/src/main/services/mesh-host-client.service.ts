@@ -495,6 +495,8 @@ export interface MeshMachineAdmissionContext {
   /** Backend API base ending in the descriptor API path, e.g. `/v1/`. */
   apiUrl: string;
   accessToken: string;
+  /** Resolve again after probing a route. Null withdraws admission for this candidate. */
+  currentAccessToken?: () => string | null;
   accountId: string;
   enrollmentId: string;
   fetchFn?: typeof fetch;
@@ -1166,6 +1168,10 @@ async function bootstrapMachineRouteWithIdentity(
     requestId: nextMeshMachineRequestId(),
   };
   const apiUrl = safeAdmissionApiUrl(context.apiUrl);
+  const accessToken = context.currentAccessToken
+    ? context.currentAccessToken()
+    : context.accessToken;
+  if (accessToken === null) throw new Error('authorization-unavailable');
   const ticketResponse = (await fetchMachineJson(
     fetchImpl,
     new URL(`mesh/hosts/${encodeURIComponent(host.machineId)}/admission-tickets`, apiUrl).href,
@@ -1173,7 +1179,7 @@ async function bootstrapMachineRouteWithIdentity(
       method: 'POST',
       signal: context.signal,
       headers: {
-        authorization: `Bearer ${context.accessToken}`,
+        authorization: `Bearer ${accessToken}`,
         'content-type': 'application/json',
       },
       body: JSON.stringify(issueRequest),

@@ -4,7 +4,12 @@ vi.mock('../cloud-worker-access.service.js', () => ({
 import { verifyCustomerWorker } from '../cloud-worker-access.service.js';
 import { BackendRpcError } from '../sync-backend-client.service.js';
 import { randomUUID } from 'node:crypto';
-import { sealMeshMachineFrame } from '../mesh-host-client.service';
+import {
+  sealMeshMachineFrame,
+  type MeshMachineSessionConnection,
+} from '../mesh-host-client.service';
+import type { MeshMachineHost } from '../../../../cloud/contract/machine.js';
+import { MeshHostRuntimePool } from '../mesh-host-runtime.service.js';
 import type { JobGetResult } from '../../../../cloud/contract/jobs';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -513,6 +518,77 @@ describe('remote chat controller', () => {
     expect(environmentRequests).toHaveLength(1);
     expect(listRemoteChats()).toHaveLength(1);
     expect(first).not.toHaveProperty('launchWorkspacePin');
+  });
+
+  it('restores a retained peer after its credential expires without recycling healthy connections', async () => {
+    vi.useFakeTimers();
+    runningChats(1);
+    let valid = true;
+    const id = input.targetEnrollmentId;
+    const close = vi.fn();
+    const connect = vi.fn(
+      async () => ({ routeKind: 'private', close }) as unknown as MeshMachineSessionConnection,
+    );
+    const host: MeshMachineHost = {
+      enrollmentId: id,
+      machineId: 'peer-machine',
+      endpointGeneration: 'g',
+      protocolVersion: 2,
+      capabilities: ['machine.session/2', 'machine.stream/1'],
+      operations: ['read.job'],
+      online: true,
+      lastSeenAt: new Date().toISOString(),
+      reachableUntil: new Date(Date.now() + 300_000).toISOString(),
+      routes: [
+        {
+          kind: 'private',
+          url: 'http://100.64.1.2:4312',
+          machineId: 'peer-machine',
+          endpointGeneration: 'g',
+          reachableUntil: new Date(Date.now() + 300_000).toISOString(),
+        },
+      ],
+      allocationState: 'ready',
+    };
+    const pool = new MeshHostRuntimePool(
+      () => (valid ? { ...context, ...scope } : null),
+      { discover: async () => [host], connect },
+      { random: () => 0 },
+    );
+    const retainHost = vi.fn((target: string) => pool.retain(target));
+    configureRemoteChatContext(() =>
+      valid
+        ? {
+            ...context,
+            retainHost,
+            hasHealthyHostPush: (target) => pool.hasHealthyPush(target),
+            readHostJob: async (target, jobId) => chatJob(target, jobId, 'running'),
+          }
+        : null,
+    );
+    try {
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(59_900);
+      expect(pool.hasHealthyPush(id)).toBe(true);
+      valid = false;
+      await vi.advanceTimersByTimeAsync(101);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(pool.hasActiveDemand()).toBe(false);
+      valid = true;
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(1);
+      remoteChatOnReady();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pool.hasHealthyPush(id)).toBe(true);
+      expect(retainHost).toHaveBeenCalledTimes(2);
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenCalledTimes(1);
+      remoteChatOnGone();
+      expect(pool.hasActiveDemand()).toBe(false);
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      pool.stop();
+    }
   });
 
   it('advances a first chat without a push and disarms polling on disconnect', async () => {

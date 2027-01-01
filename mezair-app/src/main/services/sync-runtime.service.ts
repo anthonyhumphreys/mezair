@@ -453,6 +453,9 @@ const afterRefresh = new Set<RefreshWork>();
 let storageRetry: { force: boolean } | null = null;
 let reconnectAttempt = 0;
 let liveSince: number | null = null;
+// A replacement channel normally takes the catch-up pass on hello. Bound
+// the wait for a slow or unavailable socket without another polling loop.
+let resumeTimer: ReturnType<typeof setTimeout> | null = null;
 let createSocketOverride: WebSocketFactory | undefined;
 /**
  * Development fixture gate. `spikeEnroll` exists only for tests and
@@ -510,6 +513,7 @@ export function onMeshCredentialStorageChanged(): void {
 function advanceRuntimeGeneration(reason?: 'session-expired' | 'sync-toggle'): number {
   expiredSessionGeneration = reason === 'session-expired' ? runtimeGeneration : null;
   runtimeGeneration += 1;
+  clearResumeTimer();
   afterRefresh.clear();
   if (reason !== 'sync-toggle') refreshGeneration = runtimeGeneration;
   stopHandoffRecovery();
@@ -581,10 +585,10 @@ function syncLocalMeshHostListener(): void {
     .catch(() => undefined);
 }
 
-function refreshMeshNetwork(): void {
+function refreshMeshNetwork(discover = true): void {
   if (meshNetworkBlocked || deferForRefresh('network')) return;
   const generation = runtimeGeneration;
-  meshHostPool?.networkChanged();
+  meshHostPool?.networkChanged(discover);
   void import('./mobile-companion.service.js')
     .then(({ refreshMobileCompanionAdvertisement }) => {
       if (generation === runtimeGeneration && isSyncEnabled()) {
@@ -837,8 +841,7 @@ export function startSyncRuntime(): void {
       },
       hasHealthyHostPush: (targetEnrollmentId) =>
         meshHostPool?.hasHealthyPush(targetEnrollmentId) === true,
-      retainHost: (targetEnrollmentId) =>
-        meshHostPool?.retain(targetEnrollmentId) ?? (() => undefined),
+      retainHost: (targetEnrollmentId) => meshHostPool?.retain(targetEnrollmentId),
       requestHostedEnvironment: async ({
         environmentId,
         displayName,
@@ -1102,6 +1105,9 @@ function getMeshHostRuntimeContext(): MeshHostRuntimeContext | null {
   const fields = auth?.getSessionScopeFields() ?? null;
   const rotating = waitingForRefresh();
   const token = rotating ? unexpiredAccessToken() : runtimeAccessToken();
+  // A pool reset at actual expiry revokes its leases. Reconcile demand
+  // after replay even if the replacement channel never sends a hello.
+  if (rotating && token === null && meshHostPool?.hasActiveDemand()) afterRefresh.add('discovery');
   if (
     !isSyncEnabled() ||
     backend === null ||
@@ -2433,19 +2439,41 @@ function resumeSyncAfterEnrollment(): void {
 }
 
 /** Resume an already-enabled account without touching enrollment or key state. */
-function resumeEnabledSyncRuntime(networkChanged = false): Promise<void> {
+function resumeEnabledSyncRuntime(networkChanged = false, joinHello = false): Promise<void> {
   if (isExecutionWorker()) return resumeExecutionWorker();
-  meshViews.invalidate(['devices', 'jobs', 'handoffs']);
   stopKeyringOnboardingPoll();
-  // Take a fresh interface sample and clear stale routes once. The network
-  // change already starts discovery, so avoid a second pool start.
+  // Discard stale route preferences immediately. Discovery belongs to the
+  // same pass as the durable reads, even if wake and unlock both queued it.
   if (networkChanged) meshNetworkMonitor?.stop();
   startMeshNetworkMonitoring();
-  if (networkChanged) refreshMeshNetwork();
-  else meshHostPool?.start();
+  if (networkChanged) refreshMeshNetwork(false);
   connectLiveChannel();
   armFallbackPoll();
   armDashboardCommandPump();
+  if (resumeTimer !== null) return Promise.resolve();
+  if (joinHello && liveState === 'connecting') {
+    resumeTimer = setTimeout(() => {
+      resumeTimer = null;
+      if (!isSyncEnabled() || sessionExpired || syncCredentialIssue() || deferForRefresh('resume'))
+        return;
+      void catchUpResumedRuntime();
+    }, 400);
+    resumeTimer.unref?.();
+    return Promise.resolve();
+  }
+  return catchUpResumedRuntime();
+}
+
+function clearResumeTimer(): boolean {
+  if (resumeTimer === null) return false;
+  clearTimeout(resumeTimer);
+  resumeTimer = null;
+  return true;
+}
+
+function catchUpResumedRuntime(): Promise<void> {
+  meshViews.invalidate(['devices', 'jobs', 'handoffs']);
+  meshHostPool?.start();
   meshWorkerOnSyncReady();
   remoteChatOnReady();
   syncLocalMeshHostListener();
@@ -2510,6 +2538,11 @@ export async function resumeSyncAfterCredentialStorageReady(): Promise<void> {
     if (deferForRefresh('resume')) return;
     scheduleSessionRefresh();
     if (snapshot.expiresAt && Date.parse(snapshot.expiresAt) - Date.now() <= REFRESH_AHEAD_MS) {
+      if (isSyncEnabled()) {
+        afterRefresh.add('resume');
+        await runSessionRefresh();
+        return;
+      }
       await runSessionRefresh();
     }
     if (
@@ -5342,9 +5375,12 @@ function resumeAfterRefresh(): void {
   if (sessionExpired || syncCredentialIssue()) return;
   // Starting the runtime already dials, discovers hosts and runs catch-up.
   // A wake also subsumes a queued dial and network sample.
-  if (work.has('resume')) {
-    if (isSyncEnabled()) void resumeEnabledSyncRuntime(work.has('wake') || work.has('network'));
-    else void prepareDeviceKeyBeforeConnect();
+  const networkChanged = work.has('wake') || work.has('network');
+  const replacement = work.has('dial') && (networkChanged || work.has('discovery'));
+  if (isSyncEnabled() && (work.has('resume') || replacement)) {
+    void resumeEnabledSyncRuntime(networkChanged, true);
+  } else if (work.has('resume')) {
+    void prepareDeviceKeyBeforeConnect();
   } else if (work.has('wake')) {
     onSystemResume();
   } else {
@@ -6157,6 +6193,12 @@ export function onBackendDisconnected(): void {
  */
 export function onSystemResume(): void {
   if (sessionExpired || deferForRefresh('wake')) return;
+  if (resumeTimer !== null) {
+    // Unlock and wake can arrive again during the replacement handshake.
+    // Check for a newly changed interface without repeating the same pass.
+    meshNetworkMonitor?.sampleNow();
+    return;
+  }
   if (isSyncEnabled()) {
     startMeshNetworkMonitoring();
     meshNetworkMonitor?.sampleNow(true);
@@ -6354,7 +6396,9 @@ function connectLiveChannel(): void {
           void requestSync().catch(() => undefined);
           break;
         }
-        if (!unchanged || meshHostPool?.hasActiveDemand()) meshHostPool?.start();
+        const resumed = clearResumeTimer();
+        if (resumed && unchanged) meshViews.invalidate(['devices', 'jobs', 'handoffs']);
+        if (resumed || !unchanged || meshHostPool?.hasActiveDemand()) meshHostPool?.start();
         startMeshNetworkMonitoring();
         // Discovery already ran for this reconnect. Only a changed interface
         // set should trigger another pass; system resume still forces one.
@@ -6363,8 +6407,8 @@ function connectLiveChannel(): void {
         // Catch up anything missed while the channel was down.
         meshWorkerOnSyncReady();
         remoteChatOnReady();
-        startHandoffRecovery(!unchanged);
-        if (!unchanged)
+        startHandoffRecovery(resumed || !unchanged);
+        if (resumed || !unchanged)
           void reconcileHandoffsWhenReady().catch((error: unknown) => {
             console.warn('[Sync] Handoff recovery will retry on reconnect:', error);
           });
@@ -6485,6 +6529,7 @@ function clearLiveReconnect(): void {
 }
 
 function teardownLiveChannel(): void {
+  clearResumeTimer();
   clearLiveReconnect();
   reconnectAttempt = 0;
   const socket = liveSocket;

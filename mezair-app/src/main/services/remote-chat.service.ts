@@ -10,6 +10,7 @@ import { verifyCustomerWorker } from './cloud-worker-access.service.js';
 import { serveCheckout } from './cloud-checkout.service.js';
 import { privateChannel, type PrivateChannel } from './cloud-live.service.js';
 import type { CloudOutput } from '../../shared/cloud-live.js';
+import type { MeshHostRetention } from './mesh-host-runtime.service.js';
 import { hasRemoteChatBinding } from './remote-chat-binding.js';
 import {
   localOnlyProvider,
@@ -96,7 +97,7 @@ interface RemoteChatContext {
   /** Direct host-session read; account RPC remains the route when push is not healthy. */
   readHostJob?: (targetEnrollmentId: string, jobId: string) => Promise<JobGetResult | null>;
   hasHealthyHostPush?: (targetEnrollmentId: string) => boolean;
-  retainHost?: (targetEnrollmentId: string) => () => void;
+  retainHost?: (targetEnrollmentId: string) => MeshHostRetention | undefined;
   onHandoffRetryChanged?: () => void;
 }
 
@@ -189,7 +190,7 @@ const REMOTE_CHAT_RETRY_MAX_MS = 15 * 60_000;
 const REMOTE_CHAT_FALLBACK_MIN_MS = 25_000;
 const REMOTE_CHAT_FALLBACK_MAX_MS = 35_000;
 const provisioning = new Map<string, Promise<void>>();
-const remoteChatHostReleases = new Map<string, () => void>();
+const remoteChatHostReleases = new Map<string, MeshHostRetention>();
 
 export function configureRemoteChatContext(provider: () => RemoteChatContext | null): void {
   contextProvider = provider;
@@ -443,9 +444,11 @@ function reconcileRemoteChatHostDemand(): void {
       }
     }
     for (const enrollmentId of wanted) {
-      if (!remoteChatHostReleases.has(enrollmentId)) {
-        remoteChatHostReleases.set(enrollmentId, current.retainHost(enrollmentId));
-      }
+      // Expiry can close the pool while this chat remains active. Reacquire
+      // only the lost lease, leaving healthy sessions alone across hellos.
+      if (remoteChatHostReleases.get(enrollmentId)?.isActive()) continue;
+      const release = current.retainHost(enrollmentId);
+      if (release) remoteChatHostReleases.set(enrollmentId, release);
     }
   }
   for (const [enrollmentId, release] of remoteChatHostReleases) {

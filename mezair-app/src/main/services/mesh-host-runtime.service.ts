@@ -67,7 +67,7 @@ export function createDesktopMeshMachineSocket(
 
 export interface MeshHostRuntimeContext extends Omit<
   MeshMachineAdmissionContext,
-  'onEvent' | 'onResnapshotRequired' | 'onClosed' | 'accessToken'
+  'onEvent' | 'onResnapshotRequired' | 'onClosed' | 'accessToken' | 'currentAccessToken'
 > {
   // A rotation can pause broker I/O without changing the authenticated
   // identity of existing connections or discarding their demand.
@@ -82,6 +82,9 @@ export interface MeshHostRuntimeContext extends Omit<
   }) => void;
   onConnectivityChanged?: () => void;
 }
+
+/** A pool reset can retire an individual chat's demand before the chat itself ends. */
+export type MeshHostRetention = (() => void) & { isActive: () => boolean };
 
 export interface MeshHostRuntimeDependencies {
   discover: typeof fetchMeshMachineHosts;
@@ -171,7 +174,7 @@ export class MeshHostRuntimePool {
     this.scope = null;
   }
 
-  networkChanged(): void {
+  networkChanged(discover = true): void {
     this.networkGeneration += 1;
     for (const entry of this.entries.values()) {
       this.cancelCandidate(entry);
@@ -179,7 +182,7 @@ export class MeshHostRuntimePool {
       entry.failures = 0;
       entry.preferredUrl = null;
     }
-    this.start();
+    if (discover) this.start();
   }
 
   hasActiveDemand(): boolean {
@@ -199,8 +202,8 @@ export class MeshHostRuntimePool {
     return connection != null && connection.isOpen !== false;
   }
 
-  retain(enrollmentId: string): () => void {
-    if (this.context() === null) return () => undefined;
+  retain(enrollmentId: string): MeshHostRetention {
+    if (this.context() === null) return Object.assign(() => undefined, { isActive: () => false });
     const scope = this.scope;
     const lease = Symbol(enrollmentId);
     const leases = this.retainers.get(enrollmentId) ?? new Set<symbol>();
@@ -214,7 +217,7 @@ export class MeshHostRuntimePool {
     this.armPeriodic();
     void this.ensureConnected(enrollmentId).catch(() => null);
     let released = false;
-    return () => {
+    const release = () => {
       if (released || scope !== this.scope) return;
       released = true;
       const current = this.retainers.get(enrollmentId);
@@ -232,6 +235,9 @@ export class MeshHostRuntimePool {
       }
       this.armPeriodic();
     };
+    return Object.assign(release, {
+      isActive: () => this.retainers.get(enrollmentId)?.has(lease) === true,
+    });
   }
 
   async request<T = unknown>(
@@ -511,12 +517,32 @@ export class MeshHostRuntimePool {
                 Number(b.url === entry.preferredUrl) - Number(a.url === entry.preferredUrl),
             ),
           };
+    let waitingForCredential = false;
     try {
       const connection = await boundedMeshOperation(
         (signal) =>
           this.dependencies.connect(host, {
             ...context,
             accessToken,
+            currentAccessToken: () => {
+              // A route probe may span a refresh, a lock or a scope change.
+              const current = this.context();
+              if (
+                current === null ||
+                this.generation !== generation ||
+                this.scope !== slot.scope ||
+                slot.invalid ||
+                entry.candidate !== slot ||
+                slot.network !== this.networkGeneration
+              )
+                return null;
+              if (current.accessToken === null) {
+                waitingForCredential = true;
+                current.onCredentialNeeded?.();
+                slot.controller.abort();
+              }
+              return current.accessToken;
+            },
             socketFactory: context.socketFactory ?? createDesktopMeshMachineSocket,
             signal,
             ...(entry.cursor === null ? {} : { resumeCursor: { ...entry.cursor } }),
@@ -623,7 +649,11 @@ export class MeshHostRuntimePool {
       if (entry.active === slot) this.recoverEventDelivery(entry, slot);
       if (entry.candidate === slot) {
         entry.candidate = null;
-        if (upgrade) {
+        if (waitingForCredential) {
+          // Refresh completion retries discovery. This was not a route failure.
+          if (upgrade) this.liveStatus(entry);
+          else entry.status = statusFor(entry.host, 'degraded');
+        } else if (upgrade) {
           entry.failures += 1;
           entry.upgradeAfter =
             this.now() +

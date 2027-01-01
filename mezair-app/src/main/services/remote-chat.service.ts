@@ -1709,9 +1709,13 @@ async function cancelJob(
     if (generation !== chatGeneration) return publicRecord(chat);
     if (error instanceof BackendRpcError && !error.retryable) {
       // A definitive failure must retire the due timer, even across rotation.
-      persistChatDelay(chat, error.message, (current) =>
-        pendingCancel(current)?.jobId === jobId ? { cancelRetry: null } : undefined,
-      );
+      persistChatDelay(chat, error.message, (current) => {
+        const retry = pendingCancel(current);
+        if (retry?.jobId !== jobId) return;
+        // An exhausted entry is already manual-only. A refusal must not
+        // grant this turn another automatic retry cycle.
+        return { cancelRetry: retry.failures >= MAX_STOP_ATTEMPTS ? retry : null };
+      });
       throw error;
     }
     deferCancellation(chat, jobId, error);
@@ -2333,24 +2337,33 @@ async function submitSavedStart(
     queueRecoveredJobRead(latest, started.id);
 }
 
-async function tickChat(id: string, target?: ChatRefresh): Promise<void> {
-  const chat = readStored(id);
-  if (chat === null || ['paused', 'ended'].includes(chat.state)) return;
+async function tickChat(chat: StoredChat, target?: ChatRefresh): Promise<void> {
+  const { id } = chat;
+  if (['paused', 'ended'].includes(chat.state)) return;
   if (target && (chat.activeTurnId !== target.turnId || currentJobId(chat) !== target.jobId))
     return;
   const previous = fallbackReads.get(id);
-  const deferredRead =
-    previous?.readAfter &&
-    previous.readAfter > Date.now() &&
-    previous.turnId === chat.activeTurnId &&
-    previous.jobId === currentJobId(chat);
+  const readAfter =
+    previous && previous.turnId === chat.activeTurnId && previous.jobId === currentJobId(chat)
+      ? previous.readAfter
+      : undefined;
+  // A report supersedes local backoff. Keep its read due as soon as the
+  // service allows it, even if another operation currently owns the timer.
+  const deferredRead = readAfter !== undefined && readAfter > Date.now();
+  if (previous && deferredRead) previous.at = readAfter;
   // A failed Stop already has a job ID. Its deadline is independent of a
   // throttled result read for the same job.
   const stop = pendingCancel(chat);
   if (stop && stop.failures < MAX_STOP_ATTEMPTS) {
     if (stop.at <= Date.now()) {
       if (!deferredRead) fallbackReads.delete(id);
-      await sendJobCancellation(chat, stop.jobId);
+      try {
+        await sendJobCancellation(chat, stop.jobId);
+      } catch (error) {
+        // cancelJob already recorded a definitive refusal. It is not a
+        // failed result read and must not replace that read's deadline.
+        if (!(error instanceof BackendRpcError) || error.retryable) throw error;
+      }
     }
     return;
   }
@@ -2802,24 +2815,29 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
   for (const row of rows()) {
     if (generation !== chatGeneration) return;
     if (batch !== 'all' && !batch.has(row.id)) continue;
+    // Earlier rows may have waited on a slow host. Capture the job we are
+    // about to read, not the job that was current when the batch started.
+    const dispatched = readStored(row.id);
+    const turnId = dispatched?.activeTurnId;
+    const jobId = dispatched ? currentJobId(dispatched) : undefined;
     const previous = fallbackReads.get(row.id);
+    let delayed = false;
     try {
-      await tickChat(row.id, batch === 'all' ? undefined : batch.get(row.id));
+      if (dispatched) await tickChat(dispatched, batch === 'all' ? undefined : batch.get(row.id));
     } catch (error) {
       if (generation !== chatGeneration) return;
       const live = readStored(row.id);
-      const snapshot = JSON.parse(row.record_json) as StoredChat;
       // A refusal may arrive during rotation. Retain only its scheduling
       // information for the original turn. Never save through a hidden scope.
       const retryAfter =
         error instanceof BackendRpcError ? Math.min(error.retryAfterMs ?? 0, 2_147_483_647) : 0;
-      const chat = live ?? (retryAfter > 0 && !contextProvider?.()?.scope ? snapshot : null);
+      const chat = live ?? (retryAfter > 0 && !contextProvider?.()?.scope ? dispatched : null);
       if (
         chat !== null &&
         chat.state !== 'ended' &&
         chat.state !== 'paused' &&
-        chat.activeTurnId === snapshot.activeTurnId &&
-        currentJobId(chat) === currentJobId(snapshot)
+        chat.activeTurnId === turnId &&
+        currentJobId(chat) === jobId
       ) {
         chat.error = error instanceof Error ? error.message : String(error);
         if (
@@ -2831,7 +2849,6 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
           failActiveTurn(chat, chat.error);
           continue;
         }
-        const jobId = currentJobId(chat);
         if (
           watching &&
           jobId &&
@@ -2843,18 +2860,17 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
           const backoff =
             ['preparing', 'starting'].includes(chat.state) ||
             contextProvider?.()?.hasHealthyHostPush?.(chat.targetEnrollmentId);
-          const failures =
-            backoff && previous && previous.turnId === chat.activeTurnId && previous.jobId === jobId
-              ? previous.failures + 1
-              : 1;
+          const sameJob = previous && previous.turnId === turnId && previous.jobId === jobId;
+          const failures = backoff && sameJob ? previous.failures + 1 : 1;
           const delay = Math.min(REMOTE_CHAT_RETRY_MAX_MS, fallbackDelay() * 2 ** (failures - 1));
           const now = Date.now();
+          delayed = retryAfter > 0;
           fallbackReads.set(row.id, {
-            turnId: chat.activeTurnId,
+            turnId,
             jobId,
             failures,
             at: now + Math.max(delay, retryAfter),
-            readAfter: retryAfter > 0 ? now + retryAfter : undefined,
+            readAfter: delayed ? now + retryAfter : undefined,
           });
         }
         if (live) save(chat);
@@ -2866,14 +2882,20 @@ async function refreshChats(batch: Map<string, ChatRefresh> | 'all'): Promise<vo
         generation === chatGeneration &&
         watching &&
         !contextProvider?.()?.scope &&
-        !['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(row.state) &&
-        !fallbackReads.get(row.id)?.readAfter
+        !delayed &&
+        !['completed', 'failed', 'cancelled', 'paused', 'ended'].includes(
+          dispatched?.state ?? row.state,
+        )
       ) {
-        const jobId =
+        const interrupted =
           batch === 'all'
-            ? currentJobId(JSON.parse(row.record_json) as StoredChat)
+            ? (jobId ?? currentJobId(JSON.parse(row.record_json) as StoredChat))
             : batch.get(row.id)?.jobId;
-        if (jobId) rememberHostReport(row.target_enrollment_id, jobId);
+        if (interrupted)
+          rememberHostReport(
+            dispatched?.targetEnrollmentId ?? row.target_enrollment_id,
+            interrupted,
+          );
       }
     }
   }
